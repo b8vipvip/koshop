@@ -160,11 +160,11 @@ try {
         $page = max(1, (int)($_GET['page'] ?? 1));
         $size = min(100, max(1, (int)($_GET['pageSize'] ?? 30)));
 
-        $params = array('sort' => 'time DESC', 'limit' => 100);
-
+        $scope = array();
         if (($_GET['filter'] ?? '') === 'closed') {
-            $params['filter'] = array('status' => 2);
+            $scope['filter'] = array('status' => 2);
         }
+        $params = $scope + array('sort' => 'time DESC', 'limit' => 100);
 
         $items = array();
         foreach (erLhcoreClassModelChat::getList($params) as $c) {
@@ -172,6 +172,9 @@ try {
         }
 
         usort($items, function($a,$b){ return $b['lastMessageTime'] <=> $a['lastMessageTime']; });
+        // The existing bounded scan cannot return rows outside its candidate set.
+        $availableTotal = count($items);
+        $total = (int)erLhcoreClassModelChat::getCount($scope);
         $items=array_slice($items,($page-1)*$size,$size);
 
         out(array(
@@ -180,7 +183,9 @@ try {
             'pagination' => array(
                 'page' => $page,
                 'pageSize' => $size,
-                'total' => erLhcoreClassModelChat::getCount(array())
+                'total' => $total,
+                'availableTotal' => $availableTotal,
+                'truncated' => $total > $availableTotal
             )
         ));
     }
