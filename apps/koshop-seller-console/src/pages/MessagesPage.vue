@@ -15,7 +15,7 @@
 
     <ConversationList
       :items="items"
-      :active-id="route.params.id"
+      :active-id="String(route.params.id || '')"
       @toggle-star="toggleFlag($event,'star')"
       @toggle-pin="toggleFlag($event,'pin')"
     />
