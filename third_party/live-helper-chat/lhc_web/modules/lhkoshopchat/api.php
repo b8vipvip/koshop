@@ -303,23 +303,72 @@ try {
         out(array('ok' => true, 'message' => koshopMessageItem($m, $c, $sellerAvatar)));    }
 
     if ($action === 'messages') {
-        /*
-         * 卖家打开会话详情时也自动接入。
-         * 这样访客页面会从排队状态进入聊天状态。
-         */
-        koshopAutoAcceptChat($c, 'admin');
+        // GET is deliberately read-only: it must not auto-accept a queued chat or change unread state.
+        $limit = min(100, max(1, (int)($_GET['limit'] ?? 50)));
+        $hasBefore = array_key_exists('before_id', $_GET) && (string)$_GET['before_id'] !== '';
+        $hasAfter = array_key_exists('after_id', $_GET) && (string)$_GET['after_id'] !== '';
 
-        $items = array();
-
-        foreach (erLhcoreClassModelmsg::getList(array(
-            'filter' => array('chat_id' => $id),
-            'sort' => 'id ASC',
-            'limit' => 500
-        )) as $m) {
-            $items[] = koshopMessageItem($m, $c);
+        if ($hasBefore && $hasAfter) {
+            http_response_code(400);
+            out(array('ok' => false, 'message' => 'before_id 与 after_id 不能同时使用'));
         }
 
-        out(array('ok' => true, 'items' => $items));
+        $mode = 'latest';
+        $params = array(
+            'filter' => array('chat_id' => $id),
+            'limit' => $limit + 1
+        );
+
+        if ($hasAfter) {
+            $afterId = (int)$_GET['after_id'];
+            if ($afterId < 0) {
+                http_response_code(400);
+                out(array('ok' => false, 'message' => 'after_id 无效'));
+            }
+            $mode = 'newer';
+            $params['filtergt'] = array('id' => $afterId);
+            $params['sort'] = 'id ASC';
+        } else {
+            if ($hasBefore) {
+                $beforeId = (int)$_GET['before_id'];
+                if ($beforeId <= 0) {
+                    http_response_code(400);
+                    out(array('ok' => false, 'message' => 'before_id 无效'));
+                }
+                $mode = 'older';
+                $params['filterlt'] = array('id' => $beforeId);
+            }
+            $params['sort'] = 'id DESC';
+        }
+
+        $rows = erLhcoreClassModelmsg::getList($params);
+        $hasMore = count($rows) > $limit;
+        $rows = array_slice($rows, 0, $limit);
+        if ($mode !== 'newer') {
+            $rows = array_reverse($rows);
+        }
+
+        $items = array();
+        foreach ($rows as $message) {
+            $items[] = koshopMessageItem($message, $c);
+        }
+
+        $firstId = $items ? (int)$items[0]['id'] : null;
+        $lastId = $items ? (int)$items[count($items) - 1]['id'] : 0;
+        $nextAfterId = $mode === 'newer' ? max((int)($_GET['after_id'] ?? 0), $lastId) : $lastId;
+
+        out(array(
+            'ok' => true,
+            'items' => $items,
+            'pagination' => array(
+                'mode' => $mode,
+                'limit' => $limit,
+                'hasOlder' => $mode === 'newer' ? false : $hasMore,
+                'hasMore' => $mode === 'newer' ? $hasMore : false,
+                'nextBeforeId' => $mode === 'newer' ? null : $firstId,
+                'nextAfterId' => $nextAfterId
+            )
+        ));
     }
 
     if ($action === 'read') {
