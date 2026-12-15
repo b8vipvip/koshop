@@ -53,6 +53,33 @@ jobs:
           php apps/koshop-seller-console/tests/chat-api-auth.php
           php apps/koshop-seller-console/tests/public-chat-order-ownership.php
 
+  buyer-storefront-build:
+    name: Buyer storefront build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: third_party/dujiao-next/user/package-lock.json
+
+      - name: Install dependencies
+        working-directory: third_party/dujiao-next/user
+        run: npm ci
+
+      - name: Run buyer storefront tests
+        working-directory: third_party/dujiao-next/user
+        run: npm test
+
+      - name: Build buyer storefront
+        working-directory: third_party/dujiao-next/user
+        run: npm run build
+
   seller-console-build:
     name: Seller console build
     runs-on: ubuntu-latest
