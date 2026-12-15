@@ -6,7 +6,7 @@ The `LHC unread concurrency benchmark` workflow creates an isolated MariaDB 11.4
 
 - It runs on pull requests that change the unread-query planner/API or benchmark files.
 - It can also be started manually with `workflow_dispatch`.
-- Defaults: 10,000 chats, four messages per chat, 10 query iterations per client, 500 chat markers per query.
+- Defaults: 100,000 chats, four messages per chat, 10 query iterations per client, 500 chat markers per query. The workflow measures 4, 8, and 16 concurrent clients.
 
 The workflow reports average, p50, p95, p99, and maximum query latency, plus query count and result-integrity checks.
 
