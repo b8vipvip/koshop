@@ -173,3 +173,5 @@
 .conversation-meta{min-width:46px;text-align:right}
 
 .truncated-note{padding:9px 12px;background:#fff8e8;color:#8a641d;font-size:12px;text-align:center;border-top:1px solid #f3e5c7}
+
+.load-older{display:block;margin:12px auto;padding:7px 14px;border:1px solid #dbe3ef;border-radius:20px;background:#f7f9fc;color:#4b617a;font-size:12px}.load-older:disabled{opacity:.55;cursor:wait}
