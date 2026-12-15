@@ -16,7 +16,7 @@ function fixture() {
   const defineEmits = () => (event, ...args) => emitted.push({ event, args })
   const defineExpose = value => { exposed = value }
   new Function('require', 'exports', 'defineEmits', 'defineExpose', 'setTimeout',
-    outputText + '\nreturn exposed;')(
+    outputText) (
     require, {}, defineEmits, defineExpose, () => {},
   )
   return { ...exposed, emitted }
