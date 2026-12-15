@@ -63,6 +63,7 @@ let searchTimer: number | undefined
 let active: AbortController | undefined
 const flagControllers = new Set<AbortController>()
 let activeKey = ''
+let activeIsPoll = false
 let searchVersion = 0
 
 const canLoadMore = computed(() => canLoadMoreConversations({
@@ -88,12 +89,14 @@ async function load(poll = false) {
   if (keyword.value.trim()) query.set('keyword', keyword.value.trim())
   if (poll) query.set('poll', '1')
   const requestKey = query.toString()
+  if (poll && active && !activeIsPoll) return
   if (active && activeKey === requestKey) return
 
   active?.abort()
   const controller = new AbortController()
   active = controller
   activeKey = requestKey
+  activeIsPoll = poll
   if (!poll) loading.value = true
   try {
     const response = await fetch('/api/koshop-seller/messages/conversations?' + requestKey, { signal: controller.signal })
@@ -115,6 +118,7 @@ async function load(poll = false) {
     if (active === controller) {
       active = undefined
       activeKey = ''
+      activeIsPoll = false
       loading.value = false
     }
   }
@@ -134,6 +138,7 @@ function scheduleSearch() {
   active?.abort()
   active = undefined
   activeKey = ''
+  activeIsPoll = false
   loading.value = false
   resetPagination()
   searchTimer = window.setTimeout(() => {
@@ -157,6 +162,7 @@ function select(type: 'tab' | 'filter', value: string) {
   active?.abort()
   active = undefined
   activeKey = ''
+  activeIsPoll = false
   loading.value = false
   resetPagination()
   void load(false)
