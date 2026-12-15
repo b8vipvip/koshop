@@ -28,7 +28,7 @@ test('late responses from a previous buyer cannot replace the current conversati
   assert.equal(requests[1].signal.aborted, true)
 
   requests[2].resolve(response({ conversation: { buyerName: 'Buyer B' } }))
-  requests[3].resolve(response({ items: [{ id: 'b-message' }] }))
+  requests[3].resolve(response({ items: [{ id: 'b-message' }], pagination: { hasOlder: true, nextAfterId: 42 } }))
   const current = await currentLoad
   assert.equal(current.chatId, 'buyer-b')
   assert.equal(current.conversation.buyerName, 'Buyer B')
