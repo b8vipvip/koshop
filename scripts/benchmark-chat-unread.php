@@ -53,8 +53,6 @@ $batchSize = 500;
 $samples = array();
 $rowsChecked = 0;
 $unreadChecked = 0;
-$sql = 'SELECT chat_id, COUNT(*) AS unread_count FROM lh_msg WHERE user_id = 0 AND (' . str_repeat('', 0);
-
 for ($iteration = 0; $iteration < $iterations; $iteration++) {
     $startChat = (($worker * $iterations + $iteration) * $batchSize) % ($chatCount - $batchSize + 1) + 1;
     $markers = array();
