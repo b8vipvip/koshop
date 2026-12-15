@@ -1,4 +1,5 @@
 <?php
+require_once __DIR__ . '/rate-limit.php';
 
 /**
  * Build an order card exclusively from an order returned by the server-side,
@@ -19,11 +20,11 @@ function koshopNormalizePublicOrderCard($payload, $orders) {
             continue;
         }
 
-        $orderNo = substr(trim((string)($order['orderNo'] ?? '')), 0, 80);
-        $title = substr(trim((string)($order['productTitle'] ?? '')), 0, 600);
-        $amount = substr(trim((string)($order['amount'] ?? '')), 0, 32);
-        $status = substr(trim((string)($order['statusText'] ?? '')), 0, 80);
-        $createdAt = substr(trim((string)($order['createdAt'] ?? '')), 0, 80);
+        $orderNo = koshopSafeUtf8Cut(trim((string)($order['orderNo'] ?? '')), 80);
+        $title = koshopSafeUtf8Cut(trim((string)($order['productTitle'] ?? '')), 600);
+        $amount = koshopSafeUtf8Cut(trim((string)($order['amount'] ?? '')), 32);
+        $status = koshopSafeUtf8Cut(trim((string)($order['statusText'] ?? '')), 80);
+        $createdAt = koshopSafeUtf8Cut(trim((string)($order['createdAt'] ?? '')), 80);
 
         return array(
             'koshopType' => 'order_card',
