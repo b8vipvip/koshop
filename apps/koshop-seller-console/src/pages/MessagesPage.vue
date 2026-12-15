@@ -20,6 +20,7 @@
       @toggle-pin="toggleFlag($event,'pin')"
     />
     <div v-if="loading" class="empty">加载中…</div>
+    <div v-if="truncated" class="truncated-note">当前仅扫描最近 {{candidateLimit}} 条会话，请缩小筛选范围以查找更多。</div>
     <div v-if="tip" class="toast">{{tip}}</div>
 
     <div v-if="settings" class="sheet-mask" @click.self="settings=false">
@@ -54,6 +55,8 @@ const filters = [
 const settingsItems = ['接待规则', '消息通知', '快捷短语']
 const items = ref<any[]>([])
 const loading = ref(false)
+const truncated = ref(false)
+const candidateLimit = ref(100)
 const tip = ref('')
 const settings = ref(false)
 const tab = ref('reception')
@@ -88,6 +91,8 @@ async function load() {
     if (controller.signal.aborted || active !== controller) return
     if (!response.ok || !data.ok) throw new Error(data.message || '会话加载失败')
     items.value = data.items || []
+    truncated.value = Boolean(data.pagination?.truncated)
+    candidateLimit.value = Number(data.pagination?.candidateLimit || 100)
     tip.value = ''
   } catch (error: any) {
     if (error?.name !== 'AbortError' && active === controller) tip.value = error.message || '会话加载失败'
