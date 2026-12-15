@@ -2,7 +2,9 @@
   <div class="chat-page">
     <QuickRepliesPage v-if="quickPage" @close="quickPage=false" @select="selectQuick" />
     <template v-else>
-      <TopBar :title="conversation.buyerName || '买家咨询'" :tag="conversation.orderStatus" back fallback="/messages" />
+      <TopBar :title="readOnly ? (conversation.buyerName || '买家') + ' · 聊天记录' : (conversation.buyerName || '买家咨询')" :tag="conversation.orderStatus" back fallback="/messages">
+        <button type="button" class="history-link" @click="navigate(readOnly ? '/messages/' + route.chatId : '/messages/' + route.chatId + '/history')">{{ readOnly ? '返回接待' : '查看历史' }}</button>
+      </TopBar>
       <main class="message-stream">
         <button
           v-if="hasOlder"
@@ -29,8 +31,9 @@
         <p v-if="!choices.length && !error" class="empty">暂无可发送内容</p>
       </div>
 
-      <QuickActionPanel v-if="more" @action="action" />
+      <QuickActionPanel v-if="more && !readOnly" @action="action" />
       <ChatComposer
+        v-if="!readOnly"
         ref="composer"
         @openQuick="quickPage=true"
         @send="send"
@@ -43,8 +46,8 @@
 </template>
 
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, nextTick, watch } from 'vue'
-import { route } from '../router'
+import { computed, onBeforeUnmount, onMounted, ref, nextTick, watch } from 'vue'
+import { route, navigate } from '../router'
 import { formatBeijingDateTime } from '../utils/time'
 import { createConversationLoader } from '../utils/conversation-loader.mjs'
 import { mergeMessages, latestMessageId } from '../utils/message-history.mjs'
@@ -56,6 +59,7 @@ import ChatComposer from '../components/ChatComposer.vue'
 import QuickActionPanel from '../components/QuickActionPanel.vue'
 import QuickRepliesPage from '../components/QuickRepliesPage.vue'
 
+const readOnly = computed(() => route.value.readOnly === true)
 const conversation = ref<any>({})
 const messages = ref<any[]>([])
 const error = ref('')
@@ -159,7 +163,7 @@ function appendMessages(incoming: any[], forceScroll = false, advanceCursor = fa
   if (advanceCursor) lastMessageId.value = Math.max(lastMessageId.value, latestMessageId(incoming))
   if (added.length) {
     const latest = messages.value.at(-1)
-    if (latest) void read(String(route.value.chatId || ''), latest.id)
+    if (latest && !readOnly.value) void read(String(route.value.chatId || ''), latest.id)
     if (shouldScroll) scrollBottom()
   }
 }
@@ -215,7 +219,7 @@ const nearBottom = () => document.documentElement.scrollHeight - innerHeight - s
 const scrollBottom = () => nextTick(() => scrollTo(0, document.body.scrollHeight))
 
 async function read(id: string, messageId: any) {
-  if (!id || messageId === undefined || messageId === lastRead) return
+  if (readOnly.value || !id || messageId === undefined || messageId === lastRead) return
   const operation = beginOperation(5000)
   try {
     const response = await fetch(`/api/koshop-seller/messages/conversations/${id}/read`, {
@@ -242,7 +246,7 @@ async function load(force = false) {
     initialLoaded.value = true
     error.value = ''
     const latest = messages.value.at(-1)
-    if (latest) void read(id, latest.id)
+    if (latest && !readOnly.value) void read(id, latest.id)
     if (shouldScroll) scrollBottom()
   } catch (e: any) {
     if (route.value.chatId === id) error.value = e.message || '消息加载失败'
@@ -251,7 +255,7 @@ async function load(force = false) {
 
 async function pollNewer() {
   const id = route.value.chatId
-  if (!id) return
+  if (!id || readOnly.value) return
   if (!initialLoaded.value) {
     void load(true)
     return
@@ -404,7 +408,7 @@ function stop() {
 
 function start() {
   stop()
-  if (!document.hidden) {
+  if (!document.hidden && !readOnly.value) {
     timer = window.setInterval(() => {
       if (initialLoaded.value) void pollNewer()
       else void load(true)
@@ -417,7 +421,7 @@ function visibility() {
     stop()
     conversationLoader.cancel()
     choicesController?.abort()
-  } else {
+  } else if (!readOnly.value) {
     start()
     if (initialLoaded.value) void pollNewer()
     else void load(true)
@@ -445,7 +449,7 @@ function open() {
   start()
 }
 
-watch(() => route.value.chatId, open)
+watch(() => [route.value.chatId, route.value.readOnly], open)
 
 onMounted(() => {
   open()
