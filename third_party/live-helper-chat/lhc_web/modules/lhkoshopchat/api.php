@@ -221,9 +221,12 @@ try {
             $scope['filterlt'] = array('status' => 2);
         }
         $needsBroadScan = $keyword !== '' || $tab !== 'reception' || !in_array($filter, array('online', 'all'), true);
-        $candidateLimit = $needsBroadScan
-            ? min(500, max(500, $page * $size))
-            : min(500, max(100, $page * $size));
+        $pollOnly = (string)($_GET['poll'] ?? '') === '1';
+        $candidateLimit = $pollOnly
+            ? 100
+            : ($needsBroadScan
+                ? min(500, max(500, $page * $size))
+                : min(500, max(100, $page * $size)));
         $params = $scope + array('sort' => 'last_msg_id DESC', 'limit' => $candidateLimit);
         $candidateChats = erLhcoreClassModelChat::getList($params);
         $items = koshopChatItems($candidateChats);

@@ -18,9 +18,10 @@ function chatItem($c,$last=null,$unreadCount=0): array { return ['id'=>$c->id,'l
 function koshopChatItems($chats): array { return array_map(fn($chat)=>chatItem($chat),$chats); }
 function out($payload): never { throw new CapturedOutput(json_encode($payload,JSON_THROW_ON_ERROR)); }
 function check($ok,string $why): void { if(!$ok) throw new RuntimeException($why); }
-function runPage(string $source,int $page,string $filter='online'): array {
+function runPage(string $source,int $page,string $filter='online',bool $poll=false,int $pageSize=30): array {
     $action='conversations';
-    $_GET=['page'=>$page,'pageSize'=>30,'filter'=>$filter];
+    $_GET=['page'=>$page,'pageSize'=>$pageSize,'filter'=>$filter];
+    if($poll) $_GET['poll']='1';
     try { eval($source); } catch(CapturedOutput $e) { return json_decode($e->getMessage(),true,flags:JSON_THROW_ON_ERROR); }
     throw new RuntimeException('No conversations response.');
 }
