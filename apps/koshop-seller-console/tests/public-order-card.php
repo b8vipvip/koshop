@@ -5,8 +5,10 @@ function orderCardCheck(bool $condition, string $message): void {
     if (!$condition) throw new RuntimeException($message);
 }
 
+$longTitle = str_repeat('商品', 400);
 $serverOrders = array(
     array('id' => 'order-100', 'orderNo' => 'KS20261215001', 'productTitle' => 'Verified product', 'amount' => '129.90', 'statusText' => '已支付', 'createdAt' => '2026-12-15 09:00:00'),
+    array('id' => 'order-long', 'orderNo' => 'KS-LONG', 'productTitle' => $longTitle, 'amount' => '1.00', 'statusText' => '已支付', 'createdAt' => '2026-12-15 09:00:00'),
 );
 $forged = array(
     'koshopType' => 'order_card',
@@ -27,5 +29,7 @@ orderCardCheck($card['createdAt'] === '2026-12-15 09:00:00', 'Creation time must
 orderCardCheck($card['text'] === '[订单] KS20261215001', 'Card text must be normalized from the verified order number.');
 orderCardCheck(koshopNormalizePublicOrderCard(array('orderId' => 'order-999'), $serverOrders) === null, 'A non-owned or missing order must not produce a card.');
 orderCardCheck(koshopNormalizePublicOrderCard(array('orderId' => ''), $serverOrders) === null, 'An empty order ID must be rejected.');
+$longCard = koshopNormalizePublicOrderCard(array('orderId' => 'order-long'), $serverOrders);
+orderCardCheck(strlen($longCard['productTitle']) <= 600 && preg_match('//u', $longCard['productTitle']) === 1, 'Truncated server order titles must remain valid UTF-8.');
 
 echo "PASS public order cards: all displayed order fields come from owner-verified server data.\n";
