@@ -13,7 +13,7 @@ on:
       chats:
         description: Synthetic conversations to seed
         required: false
-        default: '10000'
+        default: '100000'
       iterations:
         description: Query iterations per concurrent client
         required: false
@@ -30,7 +30,7 @@ jobs:
   benchmark:
     name: MariaDB concurrent unread query benchmark
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     services:
       mariadb:
         image: mariadb:11.4
@@ -49,7 +49,7 @@ jobs:
       KOSHOP_BENCH_DSN: mysql:host=127.0.0.1;port=3306;dbname=koshop_bench;charset=utf8mb4
       KOSHOP_BENCH_USER: root
       KOSHOP_BENCH_PASSWORD: root
-      BENCH_CHATS: ${{ github.event.inputs.chats || '10000' }}
+      BENCH_CHATS: ${{ github.event.inputs.chats || '100000' }}
       BENCH_ITERATIONS: ${{ github.event.inputs.iterations || '10' }}
 
     steps:
@@ -76,3 +76,6 @@ jobs:
 
       - name: Benchmark eight concurrent seller sessions
         run: node scripts/run-chat-unread-benchmark.mjs --clients=8 --iterations="$BENCH_ITERATIONS" --chats="$BENCH_CHATS"
+
+      - name: Benchmark sixteen concurrent seller sessions
+        run: node scripts/run-chat-unread-benchmark.mjs --clients=16 --iterations="$BENCH_ITERATIONS" --chats="$BENCH_CHATS"
