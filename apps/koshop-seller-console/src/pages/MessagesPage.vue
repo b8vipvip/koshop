@@ -61,6 +61,7 @@ const truncated = ref(false)
 let timer: number | undefined
 let searchTimer: number | undefined
 let active: AbortController | undefined
+const flagControllers = new Set<AbortController>()
 let activeKey = ''
 let searchVersion = 0
 
@@ -169,17 +170,23 @@ async function loadMore() {
 
 async function toggleFlag(chat: any, kind: 'star' | 'pin') {
   const key = kind === 'star' ? 'isStarred' : 'isPinned'
+  const controller = new AbortController()
+  flagControllers.add(controller)
   try {
     const response = await fetch(`/api/koshop-seller/messages/conversations/${chat.id}/${kind}`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ value: !chat[key] }),
+      signal: controller.signal,
     })
     const data = await response.json().catch(() => ({}))
+    if (controller.signal.aborted) return
     if (!response.ok || !data.ok) throw new Error(data.message || '更新会话标记失败')
     await load(false)
   } catch (error: any) {
-    tip.value = error.message || '更新会话标记失败'
+    if (error?.name !== 'AbortError' && !controller.signal.aborted) tip.value = error.message || '更新会话标记失败'
+  } finally {
+    flagControllers.delete(controller)
   }
 }
 
@@ -188,6 +195,8 @@ function stop() {
   timer = undefined
   active?.abort()
   active = undefined
+  for (const controller of flagControllers) controller.abort()
+  flagControllers.clear()
   activeKey = ''
   loading.value = false
 }
