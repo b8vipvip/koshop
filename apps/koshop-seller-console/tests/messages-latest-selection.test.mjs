@@ -12,8 +12,22 @@ function fixture() {
   const requests = []
   let mount, unmount, poll
   const document = { hidden: false, addEventListener() {}, removeEventListener() {} }
-  const vue = { ref: value => ({ value }), onMounted: fn => { mount = fn }, onBeforeUnmount: fn => { unmount = fn } }
-  const require = name => name === 'vue' ? vue : name === '../router' ? { route: { value: { path: '/messages' } } } : {}
+  const vue = {
+    ref: value => ({ value }),
+    computed: fn => ({ get value() { return fn() } }),
+    onMounted: fn => { mount = fn },
+    onBeforeUnmount: fn => { unmount = fn },
+  }
+  const require = name => {
+    if (name === 'vue') return vue
+    if (name === 'vue-router') return { useRoute: () => ({ params: { id: null } }) }
+    if (name === '../utils/conversation-list.mjs') return {
+      mergeConversationItems: (existing, fresh) => [...existing, ...fresh],
+      canLoadMoreConversations: () => false,
+      isConversationScanLimited: () => false,
+    }
+    return {}
+  }
   const fetch = (url, { signal }) => new Promise((resolve, reject) => {
     requests.push({ url, signal, reject, reply: id => resolve({ ok: true, json: async () => ({ ok: true, items: [{ id }] }) }) })
   })
