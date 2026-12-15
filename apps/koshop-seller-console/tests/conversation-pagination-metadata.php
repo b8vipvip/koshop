@@ -12,7 +12,8 @@ class erLhcoreClassModelChat {
         return array_values(array_filter(self::$rows, fn($r)=>!isset($query['filter']['status']) || $query['filter']['status']===$r->status));
     }
 }
-function chatItem($c): array { return ['id'=>$c->id,'lastMessageTime'=>$c->latestMessageTime]; }
+function chatItem($c,$last=null,$unreadCount=0): array { return ['id'=>$c->id,'lastMessageTime'=>$c->latestMessageTime,'unreadCount'=>$unreadCount]; }
+function koshopChatItems($chats): array { return array_map(fn($chat)=>chatItem($chat),$chats); }
 function out($payload): never { throw new CapturedOutput(json_encode($payload,JSON_THROW_ON_ERROR)); }
 function check($ok,string $why): void { if(!$ok) throw new RuntimeException($why); }
 function runPage(string $source,int $page,string $filter=''): array {
