@@ -227,7 +227,7 @@ try {
         $params = $scope + array('sort' => 'time DESC', 'limit' => $candidateLimit);
         $candidateChats = erLhcoreClassModelChat::getList($params);
         $items = koshopChatItems($candidateChats);
-        usort($items, function($a,$b){ return $b['lastMessageTime'] <=> $a['lastMessageTime']; });
+        usort($items, function($a,$b){ if (($a['isPinned'] ?? false) !== ($b['isPinned'] ?? false)) return (int)($b['isPinned'] ?? false) <=> (int)($a['isPinned'] ?? false); return $b['lastMessageTime'] <=> $a['lastMessageTime']; });
         $items = koshopFilterConversationItems($items, $tab, $filter, $keyword);
         $availableTotal = count($items);
         $total = (int)erLhcoreClassModelChat::getCount($scope);
