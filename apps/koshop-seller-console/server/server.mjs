@@ -41,7 +41,7 @@ async function quickRepliesApi(req,res,u){
    const b=await body(req),items=await quickReplies.replace(Array.isArray(b)?b:b.items);
    return json(res,200,{ok:true,items});
   }
-  const m=p.match(/^\\/api\\/koshop-seller\\/quick-replies\\/([^/]+)$/);
+  const m=p.match(/^\/api\/koshop-seller\/quick-replies\/([^/]+)$/);
   if(m){
    const id=decodeURIComponent(m[1]);
    if(req.method==='PUT'){const b=await body(req),item=await quickReplies.update(id,b.content);return json(res,200,{ok:true,item})}
