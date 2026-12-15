@@ -16,6 +16,15 @@ rateCheck($reset['allowed'] && $reset['count'] === 1, 'A new window must reset t
 $separate = koshopRateLimitCheck($directory, 'send|session|198.51.100.10|session-b', 1, 60, 102);
 rateCheck($separate['allowed'], 'A different session bucket must not inherit another session count.');
 
+$blocked = koshopPublicRateLimit($directory, 'upload', '198.51.100.11', 10, 60, 'session-a', 1, 60, 100);
+$blocked = koshopPublicRateLimit($directory, 'upload', '198.51.100.11', 10, 60, 'session-a', 1, 60, 101);
+rateCheck(!$blocked['allowed'] && $blocked['status'] === 429 && $blocked['retry_after'] === 59, 'The combined IP/session limiter must return 429 with a retry delay.');
+
+$notDirectory = $directory . '/not-a-directory';
+file_put_contents($notDirectory, 'x');
+$storageFailure = koshopRateLimitCheck($notDirectory . '/child', 'key', 1, 60, 100);
+rateCheck(!empty($storageFailure['storage_error']), 'Limiter storage errors must fail closed.');
+
 $cut = koshopSafeUtf8Cut(str_repeat('买家', 100), 101);
 rateCheck(strlen($cut) <= 101 && preg_match('//u', $cut) === 1, 'UTF-8 truncation must not split a multi-byte character.');
 
