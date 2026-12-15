@@ -1,5 +1,5 @@
 <?php
-header('Content-Type: application/json; charset=utf-8'); require_once __DIR__ . '/unread-query-plan.php'; require_once __DIR__ . '/conversation-filters.php';
+header('Content-Type: application/json; charset=utf-8'); require_once __DIR__ . '/unread-query-plan.php'; require_once __DIR__ . '/conversation-filters.php'; require_once __DIR__ . '/conversation-flags.php';
 header('Cache-Control: no-store');
 
 require_once __DIR__ . '/auth.php';
@@ -348,12 +348,9 @@ try {
         }
         $payload = json_decode((string)file_get_contents('php://input'), true);
         if (!is_array($payload)) $payload = array();
-        $variables = koshopChatVariables($c);
-        $key = $action === 'star' ? 'koshop_starred' : 'koshop_pinned';
-        $value = array_key_exists('value', $payload) ? (bool)$payload['value'] : empty($variables[$key]);
-        $variables[$key] = $value ? 1 : 0;
-        koshopSaveChatVariables($c, $variables);
-        out(array('ok' => true, 'value' => $value));
+        $update = koshopConversationFlagUpdate(koshopChatVariables($c), $action, $payload);
+        koshopSaveChatVariables($c, $update['variables']);
+        out(array('ok' => true, 'value' => $update['value']));
     }
 
 } catch (Throwable $e) {
