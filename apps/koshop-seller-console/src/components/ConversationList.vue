@@ -37,7 +37,7 @@
 </template>
 
 <script setup lang="ts">
-import { useRouter } from 'vue-router'
+import { navigate } from '../router'
 import { Pin, Star } from 'lucide-vue-next'
 
 defineProps<{ items: any[]; activeId?: string | number }>()
@@ -46,8 +46,7 @@ defineEmits<{
   (event: 'toggle-pin', chat: any): void
 }>()
 
-const router = useRouter()
 function open(chat: any) {
-  router.push(`/messages/${chat.id}`)
+  navigate(`/messages/${chat.id}`)
 }
 </script>

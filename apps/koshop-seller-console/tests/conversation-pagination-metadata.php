@@ -9,31 +9,37 @@ class erLhcoreClassModelChat {
     }
     public static function getCount(array $query): int { return count(self::matching($query)); }
     private static function matching(array $query): array {
-        return array_values(array_filter(self::$rows, fn($r)=>!isset($query['filter']['status']) || $query['filter']['status']===$r->status));
+        return array_values(array_filter(self::$rows, fn($r)=>
+            (!isset($query['filter']['status']) || $query['filter']['status']===$r->status) &&
+            (!isset($query['filterlt']['status']) || $r->status<$query['filterlt']['status'])));
     }
 }
-function chatItem($c,$last=null,$unreadCount=0): array { return ['id'=>$c->id,'lastMessageTime'=>$c->latestMessageTime,'unreadCount'=>$unreadCount]; }
+function chatItem($c,$last=null,$unreadCount=0): array { return ['id'=>$c->id,'lastMessageTime'=>$c->latestMessageTime,'unreadCount'=>$unreadCount,'status'=>$c->status===2?'closed':'active','isOnline'=>$c->status!==2]; }
 function koshopChatItems($chats): array { return array_map(fn($chat)=>chatItem($chat),$chats); }
 function out($payload): never { throw new CapturedOutput(json_encode($payload,JSON_THROW_ON_ERROR)); }
 function check($ok,string $why): void { if(!$ok) throw new RuntimeException($why); }
-function runPage(string $source,int $page,string $filter=''): array {
+function runPage(string $source,int $page,string $filter='online'): array {
     $action='conversations';
     $_GET=['page'=>$page,'pageSize'=>30,'filter'=>$filter];
     try { eval($source); } catch(CapturedOutput $e) { return json_decode($e->getMessage(),true,flags:JSON_THROW_ON_ERROR); }
     throw new RuntimeException('No conversations response.');
 }
 $source=file_get_contents($argv[1] ?? __DIR__.'/../../../third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/api.php');
+require_once dirname($argv[1] ?? __DIR__.'/../../../third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/api.php').'/conversation-filters.php';
 $a=strpos($source, "    if (\$action === 'conversations') {");
 $b=strpos($source, '$c = erLhcoreClassModelChat::fetch($id);', $a);
 check($a!==false && $b!==false,'Could not find endpoint branch');
 $source=substr($source,$a,$b-$a);
-for($i=1;$i<=131;$i++) erLhcoreClassModelChat::$rows[]=(object)['id'=>$i,'time'=>$i,'latestMessageTime'=>$i===1?999:$i,'status'=>$i<=70?2:1];
+for($i=1;$i<=201;$i++) erLhcoreClassModelChat::$rows[]=(object)['id'=>$i,'time'=>$i,'latestMessageTime'=>$i===1?999:$i,'status'=>$i<=70?2:1];
 $closed=runPage($source,3,'closed');
 $p=$closed['pagination'];
 check($p['total']===70,'Closed total must use the list filter, not all chats');
 check($p['availableTotal']===70 && $p['truncated']===false && count($closed['items'])===10,'Closed list is fully pageable');
-$all=runPage($source,4);
+$all=runPage($source,2);
 $p=$all['pagination'];
-check($p['total']===131 && $p['availableTotal']===100 && $p['truncated']===true && count($all['items'])===10,'Unfiltered total and available range must be distinct');
-check(runPage($source,5)['items']===[],'Cap remains in place');
-echo "PASS exact endpoint branch: filtered count 70; unfiltered total 131, pageable 100 explicitly flagged; unaffected cap/order.\n";
+check($p['total']===131 && $p['availableTotal']===100 && $p['truncated']===true && count($all['items'])===30,'Open total and initially available range must be distinct');
+$later=runPage($source,5);
+check($later['pagination']['candidateLimit']===150 && $later['pagination']['availableTotal']===131
+    && $later['pagination']['truncated']===false && count($later['items'])===11,'Requested depth expands the bounded scan');
+check(runPage($source,6)['items']===[],'Beyond the matching range must be empty');
+echo "PASS exact endpoint branch: filtered count 70; open total 131, initial 100-candidate cap flagged; later pages expand the bounded scan.\n";
