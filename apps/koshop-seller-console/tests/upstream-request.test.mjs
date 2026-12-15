@@ -1,0 +1,29 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { fetchWithTimeout } from '../server/upstream-request.mjs'
+
+test('passes successful upstream responses through', async () => {
+  const response = { ok: true, status: 200 }
+  const result = await fetchWithTimeout(async (_url, options) => {
+    assert.ok(options.signal)
+    return response
+  }, 'https://lhc.example/api', {}, 1000)
+  assert.equal(result, response)
+})
+
+test('converts a stalled upstream request into a 504 timeout', async () => {
+  const fetchImpl = (_url, options) => new Promise((_resolve, reject) => {
+    options.signal.addEventListener('abort', () => reject(options.signal.reason), { once: true })
+  })
+  await assert.rejects(
+    fetchWithTimeout(fetchImpl, 'https://lhc.example/api', {}, 1000),
+    error => error.status === 504 && error.code === 'UPSTREAM_TIMEOUT'
+  )
+})
+
+test('does not disguise unrelated upstream errors as timeouts', async () => {
+  await assert.rejects(
+    fetchWithTimeout(async () => { throw new Error('connection reset') }, 'https://lhc.example/api', {}, 1000),
+    error => error.message === 'connection reset' && error.status === undefined
+  )
+})
