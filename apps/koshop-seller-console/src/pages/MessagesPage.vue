@@ -204,6 +204,7 @@ function stop() {
   for (const controller of flagControllers) controller.abort()
   flagControllers.clear()
   activeKey = ''
+  activeIsPoll = false
   loading.value = false
 }
 
