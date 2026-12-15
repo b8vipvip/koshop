@@ -30,7 +30,7 @@ async function quickRepliesApi(req,res,u){
  try{
   if(p===root){
    if(req.method==='GET')return json(res,200,{ok:true,items:await quickReplies.list(u.searchParams.get('keyword')||'')});
-   if(req.method==='POST'){const b=await body(req),item=await quickReplies.create(b.content);return json(res,201,{ok:true,item})}
+   if(req.method==='POST'){const b=await body(req),item=await quickReplies.create(b?.content);return json(res,201,{ok:true,item})}
    return json(res,405,{ok:false,message:'请求方法不支持'});
   }
   if(p===root+'/export'&&req.method==='GET'){
@@ -38,13 +38,13 @@ async function quickRepliesApi(req,res,u){
    return json(res,200,{version:1,items},{'content-disposition':'attachment; filename="koshop-quick-replies.json"'});
   }
   if(p===root+'/import'&&req.method==='POST'){
-   const b=await body(req),items=await quickReplies.replace(Array.isArray(b)?b:b.items);
+   const b=await body(req),items=await quickReplies.replace(Array.isArray(b)?b:b?.items);
    return json(res,200,{ok:true,items});
   }
   const m=p.match(/^\/api\/koshop-seller\/quick-replies\/([^/]+)$/);
   if(m){
    const id=decodeURIComponent(m[1]);
-   if(req.method==='PUT'){const b=await body(req),item=await quickReplies.update(id,b.content);return json(res,200,{ok:true,item})}
+   if(req.method==='PUT'){const b=await body(req),item=await quickReplies.update(id,b?.content);return json(res,200,{ok:true,item})}
    if(req.method==='DELETE'){await quickReplies.remove(id);return json(res,200,{ok:true})}
    return json(res,405,{ok:false,message:'请求方法不支持'});
   }
