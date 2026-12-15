@@ -1,1 +1,21 @@
-<template><div class="quick-panel"><button v-for="x in actions" @click="$emit('action',x)"><component :is="x[1]"/><span>{{x[0]}}</span></button></div></template><script setup lang="ts">import{Shuffle,ClipboardCheck,Star,ShoppingBag,Ticket,Tags,Image,Video}from'lucide-vue-next';defineEmits(['action']);const actions=[['转接',Shuffle],['核对订单',ClipboardCheck],['推荐商品',Star],['邀请下单',ShoppingBag],['优惠券',Ticket],['专属优惠',Tags],['相册',Image],['短视频',Video]]</script>
+<template>
+  <div class="quick-panel">
+    <button v-for="item in actions" :key="item[0]" type="button" @click="$emit('action', item[1])">
+      <component :is="item[2]" />
+      <span>{{ item[0] }}</span>
+    </button>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { ClipboardCheck, Star, Image, Video } from 'lucide-vue-next'
+
+defineEmits(['action'])
+
+const actions = [
+  ['订单卡片', '核对订单', ClipboardCheck],
+  ['推荐商品', '推荐商品', Star],
+  ['相册', '相册', Image],
+  ['短视频', '短视频', Video],
+] as const
+</script>
