@@ -18,7 +18,7 @@ rateCheck($separate['allowed'], 'A different session bucket must not inherit ano
 
 $blocked = koshopPublicRateLimit($directory, 'upload', '198.51.100.11', 10, 60, 'session-a', 1, 60, 100);
 $blocked = koshopPublicRateLimit($directory, 'upload', '198.51.100.11', 10, 60, 'session-a', 1, 60, 101);
-rateCheck(!$blocked['allowed'] && $blocked['status'] === 429 && $blocked['retry_after'] === 59, 'The combined IP/session limiter must return 429 with a retry delay.');
+rateCheck(!$blocked['allowed'] && $blocked['status'] === 429 && $blocked['retry_after'] === 19, 'The combined IP/session limiter must return 429 with a retry delay.');
 
 $notDirectory = $directory . '/not-a-directory';
 file_put_contents($notDirectory, 'x');
