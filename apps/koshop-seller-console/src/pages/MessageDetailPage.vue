@@ -132,6 +132,7 @@ function appendMessages(incoming: any[], forceScroll = false, advanceCursor = fa
   const known = new Set(messages.value.map(message => String(message.id)))
   const added = incoming.filter(message => message?.id !== undefined && !known.has(String(message.id)))
   messages.value = mergeMessages(messages.value, incoming)
+  error.value = ''
   if (advanceCursor) lastMessageId.value = Math.max(lastMessageId.value, latestMessageId(incoming))
   if (added.length) {
     const latest = messages.value.at(-1)
@@ -231,6 +232,7 @@ async function pollNewer() {
   const controller = new AbortController()
   pollController = controller
   const query = new URLSearchParams({ after_id: String(lastMessageId.value), limit: '100' })
+  const timeout = window.setTimeout(() => controller.abort(), 10000)
   try {
     const response = await fetch(`/api/koshop-seller/messages/conversations/${id}/messages?${query}`, {
       signal: controller.signal,
@@ -238,10 +240,12 @@ async function pollNewer() {
     const data = await response.json().catch(() => ({}))
     if (controller.signal.aborted || route.value.chatId !== id || pollController !== controller) return
     if (!response.ok || !data.ok) throw new Error(data.message || '消息同步失败')
+    error.value = ''
     appendMessages(data.items || [], false, true)
   } catch (e: any) {
     if (e?.name !== 'AbortError' && route.value.chatId === id) error.value = e.message || '消息同步失败'
   } finally {
+    clearTimeout(timeout)
     if (pollController === controller) pollController = undefined
   }
 }
@@ -257,6 +261,7 @@ async function loadOlder() {
   const query = new URLSearchParams({ before_id: String(beforeId), limit: '50' })
   const previousHeight = document.documentElement.scrollHeight
   const previousTop = scrollY
+  const timeout = window.setTimeout(() => controller.abort(), 10000)
 
   try {
     const response = await fetch(`/api/koshop-seller/messages/conversations/${id}/messages?${query}`, {
@@ -274,6 +279,7 @@ async function loadOlder() {
   } catch (e: any) {
     if (e?.name !== 'AbortError' && route.value.chatId === id) error.value = e.message || '历史消息加载失败'
   } finally {
+    clearTimeout(timeout)
     if (olderController === controller) {
       olderController = undefined
       loadingOlder.value = false
