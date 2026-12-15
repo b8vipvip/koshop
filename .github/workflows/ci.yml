@@ -40,11 +40,14 @@ jobs:
       - name: PHP syntax check
         run: |
           php -l apps/koshop-seller-console/tests/conversation-pagination-metadata.php
+          php -l apps/koshop-seller-console/tests/chat-api-auth.php
+          php -l third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/auth.php
           php -l third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/api.php
 
       - name: Run pagination regression
         run: |
           php apps/koshop-seller-console/tests/conversation-pagination-metadata.php
+          php apps/koshop-seller-console/tests/chat-api-auth.php
 
   seller-console-build:
     name: Seller console build
@@ -64,6 +67,10 @@ jobs:
       - name: Install dependencies
         working-directory: apps/koshop-seller-console
         run: npm ci
+
+      - name: Run seller console tests
+        working-directory: apps/koshop-seller-console
+        run: npm run test --if-present
 
       - name: Build frontend
         working-directory: apps/koshop-seller-console
