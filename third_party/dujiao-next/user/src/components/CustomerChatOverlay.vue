@@ -455,6 +455,7 @@ const send = async (canRebuildSession: boolean | Event = true) => {
     status.value = '店铺客服在线，您可以直接留言'
     await scroll()
   } catch (e: any) {
+    if (e?.name === 'AbortError') return
     if (canRebuildSession !== false && (e.status === 403 || String(e.message).includes('会话无效'))) {
       clearSession()
       session.value = null
