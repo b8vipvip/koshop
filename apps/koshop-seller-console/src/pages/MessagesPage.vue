@@ -6,7 +6,6 @@
       </div>
       <input v-if="searchOpen" v-model="keyword" class="message-search" placeholder="搜索买家、消息或会话编号" @input="scheduleSearch" />
       <button type="button" aria-label="搜索会话" @click="toggleSearch"><Search/></button>
-      <button type="button" aria-label="更多设置" @click="settings=true"><Ellipsis/></button>
     </header>
 
     <div class="chips">
@@ -23,20 +22,13 @@
     <div v-if="truncated" class="truncated-note">当前仅扫描最近 {{candidateLimit}} 条会话，请缩小筛选范围以查找更多。</div>
     <div v-if="tip" class="toast">{{tip}}</div>
 
-    <div v-if="settings" class="sheet-mask" @click.self="settings=false">
-      <div class="sheet">
-        <h3>接待设置</h3>
-        <button v-for="s in settingsItems" :key="s" @click="tip=s+'功能暂未开放'">{{s}}</button>
-        <button @click="settings=false">关闭</button>
-      </div>
-    </div>
   </div>
 </template>
 
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { route } from '../router'
-import { Ellipsis, Search } from 'lucide-vue-next'
+import { Search } from 'lucide-vue-next'
 import ConversationList from '../components/ConversationList.vue'
 
 const tabs = [
@@ -51,13 +43,11 @@ const filters = [
   { key: 'starred', label: '星标' },
   { key: 'closed', label: '已关闭' },
 ]
-const settingsItems = ['接待规则', '消息通知', '快捷短语']
 const items = ref<any[]>([])
 const loading = ref(false)
 const truncated = ref(false)
 const candidateLimit = ref(100)
 const tip = ref('')
-const settings = ref(false)
 const tab = ref('reception')
 const filter = ref('online')
 const searchOpen = ref(false)
