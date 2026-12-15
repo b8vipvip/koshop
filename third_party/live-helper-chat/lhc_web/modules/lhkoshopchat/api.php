@@ -303,6 +303,10 @@ try {
         out(array('ok' => true, 'message' => koshopMessageItem($m, $c, $sellerAvatar)));    }
 
     if ($action === 'messages') {
+        if (($_SERVER['REQUEST_METHOD'] ?? 'GET') !== 'GET') {
+            http_response_code(405);
+            out(array('ok' => false, 'message' => '消息历史接口仅支持 GET'));
+        }
         // GET is deliberately read-only: it must not auto-accept a queued chat or change unread state.
         $limit = min(100, max(1, (int)($_GET['limit'] ?? 50)));
         $hasBefore = array_key_exists('before_id', $_GET) && (string)$_GET['before_id'] !== '';
