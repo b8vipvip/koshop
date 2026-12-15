@@ -2,6 +2,7 @@ export interface ConversationLoadResult {
   chatId: string
   conversation: Record<string, unknown>
   messages: any[]
+  messagePagination: Record<string, unknown>
 }
 
 export interface ConversationLoader {
