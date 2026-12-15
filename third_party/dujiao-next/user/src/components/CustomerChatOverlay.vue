@@ -389,7 +389,7 @@ const start = async () => {
         body: JSON.stringify({
           name: buyerName.value,
           avatar: auth.user?.avatar_url || '',
-          browserId: browserId(), product: recentProduct()
+          browserId: browserId(), product: recentProduct(), source: new URLSearchParams(window.location.search).get('chat_source') === 'marketing' ? 'marketing' : 'storefront'
         })
       })
 

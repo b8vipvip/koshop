@@ -1,1 +1,52 @@
-<template><div class="conversations"><button v-for="c in items" :key="c.id" @click="navigate('/messages/'+c.id)"><div class="avatar"><img v-if="c.buyerAvatar" :src="c.buyerAvatar" alt=""/><span v-else>{{c.buyerName?.slice(0,1)||'客'}}</span></div><div class="conversation-copy"><strong>{{c.buyerName||'访客 '+c.id}} <em v-if="c.orderStatus">{{c.orderStatus}}</em></strong><p :class="{unread:c.unread || Number(c.unreadCount)>0}"><span v-if="c.unread || Number(c.unreadCount)>0">[未读] </span>{{c.lastMessage||'暂无消息'}}</p></div><div class="conversation-meta"><time v-if="c.lastMessageAt">{{c.lastMessageAt}}</time><b v-if="Number(c.unreadCount)>0">{{Number(c.unreadCount)>99?'99+':c.unreadCount}}</b></div></button><p v-if="!items.length" class="empty">暂无买家咨询</p></div></template><script setup lang="ts">import{navigate}from'../router';defineProps<{items:any[]}>()</script>
+<template>
+  <div class="conversations">
+    <article
+      v-for="c in items"
+      :key="c.id"
+      class="conversation-row"
+      :class="{ active: String(c.id) === String(activeId) }"
+    >
+      <button class="conversation-main" @click="open(c)">
+        <img v-if="c.avatar" :src="c.avatar" class="avatar" alt="" />
+        <div v-else class="avatar">{{(c.buyerName||'访').slice(0,1)}}</div>
+        <div class="conversation-copy">
+          <div class="conversation-title">
+            <strong>{{c.buyerName}}</strong>
+            <span v-if="c.isOnline" class="online-dot" title="在线"></span>
+            <span v-if="c.hasOrders" class="context-tag">有订单</span>
+            <span v-if="c.hasProduct" class="context-tag">商品咨询</span>
+          </div>
+          <p :class="{unread:c.unread}">{{c.lastMessage||'暂无消息'}}</p>
+        </div>
+        <div class="conversation-meta">
+          <time>{{c.lastMessageAt}}</time>
+          <b v-if="c.unreadCount">{{c.unreadCount}}</b>
+        </div>
+      </button>
+      <div class="conversation-actions">
+        <button type="button" :aria-label="c.isStarred?'取消星标':'添加星标'" :title="c.isStarred?'取消星标':'添加星标'" @click.stop="$emit('toggle-star',c)">
+          <Star :fill="c.isStarred?'currentColor':'none'" :class="{marked:c.isStarred}"/>
+        </button>
+        <button type="button" :aria-label="c.isPinned?'取消置顶':'置顶会话'" :title="c.isPinned?'取消置顶':'置顶会话'" @click.stop="$emit('toggle-pin',c)">
+          <Pin :fill="c.isPinned?'currentColor':'none'" :class="{marked:c.isPinned}"/>
+        </button>
+      </div>
+    </article>
+    <div v-if="!items.length" class="empty">没有匹配的会话</div>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { navigate } from '../router'
+import { Pin, Star } from 'lucide-vue-next'
+
+defineProps<{ items: any[]; activeId?: string | number }>()
+defineEmits<{
+  (event: 'toggle-star', chat: any): void
+  (event: 'toggle-pin', chat: any): void
+}>()
+
+function open(chat: any) {
+  navigate(`/messages/${chat.id}`)
+}
+</script>

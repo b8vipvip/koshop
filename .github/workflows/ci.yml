@@ -45,6 +45,10 @@ jobs:
           php -l third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/identity.php
           php -l third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/public.php
           php -l third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/unread-query-plan.php
+          php -l third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/conversation-filters.php
+          php -l third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/conversation-flags.php
+          php -l apps/koshop-seller-console/tests/conversation-flags.php
+          php -l apps/koshop-seller-console/tests/conversation-filters.php
           php -l apps/koshop-seller-console/tests/unread-query-plan.php
           php -l apps/koshop-seller-console/tests/public-chat-order-ownership.php
           php -l third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/api.php
@@ -55,6 +59,8 @@ jobs:
           php apps/koshop-seller-console/tests/chat-api-auth.php
           php apps/koshop-seller-console/tests/public-chat-order-ownership.php
           php apps/koshop-seller-console/tests/unread-query-plan.php
+          php apps/koshop-seller-console/tests/conversation-filters.php
+          php apps/koshop-seller-console/tests/conversation-flags.php
 
   buyer-storefront-build:
     name: Buyer storefront build
