@@ -257,9 +257,11 @@ const request = async (action: string, options: RequestInit = {}) => {
   try {
     const r = await fetch(url, {
       ...options,
-      headers: options.body instanceof FormData
-        ? (options.headers || {})
-        : { 'Content-Type': 'application/json', ...(options.headers || {}) }
+      headers: {
+        ...(options.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
+        ...(auth.token ? { Authorization: `Bearer ${auth.token}` } : {}),
+        ...(options.headers || {})
+      }
     })
     const data = await r.json().catch(() => ({ message: '客服接口返回异常' }))
 
@@ -371,7 +373,7 @@ const start = async () => {
         body: JSON.stringify({
           name: buyerName.value,
           avatar: auth.user?.avatar_url || '',
-          userId: auth.user?.id || '', browserId: browserId(), product: recentProduct(), guestOrderIds: guestOrderIds()
+          browserId: browserId(), product: recentProduct()
         })
       })
 
@@ -445,7 +447,7 @@ const send = async (canRebuildSession: boolean | Event = true) => {
 
 const browserId=()=>{let x=localStorage.getItem('koshop_browser_id');if(!x){x=crypto.randomUUID();localStorage.setItem('koshop_browser_id',x)}return x}
 const recentProduct=()=>{try{return JSON.parse(localStorage.getItem('koshop_last_product')||'null')}catch{return null}}
-const guestOrderIds=()=>{try{return JSON.parse(localStorage.getItem('koshop_guest_order_ids')||'[]')}catch{return []}}
+
 async function loadContext(){try{context.value=await request('context')}catch{context.value={}}}
 async function openPicker(kind:string){try{const d=await request(kind);choices.value=d.items||[];picker.value=kind}catch{picker.value=''}}
 async function sendCard(x:any){const product=picker.value==='products';const payload=product?{koshopType:'product_card',productId:x.id,title:x.title,price:x.price,cover:x.cover,url:x.url,text:`[商品] ${x.title}`}:{koshopType:'order_card',orderId:x.id,orderNo:x.orderNo,productTitle:x.productTitle,amount:x.amount,statusText:x.statusText,createdAt:x.createdAt,text:`[订单] ${x.orderNo}`};const d=await request('send-card',{method:'POST',body:JSON.stringify(payload)});messages.value.push(d.message);picker.value='';await scroll()}
