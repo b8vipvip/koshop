@@ -1,0 +1,81 @@
+name: LHC unread concurrency benchmark
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/lhc-unread-benchmark.yml'
+      - 'scripts/benchmark-chat-unread.php'
+      - 'scripts/run-chat-unread-benchmark.mjs'
+      - 'third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/unread-query-plan.php'
+      - 'third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/api.php'
+  workflow_dispatch:
+    inputs:
+      chats:
+        description: Synthetic conversations to seed
+        required: false
+        default: '100000'
+      iterations:
+        description: Query iterations per concurrent client
+        required: false
+        default: '10'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lhc-unread-benchmark-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  benchmark:
+    name: MariaDB concurrent unread query benchmark
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      mariadb:
+        image: mariadb:11.4
+        env:
+          MARIADB_ROOT_PASSWORD: root
+          MARIADB_DATABASE: koshop_bench
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=10
+
+    env:
+      KOSHOP_BENCH_DSN: mysql:host=127.0.0.1;port=3306;dbname=koshop_bench;charset=utf8mb4
+      KOSHOP_BENCH_USER: root
+      KOSHOP_BENCH_PASSWORD: root
+      BENCH_CHATS: ${{ github.event.inputs.chats || '100000' }}
+      BENCH_ITERATIONS: ${{ github.event.inputs.iterations || '10' }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: pdo_mysql
+          coverage: none
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+
+      - name: Seed synthetic LHC messages
+        run: php scripts/benchmark-chat-unread.php seed "$BENCH_CHATS"
+
+      - name: Benchmark four concurrent seller sessions
+        run: node scripts/run-chat-unread-benchmark.mjs --clients=4 --iterations="$BENCH_ITERATIONS" --chats="$BENCH_CHATS"
+
+      - name: Benchmark eight concurrent seller sessions
+        run: node scripts/run-chat-unread-benchmark.mjs --clients=8 --iterations="$BENCH_ITERATIONS" --chats="$BENCH_CHATS"
+
+      - name: Benchmark sixteen concurrent seller sessions
+        run: node scripts/run-chat-unread-benchmark.mjs --clients=16 --iterations="$BENCH_ITERATIONS" --chats="$BENCH_CHATS"
