@@ -171,3 +171,5 @@
 .conversation-actions svg{width:17px;height:17px}
 .conversation-actions svg.marked{color:#e6a326}
 .conversation-meta{min-width:46px;text-align:right}
+
+.truncated-note{padding:9px 12px;background:#fff8e8;color:#8a641d;font-size:12px;text-align:center;border-top:1px solid #f3e5c7}
