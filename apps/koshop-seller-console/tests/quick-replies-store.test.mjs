@@ -35,13 +35,13 @@ test('imports atomically, rejects invalid data, and supports export round-trip',
   const f = await fixture()
   try {
     const before = await f.store.list()
-    await assert.rejects(f.store.replace([{ content: 'valid' }, { content: '   ' }]), /不能为空/)
+    assert.throws(() => f.store.replace([{ content: 'valid' }, { content: '   ' }]), /不能为空/)
     assert.deepEqual(await f.store.list(), before)
 
     const imported = await f.store.replace(['第一条', { id: 'stable-id', content: '第二条' }])
     assert.equal(imported.length, 2)
     assert.deepEqual(await f.store.list(), imported)
-    await assert.rejects(f.store.replace(Array.from({ length: 501 }, (_, i) => `条目 ${i}`)), /最多允许/)
+    assert.throws(() => f.store.replace(Array.from({ length: 501 }, (_, i) => `条目 ${i}`)), /最多允许/)
     assert.deepEqual(await f.store.list(), imported)
   } finally {
     await fs.rm(f.root, { recursive: true, force: true })
