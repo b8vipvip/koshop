@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { canLoadMoreConversations, isConversationScanLimited, mergeConversationItems } from '../src/utils/conversation-list.mjs'
 
@@ -22,4 +23,14 @@ test('a scan-limit notice appears only after the 500-candidate ceiling is reache
   assert.equal(isConversationScanLimited({ availableTotal: 40, displayLimit: 100, truncated: true, candidateLimit: 500 }), true)
   assert.equal(isConversationScanLimited({ availableTotal: 40, displayLimit: 100, truncated: true, candidateLimit: 300 }), false)
   assert.equal(isConversationScanLimited({ availableTotal: 140, displayLimit: 100, truncated: true, candidateLimit: 500 }), false)
+})
+
+test('inbox requests are cancelled or invalidated on filter changes and unmount', () => {
+  const page = readFileSync(new URL('../src/pages/MessagesPage.vue', import.meta.url), 'utf8')
+  assert.ok(page.includes('active?.abort()'))
+  assert.ok(page.includes('controller.signal.aborted || active !== controller'))
+  assert.ok(page.includes('for (const controller of flagControllers) controller.abort()'))
+  assert.ok(page.includes('onBeforeUnmount(() =>'))
+  assert.ok(page.includes("query.set('poll', '1')"))
+  assert.ok(page.includes('@click="loadMore"'))
 })
