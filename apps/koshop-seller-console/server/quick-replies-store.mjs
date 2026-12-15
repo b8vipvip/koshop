@@ -34,18 +34,33 @@ function normalizeImportedItems(input) {
 export function createQuickRepliesStore(file) {
   const fileStore = createJsonFileStore(file, { fileMode: 0o600, directoryMode: 0o700 })
   let mutationQueue = Promise.resolve()
+  let initializationQueue = Promise.resolve()
 
-  async function readItems() {
-    const saved = await fileStore.read(null)
-    if (saved === null) {
+  function validateSaved(saved) {
+    if (!Array.isArray(saved?.items)) {
+      throw new Error('快捷短语存储文件格式损坏；为避免数据丢失，未自动重置')
+    }
+    if (saved.items.some(item => !item || typeof item.id !== 'string' || !item.id.trim())) {
+      throw new Error('快捷短语存储文件缺少稳定 ID；为避免数据丢失，未自动重置')
+    }
+    return normalizeImportedItems(saved.items)
+  }
+
+  async function initializeIfMissing() {
+    const task = initializationQueue.then(async () => {
+      const saved = await fileStore.read(null)
+      if (saved !== null) return validateSaved(saved)
       const initial = DEFAULT_REPLIES.map(content => ({ id: randomUUID(), content }))
       await fileStore.write({ items: initial })
       return initial
-    }
-    if (!Array.isArray(saved.items)) {
-      throw new Error('快捷短语存储文件格式损坏；为避免数据丢失，未自动重置')
-    }
-    return normalizeImportedItems(saved.items)
+    })
+    initializationQueue = task.catch(() => {})
+    return task
+  }
+
+  async function readItems() {
+    const saved = await fileStore.read(null)
+    return saved === null ? initializeIfMissing() : validateSaved(saved)
   }
 
   function mutate(operation) {
