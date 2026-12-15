@@ -76,6 +76,25 @@ let pollController: AbortController | undefined
 let olderController: AbortController | undefined
 let choicesController: AbortController | undefined
 let choicesSequence = 0
+const operationControllers = new Set<AbortController>()
+
+function beginOperation(timeoutMs: number) {
+  const controller = new AbortController()
+  operationControllers.add(controller)
+  const timeout = window.setTimeout(() => controller.abort(), timeoutMs)
+  return {
+    controller,
+    finish() {
+      clearTimeout(timeout)
+      operationControllers.delete(controller)
+    },
+  }
+}
+
+function abortOperations() {
+  for (const controller of operationControllers) controller.abort()
+  operationControllers.clear()
+}
 
 const selectQuick = (content: string) => {
   quickPage.value = false
@@ -107,6 +126,7 @@ async function loadChoices() {
   const controller = new AbortController()
   choicesController = controller
   const sequence = ++choicesSequence
+  const timeout = window.setTimeout(() => controller.abort(), 10000)
   const query = kind === 'products' && keyword.value.trim()
     ? '?keyword=' + encodeURIComponent(keyword.value.trim())
     : ''
@@ -123,6 +143,9 @@ async function loadChoices() {
     if (e?.name !== 'AbortError' && sequence === choicesSequence && route.value.chatId === id) {
       error.value = e.message || '列表加载失败'
     }
+  } finally {
+    clearTimeout(timeout)
+    if (choicesController === controller) choicesController = undefined
   }
 }
 
@@ -144,6 +167,7 @@ function appendMessages(incoming: any[], forceScroll = false, advanceCursor = fa
 async function sendCard(item: any) {
   const id = route.value.chatId
   if (!id) return
+  const operation = beginOperation(15000)
   const product = picker.value === 'products'
   const payload = product
     ? {
@@ -171,7 +195,7 @@ async function sendCard(item: any) {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(15000),
+      signal: operation.controller.signal,
     })
     const data = await response.json().catch(() => ({}))
     if (!response.ok || !data.ok) throw new Error(data.message || '卡片发送失败')
@@ -181,7 +205,9 @@ async function sendCard(item: any) {
       if (data.message) appendMessages([data.message], true, false)
     }
   } catch (e: any) {
-    if (route.value.chatId === id) error.value = e.message || '卡片发送失败'
+    if (e?.name !== 'AbortError' && route.value.chatId === id) error.value = e.message || '卡片发送失败'
+  } finally {
+    operation.finish()
   }
 }
 
@@ -190,13 +216,16 @@ const scrollBottom = () => nextTick(() => scrollTo(0, document.body.scrollHeight
 
 async function read(id: string, messageId: any) {
   if (!id || messageId === undefined || messageId === lastRead) return
+  const operation = beginOperation(5000)
   try {
     const response = await fetch(`/api/koshop-seller/messages/conversations/${id}/read`, {
       method: 'POST',
-      signal: AbortSignal.timeout(5000),
+      signal: operation.controller.signal,
     })
     if (response.ok && route.value.chatId === id) lastRead = messageId
-  } catch {}
+  } catch {} finally {
+    operation.finish()
+  }
 }
 
 async function load(force = false) {
@@ -294,12 +323,13 @@ async function send(content: string, complete: (success: boolean) => void = () =
     return
   }
   error.value = ''
+  const operation = beginOperation(15000)
   try {
     const response = await fetch(`/api/koshop-seller/messages/conversations/${id}/messages`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ content }),
-      signal: AbortSignal.timeout(15000),
+      signal: operation.controller.signal,
     })
     const data = await response.json().catch(() => ({}))
     if (!response.ok || !data.ok) throw new Error(data.message || '发送失败')
@@ -309,7 +339,9 @@ async function send(content: string, complete: (success: boolean) => void = () =
     } else complete(false)
   } catch (e: any) {
     complete(false)
-    if (route.value.chatId === id) error.value = e.message || '发送失败，请稍后重试'
+    if (e?.name !== 'AbortError' && route.value.chatId === id) error.value = e.message || '发送失败，请稍后重试'
+  } finally {
+    operation.finish()
   }
 }
 
@@ -325,6 +357,7 @@ async function upload(file: File, done: () => void) {
     finish()
     return
   }
+  const operation = beginOperation(60000)
 
   try {
     const type = isVideo(file) ? 'video' : isImage(file) ? 'image' : ''
@@ -332,6 +365,7 @@ async function upload(file: File, done: () => void) {
     error.value = '正在上传...'
     const uploadFile = type === 'image' ? await compressImage(file) : file
     const thumbnail = type === 'video' ? await getVideoThumbnail(file) : null
+    if (operation.controller.signal.aborted || route.value.chatId !== id) return
     const form = new FormData()
     form.append('file', uploadFile, file.name)
     form.append('type', type)
@@ -340,14 +374,15 @@ async function upload(file: File, done: () => void) {
     const response = await fetch(`/api/koshop-seller/messages/conversations/${id}/upload`, {
       method: 'POST',
       body: form,
-      signal: AbortSignal.timeout(60000),
+      signal: operation.controller.signal,
     })
     const data = await response.json().catch(() => ({}))
     if (!response.ok || !data.ok) throw new Error(data.message || '上传失败')
     if (route.value.chatId === id && data.message) appendMessages([data.message], true, false)
   } catch (e: any) {
-    if (route.value.chatId === id) error.value = e.message || '上传失败'
+    if (e?.name !== 'AbortError' && route.value.chatId === id) error.value = e.message || '上传失败'
   } finally {
+    operation.finish()
     finish()
   }
 }
@@ -359,6 +394,9 @@ function stop() {
   }
   pollController?.abort()
   pollController = undefined
+  abortOperations()
+  choicesController?.abort()
+  choicesController = undefined
   olderController?.abort()
   olderController = undefined
   loadingOlder.value = false
