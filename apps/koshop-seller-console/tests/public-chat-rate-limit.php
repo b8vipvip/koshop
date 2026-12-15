@@ -16,6 +16,9 @@ rateCheck($reset['allowed'] && $reset['count'] === 1, 'A new window must reset t
 $separate = koshopRateLimitCheck($directory, 'send|session|198.51.100.10|session-b', 1, 60, 102);
 rateCheck($separate['allowed'], 'A different session bucket must not inherit another session count.');
 
+$cut = koshopSafeUtf8Cut(str_repeat('买家', 100), 101);
+rateCheck(strlen($cut) <= 101 && preg_match('//u', $cut) === 1, 'UTF-8 truncation must not split a multi-byte character.');
+
 $untrusted = koshopPublicClientIp(array(
     'REMOTE_ADDR' => '203.0.113.10',
     'HTTP_CF_CONNECTING_IP' => '198.51.100.20',
