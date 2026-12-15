@@ -26,7 +26,14 @@ if grep -q '^apps/koshop-seller-console/' <<<"$changed"; then
   install -d -m 750 /etc/koshop; touch /etc/koshop/seller-bff.env; chmod 640 /etc/koshop/seller-bff.env
   ensure_env(){ grep -q "^$1=" /etc/koshop/seller-bff.env || printf '%s=%s\n' "$1" "$2" >> /etc/koshop/seller-bff.env; }
   ensure_env DUJIAO_API_BASE http://127.0.0.1:8080
+  ensure_env LHC_API_BASE http://127.0.0.1
+  ensure_env LHC_API_TOKEN ''
   for key in DUJIAO_ADMIN_TOKEN SELLER_SESSION_FILE SELLER_SESSION_TTL_SECONDS DUJIAO_DASHBOARD_PATH DUJIAO_PRODUCTS_PATH DUJIAO_PRODUCT_DETAIL_PATH DUJIAO_ORDERS_PATH DUJIAO_ORDER_DETAIL_PATH DUJIAO_FINANCE_PATH DUJIAO_SETTINGS_PATH; do ensure_env "$key" ''; done
+  lhc_token=$(sed -n 's/^LHC_API_TOKEN=//p' /etc/koshop/seller-bff.env | tail -n 1)
+  if [[ -z "$lhc_token" ]]; then
+    echo '[koshop] ERROR: set LHC_API_TOKEN in /etc/koshop/seller-bff.env and configure the same value as KOSHOP_CHAT_API_TOKEN in the active PHP runtime before deployment.' >&2
+    exit 1
+  fi
   install -d -m 700 /var/lib/koshop-seller-bff
   echo '[koshop] Dujiao Admin token is optional; sign in through the seller console'; systemctl restart koshop-seller-bff
   for path in health auth/me; do curl -sS "http://127.0.0.1:18100/api/koshop-seller/$path" | head -c 500; echo; done
