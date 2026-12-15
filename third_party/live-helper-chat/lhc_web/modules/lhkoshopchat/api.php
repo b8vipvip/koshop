@@ -224,7 +224,7 @@ try {
         $candidateLimit = $needsBroadScan
             ? min(500, max(500, $page * $size))
             : min(500, max(100, $page * $size));
-        $params = $scope + array('sort' => 'time DESC', 'limit' => $candidateLimit);
+        $params = $scope + array('sort' => 'last_msg_id DESC', 'limit' => $candidateLimit);
         $candidateChats = erLhcoreClassModelChat::getList($params);
         $items = koshopChatItems($candidateChats);
         usort($items, function($a,$b){ if (($a['isPinned'] ?? false) !== ($b['isPinned'] ?? false)) return (int)($b['isPinned'] ?? false) <=> (int)($a['isPinned'] ?? false); return $b['lastMessageTime'] <=> $a['lastMessageTime']; });
