@@ -23,11 +23,12 @@ function out($payload): void {
 function messagePageCheck(bool $condition, string $message): void {
     if (!$condition) throw new RuntimeException($message);
 }
-function runMessagePage(string $source, array $query): array {
+function runMessagePage(string $source, array $query, string $method = 'GET'): array {
     $action = 'messages';
     $id = 7;
     $c = (object)array('id' => 7);
     $_GET = $query;
+    $_SERVER['REQUEST_METHOD'] = $method;
     http_response_code(200);
     try {
         eval($source);
@@ -78,5 +79,7 @@ messagePageCheck($bounded['data']['pagination']['nextAfterId'] === 100, 'Bounded
 
 $invalid = runMessagePage($source, array('before_id' => 20, 'after_id' => 10));
 messagePageCheck($invalid['status'] === 400 && $invalid['data']['ok'] === false, 'Conflicting cursors must be rejected.');
+$post = runMessagePage($source, array('limit' => 50), 'POST');
+messagePageCheck($post['status'] === 405 && $post['data']['ok'] === false, 'Read-only history must reject POST requests.');
 
 echo "PASS message history: latest page, older cursor, incremental polling, bounded catch-up, and read-only GET.\n";
