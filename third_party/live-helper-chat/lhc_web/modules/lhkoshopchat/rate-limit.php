@@ -1,6 +1,22 @@
 <?php
 
 /**
+ * Truncate a UTF-8 value without cutting a multi-byte character.
+ */
+function koshopSafeUtf8Cut($value, $maximumBytes) {
+    $value = (string)$value;
+    $maximumBytes = max(0, (int)$maximumBytes);
+    if (strlen($value) <= $maximumBytes) return $value;
+    if (function_exists('mb_strcut')) return mb_strcut($value, 0, $maximumBytes, 'UTF-8');
+
+    $value = substr($value, 0, $maximumBytes);
+    while ($value !== '' && preg_match('//u', $value) !== 1) {
+        $value = substr($value, 0, -1);
+    }
+    return $value;
+}
+
+/**
  * Match a client address against an exact trusted proxy IP or CIDR.
  */
 function koshopIpMatchesCidr($ip, $cidr) {
