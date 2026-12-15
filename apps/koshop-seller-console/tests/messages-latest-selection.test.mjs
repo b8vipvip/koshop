@@ -60,3 +60,21 @@ test('late errors and hidden or unmounted responses do not update the page', asy
   await settle()
   assert.deepEqual(page.items.value, [])
 })
+
+
+test('rapid tab and filter changes invalidate all older requests', async () => {
+  const page = fixture()
+  page.select('tab', 'important')
+  page.select('filter', 'starred')
+  assert.equal(page.requests.length, 3)
+  assert.equal(page.requests[0].signal.aborted, true)
+  assert.equal(page.requests[1].signal.aborted, true)
+  assert.match(page.requests[2].url, /tab=important&filter=starred/)
+
+  page.requests[2].reply('latest')
+  page.requests[1].reply('stale-tab')
+  page.requests[0].reply('stale-default')
+  await settle()
+
+  assert.deepEqual(page.items.value, [{ id: 'latest' }])
+})
