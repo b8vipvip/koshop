@@ -2,11 +2,15 @@
 header('Content-Type: application/json; charset=utf-8');
 header('Cache-Control: no-store');
 
+require_once __DIR__ . '/auth.php';
 $expected = getenv('KOSHOP_CHAT_API_TOKEN');
-$auth = isset($_SERVER['HTTP_AUTHORIZATION']) ? $_SERVER['HTTP_AUTHORIZATION'] : '';
-if ($expected && !hash_equals('Bearer ' . $expected, $auth)) {
-    http_response_code(401);
-    echo json_encode(array('ok' => false, 'message' => '未授权'));
+$auth = isset($_SERVER['HTTP_AUTHORIZATION']) && is_string($_SERVER['HTTP_AUTHORIZATION'])
+    ? $_SERVER['HTTP_AUTHORIZATION']
+    : '';
+$authError = koshopChatApiAuthError($expected, $auth);
+if ($authError !== null) {
+    http_response_code($authError['status']);
+    echo json_encode(array('ok' => false, 'message' => $authError['message']), JSON_UNESCAPED_UNICODE);
     exit;
 }
 
