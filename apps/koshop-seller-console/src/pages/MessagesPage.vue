@@ -20,7 +20,7 @@
     />
     <div v-if="loading && !items.length" class="empty">加载中…</div>
     <div v-if="canLoadMore" class="load-more">
-      <button type="button" :disabled="loading" @click="loadMore">{{truncated && candidateLimit < 500 ? '继续扫描更多会话' : '加载更多会话'}}（{{items.length}} / {{availableTotal}}）</button>
+      <button type="button" :disabled="loading" @click="loadMore">{{loading ? '正在加载…' : (truncated && candidateLimit < 500 ? '继续扫描更多会话' : '加载更多会话')}}（{{items.length}} / {{availableTotal}}）</button>
     </div>
     <div v-else-if="scanLimited" class="truncated-note">已扫描最近 {{candidateLimit}} 条会话，仍有更多记录；请缩小筛选范围。</div>
     <div v-if="tip" class="toast">{{tip}}</div>
