@@ -152,6 +152,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useUserAuthStore } from '../stores/userAuth'
 import { compressImage, getVideoThumbnail } from '../utils/chatMedia'
+import { publicChatSessionKey } from '../utils/publicChatSession.mjs'
 
 type Message = {
   card?: any
