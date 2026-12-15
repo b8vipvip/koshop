@@ -1,5 +1,5 @@
 <?php
-header('Content-Type: application/json; charset=utf-8'); require_once __DIR__ . '/unread-query-plan.php';
+header('Content-Type: application/json; charset=utf-8'); require_once __DIR__ . '/unread-query-plan.php'; require_once __DIR__ . '/conversation-filters.php';
 header('Cache-Control: no-store');
 
 require_once __DIR__ . '/auth.php';
@@ -32,11 +32,6 @@ function body() {
     $raw = file_get_contents('php://input');
     $data = json_decode($raw, true);
     return is_array($data) ? $data : array();
-}
-
-function orderStatus($id) {
-    $s = array('待付款', '待发货', '已完成');
-    return $s[$id % 3];
 }
 
 function koshopSafeProp($obj, $name, $default = '') {
@@ -196,7 +191,7 @@ function koshopAttachment($raw){$x=json_decode((string)$raw,true);return is_arra
 function koshopMessagePreview($m){if(!$m)return '暂无消息';$a=koshopAttachment($m->msg);if(!$a)return (string)$m->msg;$t=$a['koshopType']??'';if($t==='image')return '[图片]';if($t==='video')return '[视频]';if($t==='file')return '[文件]'.(!empty($a['fileName'])?' '.$a['fileName']:'');return (string)($a['text']??'附件');}
 function koshopMessageReadState($m,$c){$v=koshopChatVariables($c);$buyer=koshopMessageSender($m)==='buyer';$cursorKey=$buyer?'koshop_seller_read_message_id':'koshop_buyer_read_message_id';if(array_key_exists($cursorKey,$v))return (int)$m->id<=(int)$v[$cursorKey];$at=$buyer?(int)($v['koshop_seller_read_at']??0):(int)($v['koshop_buyer_read_at']??0);return (int)$m->time<=$at;}
 function koshopMessageItem($m,$c,$sellerAvatar='') { $a=koshopAttachment($m->msg);$sender=koshopMessageSender($m);$read=koshopMessageReadState($m,$c);$sellerName=trim((string)koshopSafeProp($m,'name_support',''))?:'店铺客服';return array('id'=>(int)$m->id,'sender'=>$sender,'type'=>$a?$a['koshopType']:'text','content'=>$a?($a['text']??'附件'):(string)$m->msg,'url'=>$a?($a['url']??''):'','thumbnailUrl'=>$a?($a['thumbnailUrl']??($a['url']??'')):'','fileName'=>$a?($a['fileName']??''):'','mimeType'=>$a?($a['mimeType']??''):'','size'=>$a?(int)($a['size']??0):0,'createdAt'=>koshopBeijingDate((int)$m->time),'createdAtText'=>koshopBeijingDate((int)$m->time,'Y-m-d H:i:s'),'read'=>$read,'readText'=>$read?'已读':'未读','senderName'=>$sender==='seller'?$sellerName:koshopBuyerName($c),'senderAvatar'=>$sender==='seller'?$sellerAvatar:koshopBuyerAvatar($c),'buyerName'=>koshopBuyerName($c),'buyerAvatar'=>koshopBuyerAvatar($c),'sellerName'=>$sellerName,'sellerAvatar'=>$sellerAvatar,'card'=>$a); }
-function chatItem($c,$last=null,$unreadCount=0) { $avatar=koshopBuyerAvatar($c);$status=(int)koshopSafeProp($c,'status',0);$t=$last?(int)$last->time:(int)$c->time;return array('id'=>(int)$c->id,'buyerName'=>koshopBuyerName($c),'buyerAvatar'=>$avatar,'avatar'=>$avatar,'lastMessage'=>koshopMessagePreview($last),'lastMessageAt'=>$t?koshopBeijingDate($t,'H:i'):'','lastMessageTime'=>$t,'unread'=>$unreadCount>0,'unreadCount'=>$unreadCount,'status'=>$status===2?'closed':($status===0?'pending':'active'),'orderStatus'=>orderStatus($c->id),'isStarred'=>false,'isPinned'=>false);}
+function chatItem($c,$last=null,$unreadCount=0) { $avatar=koshopBuyerAvatar($c);$status=(int)koshopSafeProp($c,'status',0);$t=$last?(int)$last->time:(int)$c->time;$v=koshopChatVariables($c);$orderCount=(int)($v['koshop_order_count']??0);$product=$v['koshop_product']??array();return array('id'=>(int)$c->id,'buyerName'=>koshopBuyerName($c),'buyerAvatar'=>$avatar,'avatar'=>$avatar,'buyerEmail'=>(string)koshopSafeProp($c,'email',''),'buyerPhone'=>(string)koshopSafeProp($c,'phone',''),'lastMessage'=>koshopMessagePreview($last),'lastMessageAt'=>$t?koshopBeijingDate($t,'H:i'):'','lastMessageTime'=>$t,'unread'=>$unreadCount>0,'unreadCount'=>$unreadCount,'status'=>$status===2?'closed':($status===0?'pending':'active'),'isOnline'=>(int)koshopSafeProp($c,'user_status_front',1)===0,'isStarred'=>!empty($v['koshop_starred']),'isPinned'=>!empty($v['koshop_pinned']),'hasOrders'=>$orderCount>0,'orderCount'=>$orderCount,'hasProduct'=>!empty($product)||!empty($v['koshop_product_id']),'source'=>(string)($v['koshop_source']??'storefront'));}
 
 try {
     if ($action === 'unread') {
@@ -214,21 +209,27 @@ try {
     if ($action === 'conversations') {
         $page = max(1, (int)($_GET['page'] ?? 1));
         $size = min(100, max(1, (int)($_GET['pageSize'] ?? 30)));
+        $tab = (string)($_GET['tab'] ?? 'reception');
+        $filter = (string)($_GET['filter'] ?? 'online');
+        $keyword = trim((string)($_GET['keyword'] ?? ''));
 
         $scope = array();
-        if (($_GET['filter'] ?? '') === 'closed') {
+        if ($filter === 'closed') {
             $scope['filter'] = array('status' => 2);
+        } else {
+            $scope['filterlt'] = array('status' => 2);
         }
-        $params = $scope + array('sort' => 'time DESC', 'limit' => 100);
-
+        $candidateLimit = ($keyword !== '' || $tab !== 'reception' || !in_array($filter, array('online', 'all'), true))
+            ? min(500, max(100, $page * $size))
+            : min(100, max(100, $page * $size));
+        $params = $scope + array('sort' => 'time DESC', 'limit' => $candidateLimit);
         $candidateChats = erLhcoreClassModelChat::getList($params);
         $items = koshopChatItems($candidateChats);
-
         usort($items, function($a,$b){ return $b['lastMessageTime'] <=> $a['lastMessageTime']; });
-        // The existing bounded scan cannot return rows outside its candidate set.
+        $items = koshopFilterConversationItems($items, $tab, $filter, $keyword);
         $availableTotal = count($items);
         $total = (int)erLhcoreClassModelChat::getCount($scope);
-        $items=array_slice($items,($page-1)*$size,$size);
+        $items = array_slice($items, ($page - 1) * $size, $size);
 
         out(array(
             'ok' => true,
@@ -238,7 +239,7 @@ try {
                 'pageSize' => $size,
                 'total' => $total,
                 'availableTotal' => $availableTotal,
-                'truncated' => $total > $availableTotal
+                'truncated' => $total > count($candidateChats)
             )
         ));
     }
@@ -255,7 +256,7 @@ try {
                 'buyerAvatar' => koshopBuyerAvatar($c),
                 'avatar' => koshopBuyerAvatar($c),
                 'status' => (int)koshopSafeProp($c, 'status', 0) === 0 ? 'pending' : 'active',
-                'orderStatus' => orderStatus($id),
+                
                 'buyerId' => koshopSafeProp($c, 'hash', ''),
                 'source' => 'Live Helper Chat', 'context' => koshopChatVariables($c)
             )
@@ -338,7 +339,18 @@ try {
     }
 
     if ($action === 'star' || $action === 'pin') {
-        out(array('ok' => true));
+        if (($_SERVER['REQUEST_METHOD'] ?? 'GET') !== 'POST') {
+            http_response_code(405);
+            out(array('ok' => false, 'message' => '请求方法不支持'));
+        }
+        $payload = json_decode((string)file_get_contents('php://input'), true);
+        if (!is_array($payload)) $payload = array();
+        $variables = koshopChatVariables($c);
+        $key = $action === 'star' ? 'koshop_starred' : 'koshop_pinned';
+        $value = array_key_exists('value', $payload) ? (bool)$payload['value'] : empty($variables[$key]);
+        $variables[$key] = $value ? 1 : 0;
+        koshopSaveChatVariables($c, $variables);
+        out(array('ok' => true, 'value' => $value));
     }
 
 } catch (Throwable $e) {
