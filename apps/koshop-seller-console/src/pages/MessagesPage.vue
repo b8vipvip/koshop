@@ -6,6 +6,7 @@
       </div>
       <input v-if="searchOpen" v-model="keyword" class="message-search" placeholder="搜索买家、消息或会话编号" @input="scheduleSearch" />
       <button type="button" aria-label="搜索会话" @click="toggleSearch"><Search/></button>
+      <button type="button" aria-label="更多设置" @click="settings=true"><Ellipsis/></button>
     </header>
 
     <div class="chips">
@@ -14,23 +15,27 @@
 
     <ConversationList
       :items="items"
-      :active-id="String(route.chatId || '')"
+      :active-id="String(route.params.id || '')"
       @toggle-star="toggleFlag($event,'star')"
       @toggle-pin="toggleFlag($event,'pin')"
     />
-    <div v-if="loading" class="empty">加载中…</div>
-    <div v-if="truncated" class="truncated-note">当前仅扫描最近 {{candidateLimit}} 条会话，请缩小筛选范围以查找更多。</div>
+    <div v-if="loading && !items.length" class="empty">加载中…</div>
+    <div v-if="canLoadMore" class="load-more">
+      <button type="button" :disabled="loading" @click="loadMore">加载更多会话（{{items.length}} / {{availableTotal}}）</button>
+    </div>
+    <div v-else-if="scanLimited" class="truncated-note">已扫描最近 {{candidateLimit}} 条会话，仍有更多记录；请缩小筛选范围。</div>
     <div v-if="tip" class="toast">{{tip}}</div>
-
   </div>
 </template>
 
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue'
-import { route } from '../router'
-import { Search } from 'lucide-vue-next'
+import { onBeforeUnmount, onMounted, ref, computed } from 'vue'
+import { useRoute } from 'vue-router'
+import { Ellipsis, Search } from 'lucide-vue-next'
 import ConversationList from '../components/ConversationList.vue'
+import { mergeConversationItems, canLoadMoreConversations, isConversationScanLimited } from '../utils/conversation-list.mjs'
 
+const route = useRoute()
 const tabs = [
   { key: 'reception', label: '接待' },
   { key: 'important', label: '重要' },
@@ -45,27 +50,44 @@ const filters = [
 ]
 const items = ref<any[]>([])
 const loading = ref(false)
-const truncated = ref(false)
-const candidateLimit = ref(100)
 const tip = ref('')
+const settings = ref(false)
 const tab = ref('reception')
 const filter = ref('online')
 const searchOpen = ref(false)
 const keyword = ref('')
+const displayLimit = ref(100)
+const availableTotal = ref(0)
+const candidateLimit = ref(100)
+const truncated = ref(false)
 let timer: number | undefined
 let searchTimer: number | undefined
 let active: AbortController | undefined
 let activeKey = ''
 let searchVersion = 0
 
-async function load() {
+const canLoadMore = computed(() => canLoadMoreConversations({
+  availableTotal: availableTotal.value,
+  displayLimit: displayLimit.value,
+  truncated: truncated.value,
+  candidateLimit: candidateLimit.value,
+}))
+const scanLimited = computed(() => isConversationScanLimited({
+  availableTotal: availableTotal.value,
+  displayLimit: displayLimit.value,
+  truncated: truncated.value,
+  candidateLimit: candidateLimit.value,
+}))
+
+async function load(poll = false) {
   const query = new URLSearchParams({
     page: '1',
-    pageSize: '100',
+    pageSize: String(poll ? 100 : displayLimit.value),
     tab: tab.value,
     filter: filter.value,
   })
   if (keyword.value.trim()) query.set('keyword', keyword.value.trim())
+  if (poll) query.set('poll', '1')
   const requestKey = query.toString()
   if (active && activeKey === requestKey) return
 
@@ -73,15 +95,20 @@ async function load() {
   const controller = new AbortController()
   active = controller
   activeKey = requestKey
-  loading.value = true
+  if (!poll) loading.value = true
   try {
     const response = await fetch('/api/koshop-seller/messages/conversations?' + requestKey, { signal: controller.signal })
     const data = await response.json().catch(() => ({}))
     if (controller.signal.aborted || active !== controller) return
     if (!response.ok || !data.ok) throw new Error(data.message || '会话加载失败')
-    items.value = data.items || []
-    truncated.value = Boolean(data.pagination?.truncated)
-    candidateLimit.value = Number(data.pagination?.candidateLimit || 100)
+    if (poll) {
+      items.value = mergeConversationItems(items.value, data.items || [])
+    } else {
+      items.value = data.items || []
+      availableTotal.value = Number(data.pagination?.availableTotal || 0)
+      candidateLimit.value = Number(data.pagination?.candidateLimit || displayLimit.value)
+      truncated.value = Boolean(data.pagination?.truncated)
+    }
     tip.value = ''
   } catch (error: any) {
     if (error?.name !== 'AbortError' && active === controller) tip.value = error.message || '会话加载失败'
@@ -94,6 +121,14 @@ async function load() {
   }
 }
 
+function resetPagination() {
+  displayLimit.value = 100
+  availableTotal.value = 0
+  candidateLimit.value = 100
+  truncated.value = false
+  items.value = []
+}
+
 function scheduleSearch() {
   if (searchTimer !== undefined) clearTimeout(searchTimer)
   const version = ++searchVersion
@@ -101,8 +136,9 @@ function scheduleSearch() {
   active = undefined
   activeKey = ''
   loading.value = false
+  resetPagination()
   searchTimer = window.setTimeout(() => {
-    if (version === searchVersion) void load()
+    if (version === searchVersion) void load(false)
   }, 180)
 }
 
@@ -119,7 +155,18 @@ function select(type: 'tab' | 'filter', value: string) {
   else filter.value = value
   if (searchTimer !== undefined) clearTimeout(searchTimer)
   searchVersion++
-  void load()
+  active?.abort()
+  active = undefined
+  activeKey = ''
+  loading.value = false
+  resetPagination()
+  void load(false)
+}
+
+async function loadMore() {
+  if (!canLoadMore.value || loading.value) return
+  displayLimit.value = Math.min(500, displayLimit.value + 100)
+  await load(false)
 }
 
 async function toggleFlag(chat: any, kind: 'star' | 'pin') {
@@ -132,7 +179,7 @@ async function toggleFlag(chat: any, kind: 'star' | 'pin') {
     })
     const data = await response.json().catch(() => ({}))
     if (!response.ok || !data.ok) throw new Error(data.message || '更新会话标记失败')
-    await load()
+    await load(false)
   } catch (error: any) {
     tip.value = error.message || '更新会话标记失败'
   }
@@ -149,8 +196,8 @@ function stop() {
 
 function start() {
   stop()
-  void load()
-  timer = window.setInterval(() => void load(), 2500)
+  void load(false)
+  timer = window.setInterval(() => void load(true), 2500)
 }
 
 function visibility() {
