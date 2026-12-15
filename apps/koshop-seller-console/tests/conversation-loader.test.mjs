@@ -28,11 +28,13 @@ test('late responses from a previous buyer cannot replace the current conversati
   assert.equal(requests[1].signal.aborted, true)
 
   requests[2].resolve(response({ conversation: { buyerName: 'Buyer B' } }))
-  requests[3].resolve(response({ items: [{ id: 'b-message' }] }))
+  requests[3].resolve(response({ items: [{ id: 'b-message' }], pagination: { hasOlder: true, nextAfterId: 42 } }))
   const current = await currentLoad
   assert.equal(current.chatId, 'buyer-b')
   assert.equal(current.conversation.buyerName, 'Buyer B')
   assert.deepEqual(current.messages, [{ id: 'b-message' }])
+  assert.deepEqual(current.messagePagination, { hasOlder: true, nextAfterId: 42 })
+  assert.match(requests[3].url, /messages\?limit=50$/)
 
   requests[0].resolve(response({ conversation: { buyerName: 'Buyer A' } }))
   requests[1].resolve(response({ items: [{ id: 'a-private-message' }] }))

@@ -2,8 +2,19 @@
   <div class="chat-page">
     <QuickRepliesPage v-if="quickPage" @close="quickPage=false" @select="selectQuick" />
     <template v-else>
-      <TopBar :title="conversation.buyerName || '买家咨询'" :tag="conversation.orderStatus" back fallback="/messages" />
+      <TopBar :title="readOnly ? (conversation.buyerName || '买家') + ' · 聊天记录' : (conversation.buyerName || '买家咨询')" :tag="conversation.orderStatus" back fallback="/messages">
+        <button type="button" class="history-link" @click="navigate(readOnly ? '/messages/' + route.chatId : '/messages/' + route.chatId + '/history')">{{ readOnly ? '返回接待' : '查看历史' }}</button>
+      </TopBar>
       <main class="message-stream">
+        <button
+          v-if="hasOlder"
+          type="button"
+          class="load-older"
+          :disabled="loadingOlder"
+          @click="loadOlder"
+        >
+          {{ loadingOlder ? '正在加载…' : '加载更早消息' }}
+        </button>
         <p v-if="error" class="error">{{ error }}</p>
         <div v-for="(m,i) in messages" :key="m.id">
           <time v-if="i===0 || messages[i-1].createdAt!==m.createdAt">{{ formatBeijingDateTime(m.createdAt) }}</time>
@@ -20,8 +31,9 @@
         <p v-if="!choices.length && !error" class="empty">暂无可发送内容</p>
       </div>
 
-      <QuickActionPanel v-if="more" @action="action" />
+      <QuickActionPanel v-if="more && !readOnly" @action="action" />
       <ChatComposer
+        v-if="!readOnly"
         ref="composer"
         @openQuick="quickPage=true"
         @send="send"
@@ -34,10 +46,11 @@
 </template>
 
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, nextTick, watch } from 'vue'
-import { route } from '../router'
+import { computed, onBeforeUnmount, onMounted, ref, nextTick, watch } from 'vue'
+import { route, navigate } from '../router'
 import { formatBeijingDateTime } from '../utils/time'
 import { createConversationLoader } from '../utils/conversation-loader.mjs'
+import { mergeMessages, latestMessageId } from '../utils/message-history.mjs'
 import { resolveChatAction } from '../utils/chatActionPolicy.mjs'
 import { compressImage, getVideoThumbnail, isImage, isVideo } from '../utils/chatMedia'
 import TopBar from '../components/TopBar.vue'
@@ -46,6 +59,7 @@ import ChatComposer from '../components/ChatComposer.vue'
 import QuickActionPanel from '../components/QuickActionPanel.vue'
 import QuickRepliesPage from '../components/QuickRepliesPage.vue'
 
+const readOnly = computed(() => route.value.readOnly === true)
 const conversation = ref<any>({})
 const messages = ref<any[]>([])
 const error = ref('')
@@ -56,10 +70,35 @@ const conversationLoader = createConversationLoader()
 const picker = ref('')
 const choices = ref<any[]>([])
 const keyword = ref('')
+const hasOlder = ref(false)
+const loadingOlder = ref(false)
+const initialLoaded = ref(false)
+const lastMessageId = ref(0)
 let timer: number | undefined
 let lastRead: any
+let pollController: AbortController | undefined
+let olderController: AbortController | undefined
 let choicesController: AbortController | undefined
 let choicesSequence = 0
+const operationControllers = new Set<AbortController>()
+
+function beginOperation(timeoutMs: number) {
+  const controller = new AbortController()
+  operationControllers.add(controller)
+  const timeout = window.setTimeout(() => controller.abort(), timeoutMs)
+  return {
+    controller,
+    finish() {
+      clearTimeout(timeout)
+      operationControllers.delete(controller)
+    },
+  }
+}
+
+function abortOperations() {
+  for (const controller of operationControllers) controller.abort()
+  operationControllers.clear()
+}
 
 const selectQuick = (content: string) => {
   quickPage.value = false
@@ -91,6 +130,7 @@ async function loadChoices() {
   const controller = new AbortController()
   choicesController = controller
   const sequence = ++choicesSequence
+  const timeout = window.setTimeout(() => controller.abort(), 10000)
   const query = kind === 'products' && keyword.value.trim()
     ? '?keyword=' + encodeURIComponent(keyword.value.trim())
     : ''
@@ -107,12 +147,31 @@ async function loadChoices() {
     if (e?.name !== 'AbortError' && sequence === choicesSequence && route.value.chatId === id) {
       error.value = e.message || '列表加载失败'
     }
+  } finally {
+    clearTimeout(timeout)
+    if (choicesController === controller) choicesController = undefined
+  }
+}
+
+function appendMessages(incoming: any[], forceScroll = false, advanceCursor = false) {
+  if (!incoming?.length) return
+  const shouldScroll = forceScroll || nearBottom()
+  const known = new Set(messages.value.map(message => String(message.id)))
+  const added = incoming.filter(message => message?.id !== undefined && !known.has(String(message.id)))
+  messages.value = mergeMessages(messages.value, incoming)
+  error.value = ''
+  if (advanceCursor) lastMessageId.value = Math.max(lastMessageId.value, latestMessageId(incoming))
+  if (added.length) {
+    const latest = messages.value.at(-1)
+    if (latest && !readOnly.value) void read(String(route.value.chatId || ''), latest.id)
+    if (shouldScroll) scrollBottom()
   }
 }
 
 async function sendCard(item: any) {
   const id = route.value.chatId
   if (!id) return
+  const operation = beginOperation(15000)
   const product = picker.value === 'products'
   const payload = product
     ? {
@@ -140,17 +199,19 @@ async function sendCard(item: any) {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(15000),
+      signal: operation.controller.signal,
     })
     const data = await response.json().catch(() => ({}))
     if (!response.ok || !data.ok) throw new Error(data.message || '卡片发送失败')
     if (route.value.chatId === id) {
       picker.value = ''
       choices.value = []
-      await load(true)
+      if (data.message) appendMessages([data.message], true, false)
     }
   } catch (e: any) {
-    if (route.value.chatId === id) error.value = e.message || '卡片发送失败'
+    if (e?.name !== 'AbortError' && route.value.chatId === id) error.value = e.message || '卡片发送失败'
+  } finally {
+    operation.finish()
   }
 }
 
@@ -158,14 +219,17 @@ const nearBottom = () => document.documentElement.scrollHeight - innerHeight - s
 const scrollBottom = () => nextTick(() => scrollTo(0, document.body.scrollHeight))
 
 async function read(id: string, messageId: any) {
-  if (messageId === undefined || messageId === lastRead) return
+  if (readOnly.value || !id || messageId === undefined || messageId === lastRead) return
+  const operation = beginOperation(5000)
   try {
     const response = await fetch(`/api/koshop-seller/messages/conversations/${id}/read`, {
       method: 'POST',
-      signal: AbortSignal.timeout(5000),
+      signal: operation.controller.signal,
     })
     if (response.ok && route.value.chatId === id) lastRead = messageId
-  } catch {}
+  } catch {} finally {
+    operation.finish()
+  }
 }
 
 async function load(force = false) {
@@ -176,13 +240,83 @@ async function load(force = false) {
     const result = await conversationLoader.load(id)
     if (!result || route.value.chatId !== id) return
     conversation.value = result.conversation
-    messages.value = result.messages
+    messages.value = mergeMessages([], result.messages)
+    hasOlder.value = Boolean(result.messagePagination?.hasOlder)
+    lastMessageId.value = latestMessageId(messages.value)
+    initialLoaded.value = true
     error.value = ''
     const latest = messages.value.at(-1)
-    if (latest) void read(id, latest.id)
+    if (latest && !readOnly.value) void read(id, latest.id)
     if (shouldScroll) scrollBottom()
   } catch (e: any) {
     if (route.value.chatId === id) error.value = e.message || '消息加载失败'
+  }
+}
+
+async function pollNewer() {
+  const id = route.value.chatId
+  if (!id || readOnly.value) return
+  if (!initialLoaded.value) {
+    void load(true)
+    return
+  }
+  if (pollController) return
+
+  const controller = new AbortController()
+  pollController = controller
+  const query = new URLSearchParams({ after_id: String(lastMessageId.value), limit: '100' })
+  const timeout = window.setTimeout(() => controller.abort(), 10000)
+  try {
+    const response = await fetch(`/api/koshop-seller/messages/conversations/${id}/messages?${query}`, {
+      signal: controller.signal,
+    })
+    const data = await response.json().catch(() => ({}))
+    if (controller.signal.aborted || route.value.chatId !== id || pollController !== controller) return
+    if (!response.ok || !data.ok) throw new Error(data.message || '消息同步失败')
+    error.value = ''
+    appendMessages(data.items || [], false, true)
+  } catch (e: any) {
+    if (e?.name !== 'AbortError' && route.value.chatId === id) error.value = e.message || '消息同步失败'
+  } finally {
+    clearTimeout(timeout)
+    if (pollController === controller) pollController = undefined
+  }
+}
+
+async function loadOlder() {
+  const id = route.value.chatId
+  const beforeId = messages.value[0]?.id
+  if (!id || !beforeId || !hasOlder.value || loadingOlder.value) return
+
+  const controller = new AbortController()
+  olderController = controller
+  loadingOlder.value = true
+  const query = new URLSearchParams({ before_id: String(beforeId), limit: '50' })
+  const previousHeight = document.documentElement.scrollHeight
+  const previousTop = scrollY
+  const timeout = window.setTimeout(() => controller.abort(), 10000)
+
+  try {
+    const response = await fetch(`/api/koshop-seller/messages/conversations/${id}/messages?${query}`, {
+      signal: controller.signal,
+    })
+    const data = await response.json().catch(() => ({}))
+    if (controller.signal.aborted || route.value.chatId !== id || olderController !== controller) return
+    if (!response.ok || !data.ok) throw new Error(data.message || '历史消息加载失败')
+    messages.value = mergeMessages(data.items || [], messages.value)
+    hasOlder.value = Boolean(data.pagination?.hasOlder)
+    await nextTick()
+    const heightDelta = document.documentElement.scrollHeight - previousHeight
+    scrollTo(0, previousTop + heightDelta)
+    error.value = ''
+  } catch (e: any) {
+    if (e?.name !== 'AbortError' && route.value.chatId === id) error.value = e.message || '历史消息加载失败'
+  } finally {
+    clearTimeout(timeout)
+    if (olderController === controller) {
+      olderController = undefined
+      loadingOlder.value = false
+    }
   }
 }
 
@@ -193,22 +327,25 @@ async function send(content: string, complete: (success: boolean) => void = () =
     return
   }
   error.value = ''
+  const operation = beginOperation(15000)
   try {
     const response = await fetch(`/api/koshop-seller/messages/conversations/${id}/messages`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ content }),
-      signal: AbortSignal.timeout(15000),
+      signal: operation.controller.signal,
     })
     const data = await response.json().catch(() => ({}))
     if (!response.ok || !data.ok) throw new Error(data.message || '发送失败')
     if (route.value.chatId === id) {
       complete(true)
-      await load(true)
+      if (data.message) appendMessages([data.message], true, false)
     } else complete(false)
   } catch (e: any) {
     complete(false)
-    if (route.value.chatId === id) error.value = e.message || '发送失败，请稍后重试'
+    if (e?.name !== 'AbortError' && route.value.chatId === id) error.value = e.message || '发送失败，请稍后重试'
+  } finally {
+    operation.finish()
   }
 }
 
@@ -224,6 +361,7 @@ async function upload(file: File, done: () => void) {
     finish()
     return
   }
+  const operation = beginOperation(60000)
 
   try {
     const type = isVideo(file) ? 'video' : isImage(file) ? 'image' : ''
@@ -231,6 +369,7 @@ async function upload(file: File, done: () => void) {
     error.value = '正在上传...'
     const uploadFile = type === 'image' ? await compressImage(file) : file
     const thumbnail = type === 'video' ? await getVideoThumbnail(file) : null
+    if (operation.controller.signal.aborted || route.value.chatId !== id) return
     const form = new FormData()
     form.append('file', uploadFile, file.name)
     form.append('type', type)
@@ -239,14 +378,15 @@ async function upload(file: File, done: () => void) {
     const response = await fetch(`/api/koshop-seller/messages/conversations/${id}/upload`, {
       method: 'POST',
       body: form,
-      signal: AbortSignal.timeout(60000),
+      signal: operation.controller.signal,
     })
     const data = await response.json().catch(() => ({}))
     if (!response.ok || !data.ok) throw new Error(data.message || '上传失败')
-    if (route.value.chatId === id) await load(true)
+    if (route.value.chatId === id && data.message) appendMessages([data.message], true, false)
   } catch (e: any) {
-    if (route.value.chatId === id) error.value = e.message || '上传失败'
+    if (e?.name !== 'AbortError' && route.value.chatId === id) error.value = e.message || '上传失败'
   } finally {
+    operation.finish()
     finish()
   }
 }
@@ -256,11 +396,24 @@ function stop() {
     clearInterval(timer)
     timer = undefined
   }
+  pollController?.abort()
+  pollController = undefined
+  abortOperations()
+  choicesController?.abort()
+  choicesController = undefined
+  olderController?.abort()
+  olderController = undefined
+  loadingOlder.value = false
 }
 
 function start() {
   stop()
-  if (!document.hidden) timer = window.setInterval(() => void load(), 2000)
+  if (!document.hidden && !readOnly.value) {
+    timer = window.setInterval(() => {
+      if (initialLoaded.value) void pollNewer()
+      else void load(true)
+    }, 2000)
+  }
 }
 
 function visibility() {
@@ -268,9 +421,10 @@ function visibility() {
     stop()
     conversationLoader.cancel()
     choicesController?.abort()
-  } else {
-    void load()
+  } else if (!readOnly.value) {
     start()
+    if (initialLoaded.value) void pollNewer()
+    else void load(true)
   }
 }
 
@@ -286,12 +440,16 @@ function open() {
   quickPage.value = false
   conversation.value = {}
   messages.value = []
+  hasOlder.value = false
+  loadingOlder.value = false
+  initialLoaded.value = false
+  lastMessageId.value = 0
   lastRead = undefined
   void load(true)
   start()
 }
 
-watch(() => route.value.chatId, open)
+watch(() => [route.value.chatId, route.value.readOnly], open)
 
 onMounted(() => {
   open()

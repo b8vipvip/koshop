@@ -13,7 +13,7 @@ export function createConversationLoader(fetchImpl = (...args) => fetch(...args)
     try {
       const [conversationResponse, messagesResponse] = await Promise.all([
         fetchImpl(`/api/koshop-seller/messages/conversations/${encodeURIComponent(chatId)}`, options),
-        fetchImpl(`/api/koshop-seller/messages/conversations/${encodeURIComponent(chatId)}/messages`, options),
+        fetchImpl(`/api/koshop-seller/messages/conversations/${encodeURIComponent(chatId)}/messages?limit=50`, options),
       ])
       const [conversationData, messagesData] = await Promise.all([
         conversationResponse.json(),
@@ -29,6 +29,7 @@ export function createConversationLoader(fetchImpl = (...args) => fetch(...args)
         chatId,
         conversation: conversationData.conversation || {},
         messages: messagesData.items || [],
+        messagePagination: messagesData.pagination || {},
       }
     } catch (error) {
       if (activeRequest !== request || request.controller.signal.aborted) return null
