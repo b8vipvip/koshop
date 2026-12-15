@@ -148,7 +148,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useUserAuthStore } from '../stores/userAuth'
 import { compressImage, getVideoThumbnail } from '../utils/chatMedia'
@@ -198,8 +198,31 @@ const emojis = ['😀','😃','😄','😁','😆','😂','😊','😍','😘','
 const camera = ref<HTMLInputElement>()
 const image = ref<HTMLInputElement>()
 const video = ref<HTMLInputElement>()
-const session = ref<{ id: number; hash: string } | null>(null)
+const identityKey = computed(() => auth.isAuthenticated && auth.user?.id ? `user:${auth.user.id}` : 'guest')
+const currentUserId = () => auth.isAuthenticated && auth.user?.id ? String(auth.user.id) : ''
+const sessionStorageKey = () => publicChatSessionKey(currentUserId())
+const sessionStorageForIdentity = () => currentUserId() ? localStorage : sessionStorage
+const readSession = () => {
+  try {
+    const saved = sessionStorageForIdentity().getItem(sessionStorageKey())
+    const parsed = saved ? JSON.parse(saved) : null
+    if (!parsed || !Number.isFinite(Number(parsed.id)) || Number(parsed.id) <= 0 || typeof parsed.hash !== 'string' || !parsed.hash) return null
+    return { id: Number(parsed.id), hash: parsed.hash }
+  } catch {
+    return null
+  }
+}
+const saveSession = () => {
+  if (!session.value) return
+  try { sessionStorageForIdentity().setItem(sessionStorageKey(), JSON.stringify(session.value)) } catch {}
+}
+const clearSession = () => {
+  try { sessionStorageForIdentity().removeItem(sessionStorageKey()) } catch {}
+}
+const session = ref<{ id: number; hash: string } | null>(readSession())
 const timer = ref<number>()
+let identityVersion = 0
+let identityController = new AbortController()
 let previousBodyOverflow = ''
 
 const buyerName = computed(() => auth.isAuthenticated ? (auth.user?.nickname || auth.user?.email || `买家 ${auth.user?.id}`) : '访客')
@@ -246,6 +269,7 @@ const appendEmoji = (value: string) => {
 }
 
 const request = async (action: string, options: RequestInit = {}) => {
+  const controller = identityController
   const s = session.value
   const url = new URL(`${apiBase}/${action}`)
 
@@ -257,6 +281,7 @@ const request = async (action: string, options: RequestInit = {}) => {
   try {
     const r = await fetch(url, {
       ...options,
+      signal: controller.signal,
       headers: {
         ...(options.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
         ...(auth.token ? { Authorization: `Bearer ${auth.token}` } : {}),
@@ -264,6 +289,7 @@ const request = async (action: string, options: RequestInit = {}) => {
       }
     })
     const data = await r.json().catch(() => ({ message: '客服接口返回异常' }))
+    if (controller.signal.aborted) throw new DOMException('身份已切换', 'AbortError')
 
     if (!r.ok || data.ok === false) {
       const error: any = new Error(data.message || '客服连接失败')
@@ -271,8 +297,8 @@ const request = async (action: string, options: RequestInit = {}) => {
       throw error
     }
     return data
-  } catch (error) {
-    console.error('[KoshopChat]', action, error)
+  } catch (error: any) {
+    if (error?.name !== 'AbortError') console.warn('[KoshopChat]', action, { status: error?.status || 0 })
     throw error
   }
 }
@@ -338,8 +364,9 @@ const load = async () => {
     status.value = '店铺客服在线，您可以直接留言'
     await scroll()
   } catch (e: any) {
+    if (e?.name === 'AbortError') return
     if (e.status === 403 || String(e.message).includes('会话无效')) {
-      localStorage.removeItem('koshop_public_chat')
+      clearSession()
       session.value = null
       await start()
       return
@@ -352,20 +379,8 @@ const start = async () => {
   try {
     if (timer.value) clearInterval(timer.value)
 
-    const saved = localStorage.getItem('koshop_public_chat')
-    if (saved && !session.value) {
-      try {
-        const parsed = JSON.parse(saved)
-        if (!parsed || !Number.isFinite(Number(parsed.id)) || Number(parsed.id) <= 0 || typeof parsed.hash !== 'string' || !parsed.hash) {
-          throw new Error('会话结构无效')
-        }
-        session.value = { id: Number(parsed.id), hash: parsed.hash }
-      } catch (error) {
-        console.error('[KoshopChat]', 'restore-session', error)
-        localStorage.removeItem('koshop_public_chat')
-        session.value = null
-      }
-    }
+    if (!session.value) session.value = readSession()
+    const startVersion = identityVersion
 
     if (!session.value) {
       const data = await request('start', {
@@ -377,19 +392,23 @@ const start = async () => {
         })
       })
 
+      if (startVersion !== identityVersion) return
       if (!data.session?.id || !data.session?.hash) throw new Error('客服接口未返回有效会话')
       session.value = data.session
-      localStorage.setItem('koshop_public_chat', JSON.stringify(data.session))
+      saveSession()
     }
 
+    if (startVersion !== identityVersion) return
     await loadContext()
     await load()
 
+    if (startVersion !== identityVersion) return
     if (open.value) {
       timer.value = window.setInterval(() => void load(), 2500)
     }
-  } catch (error) {
-    console.error('[KoshopChat]', 'start', error)
+  } catch (error: any) {
+    if (error?.name === 'AbortError') return
+    console.warn('[KoshopChat]', 'start', { status: error?.status || 0 })
     status.value = '客服连接失败，请稍后重试'
   }
 }
@@ -407,6 +426,8 @@ const close = () => {
   more.value = false
   emoji.value = false
   if (timer.value) clearInterval(timer.value)
+  identityController.abort()
+  identityController = new AbortController()
   removeViewportListeners()
   document.body.style.overflow = previousBodyOverflow
 }
@@ -414,7 +435,6 @@ const close = () => {
 const send = async (canRebuildSession: boolean | Event = true) => {
   const content = draft.value.trim()
   if (!content || isComposing.value) return
-  console.debug('[KoshopChat] send', content)
 
   try {
     if (!session.value) await start()
@@ -434,12 +454,13 @@ const send = async (canRebuildSession: boolean | Event = true) => {
     await scroll()
   } catch (e: any) {
     if (canRebuildSession !== false && (e.status === 403 || String(e.message).includes('会话无效'))) {
-      localStorage.removeItem('koshop_public_chat')
+      clearSession()
       session.value = null
       await start()
       if (session.value) return send(false)
     }
-    console.error('[KoshopChat]', 'send', e)
+    if (e?.name === 'AbortError') return
+    console.warn('[KoshopChat]', 'send', { status: e?.status || 0 })
     status.value = '消息发送失败，请稍后重试'
   }
 }
@@ -461,6 +482,19 @@ const goShop = () => {
   void router.push('/')
 }
 
+watch(identityKey, () => {
+  identityVersion++
+  identityController.abort()
+  identityController = new AbortController()
+  if (timer.value) clearInterval(timer.value)
+  session.value = readSession()
+  messages.value = []
+  context.value = {}
+  choices.value = []
+  picker.value = ''
+  status.value = '正在连接店铺客服…'
+  if (open.value) void start()
+})
 onMounted(() => addEventListener('koshop:open-chat', show))
 onBeforeUnmount(() => {
   removeEventListener('koshop:open-chat', show)
