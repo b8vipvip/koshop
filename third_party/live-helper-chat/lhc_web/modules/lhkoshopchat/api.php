@@ -1,5 +1,5 @@
 <?php
-header('Content-Type: application/json; charset=utf-8');
+header('Content-Type: application/json; charset=utf-8'); require_once __DIR__ . '/unread-query-plan.php';
 header('Cache-Control: no-store');
 
 require_once __DIR__ . '/auth.php';
@@ -141,22 +141,67 @@ function koshopAutoAcceptChat($c, $sellerName = 'admin') {
 }
 
 function koshopSaveChatVariables($c, $vars) { $c->chat_variables=json_encode($vars,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES); $c->updateThis(); }
-function koshopMarkSellerRead($c) { $v=koshopChatVariables($c);$v['koshop_seller_read_at']=time();$c->user_status=1;koshopSaveChatVariables($c,$v); }
-function koshopMarkBuyerRead($c) { $v=koshopChatVariables($c);$v['koshop_buyer_read_at']=time();koshopSaveChatVariables($c,$v); }
+function koshopMarkSellerRead($c) { $v=koshopChatVariables($c);$v['koshop_seller_read_at']=time();$lastId=(int)koshopSafeProp($c,'last_msg_id',0);if($lastId>0)$v['koshop_seller_read_message_id']=$lastId;$c->user_status=1;koshopSaveChatVariables($c,$v); }
+function koshopMarkBuyerRead($c) { $v=koshopChatVariables($c);$v['koshop_buyer_read_at']=time();$lastId=(int)koshopSafeProp($c,'last_msg_id',0);if($lastId>0)$v['koshop_buyer_read_message_id']=$lastId;koshopSaveChatVariables($c,$v); }
 function koshopLastMessage($id) { try { $x=erLhcoreClassModelmsg::getList(array('filter'=>array('chat_id'=>$id),'sort'=>'id DESC','limit'=>1)); return $x?reset($x):null; } catch(Throwable $e){ return null; } }
-function koshopUnreadBuyerCount($c) { $v=koshopChatVariables($c);$hasRead=array_key_exists('koshop_seller_read_at',$v);$readAt=(int)($v['koshop_seller_read_at']??0);if(!$hasRead&&(int)koshopSafeProp($c,'user_status',1)!==0)return 0;$count=0;try{foreach(erLhcoreClassModelmsg::getList(array('filter'=>array('chat_id'=>$c->id),'sort'=>'id DESC','limit'=>500)) as $m){if(koshopMessageSender($m)==='buyer'&&(int)$m->time>$readAt)$count++;}}catch(Throwable $e){}return $count; }
+function koshopUnreadCounts($chats) {
+    $markers = array();
+    foreach ((array)$chats as $chat) {
+        $v = koshopChatVariables($chat);
+        $markers[] = array(
+            'chat_id' => (int)$chat->id,
+            'has_read_message_id' => array_key_exists('koshop_seller_read_message_id', $v),
+            'read_message_id' => (int)($v['koshop_seller_read_message_id'] ?? 0),
+            'has_read_at' => array_key_exists('koshop_seller_read_at', $v),
+            'read_at' => (int)($v['koshop_seller_read_at'] ?? 0),
+            'user_status' => (int)koshopSafeProp($chat, 'user_status', 1),
+        );
+    }
+    $plan = koshopBuildUnreadQueryPlan($markers);
+    if ($plan['where'] === '') return array();
+
+    $db = ezcDbInstance::get();
+    $stmt = $db->prepare('SELECT chat_id, COUNT(*) AS unread_count FROM lh_msg WHERE user_id = 0 AND (' . $plan['where'] . ') GROUP BY chat_id');
+    $stmt->execute($plan['params']);
+    $counts = array();
+    foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+        $counts[(int)$row['chat_id']] = (int)$row['unread_count'];
+    }
+    return $counts;
+}
+function koshopChatItems($chats) {
+    $lastIds = array();
+    foreach ((array)$chats as $chat) {
+        $lastId = (int)koshopSafeProp($chat, 'last_msg_id', 0);
+        if ($lastId > 0) $lastIds[] = $lastId;
+    }
+    $lastMessages = array();
+    if ($lastIds) {
+        foreach (erLhcoreClassModelmsg::getList(array('filterin' => array('id' => array_values(array_unique($lastIds))), 'sort' => false, 'limit' => false)) as $message) {
+            $lastMessages[(int)$message->id] = $message;
+        }
+    }
+    $unreadCounts = koshopUnreadCounts($chats);
+    $items = array();
+    foreach ((array)$chats as $chat) {
+        $lastId = (int)koshopSafeProp($chat, 'last_msg_id', 0);
+        $last = $lastMessages[$lastId] ?? null;
+        // Compatibility fallback only for legacy chats that have no last_msg_id.
+        if (!$last && $lastId <= 0) $last = koshopLastMessage($chat->id);
+        $items[] = chatItem($chat, $last, (int)($unreadCounts[(int)$chat->id] ?? 0));
+    }
+    return $items;
+}
 function koshopAttachment($raw){$x=json_decode((string)$raw,true);return is_array($x)&&isset($x['koshopType'])?$x:null;}
 function koshopMessagePreview($m){if(!$m)return '暂无消息';$a=koshopAttachment($m->msg);if(!$a)return (string)$m->msg;$t=$a['koshopType']??'';if($t==='image')return '[图片]';if($t==='video')return '[视频]';if($t==='file')return '[文件]'.(!empty($a['fileName'])?' '.$a['fileName']:'');return (string)($a['text']??'附件');}
-function koshopMessageReadState($m,$c){$v=koshopChatVariables($c);$at=koshopMessageSender($m)==='buyer'?(int)($v['koshop_seller_read_at']??0):(int)($v['koshop_buyer_read_at']??0);return (int)$m->time<=$at;}
+function koshopMessageReadState($m,$c){$v=koshopChatVariables($c);$buyer=koshopMessageSender($m)==='buyer';$cursorKey=$buyer?'koshop_seller_read_message_id':'koshop_buyer_read_message_id';if(array_key_exists($cursorKey,$v))return (int)$m->id<=(int)$v[$cursorKey];$at=$buyer?(int)($v['koshop_seller_read_at']??0):(int)($v['koshop_buyer_read_at']??0);return (int)$m->time<=$at;}
 function koshopMessageItem($m,$c,$sellerAvatar='') { $a=koshopAttachment($m->msg);$sender=koshopMessageSender($m);$read=koshopMessageReadState($m,$c);$sellerName=trim((string)koshopSafeProp($m,'name_support',''))?:'店铺客服';return array('id'=>(int)$m->id,'sender'=>$sender,'type'=>$a?$a['koshopType']:'text','content'=>$a?($a['text']??'附件'):(string)$m->msg,'url'=>$a?($a['url']??''):'','thumbnailUrl'=>$a?($a['thumbnailUrl']??($a['url']??'')):'','fileName'=>$a?($a['fileName']??''):'','mimeType'=>$a?($a['mimeType']??''):'','size'=>$a?(int)($a['size']??0):0,'createdAt'=>koshopBeijingDate((int)$m->time),'createdAtText'=>koshopBeijingDate((int)$m->time,'Y-m-d H:i:s'),'read'=>$read,'readText'=>$read?'已读':'未读','senderName'=>$sender==='seller'?$sellerName:koshopBuyerName($c),'senderAvatar'=>$sender==='seller'?$sellerAvatar:koshopBuyerAvatar($c),'buyerName'=>koshopBuyerName($c),'buyerAvatar'=>koshopBuyerAvatar($c),'sellerName'=>$sellerName,'sellerAvatar'=>$sellerAvatar,'card'=>$a); }
-function chatItem($c) { $last=koshopLastMessage($c->id);$avatar=koshopBuyerAvatar($c);$status=(int)koshopSafeProp($c,'status',0);$unreadCount=koshopUnreadBuyerCount($c);$t=$last?(int)$last->time:(int)$c->time;return array('id'=>(int)$c->id,'buyerName'=>koshopBuyerName($c),'buyerAvatar'=>$avatar,'avatar'=>$avatar,'lastMessage'=>koshopMessagePreview($last),'lastMessageAt'=>$t?koshopBeijingDate($t,'H:i'):'','lastMessageTime'=>$t,'unread'=>$unreadCount>0,'unreadCount'=>$unreadCount,'status'=>$status===2?'closed':($status===0?'pending':'active'),'orderStatus'=>orderStatus($c->id),'isStarred'=>false,'isPinned'=>false);}
+function chatItem($c,$last=null,$unreadCount=0) { $avatar=koshopBuyerAvatar($c);$status=(int)koshopSafeProp($c,'status',0);$t=$last?(int)$last->time:(int)$c->time;return array('id'=>(int)$c->id,'buyerName'=>koshopBuyerName($c),'buyerAvatar'=>$avatar,'avatar'=>$avatar,'lastMessage'=>koshopMessagePreview($last),'lastMessageAt'=>$t?koshopBeijingDate($t,'H:i'):'','lastMessageTime'=>$t,'unread'=>$unreadCount>0,'unreadCount'=>$unreadCount,'status'=>$status===2?'closed':($status===0?'pending':'active'),'orderStatus'=>orderStatus($c->id),'isStarred'=>false,'isPinned'=>false);}
 
 try {
     if ($action === 'unread') {
-        $count = 0;
-        foreach (erLhcoreClassModelChat::getList(array('sort' => 'id DESC', 'limit' => 1000)) as $unreadChat) {
-            $count += koshopUnreadBuyerCount($unreadChat);
-        }
+        $unreadChats = erLhcoreClassModelChat::getList(array('sort' => 'id DESC', 'limit' => 1000));
+        $count = array_sum(koshopUnreadCounts($unreadChats));
         out(array('ok' => true, 'count' => (int)$count));
     }
 
@@ -170,10 +215,8 @@ try {
         }
         $params = $scope + array('sort' => 'time DESC', 'limit' => 100);
 
-        $items = array();
-        foreach (erLhcoreClassModelChat::getList($params) as $c) {
-            $items[] = chatItem($c);
-        }
+        $candidateChats = erLhcoreClassModelChat::getList($params);
+        $items = koshopChatItems($candidateChats);
 
         usort($items, function($a,$b){ return $b['lastMessageTime'] <=> $a['lastMessageTime']; });
         // The existing bounded scan cannot return rows outside its candidate set.
