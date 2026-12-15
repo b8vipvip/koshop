@@ -28,6 +28,10 @@ function out($v) {
     exit;
 }
 
+if ($action === 'health') {
+    out(array('ok' => true, 'service' => 'koshopchat-api'));
+}
+
 function body() {
     $raw = file_get_contents('php://input');
     $data = json_decode($raw, true);
