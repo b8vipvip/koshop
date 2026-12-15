@@ -11,7 +11,7 @@ function fixture() {
   })
   const emitted = []
   let exposed
-  const vue = { ref: value => ({ value }), watch() {} }
+  const vue = { ref: value => ({ value }), watch() {}, onBeforeUnmount() {} }
   const require = name => name === 'vue' ? vue : {}
   const defineEmits = () => (event, ...args) => emitted.push({ event, args })
   const defineExpose = value => { exposed = value }
