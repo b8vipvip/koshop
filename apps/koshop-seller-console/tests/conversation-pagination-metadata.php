@@ -4,7 +4,7 @@ class erLhcoreClassModelChat {
     public static array $rows = [];
     public static function getList(array $query): array {
         $rows=self::matching($query);
-        usort($rows, fn($a,$b)=>[$b->time,$b->id]<=>[$a->time,$a->id]);
+        usort($rows, fn($a,$b)=>[$b->last_msg_id,$b->id]<=>[$a->last_msg_id,$a->id]);
         return array_slice($rows,0,$query['limit']);
     }
     public static function getCount(array $query): int { return count(self::matching($query)); }
@@ -30,8 +30,8 @@ $a=strpos($source, "    if (\$action === 'conversations') {");
 $b=strpos($source, '$c = erLhcoreClassModelChat::fetch($id);', $a);
 check($a!==false && $b!==false,'Could not find endpoint branch');
 $source=substr($source,$a,$b-$a);
-for($i=1;$i<=201;$i++) erLhcoreClassModelChat::$rows[]=(object)['id'=>$i,'time'=>$i,'latestMessageTime'=>$i===1?999:$i,'status'=>$i<=70?2:1];
-$closed=runPage($source,3,'closed');
+for($i=1;$i<=201;$i++) erLhcoreClassModelChat::$rows[]=(object)['id'=>$i,'time'=>$i,'last_msg_id'=>$i===71?9999:$i,'latestMessageTime'=>$i===71?999:$i,'status'=>$i<=70?2:1];
+$latest=runPage($source,1);\ncheck(($latest['items'][0]['id']??null)===71,'An older conversation with a new message must remain inside the latest-activity candidate window.');\n$closed=runPage($source,3,'closed');
 $p=$closed['pagination'];
 check($p['total']===70,'Closed total must use the list filter, not all chats');
 check($p['availableTotal']===70 && $p['truncated']===false && count($closed['items'])===10,'Closed list is fully pageable');
