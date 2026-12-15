@@ -240,7 +240,8 @@ try {
                 'pageSize' => $size,
                 'total' => $total,
                 'availableTotal' => $availableTotal,
-                'truncated' => $total > count($candidateChats)
+                'truncated' => $total > count($candidateChats),
+                'candidateLimit' => $candidateLimit
             )
         ));
     }
