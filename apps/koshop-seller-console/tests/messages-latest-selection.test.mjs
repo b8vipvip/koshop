@@ -20,7 +20,7 @@ function fixture() {
   }
   const require = name => {
     if (name === 'vue') return vue
-    if (name === 'vue-router') return { useRoute: () => ({ params: { id: null } }) }
+    if (name === '../router') return { route: { value: { path: '/messages', chatId: null } } }
     if (name === '../utils/conversation-list.mjs') return {
       mergeConversationItems: (existing, fresh) => [...existing, ...fresh],
       canLoadMoreConversations: () => false,
