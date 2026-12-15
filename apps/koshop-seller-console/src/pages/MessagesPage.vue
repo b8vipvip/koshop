@@ -15,7 +15,7 @@
 
     <ConversationList
       :items="items"
-      :active-id="String(route.params.id || '')"
+      :active-id="String(route.chatId || '')"
       @toggle-star="toggleFlag($event,'star')"
       @toggle-pin="toggleFlag($event,'pin')"
     />
@@ -35,11 +35,10 @@
 
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from 'vue'
-import { useRoute } from 'vue-router'
+import { route } from '../router'
 import { Ellipsis, Search } from 'lucide-vue-next'
 import ConversationList from '../components/ConversationList.vue'
 
-const route = useRoute()
 const tabs = [
   { key: 'reception', label: '接待' },
   { key: 'important', label: '重要' },

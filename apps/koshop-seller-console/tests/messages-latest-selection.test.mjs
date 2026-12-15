@@ -13,12 +13,12 @@ function fixture() {
   let mount, unmount, poll
   const document = { hidden: false, addEventListener() {}, removeEventListener() {} }
   const vue = { ref: value => ({ value }), onMounted: fn => { mount = fn }, onBeforeUnmount: fn => { unmount = fn } }
-  const require = name => name === 'vue' ? vue : {}
+  const require = name => name === 'vue' ? vue : name === '../router' ? { route: { value: { path: '/messages' } } } : {}
   const fetch = (url, { signal }) => new Promise((resolve, reject) => {
     requests.push({ url, signal, reject, reply: id => resolve({ ok: true, json: async () => ({ ok: true, items: [{ id }] }) }) })
   })
   const state = new Function('require', 'exports', 'fetch', 'document', 'window', 'clearInterval',
-    outputText + '\nreturn { select, items, error, visibility, load };')(
+    outputText + '\nreturn { select, items, error: tip, visibility, load };')(
     require, {}, fetch, document, { setInterval: fn => { poll = fn; return 1 } }, () => { poll = undefined },
   )
   mount()
