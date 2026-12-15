@@ -40,6 +40,7 @@ jobs:
       - name: PHP syntax check
         run: |
           php -l apps/koshop-seller-console/tests/conversation-pagination-metadata.php
+          php -l apps/koshop-seller-console/tests/message-history-pagination.php
           php -l apps/koshop-seller-console/tests/chat-api-auth.php
           php -l third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/auth.php
           php -l third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/identity.php
@@ -56,6 +57,7 @@ jobs:
       - name: Run pagination regression
         run: |
           php apps/koshop-seller-console/tests/conversation-pagination-metadata.php
+          php apps/koshop-seller-console/tests/message-history-pagination.php
           php apps/koshop-seller-console/tests/chat-api-auth.php
           php apps/koshop-seller-console/tests/public-chat-order-ownership.php
           php apps/koshop-seller-console/tests/unread-query-plan.php
