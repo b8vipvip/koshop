@@ -25,7 +25,7 @@ export async function checkLhcApiToken(fetchImpl, base, token, timeoutMs = 5000)
     return {
       configured: true,
       tokenConfigured: true,
-      reachable: error?.status !== 504 && error?.code !== 'UPSTREAM_TIMEOUT',
+      reachable: false,
       authenticated: false,
       status: Number(error?.status) || 502,
     }
