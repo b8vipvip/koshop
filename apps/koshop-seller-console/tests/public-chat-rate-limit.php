@@ -1,0 +1,53 @@
+<?php
+require_once dirname(__DIR__, 3) . '/third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/rate-limit.php';
+
+function rateCheck(bool $condition, string $message): void {
+    if (!$condition) throw new RuntimeException($message);
+}
+
+$directory = sys_get_temp_dir() . '/koshop-rate-limit-' . bin2hex(random_bytes(8));
+$first = koshopRateLimitCheck($directory, 'send|ip|198.51.100.10', 2, 60, 100);
+$second = koshopRateLimitCheck($directory, 'send|ip|198.51.100.10', 2, 60, 101);
+$third = koshopRateLimitCheck($directory, 'send|ip|198.51.100.10', 2, 60, 102);
+rateCheck($first['allowed'] && $second['allowed'], 'Requests within the fixed-window limit must pass.');
+rateCheck(!$third['allowed'] && $third['retry_after'] === 18, 'The request over the limit must be rejected with the exact retry window.');
+$reset = koshopRateLimitCheck($directory, 'send|ip|198.51.100.10', 2, 60, 160);
+rateCheck($reset['allowed'] && $reset['count'] === 1, 'A new window must reset the counter.');
+$separate = koshopRateLimitCheck($directory, 'send|session|198.51.100.10|session-b', 1, 60, 102);
+rateCheck($separate['allowed'], 'A different session bucket must not inherit another session count.');
+
+$blocked = koshopPublicRateLimit($directory, 'upload', '198.51.100.11', 10, 60, 'session-a', 1, 60, 100);
+$blocked = koshopPublicRateLimit($directory, 'upload', '198.51.100.11', 10, 60, 'session-a', 1, 60, 101);
+rateCheck(!$blocked['allowed'] && $blocked['status'] === 429 && $blocked['retry_after'] === 19, 'The combined IP/session limiter must return 429 with a retry delay.');
+
+$notDirectory = $directory . '/not-a-directory';
+file_put_contents($notDirectory, 'x');
+$storageFailure = koshopRateLimitCheck($notDirectory . '/child', 'key', 1, 60, 100);
+rateCheck(!empty($storageFailure['storage_error']), 'Limiter storage errors must fail closed.');
+
+$cut = koshopSafeUtf8Cut(str_repeat('买家', 100), 101);
+rateCheck(strlen($cut) <= 101 && preg_match('//u', $cut) === 1, 'UTF-8 truncation must not split a multi-byte character.');
+
+$untrusted = koshopPublicClientIp(array(
+    'REMOTE_ADDR' => '203.0.113.10',
+    'HTTP_CF_CONNECTING_IP' => '198.51.100.20',
+    'HTTP_X_FORWARDED_FOR' => '198.51.100.21',
+), array('127.0.0.1'));
+rateCheck($untrusted === '203.0.113.10', 'Forwarded headers from an untrusted peer must be ignored.');
+
+$cloudflare = koshopPublicClientIp(array(
+    'REMOTE_ADDR' => '127.0.0.1',
+    'HTTP_CF_CONNECTING_IP' => '198.51.100.22',
+), array('127.0.0.1'));
+rateCheck($cloudflare === '198.51.100.22', 'Cloudflare client IP is accepted only behind a trusted proxy.');
+
+$forwarded = koshopPublicClientIp(array(
+    'REMOTE_ADDR' => '10.0.0.2',
+    'HTTP_X_FORWARDED_FOR' => '192.0.2.30, 10.0.0.3',
+), array('10.0.0.0/8'));
+rateCheck($forwarded === '192.0.2.30', 'The rightmost untrusted X-Forwarded-For hop must be selected.');
+
+foreach (glob($directory . '/*') ?: array() as $file) @unlink($file);
+@rmdir($directory);
+
+echo "PASS public chat rate limits: atomic fixed windows, per-session isolation, and trusted proxy IP resolution.\n";
