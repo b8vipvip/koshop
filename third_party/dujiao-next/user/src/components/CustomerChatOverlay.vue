@@ -328,20 +328,20 @@ const upload = async (e: Event, type: string) => {
   }
 
   status.value = '正在上传...'
-  const uploadFile = type === 'image' ? await compressImage(f) : f
-  const thumbnail = type === 'video' ? await getVideoThumbnail(f) : null
-  const fd = new FormData()
-  fd.append('file', uploadFile, f.name)
-  if (thumbnail) fd.append('thumbnail', thumbnail, `${f.name}.thumbnail.jpg`)
-  fd.append('type', type)
-
   try {
+    const uploadFile = type === 'image' ? await compressImage(f) : f
+    const thumbnail = type === 'video' ? await getVideoThumbnail(f) : null
+    const fd = new FormData()
+    fd.append('file', uploadFile, f.name)
+    if (thumbnail) fd.append('thumbnail', thumbnail, `${f.name}.thumbnail.jpg`)
+    fd.append('type', type)
+
     const data = await request('upload', { method: 'POST', body: fd, headers: {} })
     messages.value.push(data.message)
     more.value = false
     await scroll()
   } catch (err: any) {
-    status.value = err.message || '上传失败，请重试'
+    if (err?.name !== 'AbortError') status.value = err.message || '上传失败，请重试'
   } finally {
     emoji.value = false
     more.value = false
@@ -404,6 +404,7 @@ const start = async () => {
 
     if (startVersion !== identityVersion) return
     if (open.value) {
+      if (timer.value) clearInterval(timer.value)
       timer.value = window.setInterval(() => void load(), 2500)
     }
   } catch (error: any) {
@@ -471,7 +472,7 @@ const recentProduct=()=>{try{return JSON.parse(localStorage.getItem('koshop_last
 
 async function loadContext(){try{context.value=await request('context')}catch{context.value={}}}
 async function openPicker(kind:string){try{const d=await request(kind);choices.value=d.items||[];picker.value=kind}catch{picker.value=''}}
-async function sendCard(x:any){const product=picker.value==='products';const payload=product?{koshopType:'product_card',productId:x.id,title:x.title,price:x.price,cover:x.cover,url:x.url,text:`[商品] ${x.title}`}:{koshopType:'order_card',orderId:x.id,orderNo:x.orderNo,productTitle:x.productTitle,amount:x.amount,statusText:x.statusText,createdAt:x.createdAt,text:`[订单] ${x.orderNo}`};const d=await request('send-card',{method:'POST',body:JSON.stringify(payload)});messages.value.push(d.message);picker.value='';await scroll()}
+async function sendCard(x:any){try{const product=picker.value==='products';const payload=product?{koshopType:'product_card',productId:x.id,title:x.title,price:x.price,cover:x.cover,url:x.url,text:`[商品] ${x.title}`}:{koshopType:'order_card',orderId:x.id,orderNo:x.orderNo,productTitle:x.productTitle,amount:x.amount,statusText:x.statusText,createdAt:x.createdAt,text:`[订单] ${x.orderNo}`};const d=await request('send-card',{method:'POST',body:JSON.stringify(payload)});messages.value.push(d.message);picker.value='';await scroll()}catch(error:any){if(error?.name!=='AbortError')status.value=error.message||'卡片发送失败，请重试'}}
 function openCard(url:string){if(url){close();location.href=url}}
 function openOrder(card:any){close();void router.push(auth.isAuthenticated?`/me/orders/${card.id}`:`/guest/orders/${card.orderNo}`)}
 
