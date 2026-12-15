@@ -187,7 +187,7 @@ function koshopChatItems($chats) {
         $lastId = (int)koshopSafeProp($chat, 'last_msg_id', 0);
         $last = $lastMessages[$lastId] ?? null;
         // Compatibility fallback only for legacy chats that have no last_msg_id.
-        if (!$last && $lastId <= 0) $last = koshopLastMessage($chat->id);
+        if (!$last) $last = koshopLastMessage($chat->id);
         $items[] = chatItem($chat, $last, (int)($unreadCounts[(int)$chat->id] ?? 0));
     }
     return $items;
@@ -200,8 +200,14 @@ function chatItem($c,$last=null,$unreadCount=0) { $avatar=koshopBuyerAvatar($c);
 
 try {
     if ($action === 'unread') {
-        $unreadChats = erLhcoreClassModelChat::getList(array('sort' => 'id DESC', 'limit' => 1000));
-        $count = array_sum(koshopUnreadCounts($unreadChats));
+        $count = 0;
+        $offset = 0;
+        do {
+            $unreadChats = erLhcoreClassModelChat::getList(array('sort' => 'id DESC', 'limit' => 500, 'offset' => $offset));
+            if (!$unreadChats) break;
+            $count += array_sum(koshopUnreadCounts($unreadChats));
+            $offset += count($unreadChats);
+        } while (count($unreadChats) === 500);
         out(array('ok' => true, 'count' => (int)$count));
     }
 
