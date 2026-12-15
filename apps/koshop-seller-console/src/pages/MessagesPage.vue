@@ -6,7 +6,6 @@
       </div>
       <input v-if="searchOpen" v-model="keyword" class="message-search" placeholder="搜索买家、消息或会话编号" @input="scheduleSearch" />
       <button type="button" aria-label="搜索会话" @click="toggleSearch"><Search/></button>
-      <button type="button" aria-label="更多设置" @click="settings=true"><Ellipsis/></button>
     </header>
 
     <div class="chips">
@@ -31,7 +30,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, computed } from 'vue'
 import { useRoute } from 'vue-router'
-import { Ellipsis, Search } from 'lucide-vue-next'
+import { Search } from 'lucide-vue-next'
 import ConversationList from '../components/ConversationList.vue'
 import { mergeConversationItems, canLoadMoreConversations, isConversationScanLimited } from '../utils/conversation-list.mjs'
 
@@ -51,7 +50,6 @@ const filters = [
 const items = ref<any[]>([])
 const loading = ref(false)
 const tip = ref('')
-const settings = ref(false)
 const tab = ref('reception')
 const filter = ref('online')
 const searchOpen = ref(false)
