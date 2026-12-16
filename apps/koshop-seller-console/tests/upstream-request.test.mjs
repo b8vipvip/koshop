@@ -27,3 +27,27 @@ test('does not disguise unrelated upstream errors as timeouts', async () => {
     error => error.message === 'connection reset' && error.status === undefined
   )
 })
+
+test('propagates timeouts that occur while reading a successful response body', async () => {
+  const response = {
+    json: async () => {
+      const error = new Error('body stalled')
+      error.name = 'TimeoutError'
+      throw error
+    },
+  }
+  await assert.rejects(
+    readJsonWithTimeout(response, {}),
+    error => error.status === 504 && error.code === 'UPSTREAM_TIMEOUT'
+  )
+})
+
+test('normalizes aborted response bodies to 504 and keeps malformed JSON fallback', async () => {
+  const aborted = new Error('body aborted')
+  aborted.name = 'AbortError'
+  await assert.rejects(
+    readJsonWithTimeout({ json: async () => { throw aborted } }, null),
+    error => error.status === 504 && error.code === 'UPSTREAM_TIMEOUT'
+  )
+  assert.equal(await readJsonWithTimeout({ json: async () => { throw new SyntaxError('invalid JSON') } }, null), null)
+})

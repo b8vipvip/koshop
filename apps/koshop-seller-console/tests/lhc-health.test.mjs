@@ -38,3 +38,18 @@ test('reports upstream timeouts as unreachable without leaking credentials', asy
   const result = await checkLhcApiToken(stalledFetch, 'https://lhc.example', 'private-token', 1000)
   assert.deepEqual(result, { configured: true, tokenConfigured: true, reachable: false, authenticated: false, status: 504 })
 })
+
+test('reports a response-body timeout as unreachable rather than a token rejection', async () => {
+  const result = await checkLhcApiToken(async () => ({
+    ok: true,
+    status: 200,
+    json: async () => {
+      const error = new Error('body stalled after headers')
+      error.name = 'TimeoutError'
+      throw error
+    },
+  }), 'https://lhc.example', 'private-token')
+  assert.deepEqual(result, {
+    configured: true, tokenConfigured: true, reachable: false, authenticated: false, status: 504,
+  })
+})
