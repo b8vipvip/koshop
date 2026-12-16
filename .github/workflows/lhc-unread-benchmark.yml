@@ -6,6 +6,7 @@ on:
       - '.github/workflows/lhc-unread-benchmark.yml'
       - 'scripts/benchmark-chat-unread.php'
       - 'scripts/run-chat-unread-benchmark.mjs'
+      - 'scripts/run-chat-unread-full-benchmark.mjs'
       - 'third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/unread-query-plan.php'
       - 'third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/api.php'
   workflow_dispatch:
@@ -30,7 +31,7 @@ jobs:
   benchmark:
     name: MariaDB concurrent unread query benchmark
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 45
     services:
       mariadb:
         image: mariadb:11.4
@@ -51,6 +52,7 @@ jobs:
       KOSHOP_BENCH_PASSWORD: root
       BENCH_CHATS: ${{ github.event.inputs.chats || '100000' }}
       BENCH_ITERATIONS: ${{ github.event.inputs.iterations || '10' }}
+      BENCH_DATASET_CHATS: '100000'
 
     steps:
       - name: Checkout
@@ -68,8 +70,8 @@ jobs:
         with:
           node-version: '24'
 
-      - name: Seed synthetic LHC messages
-        run: php scripts/benchmark-chat-unread.php seed "$BENCH_CHATS"
+      - name: Seed synthetic LHC conversations and messages
+        run: php scripts/benchmark-chat-unread.php seed "$BENCH_DATASET_CHATS"
 
       - name: Benchmark four concurrent seller sessions
         run: node scripts/run-chat-unread-benchmark.mjs --clients=4 --iterations="$BENCH_ITERATIONS" --chats="$BENCH_CHATS"
@@ -79,3 +81,39 @@ jobs:
 
       - name: Benchmark sixteen concurrent seller sessions
         run: node scripts/run-chat-unread-benchmark.mjs --clients=16 --iterations="$BENCH_ITERATIONS" --chats="$BENCH_CHATS"
+
+      - name: Full unread action loop - 10k chats, 1 client
+        run: node scripts/run-chat-unread-full-benchmark.mjs --clients=1 --iterations=2 --dataset-chats="$BENCH_DATASET_CHATS" --chats=10000
+
+      - name: Full unread action loop - 10k chats, 4 clients
+        run: node scripts/run-chat-unread-full-benchmark.mjs --clients=4 --iterations=2 --dataset-chats="$BENCH_DATASET_CHATS" --chats=10000
+
+      - name: Full unread action loop - 10k chats, 8 clients
+        run: node scripts/run-chat-unread-full-benchmark.mjs --clients=8 --iterations=2 --dataset-chats="$BENCH_DATASET_CHATS" --chats=10000
+
+      - name: Full unread action loop - 10k chats, 16 clients
+        run: node scripts/run-chat-unread-full-benchmark.mjs --clients=16 --iterations=2 --dataset-chats="$BENCH_DATASET_CHATS" --chats=10000
+
+      - name: Full unread action loop - 50k chats, 1 client
+        run: node scripts/run-chat-unread-full-benchmark.mjs --clients=1 --iterations=2 --dataset-chats="$BENCH_DATASET_CHATS" --chats=50000
+
+      - name: Full unread action loop - 50k chats, 4 clients
+        run: node scripts/run-chat-unread-full-benchmark.mjs --clients=4 --iterations=2 --dataset-chats="$BENCH_DATASET_CHATS" --chats=50000
+
+      - name: Full unread action loop - 50k chats, 8 clients
+        run: node scripts/run-chat-unread-full-benchmark.mjs --clients=8 --iterations=2 --dataset-chats="$BENCH_DATASET_CHATS" --chats=50000
+
+      - name: Full unread action loop - 50k chats, 16 clients
+        run: node scripts/run-chat-unread-full-benchmark.mjs --clients=16 --iterations=2 --dataset-chats="$BENCH_DATASET_CHATS" --chats=50000
+
+      - name: Full unread action loop - 100k chats, 1 client
+        run: node scripts/run-chat-unread-full-benchmark.mjs --clients=1 --iterations=2 --dataset-chats="$BENCH_DATASET_CHATS" --chats=100000
+
+      - name: Full unread action loop - 100k chats, 4 clients
+        run: node scripts/run-chat-unread-full-benchmark.mjs --clients=4 --iterations=2 --dataset-chats="$BENCH_DATASET_CHATS" --chats=100000
+
+      - name: Full unread action loop - 100k chats, 8 clients
+        run: node scripts/run-chat-unread-full-benchmark.mjs --clients=8 --iterations=2 --dataset-chats="$BENCH_DATASET_CHATS" --chats=100000
+
+      - name: Full unread action loop - 100k chats, 16 clients
+        run: node scripts/run-chat-unread-full-benchmark.mjs --clients=16 --iterations=2 --dataset-chats="$BENCH_DATASET_CHATS" --chats=100000
