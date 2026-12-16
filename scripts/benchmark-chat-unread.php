@@ -13,16 +13,12 @@ function benchmarkPdo(): PDO {
     ));
 }
 
-$mode = (string)($argv[1] ?? 'worker');
-$pdo = benchmarkPdo();
-
-if ($mode === 'seed') {
-    $chatCount = max(1000, min(200000, (int)($argv[2] ?? 10000)));
-    $pdo->exec('DROP TABLE IF EXISTS lh_msg');
-    // Match the upstream Live Helper Chat installer schema exactly:
-    // PRIMARY KEY(id), chat_id_id(chat_id,id), and user_id(user_id).
-    // Do not give the benchmark a composite index that production does not have.
-    $pdo->exec('CREATE TABLE lh_msg (
+function createBenchmarkTable(PDO $pdo, string $table, bool $optimized): void {
+    if (!in_array($table, array('lh_msg_standard', 'lh_msg_optimized'), true)) {
+        throw new InvalidArgumentException('Invalid benchmark table name.');
+    }
+    $index = $optimized ? ', KEY chat_user_id_id (chat_id, user_id, id)' : '';
+    $pdo->exec("CREATE TABLE {$table} (
         id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
         msg LONGTEXT NOT NULL,
         meta_msg LONGTEXT NOT NULL,
@@ -33,16 +29,29 @@ if ($mode === 'seed') {
         del_st TINYINT(1) UNSIGNED NOT NULL DEFAULT 0,
         PRIMARY KEY (id),
         KEY chat_id_id (chat_id, id),
-        KEY user_id (user_id),
-        KEY chat_user_id_id (chat_id, user_id, id)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci');
-    $insert = $pdo->prepare('INSERT INTO lh_msg (id, msg, meta_msg, time, chat_id, user_id, name_support, del_st) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+        KEY user_id (user_id){$index}
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
+}
+
+$mode = (string)($argv[1] ?? 'worker');
+$pdo = benchmarkPdo();
+
+if ($mode === 'seed') {
+    $chatCount = max(1000, min(200000, (int)($argv[2] ?? 10000)));
+    $pdo->exec('DROP TABLE IF EXISTS lh_msg_standard');
+    $pdo->exec('DROP TABLE IF EXISTS lh_msg_optimized');
+    createBenchmarkTable($pdo, 'lh_msg_standard', false);
+    createBenchmarkTable($pdo, 'lh_msg_optimized', true);
+    $standardInsert = $pdo->prepare('INSERT INTO lh_msg_standard (id, msg, meta_msg, time, chat_id, user_id, name_support, del_st) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+    $optimizedInsert = $pdo->prepare('INSERT INTO lh_msg_optimized (id, msg, meta_msg, time, chat_id, user_id, name_support, del_st) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
     $pdo->beginTransaction();
     for ($chatId = 1; $chatId <= $chatCount; $chatId++) {
         for ($offset = 0; $offset < 4; $offset++) {
             $messageId = (($chatId - 1) * 4) + $offset + 1;
             $userId = ($offset % 2) === 0 ? 0 : 1;
-            $insert->execute(array($messageId, '', '', 1700000000 + $messageId, $chatId, $userId, '', 0));
+            $row = array($messageId, '', '', 1700000000 + $messageId, $chatId, $userId, '', 0);
+            $standardInsert->execute($row);
+            $optimizedInsert->execute($row);
         }
         if (($chatId % 500) === 0) {
             $pdo->commit();
@@ -50,7 +59,7 @@ if ($mode === 'seed') {
         }
     }
     if ($pdo->inTransaction()) $pdo->commit();
-    echo json_encode(array('seeded_chats' => $chatCount, 'seeded_messages' => $chatCount * 4), JSON_THROW_ON_ERROR) . PHP_EOL;
+    echo json_encode(array('seeded_chats' => $chatCount, 'seeded_messages_per_schema' => $chatCount * 4), JSON_THROW_ON_ERROR) . PHP_EOL;
     exit(0);
 }
 
@@ -60,16 +69,18 @@ $chatCount = max(1000, (int)(getenv('KOSHOP_BENCH_CHATS') ?: 10000));
 $worker = max(0, (int)(getenv('KOSHOP_BENCH_WORKER') ?: 0));
 $iterations = max(1, min(100, (int)(getenv('KOSHOP_BENCH_ITERATIONS') ?: 10)));
 $batchSize = 500;
-$samples = array();
-$queryPlan = array();
-$rowsChecked = 0;
-$unreadChecked = 0;
+$results = array(
+    'standard' => array('samples_ms' => array(), 'rows_checked' => 0, 'unread_checked' => 0, 'query_plan' => array()),
+    'optimized' => array('samples_ms' => array(), 'rows_checked' => 0, 'unread_checked' => 0, 'query_plan' => array()),
+);
+$tables = array('standard' => 'lh_msg_standard', 'optimized' => 'lh_msg_optimized');
+
 for ($iteration = 0; $iteration < $iterations; $iteration++) {
     $startChat = (($worker * $iterations + $iteration) * $batchSize) % ($chatCount - $batchSize + 1) + 1;
     $markers = array();
     for ($chatId = $startChat; $chatId < $startChat + $batchSize; $chatId++) {
-        // Each synthetic chat has buyer/seller/buyer/seller messages; the cursor
-        // sits after the first buyer message, leaving exactly one unread buyer message.
+        // Each chat has buyer/seller/buyer/seller messages; the cursor sits
+        // after the first buyer message, leaving exactly one unread buyer message.
         $markers[] = array(
             'chat_id' => $chatId,
             'has_read_message_id' => true,
@@ -78,39 +89,34 @@ for ($iteration = 0; $iteration < $iterations; $iteration++) {
         );
     }
     $plan = koshopBuildUnreadQueryPlan($markers);
-    $query = 'SELECT chat_id, COUNT(*) AS unread_count FROM lh_msg WHERE user_id = 0 AND (' . $plan['where'] . ') GROUP BY chat_id';
-    $statement = $pdo->prepare($query);
-    if ($iteration === 0) {
-        $explain = $pdo->prepare('EXPLAIN ' . $query);
-        $explain->execute($plan['params']);
-        $queryPlan = array_map(static function ($row) {
-            return array(
-                'table' => $row['table'] ?? null,
-                'access_type' => $row['type'] ?? null,
-                'key' => $row['key'] ?? null,
-                'estimated_rows' => isset($row['rows']) ? (int)$row['rows'] : null,
-                'extra' => $row['Extra'] ?? null,
-            );
-        }, $explain->fetchAll());
+    foreach ($tables as $variant => $table) {
+        $query = 'SELECT chat_id, COUNT(*) AS unread_count FROM ' . $table . ' WHERE user_id = 0 AND (' . $plan['where'] . ') GROUP BY chat_id';
+        $statement = $pdo->prepare($query);
+        if ($iteration === 0) {
+            $explain = $pdo->prepare('EXPLAIN ' . $query);
+            $explain->execute($plan['params']);
+            $results[$variant]['query_plan'] = array_map(static function ($row) {
+                return array(
+                    'table' => $row['table'] ?? null,
+                    'access_type' => $row['type'] ?? null,
+                    'key' => $row['key'] ?? null,
+                    'estimated_rows' => isset($row['rows']) ? (int)$row['rows'] : null,
+                    'extra' => $row['Extra'] ?? null,
+                );
+            }, $explain->fetchAll());
+        }
+        $started = hrtime(true);
+        $statement->execute($plan['params']);
+        $rows = $statement->fetchAll();
+        $elapsedMs = (hrtime(true) - $started) / 1000000;
+        $unread = array_sum(array_map(static fn($row) => (int)$row['unread_count'], $rows));
+        if (count($rows) !== $batchSize || $unread !== $batchSize) {
+            throw new RuntimeException($variant . ' unread query mismatch: rows=' . count($rows) . ', unread=' . $unread);
+        }
+        $results[$variant]['samples_ms'][] = round($elapsedMs, 3);
+        $results[$variant]['rows_checked'] += count($rows);
+        $results[$variant]['unread_checked'] += $unread;
     }
-    $started = hrtime(true);
-    $statement->execute($plan['params']);
-    $rows = $statement->fetchAll();
-    $elapsedMs = (hrtime(true) - $started) / 1000000;
-    $unread = array_sum(array_map(static fn($row) => (int)$row['unread_count'], $rows));
-    if (count($rows) !== $batchSize || $unread !== $batchSize) {
-        throw new RuntimeException('Unread query result mismatch: rows=' . count($rows) . ', unread=' . $unread);
-    }
-    $samples[] = round($elapsedMs, 3);
-    $rowsChecked += count($rows);
-    $unreadChecked += $unread;
 }
 
-echo json_encode(array(
-    'worker' => $worker,
-    'samples_ms' => $samples,
-    'rows_checked' => $rowsChecked,
-    'unread_checked' => $unreadChecked,
-    'schema' => 'LHC installer lh_msg schema + koshop index: PRIMARY(id), chat_id_id(chat_id,id), user_id(user_id), chat_user_id_id(chat_id,user_id,id)',
-    'query_plan' => $queryPlan,
-), JSON_THROW_ON_ERROR) . PHP_EOL;
+echo json_encode(array('worker' => $worker, 'results' => $results), JSON_THROW_ON_ERROR) . PHP_EOL;
