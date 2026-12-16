@@ -56,6 +56,7 @@ import { createConversationLoader } from '../utils/conversation-loader.mjs'
 import { mergeMessages, latestMessageId } from '../utils/message-history.mjs'
 import { resolveChatAction } from '../utils/chatActionPolicy.mjs'
 import { getConversationDraft, setConversationDraft } from '../utils/conversation-drafts.mjs'
+import { isUncertainMessageRequest, uncertainMessageRequestText } from '../utils/message-request-outcome.mjs'
 import { compressImage, getVideoThumbnail, isImage, isVideo } from '../utils/chatMedia'
 import TopBar from '../components/TopBar.vue'
 import MessageBubble from '../components/MessageBubble.vue'
@@ -92,9 +93,14 @@ const operationControllers = new Set<AbortController>()
 function beginOperation(timeoutMs: number) {
   const controller = new AbortController()
   operationControllers.add(controller)
-  const timeout = window.setTimeout(() => controller.abort(), timeoutMs)
+  let timedOut = false
+  const timeout = window.setTimeout(() => {
+    timedOut = true
+    controller.abort()
+  }, timeoutMs)
   return {
     controller,
+    timedOut: () => timedOut,
     finish() {
       clearTimeout(timeout)
       operationControllers.delete(controller)
@@ -185,6 +191,8 @@ async function sendCard(item: any) {
   if (!id || sendingCard.value) return
   sendingCard.value = true
   const operation = beginOperation(15000)
+  let responseStatus: number | undefined
+  let responseParsed = true
   const product = picker.value === 'products'
   const payload = product
     ? {
@@ -214,7 +222,8 @@ async function sendCard(item: any) {
       body: JSON.stringify(payload),
       signal: operation.controller.signal,
     })
-    const data = await response.json().catch(() => ({}))
+    responseStatus = response.status
+    const data = await response.json().then(value => value && typeof value === 'object' ? value : {}).catch(() => { responseParsed = false; return {} })
     if (!response.ok || !data.ok) throw new Error(data.message || '卡片发送失败')
     if (route.value.chatId === id) {
       picker.value = ''
@@ -222,7 +231,13 @@ async function sendCard(item: any) {
       if (data.message) appendMessages([data.message], true, false)
     }
   } catch (e: any) {
-    if (e?.name !== 'AbortError' && route.value.chatId === id) error.value = e.message || '卡片发送失败'
+    if (route.value.chatId === id) {
+      if (isUncertainMessageRequest({ timedOut: operation.timedOut(), status: responseStatus, responseParsed, errorName: e?.name })) {
+        error.value = uncertainMessageRequestText('卡片发送')
+      } else if (e?.name !== 'AbortError') {
+        error.value = e.message || '卡片发送失败'
+      }
+    }
   } finally {
     operation.finish()
     sendingCard.value = false
@@ -342,6 +357,8 @@ async function send(content: string, complete: (success: boolean) => void = () =
   }
   error.value = ''
   const operation = beginOperation(15000)
+  let responseStatus: number | undefined
+  let responseParsed = true
   try {
     const response = await fetch(`/api/koshop-seller/messages/conversations/${id}/messages`, {
       method: 'POST',
@@ -349,7 +366,8 @@ async function send(content: string, complete: (success: boolean) => void = () =
       body: JSON.stringify({ content }),
       signal: operation.controller.signal,
     })
-    const data = await response.json().catch(() => ({}))
+    responseStatus = response.status
+    const data = await response.json().then(value => value && typeof value === 'object' ? value : {}).catch(() => { responseParsed = false; return {} })
     if (!response.ok || !data.ok) throw new Error(data.message || '发送失败')
     if (route.value.chatId === id) {
       complete(true)
@@ -357,7 +375,13 @@ async function send(content: string, complete: (success: boolean) => void = () =
     } else complete(false)
   } catch (e: any) {
     complete(false)
-    if (e?.name !== 'AbortError' && route.value.chatId === id) error.value = e.message || '发送失败，请稍后重试'
+    if (route.value.chatId === id) {
+      if (isUncertainMessageRequest({ timedOut: operation.timedOut(), status: responseStatus, responseParsed, errorName: e?.name })) {
+        error.value = uncertainMessageRequestText('发送')
+      } else if (e?.name !== 'AbortError') {
+        error.value = e.message || '发送失败，请稍后重试'
+      }
+    }
   } finally {
     operation.finish()
   }
@@ -376,14 +400,21 @@ async function upload(file: File, done: () => void) {
     return
   }
   const operation = beginOperation(60000)
+  let responseStatus: number | undefined
+  let responseParsed = true
+  let uploadAction = '上传'
 
   try {
     const type = isVideo(file) ? 'video' : isImage(file) ? 'image' : ''
     if (!type) throw new Error('文件格式不支持')
+    uploadAction = type === 'image' ? '图片上传' : '视频上传'
     error.value = '正在上传...'
     const uploadFile = type === 'image' ? await compressImage(file) : file
     const thumbnail = type === 'video' ? await getVideoThumbnail(file) : null
-    if (operation.controller.signal.aborted || route.value.chatId !== id) return
+    if (operation.controller.signal.aborted || route.value.chatId !== id) {
+      if (route.value.chatId === id && operation.timedOut()) error.value = '上传准备超时，文件尚未提交，请重新选择文件。'
+      return
+    }
     const form = new FormData()
     form.append('file', uploadFile, file.name)
     form.append('type', type)
@@ -394,11 +425,18 @@ async function upload(file: File, done: () => void) {
       body: form,
       signal: operation.controller.signal,
     })
-    const data = await response.json().catch(() => ({}))
+    responseStatus = response.status
+    const data = await response.json().then(value => value && typeof value === 'object' ? value : {}).catch(() => { responseParsed = false; return {} })
     if (!response.ok || !data.ok) throw new Error(data.message || '上传失败')
     if (route.value.chatId === id && data.message) appendMessages([data.message], true, false)
   } catch (e: any) {
-    if (e?.name !== 'AbortError' && route.value.chatId === id) error.value = e.message || '上传失败'
+    if (route.value.chatId === id) {
+      if (isUncertainMessageRequest({ timedOut: operation.timedOut(), status: responseStatus, responseParsed, errorName: e?.name })) {
+        error.value = uncertainMessageRequestText(uploadAction)
+      } else if (e?.name !== 'AbortError') {
+        error.value = e.message || '上传失败'
+      }
+    }
   } finally {
     operation.finish()
     finish()
