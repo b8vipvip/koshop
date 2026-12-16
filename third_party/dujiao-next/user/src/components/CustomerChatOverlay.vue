@@ -14,6 +14,7 @@
 
         <main ref="list" class="min-h-0 flex-1 space-y-4 overflow-y-auto p-4">
           <p class="text-center text-sm text-gray-400">{{ status }}</p>
+          <button v-if="hasOlderMessages" type="button" class="mx-auto block rounded-lg bg-white px-3 py-2 text-sm text-slate-600 disabled:opacity-50" :disabled="loadingOlderMessages" @click="loadOlderMessages">{{ loadingOlderMessages ? '正在加载…' : '加载更早消息' }}</button>
 
           <div class="rounded-xl bg-white/80 p-3.5 text-[15px] leading-6 text-gray-700">
             欢迎您光临本店<br>
@@ -123,9 +124,10 @@
             <button
               v-if="hasDraft"
               type="submit"
+              :disabled="sending"
               class="koshop-chat-send h-11 rounded-xl bg-orange-500 px-3 text-[15px] font-bold text-white"
             >
-              发送
+              {{ sending ? '发送中' : '发送' }}
             </button>
 
             <button
@@ -153,6 +155,7 @@ import { useRouter } from 'vue-router'
 import { useUserAuthStore } from '../stores/userAuth'
 import { compressImage, getVideoThumbnail } from '../utils/chatMedia'
 import { publicChatSessionKey } from '../utils/publicChatSession.mjs'
+import { mergePublicChatMessages, latestPublicChatMessageId } from '../utils/publicChatMessages.mjs'
 
 type Message = {
   card?: any
@@ -179,6 +182,9 @@ const isComposing = ref(false)
 const chatViewportHeight = ref('100dvh')
 const messages = ref<Message[]>([])
 const status = ref('正在连接店铺客服…')
+const sending = ref(false)
+const hasOlderMessages = ref(false)
+const loadingOlderMessages = ref(false)
 const list = ref<HTMLElement | null>(null)
 
 const context = ref<any>({}); const choices=ref<any[]>([]); const picker=ref('')
@@ -222,6 +228,9 @@ const clearSession = () => {
 }
 const session = ref<{ id: number; hash: string } | null>(readSession())
 const timer = ref<number>()
+let messageCursor = 0
+let messagesLoaded = false
+let messageLoadInFlight = false
 let identityVersion = 0
 let identityController = new AbortController()
 let previousBodyOverflow = ''
@@ -356,23 +365,92 @@ const scroll = async () => {
 }
 
 const load = async () => {
-  if (!session.value) return
+  if (!session.value || messageLoadInFlight) return
+  const initial = !messagesLoaded
+  const keepBottom = !initial && isNearBottom()
+  messageLoadInFlight = true
+  let rebuildSession = false
+  let catchUp = false
 
   try {
-    const data = await request('messages')
+    const action = initial ? 'messages?limit=50' : `messages?after_id=${messageCursor}&limit=100`
+    const data = await request(action)
     if (!data.ok) throw new Error(data.message || '消息同步失败')
-    messages.value = data.items || []
+    const incoming = data.items || []
+    messages.value = initial
+      ? mergePublicChatMessages([], incoming)
+      : mergePublicChatMessages(messages.value, incoming)
+    messageCursor = latestPublicChatMessageId(messages.value)
+    messagesLoaded = true
+    if (initial) hasOlderMessages.value = Boolean(data.pagination?.hasOlder)
+    catchUp = Boolean(data.pagination?.hasMore)
     status.value = '店铺客服在线，您可以直接留言'
-    await scroll()
+    if (initial || (incoming.length && keepBottom)) await scroll()
   } catch (e: any) {
     if (e?.name === 'AbortError') return
     if (e.status === 403 || String(e.message).includes('会话无效')) {
       clearSession()
       session.value = null
-      await start()
-      return
+      messages.value = []
+      messageCursor = 0
+      messagesLoaded = false
+      hasOlderMessages.value = false
+      rebuildSession = true
+    } else {
+      status.value = '消息同步失败，正在重试'
     }
-    status.value = '消息同步失败，正在重试'
+  } finally {
+    messageLoadInFlight = false
+  }
+
+  if (rebuildSession) {
+    await start()
+    return
+  }
+  if (catchUp) void load()
+}
+
+const isNearBottom = () => {
+  if (!list.value) return true
+  return list.value.scrollHeight - list.value.scrollTop - list.value.clientHeight < 120
+}
+
+const loadOlderMessages = async () => {
+  if (!session.value || !hasOlderMessages.value || loadingOlderMessages.value || !messages.value.length) return
+  const beforeId = Number(messages.value[0]?.id)
+  if (!Number.isFinite(beforeId) || beforeId <= 0) return
+  loadingOlderMessages.value = true
+  const previousHeight = list.value?.scrollHeight || 0
+  const previousTop = list.value?.scrollTop || 0
+  try {
+    const data = await request(`messages?before_id=${beforeId}&limit=50`)
+    if (!data.ok) throw new Error(data.message || '历史消息加载失败')
+    messages.value = mergePublicChatMessages(data.items || [], messages.value)
+    hasOlderMessages.value = Boolean(data.pagination?.hasOlder)
+    await nextTick()
+    if (list.value) list.value.scrollTop = previousTop + (list.value.scrollHeight - previousHeight)
+  } catch (error: any) {
+    if (error?.name !== 'AbortError') status.value = error.message || '历史消息加载失败'
+  } finally {
+    loadingOlderMessages.value = false
+  }
+}
+
+const stopPolling = () => {
+  if (timer.value) clearInterval(timer.value)
+  timer.value = undefined
+}
+
+const startPolling = () => {
+  stopPolling()
+  if (open.value && !document.hidden) timer.value = window.setInterval(() => void load(), 2500)
+}
+
+const onVisibilityChange = () => {
+  if (document.hidden) stopPolling()
+  else if (open.value) {
+    void load()
+    startPolling()
   }
 }
 
@@ -404,10 +482,7 @@ const start = async () => {
     await load()
 
     if (startVersion !== identityVersion) return
-    if (open.value) {
-      if (timer.value) clearInterval(timer.value)
-      timer.value = window.setInterval(() => void load(), 2500)
-    }
+    startPolling()
   } catch (error: any) {
     if (error?.name === 'AbortError') return
     console.warn('[KoshopChat]', 'start', { status: error?.status || 0 })
@@ -427,7 +502,7 @@ const close = () => {
   open.value = false
   more.value = false
   emoji.value = false
-  if (timer.value) clearInterval(timer.value)
+  stopPolling()
   identityController.abort()
   identityController = new AbortController()
   removeViewportListeners()
@@ -436,35 +511,45 @@ const close = () => {
 
 const send = async (canRebuildSession: boolean | Event = true) => {
   const content = draft.value.trim()
-  if (!content || isComposing.value) return
+  if (!content || isComposing.value || sending.value) return
+  sending.value = true
 
   try {
     if (!session.value) await start()
     if (!session.value) throw new Error('客服连接失败，请稍后重试')
-    const data = await request('send', {
+
+    const postMessage = () => request('send', {
       method: 'POST',
       body: JSON.stringify({ content })
     })
-
-    if (!data.ok || !data.message) {
-      throw new Error(data.message || '消息发送失败，请重试')
+    let data: any
+    try {
+      data = await postMessage()
+    } catch (error: any) {
+      const invalidSession = error?.status === 403 || String(error?.message).includes('会话无效')
+      if (canRebuildSession === false || !invalidSession) throw error
+      clearSession()
+      session.value = null
+      messagesLoaded = false
+      messageCursor = 0
+      await start()
+      if (!session.value) throw error
+      data = await postMessage()
     }
 
-    messages.value.push(data.message)
-    draft.value = ''
+    if (!data.ok || !data.message) throw new Error(data.message || '消息发送失败，请重试')
+    messages.value = mergePublicChatMessages(messages.value, [data.message])
+    messageCursor = Math.max(messageCursor, latestPublicChatMessageId(messages.value))
+    if (draft.value.trim() === content) draft.value = ''
     status.value = '店铺客服在线，您可以直接留言'
     await scroll()
   } catch (e: any) {
-    if (e?.name === 'AbortError') return
-    if (canRebuildSession !== false && (e.status === 403 || String(e.message).includes('会话无效'))) {
-      clearSession()
-      session.value = null
-      await start()
-      if (session.value) return send(false)
+    if (e?.name !== 'AbortError') {
+      console.warn('[KoshopChat]', 'send', { status: e?.status || 0 })
+      status.value = '消息发送失败，请稍后重试'
     }
-    if (e?.name === 'AbortError') return
-    console.warn('[KoshopChat]', 'send', { status: e?.status || 0 })
-    status.value = '消息发送失败，请稍后重试'
+  } finally {
+    sending.value = false
   }
 }
 
@@ -489,18 +574,25 @@ watch(identityKey, () => {
   identityVersion++
   identityController.abort()
   identityController = new AbortController()
-  if (timer.value) clearInterval(timer.value)
+  stopPolling()
   session.value = readSession()
   messages.value = []
+  messageCursor = 0
+  messagesLoaded = false
+  hasOlderMessages.value = false
   context.value = {}
   choices.value = []
   picker.value = ''
   status.value = '正在连接店铺客服…'
   if (open.value) void start()
 })
-onMounted(() => addEventListener('koshop:open-chat', show))
+onMounted(() => {
+  addEventListener('koshop:open-chat', show)
+  document.addEventListener('visibilitychange', onVisibilityChange)
+})
 onBeforeUnmount(() => {
   removeEventListener('koshop:open-chat', show)
+  document.removeEventListener('visibilitychange', onVisibilityChange)
   close()
 })
 </script>

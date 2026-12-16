@@ -1,5 +1,5 @@
 <?php
-header('Content-Type: application/json; charset=utf-8'); require_once __DIR__ . '/unread-query-plan.php'; require_once __DIR__ . '/conversation-filters.php'; require_once __DIR__ . '/conversation-flags.php';
+header('Content-Type: application/json; charset=utf-8'); require_once __DIR__ . '/unread-query-plan.php'; require_once __DIR__ . '/last-message-query-plan.php'; require_once __DIR__ . '/conversation-filters.php'; require_once __DIR__ . '/conversation-flags.php';
 header('Cache-Control: no-store');
 
 require_once __DIR__ . '/auth.php';
@@ -142,7 +142,18 @@ function koshopAutoAcceptChat($c, $sellerName = 'admin') {
 function koshopSaveChatVariables($c, $vars) { $c->chat_variables=json_encode($vars,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES); $c->updateThis(); }
 function koshopMarkSellerRead($c) { $v=koshopChatVariables($c);$v['koshop_seller_read_at']=time();$lastId=(int)koshopSafeProp($c,'last_msg_id',0);if($lastId>0)$v['koshop_seller_read_message_id']=$lastId;$c->user_status=1;koshopSaveChatVariables($c,$v); }
 function koshopMarkBuyerRead($c) { $v=koshopChatVariables($c);$v['koshop_buyer_read_at']=time();$lastId=(int)koshopSafeProp($c,'last_msg_id',0);if($lastId>0)$v['koshop_buyer_read_message_id']=$lastId;koshopSaveChatVariables($c,$v); }
-function koshopLastMessage($id) { try { $x=erLhcoreClassModelmsg::getList(array('filter'=>array('chat_id'=>$id),'sort'=>'id DESC','limit'=>1)); return $x?reset($x):null; } catch(Throwable $e){ return null; } }
+function koshopLoadFallbackLastMessages($chatIds) {
+    $plan = koshopBuildFallbackLastMessageQueryPlan($chatIds);
+    if ($plan['sql'] === '') return array();
+
+    $stmt = ezcDbInstance::get()->prepare($plan['sql']);
+    $stmt->execute($plan['params']);
+    $messages = array();
+    foreach ($stmt->fetchAll(PDO::FETCH_OBJ) as $message) {
+        $messages[(int)$message->chat_id] = $message;
+    }
+    return $messages;
+}
 function koshopUnreadCounts($chats) {
     $markers = array();
     foreach ((array)$chats as $chat) {
@@ -180,13 +191,20 @@ function koshopChatItems($chats) {
             $lastMessages[(int)$message->id] = $message;
         }
     }
+
+    // Legacy chats with no valid last_msg_id are resolved in one bounded query,
+    // never by issuing one message lookup per conversation.
+    $fallbackChatIds = array();
+    foreach ((array)$chats as $chat) {
+        $lastId = (int)koshopSafeProp($chat, 'last_msg_id', 0);
+        if ($lastId <= 0 || !isset($lastMessages[$lastId])) $fallbackChatIds[] = (int)$chat->id;
+    }
+    $fallbackMessages = koshopLoadFallbackLastMessages($fallbackChatIds);
     $unreadCounts = koshopUnreadCounts($chats);
     $items = array();
     foreach ((array)$chats as $chat) {
         $lastId = (int)koshopSafeProp($chat, 'last_msg_id', 0);
-        $last = $lastMessages[$lastId] ?? null;
-        // Compatibility fallback only for legacy chats that have no last_msg_id.
-        if (!$last) $last = koshopLastMessage($chat->id);
+        $last = $lastMessages[$lastId] ?? ($fallbackMessages[(int)$chat->id] ?? null);
         $items[] = chatItem($chat, $last, (int)($unreadCounts[(int)$chat->id] ?? 0));
     }
     return $items;
@@ -202,7 +220,7 @@ try {
         $count = 0;
         $beforeId = null;
         do {
-            $params = array('sort' => 'id DESC', 'limit' => 500);
+            $params = array('filter' => array('user_status' => 0), 'sort' => 'id DESC', 'limit' => 500);
             if ($beforeId !== null) $params['filterlt'] = array('id' => $beforeId);
             $unreadChats = erLhcoreClassModelChat::getList($params);
             if (!$unreadChats) break;
