@@ -169,15 +169,6 @@ function koshopPersistSellerReply($c, $m, $kind = 'text') {
     }
 }
 
-function koshopLastMessage($id) {
-    try {
-        $messages = erLhcoreClassModelmsg::getList(array('filter' => array('chat_id' => (int)$id), 'sort' => 'id DESC', 'limit' => 1));
-        return $messages ? reset($messages) : null;
-    } catch (Throwable $e) {
-        error_log('[koshopchat] Legacy last-message lookup failed for chat ' . (int)$id . ': ' . $e->getMessage());
-        return null;
-    }
-}
 function koshopUnreadCounts($chats) {
     $markers = array();
     foreach ((array)$chats as $chat) {
