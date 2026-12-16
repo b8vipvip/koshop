@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { readFileSync } from 'node:fs'
 import { getConversationDraft, setConversationDraft } from '../src/utils/conversation-drafts.mjs'
 
 test('drafts stay isolated by conversation and can be cleared independently', () => {
@@ -24,4 +25,12 @@ test('draft storage is bounded and evicts the oldest inactive conversation', () 
   assert.equal(getConversationDraft(drafts, 1), '')
   assert.equal(getConversationDraft(drafts, 2), 'draft-2')
   assert.equal(getConversationDraft(drafts, 101), 'draft-101')
+})
+
+test('message detail binds the composer to the active conversation draft', () => {
+  const page = readFileSync(new URL('../src/pages/MessageDetailPage.vue', import.meta.url), 'utf8')
+  assert.ok(page.includes(':key="String(route.chatId || \'\')"'))
+  assert.ok(page.includes(':draft="currentDraft"'))
+  assert.ok(page.includes('@draft-change="saveDraft(route.chatId, $event)"'))
+  assert.ok(page.includes('const currentDraft = computed(() => getConversationDraft('))
 })
