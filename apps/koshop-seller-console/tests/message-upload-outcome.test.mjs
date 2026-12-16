@@ -54,19 +54,12 @@ test('a route-change abort during upload does not show a false timeout warning',
 test('retrying the same timed-out media upload reuses its idempotency key', async () => {
   const requestIds = []
   let calls = 0
-  class FormDataFixture {
-    values = new Map()
-    append(key, value) { this.values.set(key, value) }
-    get(key) { return this.values.get(key) }
-  }
   const view = fixture(async (_url, options) => {
     requestIds.push(options.body.get('requestId'))
     calls++
     if (calls === 1) throw new DOMException('aborted', 'AbortError')
     return { ok: true, status: 200, json: async () => ({ ok: true, message: { id: 902 } }) }
   }, true)
-  // Replace the fixture's FormData global with a recording implementation.
-  view.upload = view.upload
   await view.upload({ name: 'buyer-proof.png', size: 1234, lastModified: 77 }, () => {})
   await view.upload({ name: 'buyer-proof.png', size: 1234, lastModified: 77 }, () => {})
   assert.equal(requestIds.length, 2)
