@@ -23,7 +23,7 @@
           <b v-if="c.unreadCount">{{c.unreadCount}}</b>
         </div>
       </button>
-      <div v-if="!props.readOnly" class="conversation-actions">
+      <div v-if="!readOnly" class="conversation-actions">
         <button type="button" :aria-label="(c.isStarred?'取消星标':'添加星标') + '：' + (String(c.buyerName ?? '').trim() || '访客')" :title="c.isStarred?'取消星标':'添加星标'" @click.stop="$emit('toggle-star',c)">
           <Star :fill="c.isStarred?'currentColor':'none'" :class="{marked:c.isStarred}"/>
         </button>
@@ -37,10 +37,12 @@
 </template>
 
 <script setup lang="ts">
+import { computed } from 'vue'
 import { navigate } from '../router'
 import { Pin, Star } from 'lucide-vue-next'
 
 const props = defineProps<{ items: any[]; activeId?: string | number; readOnly?: boolean }>()
+const readOnly = computed(() => Boolean(props.readOnly))
 defineEmits<{
   (event: 'toggle-star', chat: any): void
   (event: 'toggle-pin', chat: any): void
