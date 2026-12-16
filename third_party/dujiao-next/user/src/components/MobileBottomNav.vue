@@ -48,13 +48,14 @@ import { useCartStore } from '../stores/cart'
 import { useAppStore } from '../stores/app'
 
 const route = useRoute()
+const navigationPath = computed(() => route.path.replace(/\/$/, '') || '/')
 const { t } = useI18n()
 const cartStore = useCartStore()
 const appStore = useAppStore()
 
 const cartCount = computed(() => cartStore.totalItems)
 const topLevelPaths = new Set(['/', '/products', '/cart', '/auth/login', '/me'])
-const showBottomNav = computed(() => topLevelPaths.has(route.path))
+const showBottomNav = computed(() => topLevelPaths.has(navigationPath.value))
 const isListMode = computed(() => appStore.config?.template_mode === 'list')
 
 const navItems = computed(() => {
@@ -68,7 +69,7 @@ const navItems = computed(() => {
 })
 
 const isActive = (path: string) => {
-  if (path === '/') return route.path === '/'
-  return route.path.startsWith(path)
+  if (path === '/') return navigationPath.value === '/'
+  return navigationPath.value.startsWith(path)
 }
 </script>
