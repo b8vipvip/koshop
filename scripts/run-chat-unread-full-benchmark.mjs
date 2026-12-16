@@ -55,7 +55,7 @@ for (const worker of workers) {
   }
   for (const sample of worker.samples) {
     if (sample.chats_scanned !== scanChats || sample.unread_count !== scanChats
-      || sample.batches !== expectedBatches || sample.total_queries !== expectedBatches * 2) {
+      || sample.batches !== expectedBatches || sample.chat_queries !== expectedBatches + 1 || sample.message_queries !== expectedBatches || sample.total_queries !== expectedBatches * 2 + 1) {
       throw new Error(`Worker ${worker.worker} produced an incomplete or incorrect unread scan: ${JSON.stringify(sample)}`)
     }
   }
@@ -81,7 +81,9 @@ const report = {
   samples: samples.length,
   batch_size: 500,
   batches_per_poll: expectedBatches,
-  sql_queries_per_poll: expectedBatches * 2,
+  chat_queries_per_poll: expectedBatches + 1,
+  message_queries_per_poll: expectedBatches,
+  sql_queries_per_poll: expectedBatches * 2 + 1,
   unread_count_per_poll: scanChats,
   poll_budget_ms: 5000,
   total_elapsed: summarize('elapsed_ms'),
