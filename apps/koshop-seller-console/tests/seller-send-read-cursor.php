@@ -30,11 +30,15 @@ $sendStart = strpos($source, "if (\$action === 'messages' && \$_SERVER['REQUEST_
 $sendEnd = strpos($source, 'if ($action === ' . "'messages')", $sendStart + 1);
 sellerCursorCheck($sendStart !== false && $sendEnd !== false, 'Seller send action must exist.');
 $sendBranch = substr($source, $sendStart, $sendEnd - $sendStart);
-sellerCursorCheck(strpos($sendBranch, 'koshopMarkSellerRead($c)') !== false,
-    'The seller send action must advance the cursor after saving the reply.');
-sellerCursorCheck(strpos($sendBranch, 'Failed to persist seller reply chat state') !== false,
+sellerCursorCheck(strpos($sendBranch, 'koshopPersistSellerReply($c, $m, \'text\')') !== false,
+    'The seller text-send action must use the shared reply-state helper.');
+$replyStart = strpos($source, 'function koshopPersistSellerReply(');
+$replyEnd = strpos($source, "\nfunction ", $replyStart + 1);
+sellerCursorCheck($replyStart !== false && $replyEnd !== false, 'Shared seller reply-state helper must exist.');
+$replyHelper = substr($source, $replyStart, $replyEnd - $replyStart);
+sellerCursorCheck(strpos($replyHelper, 'Failed to persist seller ') !== false,
     'Seller chat state persistence failures must be logged.');
-sellerCursorCheck(strpos($sendBranch, 'Failed to advance seller read cursor after reply') !== false,
+sellerCursorCheck(strpos($replyHelper, 'Failed to advance seller read cursor after ') !== false,
     'Seller read cursor failures must be logged.');
 
 echo "PASS seller send advances both message-ID and timestamp read cursors.\n";
