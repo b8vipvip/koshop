@@ -12,7 +12,7 @@ function deferred() {
 function fixture(fetchImpl) {
   const source = readFileSync(new URL('../src/pages/MessageDetailPage.vue', import.meta.url), 'utf8')
   const start = source.indexOf('async function sendCard(')
-  const end = source.indexOf('\\n\\nconst nearBottom', start)
+  const end = source.indexOf('\n\nconst nearBottom', start)
   assert.ok(start >= 0 && end > start, 'sendCard implementation must be present')
   const { outputText } = ts.transpileModule(source.slice(start, end), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
