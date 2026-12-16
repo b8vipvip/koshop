@@ -169,7 +169,10 @@ const formatDate = (dateString: string) => {
   })
 }
 
+let loadSequence = 0
+
 const loadPosts = async () => {
+  const sequence = ++loadSequence
   loading.value = true
   try {
     const params: Record<string, any> = {
@@ -182,19 +185,26 @@ const loadPosts = async () => {
       params.search = keyword
     }
     const response = await postAPI.list(params)
+    if (sequence !== loadSequence) return
     posts.value = response.data.data || []
     if (response.data.pagination) {
       total.value = response.data.pagination.total || 0
       totalPages.value = response.data.pagination.total_page || 0
     }
   } catch (error) {
-    console.error('Failed to load posts:', error)
+    if (sequence === loadSequence) console.error('Failed to load posts:', error)
   } finally {
-    loading.value = false
+    if (sequence === loadSequence) loading.value = false
   }
 }
 
 const debouncedLoadPosts = debounceAsync(loadPosts, 300)
+const scheduleLoadPosts = () => {
+  // Supersede old results immediately, not after the debounce delay.
+  ++loadSequence
+  loading.value = true
+  debouncedLoadPosts()
+}
 
 const goToPost = (slug: string) => {
   router.push(`/blog/${slug}`)
@@ -203,13 +213,13 @@ const goToPost = (slug: string) => {
 const changePage = (page: number) => {
   if (page < 1 || page > totalPages.value) return
   currentPage.value = page
-  debouncedLoadPosts()
+  scheduleLoadPosts()
   window.scrollTo({ top: 0, behavior: 'smooth' })
 }
 
 watch(searchKeyword, () => {
   currentPage.value = 1
-  debouncedLoadPosts()
+  scheduleLoadPosts()
 })
 
 onMounted(() => {
@@ -217,6 +227,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  ++loadSequence
   debouncedLoadPosts.cancel()
 })
 </script>
