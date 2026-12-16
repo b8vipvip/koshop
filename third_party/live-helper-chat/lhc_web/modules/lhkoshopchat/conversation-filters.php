@@ -36,3 +36,22 @@ function koshopFilterConversationItems($items, $tab = 'reception', $filter = 'on
 
     return $filtered;
 }
+
+function koshopSortConversationItems($items) {
+    $items = array_values((array)$items);
+    usort($items, function ($a, $b) {
+        $pinOrder = (int)!empty($b['isPinned']) <=> (int)!empty($a['isPinned']);
+        if ($pinOrder !== 0) return $pinOrder;
+
+        $timeOrder = (int)($b['lastMessageTime'] ?? 0) <=> (int)($a['lastMessageTime'] ?? 0);
+        if ($timeOrder !== 0) return $timeOrder;
+
+        // Several messages can share the same second-level timestamp. Use the
+        // monotonic LHC message ID so new activity still moves ahead on polling.
+        $messageOrder = (int)($b['lastMessageId'] ?? 0) <=> (int)($a['lastMessageId'] ?? 0);
+        if ($messageOrder !== 0) return $messageOrder;
+
+        return (int)($b['id'] ?? 0) <=> (int)($a['id'] ?? 0);
+    });
+    return $items;
+}

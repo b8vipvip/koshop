@@ -34,3 +34,16 @@ test('inbox requests are cancelled or invalidated on filter changes and unmount'
   assert.ok(page.includes("query.set('poll', '1')"))
   assert.ok(page.includes('@click="loadMore"'))
 })
+
+test('same-second activity uses the latest message ID before the conversation ID', () => {
+  const merged = mergeConversationItems(
+    [
+      { id: 1, lastMessageTime: 100, lastMessageId: 10 },
+      { id: 2, lastMessageTime: 100, lastMessageId: 20 },
+      { id: 4, lastMessageTime: 100, lastMessageId: 0 },
+      { id: 5, lastMessageTime: 100, lastMessageId: 0 },
+    ],
+    [{ id: 1, lastMessageTime: 100, lastMessageId: 30 }],
+  )
+  assert.deepEqual(merged.map(item => item.id), [1, 2, 5, 4])
+})

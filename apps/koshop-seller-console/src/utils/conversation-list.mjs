@@ -9,7 +9,11 @@ export function mergeConversationItems(existing = [], fresh = []) {
   return [...byId.values()].sort((a, b) => {
     const pinOrder = Number(Boolean(b.isPinned)) - Number(Boolean(a.isPinned))
     if (pinOrder) return pinOrder
-    return Number(b.lastMessageTime || 0) - Number(a.lastMessageTime || 0)
+    const activityOrder = Number(b.lastMessageTime || 0) - Number(a.lastMessageTime || 0)
+    if (activityOrder) return activityOrder
+    const messageOrder = Number(b.lastMessageId || 0) - Number(a.lastMessageId || 0)
+    if (messageOrder) return messageOrder
+    return Number(b.id || 0) - Number(a.id || 0)
   })
 }
 
