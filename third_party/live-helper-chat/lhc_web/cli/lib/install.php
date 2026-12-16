@@ -59,7 +59,7 @@ class Install
     }
 
     function step2() {
-        $Errors = []
+        $Errors = [];
         $database = $this->settings['db'];
         foreach ($database as $key => $value) {
             if (!filter_var($database[$key], FILTER_UNSAFE_RAW)) {
