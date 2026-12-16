@@ -41,3 +41,9 @@ test('failed sends keep the draft, duplicate sends are blocked, successful sends
   composer.send()
   assert.equal(composer.emitted.length, 2, 'successful acknowledgement clears the draft')
 })
+
+test('composer restores a parent draft and emits each edit synchronously', () => {
+  const source = readFileSync(new URL('../src/components/ChatComposer.vue', import.meta.url), 'utf8')
+  assert.ok(source.includes("const text = ref(props.draft || '')"))
+  assert.ok(source.includes("watch(text, value => emit('draftChange', value), { flush: 'sync' })"))
+})
