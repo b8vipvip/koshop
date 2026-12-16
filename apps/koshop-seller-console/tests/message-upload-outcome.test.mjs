@@ -19,11 +19,11 @@ function fixture(fetchImpl, timedOut = false) {
   const appendMessages = () => {}
   const upload = new Function('route', 'error', 'beginOperation', 'appendMessages', 'fetch',
     'isUncertainMessageRequest', 'uncertainMessageRequestText', 'isImage', 'isVideo',
-    'compressImage', 'getVideoThumbnail', outputText + '; return upload')(
+    'compressImage', 'getVideoThumbnail', 'FormData', outputText + '; return upload')(
     route, error, beginOperation, appendMessages, fetchImpl,
     isUncertainMessageRequest, uncertainMessageRequestText,
     file => file.name.endsWith('.png'), () => false,
-    async file => file, async () => null,
+    async file => file, async () => null, class FormDataFixture { append() {} },
   )
   return { upload, route, error }
 }
@@ -42,6 +42,8 @@ test('a route-change abort during upload does not show a false timeout warning',
   let rejectRequest
   const view = fixture(() => new Promise((_resolve, reject) => { rejectRequest = reject }))
   const pending = view.upload({ name: 'buyer-proof.png' }, () => done++)
+  await new Promise(setImmediate)
+  assert.equal(typeof rejectRequest, 'function')
   view.route.value = { chatId: 'chat-b' }
   rejectRequest(new DOMException('route changed', 'AbortError'))
   await pending
