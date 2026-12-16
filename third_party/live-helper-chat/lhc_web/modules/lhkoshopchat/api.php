@@ -133,10 +133,16 @@ function koshopAutoAcceptChat($c, $sellerName = 'admin') {
             try {
                 $c->updateThis();
             } catch (Throwable $e) {
-                try { $c->saveThis(); } catch (Throwable $e2) {}
+                try {
+                    $c->saveThis();
+                } catch (Throwable $fallbackError) {
+                    error_log('[koshopchat] Failed to persist auto-accepted chat state; updateThis: ' . $e->getMessage() . '; saveThis: ' . $fallbackError->getMessage());
+                }
             }
         }
-    } catch (Throwable $e) {}
+    } catch (Throwable $e) {
+        error_log('[koshopchat] Failed to auto-accept queued chat: ' . $e->getMessage());
+    }
 }
 
 function koshopSaveChatVariables($c, $vars) { $c->chat_variables=json_encode($vars,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES); $c->updateThis(); }
@@ -576,14 +582,31 @@ try {
                 erLhcoreClassChat::markAsRead($c);
             }
         } catch (Throwable $e) {
+            error_log('[koshopchat] LHC markAsRead failed; applying user_status fallback: ' . $e->getMessage());
             try {
                 $c->user_status = 1;
                 $c->updateThis();
-            } catch (Throwable $e2) {}
+            } catch (Throwable $fallbackError) {
+                error_log('[koshopchat] Failed to persist user_status fallback after read: ' . $fallbackError->getMessage());
+            }
         }
 
-        koshopMarkSellerRead($c);
-        try { $c->user_status = 1; foreach (array('has_unread_messages','has_unread_op_messages') as $p) { try { $c->$p = 0; } catch (Throwable $e) {} } $c->updateThis(); } catch (Throwable $e) {}
+        try {
+            koshopMarkSellerRead($c);
+        } catch (Throwable $e) {
+            error_log('[koshopchat] Failed to advance seller read cursor on explicit read: ' . $e->getMessage());
+            throw $e;
+        }
+
+        try {
+            $c->user_status = 1;
+            foreach (array('has_unread_messages', 'has_unread_op_messages') as $property) {
+                try { $c->$property = 0; } catch (Throwable $propertyError) {}
+            }
+            $c->updateThis();
+        } catch (Throwable $e) {
+            error_log('[koshopchat] Failed to persist legacy unread flags after explicit read: ' . $e->getMessage());
+        }
         out(array('ok' => true));
     }
 
