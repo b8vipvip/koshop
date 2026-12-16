@@ -1,4 +1,3 @@
-
 name: koshop CI
 
 on:
@@ -127,3 +126,50 @@ jobs:
       - name: Check server syntax
         working-directory: apps/koshop-seller-console
         run: npm run check:server
+
+  dujiao-admin-build:
+    name: Dujiao-Next admin build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: third_party/dujiao-next/admin/package-lock.json
+
+      - name: Install dependencies
+        working-directory: third_party/dujiao-next/admin
+        run: npm ci
+
+      - name: Build admin console
+        working-directory: third_party/dujiao-next/admin
+        run: npm run build
+
+      - name: Build fullstack admin assets
+        working-directory: third_party/dujiao-next/admin
+        run: npm run build:fullstack
+
+  dujiao-api-test:
+    name: Dujiao-Next API tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Go
+        uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: third_party/dujiao-next/api/go.mod
+          cache: true
+          cache-dependency-path: third_party/dujiao-next/api/go.sum
+
+      - name: Run API tests
+        working-directory: third_party/dujiao-next/api
+        run: go test ./...
