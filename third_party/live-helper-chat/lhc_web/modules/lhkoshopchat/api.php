@@ -246,7 +246,8 @@ try {
         $count = 0;
         $beforeId = null;
         do {
-            $params = array('filter' => array('user_status' => 0), 'sort' => 'id DESC', 'limit' => 500);
+            // Preserve cursor-based unread semantics across status 0 and status 1 chats.
+            $params = array('sort' => 'id DESC', 'limit' => 500);
             if ($beforeId !== null) $params['filterlt'] = array('id' => $beforeId);
             $unreadChats = erLhcoreClassModelChat::getList($params);
             if (!$unreadChats) break;
@@ -419,6 +420,10 @@ try {
             $c->user_status = 1;
             $c->updateThis();
         } catch (Throwable $e) {}
+
+        // A seller reply acknowledges all buyer messages up to this new message ID.
+        // Keep the stable read cursor in sync with user_status=1.
+        try { koshopMarkSellerRead($c); } catch (Throwable $e) {}
 
         out(array('ok' => true, 'message' => koshopMessageItem($m, $c, $sellerAvatar)));    }
 
