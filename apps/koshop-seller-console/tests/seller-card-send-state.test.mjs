@@ -1,0 +1,65 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import test from 'node:test'
+import ts from 'typescript'
+
+function deferred() {
+  let resolve
+  const promise = new Promise(done => { resolve = done })
+  return { promise, resolve }
+}
+
+function fixture(fetchImpl) {
+  const source = readFileSync(new URL('../src/pages/MessageDetailPage.vue', import.meta.url), 'utf8')
+  const start = source.indexOf('async function sendCard(')
+  const end = source.indexOf('\n\nconst nearBottom', start)
+  assert.ok(start >= 0 && end > start, 'sendCard implementation must be present')
+  const { outputText } = ts.transpileModule(source.slice(start, end), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  })
+  const route = { value: { chatId: 'chat-44' } }
+  const sendingCard = { value: false }
+  const picker = { value: 'products' }
+  const choices = { value: [{ id: 'product-1' }] }
+  const error = { value: '' }
+  const appended = []
+  const beginOperation = () => ({ controller: new AbortController(), finish() {} })
+  const appendMessages = messages => appended.push(...messages)
+  const sendCard = new Function('route', 'sendingCard', 'picker', 'choices', 'error',
+    'beginOperation', 'appendMessages', 'fetch', outputText + '; return sendCard')(
+    route, sendingCard, picker, choices, error, beginOperation, appendMessages, fetchImpl,
+  )
+  return { sendCard, sendingCard, picker, error, appended }
+}
+
+test('card sends are single-flight while a request is pending', async () => {
+  const pending = deferred()
+  let calls = 0
+  const view = fixture(() => { calls++; return pending.promise })
+  const item = { id: 'product-1', title: '商品 A', price: '10.00', cover: '/a.png' }
+
+  const first = view.sendCard(item)
+  const second = view.sendCard(item)
+  assert.equal(calls, 1)
+  assert.equal(view.sendingCard.value, true)
+
+  pending.resolve({ ok: true, json: async () => ({ ok: true, message: { id: 901 } }) })
+  await Promise.all([first, second])
+
+  assert.equal(view.sendingCard.value, false)
+  assert.equal(view.picker.value, '')
+  assert.deepEqual(view.appended, [{ id: 901 }])
+})
+
+test('a failed card send releases the lock and preserves the selected card picker', async () => {
+  const view = fixture(async () => ({
+    ok: false,
+    json: async () => ({ ok: false, message: '上游发送失败' }),
+  }))
+
+  await view.sendCard({ id: 'product-1', title: '商品 A', price: '10.00' })
+
+  assert.equal(view.sendingCard.value, false)
+  assert.equal(view.picker.value, 'products')
+  assert.equal(view.error.value, '上游发送失败')
+})

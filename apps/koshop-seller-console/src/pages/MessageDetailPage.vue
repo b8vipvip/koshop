@@ -24,7 +24,7 @@
 
       <div v-if="picker" class="card-picker">
         <input v-if="picker==='products'" v-model="keyword" placeholder="搜索商品" @input="loadChoices" />
-        <button v-for="x in choices" :key="x.id" @click="sendCard(x)">
+        <button v-for="x in choices" :key="x.id" :disabled="sendingCard" :aria-busy="sendingCard" @click="sendCard(x)">
           <b>{{ picker==='products' ? x.title : x.orderNo }}</b>
           <span>{{ picker==='products' ? '¥'+x.price : x.productTitle+' · ¥'+x.amount+' · '+x.statusText }}</span>
         </button>
@@ -34,6 +34,9 @@
       <QuickActionPanel v-if="more && !readOnly" @action="action" />
       <ChatComposer
         v-if="!readOnly"
+        :key="String(route.chatId || '')"
+        :draft="currentDraft"
+        @draft-change="saveDraft(route.chatId, $event)"
         ref="composer"
         @openQuick="quickPage=true"
         @send="send"
@@ -52,6 +55,7 @@ import { formatBeijingDateTime } from '../utils/time'
 import { createConversationLoader } from '../utils/conversation-loader.mjs'
 import { mergeMessages, latestMessageId } from '../utils/message-history.mjs'
 import { resolveChatAction } from '../utils/chatActionPolicy.mjs'
+import { getConversationDraft, setConversationDraft } from '../utils/conversation-drafts.mjs'
 import { compressImage, getVideoThumbnail, isImage, isVideo } from '../utils/chatMedia'
 import TopBar from '../components/TopBar.vue'
 import MessageBubble from '../components/MessageBubble.vue'
@@ -69,6 +73,9 @@ const composer = ref<any>()
 const conversationLoader = createConversationLoader()
 const picker = ref('')
 const choices = ref<any[]>([])
+const sendingCard = ref(false)
+const draftsByConversation = ref<Record<string, string>>({})
+const currentDraft = computed(() => getConversationDraft(draftsByConversation.value, route.value.chatId))
 const keyword = ref('')
 const hasOlder = ref(false)
 const loadingOlder = ref(false)
@@ -93,6 +100,11 @@ function beginOperation(timeoutMs: number) {
       operationControllers.delete(controller)
     },
   }
+}
+
+function saveDraft(chatId: string | number | null | undefined, value: string) {
+  if (chatId === undefined || chatId === null || String(chatId) === '') return
+  draftsByConversation.value = setConversationDraft(draftsByConversation.value, chatId, value)
 }
 
 function abortOperations() {
@@ -170,7 +182,8 @@ function appendMessages(incoming: any[], forceScroll = false, advanceCursor = fa
 
 async function sendCard(item: any) {
   const id = route.value.chatId
-  if (!id) return
+  if (!id || sendingCard.value) return
+  sendingCard.value = true
   const operation = beginOperation(15000)
   const product = picker.value === 'products'
   const payload = product
@@ -212,6 +225,7 @@ async function sendCard(item: any) {
     if (e?.name !== 'AbortError' && route.value.chatId === id) error.value = e.message || '卡片发送失败'
   } finally {
     operation.finish()
+    sendingCard.value = false
   }
 }
 

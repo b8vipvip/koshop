@@ -32,8 +32,9 @@
 import { onBeforeUnmount, ref, watch } from 'vue'
 import { MessageSquare, Smile, Plus, Camera, Image, ShoppingBag, ClipboardList, Video } from 'lucide-vue-next'
 
-const emit = defineEmits(['send', 'upload', 'action', 'openQuick'])
-const text = ref('')
+const props = defineProps<{ draft?: string }>()
+const emit = defineEmits(['send', 'upload', 'action', 'openQuick', 'draftChange'])
+const text = ref(props.draft || '')
 const sending = ref(false)
 const input = ref<HTMLTextAreaElement>()
 const camera = ref<HTMLInputElement>()
@@ -53,6 +54,12 @@ const tools: any[] = [
 ]
 let searchTimer: number | undefined
 let searchSequence = 0
+
+watch(() => props.draft, value => {
+  if (typeof value === 'string' && value !== text.value) text.value = value
+})
+
+watch(text, value => emit('draftChange', value), { flush: 'sync' })
 
 function send() {
   const content = text.value.trim()
