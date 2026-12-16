@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import ts from 'typescript'
-import { isUncertainMessageRequest, uncertainMessageRequestText } from '../src/utils/message-request-outcome.mjs'
+import { clearIdempotencyKey, getOrCreateIdempotencyKey, isUncertainMessageRequest, uncertainMessageRequestText } from '../src/utils/message-request-outcome.mjs'
 
 function fixture(fetchImpl, timedOut = false) {
   const source = readFileSync(new URL('../src/pages/MessageDetailPage.vue', import.meta.url), 'utf8')
@@ -19,10 +19,10 @@ function fixture(fetchImpl, timedOut = false) {
   const beginOperation = () => operation
   const appendMessages = () => {}
   const send = new Function('route', 'error', 'beginOperation', 'appendMessages', 'fetch',
-    'isUncertainMessageRequest', 'uncertainMessageRequestText',
+    'isUncertainMessageRequest', 'uncertainMessageRequestText', 'getOrCreateIdempotencyKey', 'clearIdempotencyKey',
     outputText + '; return send')(
     route, error, beginOperation, appendMessages, fetchImpl,
-    isUncertainMessageRequest, uncertainMessageRequestText,
+    isUncertainMessageRequest, uncertainMessageRequestText, getOrCreateIdempotencyKey, clearIdempotencyKey,
   )
   return { send, route, error, outcomes }
 }
@@ -74,4 +74,21 @@ test('a definitive 4xx rejection keeps its server error and a route-change abort
   await pending
   assert.equal(switched.error.value, '')
   assert.deepEqual(switched.outcomes, [false])
+})
+
+test('retrying the same timed-out text send reuses its idempotency key', async () => {
+  const requestIds = []
+  let calls = 0
+  const view = fixture(async (_url, options) => {
+    const payload = JSON.parse(options.body)
+    requestIds.push(payload.requestId)
+    calls++
+    if (calls === 1) throw new DOMException('aborted', 'AbortError')
+    return { ok: true, status: 200, json: async () => ({ ok: true, message: { id: 901 } }) }
+  }, true)
+
+  await view.send('同一条回复', () => {})
+  await view.send('同一条回复', () => {})
+  assert.equal(requestIds.length, 2)
+  assert.equal(requestIds[0], requestIds[1])
 })
