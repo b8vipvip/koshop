@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { fetchWithTimeout } from '../server/upstream-request.mjs'
+import { fetchWithTimeout, readJsonWithTimeout } from '../server/upstream-request.mjs'
 
 test('passes successful upstream responses through', async () => {
   const response = { ok: true, status: 200 }
