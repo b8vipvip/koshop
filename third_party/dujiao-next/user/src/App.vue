@@ -38,8 +38,9 @@ import CustomerChatOverlay from './components/CustomerChatOverlay.vue'
 // config 由 router.beforeEach 统一加载，无需在此重复调用
 const appStore = useAppStore()
 const route = useRoute()
+const navigationPath = computed(() => route.path.replace(/\/$/, '') || '/')
 const topLevelPaths = new Set(['/', '/products', '/cart', '/me', '/auth/login', '/blog', '/notice', '/about'])
-const hideTopNav = computed(() => route.meta.hideTopNav === true || !topLevelPaths.has(route.path))
+const hideTopNav = computed(() => route.meta.hideTopNav === true || !topLevelPaths.has(navigationPath.value))
 </script>
 
 <style>
