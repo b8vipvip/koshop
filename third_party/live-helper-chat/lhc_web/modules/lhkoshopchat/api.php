@@ -248,10 +248,30 @@ function koshopLegacyLastMessages($chatIds) {
                 $messages[(int)$message->chat_id] = $message;
             }
         } catch (Throwable $e) {
-            // Preserve best-effort behavior if a batch read fails, but make the
-            // N+1 fallback visible so database/index regressions are diagnosable.
-            error_log('[koshopchat] Batched legacy last-message lookup failed; using per-chat fallback: ' . $e->getMessage());
-            foreach ($batch as $id) $messages[$id] = koshopLastMessage($id);
+            // Keep the fallback batched as well. A database regression must not
+            // turn one conversation-list request into one query per legacy chat.
+            error_log('[koshopchat] Batched legacy last-message lookup failed; using grouped fallback: ' . $e->getMessage());
+            try {
+                $placeholders = implode(',', array_fill(0, count($batch), '?'));
+                $fallback = ezcDbInstance::get()->prepare(
+                    "SELECT m.chat_id, m.msg, m.time FROM lh_msg AS m
+                     INNER JOIN (
+                        SELECT chat_id, MAX(id) AS latest_id
+                        FROM lh_msg
+                        WHERE chat_id IN ($placeholders)
+                        GROUP BY chat_id
+                     ) AS latest ON latest.latest_id = m.id"
+                );
+                if ($fallback === false || !$fallback->execute($batch)) {
+                    throw new RuntimeException('Could not load grouped legacy latest messages');
+                }
+                foreach ($fallback->fetchAll(PDO::FETCH_OBJ) as $message) {
+                    $messages[(int)$message->chat_id] = $message;
+                }
+            } catch (Throwable $fallbackError) {
+                error_log('[koshopchat] Grouped legacy last-message fallback failed; leaving messages unavailable: ' . $fallbackError->getMessage());
+                foreach ($batch as $id) $messages[$id] = null;
+            }
         }
     }
     return $messages;
