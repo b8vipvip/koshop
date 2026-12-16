@@ -27,7 +27,7 @@
 
     <p v-if="tip" class="toast">{{ tip }}</p>
     <div v-if="loading && !items.length" class="empty">正在加载历史会话…</div>
-    <ConversationList :items="items" read-only />
+    <ConversationList v-if="items.length" :items="items" read-only />
     <div v-if="hasMore" class="load-more">
       <button type="button" :disabled="loading || loadingMore" @click="loadMore">
         {{ loadingMore ? '正在加载…' : '加载更多历史会话' }}
