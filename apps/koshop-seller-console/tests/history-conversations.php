@@ -1,0 +1,96 @@
+<?php
+require_once dirname(__DIR__, 3) . '/third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/conversation-filters.php';
+
+class CapturedHistoryPage extends Exception {}
+class erLhcoreClassModelChat {
+    public static array $rows = [];
+    public static array $queries = [];
+
+    public static function getList(array $params): array {
+        self::$queries[] = $params;
+        $rows = self::$rows;
+        if (isset($params['filter']['status'])) {
+            $rows = array_values(array_filter($rows, fn($chat) => (int)$chat->status === (int)$params['filter']['status']));
+        }
+        if (isset($params['filterlt']['id'])) {
+            $rows = array_values(array_filter($rows, fn($chat) => (int)$chat->id < (int)$params['filterlt']['id']));
+        }
+        usort($rows, fn($a, $b) => $b->id <=> $a->id);
+        return array_slice($rows, 0, (int)$params['limit']);
+    }
+}
+function koshopChatItems($chats): array {
+    return array_map(function($chat) {
+        return array(
+            'id' => (int)$chat->id,
+            'status' => (int)$chat->status === 2 ? 'closed' : 'active',
+            'isOnline' => false,
+            'isStarred' => ((int)$chat->id % 3) === 0,
+            'hasOrders' => ((int)$chat->id % 5) === 0,
+            'hasProduct' => ((int)$chat->id % 7) === 0,
+            'source' => ((int)$chat->id % 11) === 0 ? 'marketing' : 'storefront',
+            'buyerName' => 'Buyer ' . (int)$chat->id,
+            'lastMessage' => 'Message ' . (int)$chat->id,
+            'buyerEmail' => '',
+            'buyerPhone' => '',
+            'lastMessageTime' => (int)$chat->id,
+        );
+    }, $chats);
+}
+function out($payload, $status = 200): never {
+    throw new CapturedHistoryPage(json_encode(array('payload' => $payload, 'status' => $status), JSON_THROW_ON_ERROR));
+}
+function historyCheck(bool $condition, string $message): void {
+    if (!$condition) throw new RuntimeException($message);
+}
+
+$source = file_get_contents(dirname(__DIR__, 3) . '/third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/api.php');
+$start = strpos($source, 'if ($action === \'conversations\') {');
+$end = strpos($source, "\n\n    " . '$c = erLhcoreClassModelChat::fetch($id);', $start);
+historyCheck($start !== false && $end !== false, 'Could not locate conversations endpoint.');
+$branch = substr($source, $start, $end - $start);
+
+for ($i = 1; $i <= 131; $i++) {
+    erLhcoreClassModelChat::$rows[] = (object) array('id' => $i, 'status' => ($i % 2 === 0 ? 2 : 1));
+}
+
+function runHistoryPage(string $branch, array $query): array {
+    $action = 'conversations';
+    $id = 0;
+    $_GET = $query;
+    erLhcoreClassModelChat::$queries = [];
+    try {
+        eval($branch);
+    } catch (CapturedHistoryPage $response) {
+        return json_decode($response->getMessage(), true, flags: JSON_THROW_ON_ERROR);
+    }
+    throw new RuntimeException('History endpoint did not return a response.');
+}
+
+$first = runHistoryPage($branch, array('history' => '1', 'pageSize' => 50, 'filter' => 'all'));
+$firstIds = array_column($first['payload']['items'], 'id');
+historyCheck($first['status'] === 200 && $firstIds === range(131, 82), 'First history page must return 50 conversations in stable descending ID order.');
+historyCheck($first['payload']['pagination']['hasMore'] === true && $first['payload']['pagination']['nextBeforeId'] === 82,
+    'First history page must return a stable before_id cursor.');
+
+$second = runHistoryPage($branch, array('history' => '1', 'pageSize' => 50, 'filter' => 'all', 'before_id' => 82));
+$secondIds = array_column($second['payload']['items'], 'id');
+historyCheck($secondIds === range(81, 32), 'Second history page must continue after the cursor without duplicates.');
+historyCheck(count(array_intersect($firstIds, $secondIds)) === 0, 'History pages must not overlap.');
+
+$third = runHistoryPage($branch, array('history' => '1', 'pageSize' => 50, 'filter' => 'all', 'before_id' => 32));
+$thirdIds = array_column($third['payload']['items'], 'id');
+historyCheck($thirdIds === range(31, 1) && $third['payload']['pagination']['hasMore'] === false,
+    'Final history page must return all remaining conversations and stop.');
+
+$closed = runHistoryPage($branch, array('history' => '1', 'pageSize' => 50, 'filter' => 'closed'));
+$closedIds = array_column($closed['payload']['items'], 'id');
+historyCheck($closedIds === range(130, 32, -2), 'Closed history must apply the same status filter to results and pagination.');
+historyCheck($closed['payload']['pagination']['hasMore'] === true && $closed['payload']['pagination']['nextBeforeId'] === 32,
+    'Closed history cursor must point to the last returned closed conversation.');
+
+$search = runHistoryPage($branch, array('history' => '1', 'pageSize' => 50, 'filter' => 'all', 'keyword' => 'Buyer 1'));
+historyCheck(count($search['payload']['items']) === 43, 'History search must scan older batches until the requested page is filled or the archive ends.');
+historyCheck($search['payload']['pagination']['hasMore'] === false, 'Search should report no more pages after scanning the complete fixture.');
+
+echo "PASS read-only conversation history: cursor paging, no overlap, filters, search and bounded scan.\\n";

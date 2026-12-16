@@ -259,6 +259,71 @@ try {
     }
 
     if ($action === 'conversations') {
+        if ((string)($_GET['history'] ?? '') === '1') {
+            $size = min(100, max(1, (int)($_GET['pageSize'] ?? 50)));
+            $tab = (string)($_GET['tab'] ?? 'reception');
+            $filter = strtolower(trim((string)($_GET['filter'] ?? 'all')));
+            $keyword = trim((string)($_GET['keyword'] ?? ''));
+            if (strlen($keyword) > 400) $keyword = function_exists('mb_substr') ? mb_substr($keyword, 0, 200, 'UTF-8') : substr($keyword, 0, 400);
+            $beforeId = (int)($_GET['before_id'] ?? 0);
+            if ($beforeId < 0) out(array('ok' => false, 'message' => '历史会话游标无效'), 400);
+
+            $scanBudget = 500;
+            $batchSize = 100;
+            $scanned = 0;
+            $cursor = $beforeId;
+            $items = array();
+            $hasMore = false;
+
+            // History is opt-in and cursor-paginated. It never participates in
+            // the 2.5s live inbox poll and never auto-accepts or marks chats read.
+            while ($scanned < $scanBudget && count($items) <= $size) {
+                $batchLimit = min($batchSize, $scanBudget - $scanned);
+                $params = array('sort' => 'id DESC', 'limit' => $batchLimit);
+                if ($filter === 'closed') $params['filter'] = array('status' => 2);
+                if ($cursor > 0) $params['filterlt'] = array('id' => $cursor);
+
+                $batch = erLhcoreClassModelChat::getList($params);
+                if (!$batch) {
+                    $hasMore = false;
+                    break;
+                }
+
+                $scanned += count($batch);
+                $batchIds = array_map(function ($chat) { return (int)$chat->id; }, $batch);
+                $cursor = min($batchIds);
+                $batchItems = koshopChatItems($batch);
+                $items = array_merge($items, koshopFilterConversationItems($batchItems, $tab, $filter, $keyword));
+
+                if (count($batch) < $batchLimit) {
+                    $hasMore = false;
+                    break;
+                }
+                $hasMore = true;
+            }
+
+            $hasExtra = count($items) > $size;
+            if ($hasExtra) {
+                $items = array_slice($items, 0, $size);
+                // Resume immediately after the last returned conversation so
+                // matches remaining in the scanned batch are not skipped.
+                $cursor = (int)end($items)['id'];
+                $hasMore = true;
+            }
+            $truncated = $hasMore && $scanned >= $scanBudget;
+            out(array(
+                'ok' => true,
+                'items' => $items,
+                'pagination' => array(
+                    'pageSize' => $size,
+                    'hasMore' => $hasMore,
+                    'nextBeforeId' => $cursor,
+                    'scanned' => $scanned,
+                    'truncated' => $truncated
+                )
+            ));
+        }
+
         $page = max(1, (int)($_GET['page'] ?? 1));
         $size = min(100, max(1, (int)($_GET['pageSize'] ?? 30)));
         $tab = (string)($_GET['tab'] ?? 'reception');
