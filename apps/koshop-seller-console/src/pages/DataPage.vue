@@ -76,7 +76,7 @@
 </template>
 
 <script setup lang="ts">
-import {computed,onMounted,ref,watch} from 'vue'
+import {computed,onBeforeUnmount,onMounted,ref,watch} from 'vue'
 import TopBar from '../components/TopBar.vue'
 import {navigate,route} from '../router'
 import {logout} from '../auth'
@@ -172,15 +172,31 @@ function recordSub(x:any){
   return x.channel || ''
 }
 
+let activeLoad: AbortController | undefined
+let loadedPath: string | undefined
+
+function cancelLoad() {
+  const previous = activeLoad
+  activeLoad = undefined
+  previous?.abort()
+}
+
 async function load(){
+  const path = route.value.path
+  cancelLoad()
+  const request = new AbortController()
+  activeLoad = request
+  if (loadedPath !== path) detail.value = undefined
+  loadedPath = path
   loading.value=true
   error.value=''
   try{
-    const id=route.value.path.match(new RegExp(`^/${props.kind}/([^/]+)$`))?.[1]
+    const id=path.match(new RegExp(`^/${props.kind}/([^/]+)$`))?.[1]
     const q=new URLSearchParams({page:'1',pageSize:'20',keyword:keyword.value,status:status.value})
     const url=`/api/koshop-seller/${props.kind}${id?'/'+id:'?'+q}`
-    const r=await fetch(url,{credentials:'include'})
+    const r=await fetch(url,{credentials:'include',signal:request.signal})
     const j=await r.json()
+    if(activeLoad !== request) return
     if(!r.ok||!j.ok)throw Error(j.message)
     if(id)detail.value=j.data
     else if(props.kind==='settings')data.value=j.data
@@ -189,9 +205,12 @@ async function load(){
       summary.value=j.summary||{}
     }
   }catch(e:any){
-    error.value=e.message||'Dujiao Admin 接口暂不可用'
+    if(activeLoad === request) error.value=e.message||'Dujiao Admin 接口暂不可用'
   }finally{
-    loading.value=false
+    if(activeLoad === request) {
+      activeLoad = undefined
+      loading.value=false
+    }
   }
 }
 
@@ -201,4 +220,5 @@ function open(id:any){
 
 watch(()=>route.value.path,()=>load())
 onMounted(load)
+onBeforeUnmount(cancelLoad)
 </script>
