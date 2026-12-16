@@ -46,3 +46,18 @@ test('pagination accepts common upstream field names and rejects invalid bounds'
     page: 1, page_size: 20, total: 0, total_count: 99,
   }), { page: 1, pageSize: 20, total: 0 })
 })
+
+test('product cover normalization accepts image URL strings and object-shaped images', () => {
+  assert.equal(
+    normalizeProduct({ id: 21, images: [{}, { url: '/uploads/product-a.jpg' }] }).cover,
+    '/uploads/product-a.jpg?v=21',
+  )
+  assert.equal(
+    normalizeProduct({ id: 22, cover: { path: '/uploads/product-b.webp' } }).cover,
+    '/uploads/product-b.webp?v=22',
+  )
+  assert.equal(
+    normalizeProduct({ id: 23, images: ['/uploads/product-c.png'] }).cover,
+    '/uploads/product-c.png?v=23',
+  )
+})
