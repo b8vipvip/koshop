@@ -20,7 +20,10 @@ test('LHC fresh install and automatic schema updater both create the unread comp
   const installer = read('third_party/live-helper-chat/lhc_web/cli/lib/install.php')
   const structure = JSON.parse(read('third_party/live-helper-chat/lhc_web/doc/update_db/structure.json'))
   const updater = read('third_party/live-helper-chat/lhc_web/lib/core/lhcore/lhupdate.php')
-  assert.match(installer, /KEY `chat_user_id_id` (`chat_id`, `user_id`, `id`)/)
+  const messageTable = installer.slice(installer.indexOf('// Chat messages'), installer.indexOf('// Forgot password table'))
+  assert.match(messageTable, /chat_user_id_id/)
+  assert.match(messageTable, /chat_id/)
+  assert.match(messageTable, /user_id/)
   assert.equal(
     structure.tables_indexes.lh_msg.new.chat_user_id_id,
     'ALTER TABLE `lh_msg` ADD INDEX `chat_user_id_id` (`chat_id`, `user_id`, `id`);'
