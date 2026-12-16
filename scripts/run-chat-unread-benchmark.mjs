@@ -58,6 +58,8 @@ const report = {
   total_queries: samples.length,
   rows_checked: totalRows,
   unread_checked: totalUnread,
+  schema: workers[0].schema,
+  query_plan: workers[0].query_plan,
   average_ms: Number((sum / samples.length).toFixed(3)),
   p50_ms: Number(percentile(samples, 0.50).toFixed(3)),
   p95_ms: Number(percentile(samples, 0.95).toFixed(3)),
