@@ -214,20 +214,21 @@ async function sendCard(item: any) {
         createdAt: item.createdAt,
         text: `[订单] ${item.orderNo}`,
       }
-  const requestId = getOrCreateIdempotencyKey(id, 'card', payload)
-  payload.requestId = requestId
+  const requestPayload = payload
+  const requestId = getOrCreateIdempotencyKey(id, 'card', requestPayload)
+  const requestBody = { ...requestPayload, requestId }
 
   try {
     const response = await fetch(`/api/koshop-seller/messages/conversations/${id}/cards`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(payload),
+      body: JSON.stringify(requestBody),
       signal: operation.controller.signal,
     })
     responseStatus = response.status
     const data = await response.json().then(value => { if (value && typeof value === 'object' && !Array.isArray(value) && typeof value.ok === 'boolean') return value; responseParsed = false; return {} }).catch(() => { responseParsed = false; return {} })
     if (!response.ok || !data.ok) throw new Error(data.message || '卡片发送失败')
-    clearIdempotencyKey(id, 'card', Object.fromEntries(Object.entries(payload).filter(([key]) => key !== 'requestId')), requestId)
+    clearIdempotencyKey(id, 'card', requestPayload, requestId)
     if (route.value.chatId === id) {
       picker.value = ''
       choices.value = []
