@@ -1,0 +1,112 @@
+<?php
+
+function idempotencyCheck(bool $condition, string $message): void {
+    if (!$condition) throw new RuntimeException($message);
+}
+
+class ezcDbInstance {
+    public static PDO $db;
+    public static function get(): PDO { return self::$db; }
+}
+
+$source = file_get_contents(dirname(__DIR__, 3) . '/third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/api.php');
+$start = strpos($source, 'class KoshopIdempotencyException');
+$end = strpos($source, 'function koshopUnreadCounts(', $start);
+idempotencyCheck($start !== false && $end > $start, 'Production idempotency helpers must exist.');
+eval(substr($source, $start, $end - $start));
+
+$db = new PDO('sqlite::memory:', null, null, array(PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION));
+ezcDbInstance::$db = $db;
+$db->exec('CREATE TABLE lh_msg (id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER NOT NULL, msg TEXT NOT NULL)');
+$db->exec('CREATE TABLE lh_koshop_message_idempotency (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    chat_id INTEGER NOT NULL,
+    action TEXT NOT NULL,
+    request_id TEXT NOT NULL,
+    payload_hash TEXT NOT NULL,
+    message_id INTEGER NOT NULL DEFAULT 0,
+    response_json TEXT DEFAULT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    UNIQUE(chat_id, action, request_id)
+)');
+
+idempotencyCheck(
+    koshopSellerReplyPayloadHash('text', array('b' => 2, 'a' => 1))
+        === koshopSellerReplyPayloadHash('text', array('a' => 1, 'b' => 2)),
+    'Payload hashing must not depend on associative key order.'
+);
+idempotencyCheck(
+    koshopRequireIdempotencyKey('4f62e5bb-7b37-4c7a-90c0-2d90d7a8f0b1') === '4f62e5bb-7b37-4c7a-90c0-2d90d7a8f0b1',
+    'A UUID request key must be accepted.'
+);
+try {
+    koshopRequireIdempotencyKey('bad');
+    throw new RuntimeException('Invalid request IDs must be rejected.');
+} catch (KoshopIdempotencyException $e) {
+    idempotencyCheck($e->httpStatus === 400, 'Invalid request IDs must return HTTP 400.');
+}
+
+$payloadHash = koshopSellerReplyPayloadHash('text', array('content' => '同一条消息'));
+$requestId = '4f62e5bb-7b37-4c7a-90c0-2d90d7a8f0b1';
+$created = 0;
+$create = function () use ($db, &$created) {
+    ++$created;
+    $stmt = $db->prepare('INSERT INTO lh_msg (chat_id, msg) VALUES (?, ?)');
+    $stmt->execute(array(44, '同一条消息'));
+    $messageId = (int)$db->lastInsertId();
+    return array('ok' => true, 'message' => array('id' => $messageId, 'content' => '同一条消息'));
+};
+
+$first = koshopExecuteIdempotentSellerReply(44, 'text', $requestId, $payloadHash, $create);
+idempotencyCheck($created === 1 && (int)$first['message']['id'] === 1, 'The first request must create exactly one message.');
+$replay = koshopExecuteIdempotentSellerReply(44, 'text', $requestId, $payloadHash, function () use (&$created) {
+    ++$created;
+    throw new RuntimeException('A replay must not execute the message callback.');
+});
+idempotencyCheck($created === 1, 'A replay must not create a second message.');
+idempotencyCheck(!empty($replay['idempotentReplay']) && (int)$replay['message']['id'] === 1,
+    'A replay must return the original persisted response.');
+idempotencyCheck((int)$db->query('SELECT COUNT(*) FROM lh_msg')->fetchColumn() === 1,
+    'Only one LHC message may exist for a repeated request ID.');
+
+try {
+    koshopExecuteIdempotentSellerReply(44, 'text', $requestId,
+        koshopSellerReplyPayloadHash('text', array('content' => '不同内容')), $create);
+    throw new RuntimeException('Reusing a key for different content must fail.');
+} catch (KoshopIdempotencyException $e) {
+    idempotencyCheck($e->httpStatus === 409, 'A request-key payload mismatch must return HTTP 409.');
+}
+idempotencyCheck($created === 1, 'A conflicting payload must not run the create callback.');
+
+$retryAfterRollback = '7ac2c9f4-54f0-4a15-9b80-1e0e1d0a6c31';
+$rollbackHash = koshopSellerReplyPayloadHash('card', array('productId' => 88));
+try {
+    koshopExecuteIdempotentSellerReply(44, 'card', $retryAfterRollback, $rollbackHash, function () use ($db) {
+        $db->exec("INSERT INTO lh_msg (chat_id, msg) VALUES (44, 'must roll back')");
+        throw new RuntimeException('synthetic message persistence failure');
+    });
+    throw new RuntimeException('A failed create callback must propagate.');
+} catch (RuntimeException $e) {
+    idempotencyCheck($e->getMessage() === 'synthetic message persistence failure',
+        'The original message persistence error must propagate.');
+}
+idempotencyCheck((int)$db->query('SELECT COUNT(*) FROM lh_msg')->fetchColumn() === 1,
+    'Message insertion must roll back when the idempotency transaction fails.');
+idempotencyCheck((int)$db->query("SELECT COUNT(*) FROM lh_koshop_message_idempotency WHERE request_id = '$retryAfterRollback'")->fetchColumn() === 0,
+    'The idempotency reservation must roll back with the message.');
+
+$retried = koshopExecuteIdempotentSellerReply(44, 'card', $retryAfterRollback, $rollbackHash, $create);
+idempotencyCheck($created === 2 && (int)$retried['message']['id'] === 2,
+    'A rolled-back request ID must be reusable and create exactly one message.');
+
+$missingDb = new PDO('sqlite::memory:', null, null, array(PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION));
+ezcDbInstance::$db = $missingDb;
+try {
+    koshopExecuteIdempotentSellerReply(44, 'text', 'd29b57c2-94c5-4f03-bc6b-4d8a8c6b6c13', $payloadHash, $create);
+    throw new RuntimeException('Missing idempotency storage must fail closed.');
+} catch (KoshopIdempotencyException $e) {
+    idempotencyCheck($e->httpStatus === 503, 'Missing idempotency migration must return HTTP 503.');
+}
+
+echo "PASS seller send idempotency: replay, payload conflict, transaction rollback, retry and fail-closed migration.\n";
