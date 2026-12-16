@@ -1,4 +1,5 @@
 <?php
+require_once __DIR__ . '/dashboard-access.php';
 
 $tpl = erLhcoreClassTemplate::getInstance('lhkoshopchat/dashboard.tpl.php');
 
@@ -28,16 +29,7 @@ try {
     $items = erLhcoreClassModelChat::getList($params);
 
     foreach ($items as $item) {
-        $allow = true;
-
-        if (class_exists('erLhcoreClassChat') && method_exists('erLhcoreClassChat', 'hasAccessToRead')) {
-            try {
-                $allow = erLhcoreClassChat::hasAccessToRead($item);
-            } catch (Throwable $e) {
-                // 某些 LHC 版本 hasAccessToRead 签名不一致，先不中断工作台。
-                $allow = true;
-            }
-        }
+        $allow = koshopCanReadDashboardChat($item);
 
         if ($allow) {
             $visible[] = $item;

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
@@ -16,6 +16,14 @@ async function listen(server) {
 
 test('context distinguishes stalled body from invalid JSON', { timeout: 12000 }, async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'koshop-context-'))
+  const sessionFile = path.join(dir, 'sessions.json')
+  await writeFile(sessionFile, JSON.stringify({
+    'fixture-session': {
+      username: 'fixture', dujiaoToken: 'fixture-only',
+      createdAt: Math.floor(Date.now() / 1000), updatedAt: Math.floor(Date.now() / 1000),
+      expiresAt: Math.floor(Date.now() / 1000) + 3600,
+    },
+  }))
   const upstream = http.createServer((req, res) => {
     res.writeHead(200, {'content-type':'application/json'})
     if (req.url.endsWith('/1')) {
@@ -35,7 +43,7 @@ test('context distinguishes stalled body from invalid JSON', { timeout: 12000 },
     env: {
       HOST:'127.0.0.1', PORT:String(bffPort),
       LHC_API_BASE:'http://127.0.0.1:'+port, LHC_REQUEST_TIMEOUT_MS:'1000',
-      SELLER_SESSION_FILE:path.join(dir, 'sessions.json'),
+      SELLER_SESSION_FILE:sessionFile,
       QUICK_REPLIES_FILE:path.join(dir, 'replies.json'),
       DUJIAO_ADMIN_TOKEN:'fixture-only', NO_PROXY:'127.0.0.1'
     },
@@ -57,8 +65,13 @@ test('context distinguishes stalled body from invalid JSON', { timeout: 12000 },
       once(child, 'exit').then(() => { throw new Error('Fixture BFF exited: '+stderr) }),
       new Promise((_, reject) => { startup = setTimeout(() => reject(new Error('Fixture BFF start timed out')), 5000) })
     ])
-    const get = id => fetch('http://127.0.0.1:'+bffPort+
-      '/api/koshop-seller/messages/conversations/'+id+'/context', { signal:AbortSignal.timeout(5000) })
+    const url = id => 'http://127.0.0.1:'+bffPort+'/api/koshop-seller/messages/conversations/'+id+'/context'
+    const get = id => fetch(url(id), {
+      headers: { cookie: 'koshop_seller_session=fixture-session' },
+      signal: AbortSignal.timeout(5000),
+    })
+    const denied = await fetch(url(3), { signal: AbortSignal.timeout(5000) })
+    assert.equal(denied.status, 401, 'DUJIAO_ADMIN_TOKEN must never bypass seller-session authentication')
     const malformed = await get(2)
     assert.equal(malformed.status, 502)
     assert.equal((await malformed.json()).ok, false)
