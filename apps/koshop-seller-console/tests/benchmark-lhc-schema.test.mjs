@@ -14,7 +14,7 @@ test('unread benchmark compares old, composite and automatic plans on one lh_msg
   assert.match(source, /warmupIterations = 3/)
   assert.match(source, /\$iteration % count\(\$variantNames\)/)
   assert.match(source, /KEY chat_id_id \(chat_id, id\)/)
-  assert.match(source, /KEY chat_user_id_id \(chat_id, user_id, id\)/)
+  assert.match(source, /ADD INDEX chat_user_id_id \(chat_id, user_id, id\)/)
   assert.match(source, /EXPLAIN ' \. \$query/)
 })
 
