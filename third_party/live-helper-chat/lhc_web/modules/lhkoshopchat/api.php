@@ -419,11 +419,17 @@ try {
             $c->time = time();
             $c->user_status = 1;
             $c->updateThis();
-        } catch (Throwable $e) {}
+        } catch (Throwable $e) {
+            error_log('[koshopchat] Failed to persist seller reply chat state: ' . $e->getMessage());
+        }
 
         // A seller reply acknowledges all buyer messages up to this new message ID.
         // Keep the stable read cursor in sync with user_status=1.
-        try { koshopMarkSellerRead($c); } catch (Throwable $e) {}
+        try {
+            koshopMarkSellerRead($c);
+        } catch (Throwable $e) {
+            error_log('[koshopchat] Failed to advance seller read cursor after reply: ' . $e->getMessage());
+        }
 
         out(array('ok' => true, 'message' => koshopMessageItem($m, $c, $sellerAvatar)));    }
 
