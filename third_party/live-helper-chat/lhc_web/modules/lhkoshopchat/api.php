@@ -1,5 +1,5 @@
 <?php
-header('Content-Type: application/json; charset=utf-8'); require_once __DIR__ . '/unread-query-plan.php'; require_once __DIR__ . '/last-message-query-plan.php'; require_once __DIR__ . '/conversation-filters.php'; require_once __DIR__ . '/conversation-flags.php';
+header('Content-Type: application/json; charset=utf-8'); require_once __DIR__ . '/unread-query-plan.php'; require_once __DIR__ . '/conversation-filters.php'; require_once __DIR__ . '/conversation-flags.php';
 header('Cache-Control: no-store');
 
 require_once __DIR__ . '/auth.php';
@@ -142,17 +142,13 @@ function koshopAutoAcceptChat($c, $sellerName = 'admin') {
 function koshopSaveChatVariables($c, $vars) { $c->chat_variables=json_encode($vars,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES); $c->updateThis(); }
 function koshopMarkSellerRead($c) { $v=koshopChatVariables($c);$v['koshop_seller_read_at']=time();$lastId=(int)koshopSafeProp($c,'last_msg_id',0);if($lastId>0)$v['koshop_seller_read_message_id']=$lastId;$c->user_status=1;koshopSaveChatVariables($c,$v); }
 function koshopMarkBuyerRead($c) { $v=koshopChatVariables($c);$v['koshop_buyer_read_at']=time();$lastId=(int)koshopSafeProp($c,'last_msg_id',0);if($lastId>0)$v['koshop_buyer_read_message_id']=$lastId;koshopSaveChatVariables($c,$v); }
-function koshopLoadFallbackLastMessages($chatIds) {
-    $plan = koshopBuildFallbackLastMessageQueryPlan($chatIds);
-    if ($plan['sql'] === '') return array();
-
-    $stmt = ezcDbInstance::get()->prepare($plan['sql']);
-    $stmt->execute($plan['params']);
-    $messages = array();
-    foreach ($stmt->fetchAll(PDO::FETCH_OBJ) as $message) {
-        $messages[(int)$message->chat_id] = $message;
+function koshopLastMessage($id) {
+    try {
+        $messages = erLhcoreClassModelmsg::getList(array('filter' => array('chat_id' => (int)$id), 'sort' => 'id DESC', 'limit' => 1));
+        return $messages ? reset($messages) : null;
+    } catch (Throwable $e) {
+        return null;
     }
-    return $messages;
 }
 function koshopUnreadCounts($chats) {
     $markers = array();
@@ -179,6 +175,35 @@ function koshopUnreadCounts($chats) {
     }
     return $counts;
 }
+function koshopLegacyLastMessages($chatIds) {
+    $messages = array();
+    $ids = array_values(array_unique(array_filter(array_map('intval', (array)$chatIds), function ($id) { return $id > 0; })));
+    foreach (array_chunk($ids, 100) as $batch) {
+        // One request per batch, keeping an indexed latest-by-ID lookup for each
+        // chat instead of grouping or scanning its entire message history.
+        $wanted = 'SELECT ? AS chat_id' . str_repeat(' UNION ALL SELECT ?', count($batch) - 1);
+        try {
+            $stmt = ezcDbInstance::get()->prepare(
+                "SELECT m.chat_id, m.msg, m.time FROM ($wanted) AS wanted
+                 INNER JOIN lh_msg AS m ON m.id = (
+                    SELECT newest.id FROM lh_msg AS newest
+                    WHERE newest.chat_id = wanted.chat_id
+                    ORDER BY newest.id DESC LIMIT 1
+                 )"
+            );
+            if ($stmt === false || !$stmt->execute($batch)) {
+                throw new RuntimeException('Could not load latest messages as a batch');
+            }
+            foreach ($stmt->fetchAll(PDO::FETCH_OBJ) as $message) {
+                $messages[(int)$message->chat_id] = $message;
+            }
+        } catch (Throwable $e) {
+            // Preserve best-effort behavior if a batch read fails.
+            foreach ($batch as $id) $messages[$id] = koshopLastMessage($id);
+        }
+    }
+    return $messages;
+}
 function koshopChatItems($chats) {
     $lastIds = array();
     foreach ((array)$chats as $chat) {
@@ -192,20 +217,21 @@ function koshopChatItems($chats) {
         }
     }
 
-    // Legacy chats with no valid last_msg_id are resolved in one bounded query,
-    // never by issuing one message lookup per conversation.
-    $fallbackChatIds = array();
+    // Legacy chats with no valid cached last message are resolved in bounded
+    // batches using the chat_id/id index, never one ORM query per conversation.
+    $legacyChatIds = array();
     foreach ((array)$chats as $chat) {
         $lastId = (int)koshopSafeProp($chat, 'last_msg_id', 0);
-        if ($lastId <= 0 || !isset($lastMessages[$lastId])) $fallbackChatIds[] = (int)$chat->id;
+        if (!isset($lastMessages[$lastId])) $legacyChatIds[] = (int)$chat->id;
     }
-    $fallbackMessages = koshopLoadFallbackLastMessages($fallbackChatIds);
     $unreadCounts = koshopUnreadCounts($chats);
+    $legacyLast = koshopLegacyLastMessages($legacyChatIds);
     $items = array();
     foreach ((array)$chats as $chat) {
         $lastId = (int)koshopSafeProp($chat, 'last_msg_id', 0);
-        $last = $lastMessages[$lastId] ?? ($fallbackMessages[(int)$chat->id] ?? null);
-        $items[] = chatItem($chat, $last, (int)($unreadCounts[(int)$chat->id] ?? 0));
+        $id = (int)$chat->id;
+        $last = $lastMessages[$lastId] ?? ($legacyLast[$id] ?? null);
+        $items[] = chatItem($chat, $last, (int)($unreadCounts[$id] ?? 0));
     }
     return $items;
 }
