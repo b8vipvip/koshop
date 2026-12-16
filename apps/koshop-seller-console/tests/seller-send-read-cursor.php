@@ -1,0 +1,36 @@
+<?php
+function sellerCursorCheck(bool $condition, string $message): void {
+    if (!$condition) throw new RuntimeException($message);
+}
+function koshopChatVariables($chat): array { return $chat->vars; }
+function koshopSafeProp($chat, $key, $default) { return $chat->$key ?? $default; }
+function koshopSaveChatVariables($chat, $vars): void { $chat->vars = $vars; $chat->updateThis(); }
+
+$source = file_get_contents(dirname(__DIR__, 3) . '/third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/api.php');
+$start = strpos($source, 'function koshopMarkSellerRead(');
+$end = strpos($source, "\nfunction ", $start + 1);
+sellerCursorCheck($start !== false && $end !== false, 'Seller read cursor helper must exist.');
+eval(substr($source, $start, $end - $start));
+
+$chat = new class {
+    public int $last_msg_id = 901;
+    public int $user_status = 0;
+    public array $vars = array('unrelated' => 'preserved');
+    public int $updates = 0;
+    public function updateThis(): void { $this->updates++; }
+};
+koshopMarkSellerRead($chat);
+sellerCursorCheck($chat->user_status === 1, 'Seller reply must retain the read status.');
+sellerCursorCheck(($chat->vars['koshop_seller_read_message_id'] ?? 0) === 901,
+    'Seller read cursor must advance through the newly sent seller message.');
+sellerCursorCheck(($chat->vars['koshop_seller_read_at'] ?? 0) > 0, 'Legacy timestamp cursor must also advance.');
+sellerCursorCheck(($chat->vars['unrelated'] ?? null) === 'preserved', 'Unrelated chat variables must remain intact.');
+
+$sendStart = strpos($source, "if (\$action === 'messages' && \$_SERVER['REQUEST_METHOD'] === 'POST')");
+$sendEnd = strpos($source, 'if ($action === ' . "'messages')", $sendStart + 1);
+sellerCursorCheck($sendStart !== false && $sendEnd !== false, 'Seller send action must exist.');
+$sendBranch = substr($source, $sendStart, $sendEnd - $sendStart);
+sellerCursorCheck(strpos($sendBranch, 'koshopMarkSellerRead($c)') !== false,
+    'The seller send action must advance the cursor after saving the reply.');
+
+echo "PASS seller send advances both message-ID and timestamp read cursors.\n";

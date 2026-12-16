@@ -24,43 +24,69 @@ echo "PASS unread query plan: batched ID cursor and legacy timestamp conditions 
 class erLhcoreClassModelChat {
     public static $rows;
     public static $pages = 0;
+    public static $visited = [];
 
     public static function getList($params) {
-        if (($params['filter']['user_status'] ?? null) !== 0) {
-            throw new RuntimeException('Unread badge scan must query only chats with unread seller state.');
+        $rows = self::$rows;
+        if (isset($params['filter']['user_status'])) {
+            $status = $params['filter']['user_status'];
+            $rows = array_values(array_filter($rows, fn($row) => $row->user_status === $status));
         }
-        $rows = array_values(array_filter(self::$rows, fn($row) => (int)$row->user_status === 0));
         if (isset($params['filterlt']['id'])) {
             $rows = array_values(array_filter($rows, fn($row) => $row->id < $params['filterlt']['id']));
         }
         $rows = array_slice($rows, $params['offset'] ?? 0, $params['limit']);
+        array_push(self::$visited, ...array_column($rows, 'id'));
         if (++self::$pages === 1) {
             // A new unread chat at the head must not repeat the previous batch's oldest chat.
-            array_unshift(self::$rows, (object) ['id' => 1102, 'user_status' => 0]);
+            array_unshift(self::$rows, (object) ['id' => 2200, 'user_status' => 0]);
         }
         return $rows;
     }
 }
 
-$visitedChats = [];
-function koshopUnreadCounts($chats) {
-    global $visitedChats;
-    foreach ($chats as $chat) $visitedChats[] = $chat->id;
-    return array_fill(0, count($chats), 1);
+class ezcDbInstance {
+    public static PDO $db;
+    public static function get(): PDO { return self::$db; }
 }
+function koshopChatVariables($chat) { return $chat->vars ?? []; }
+function koshopSafeProp($chat, $key, $default) { return $chat->$key ?? $default; }
 function out($body) { return $body; }
 
-$source = file_get_contents(dirname(__DIR__, 3) . '/third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/api.php');
+$source = file_get_contents($argv[1] ?? dirname(__DIR__, 3) . '/third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/api.php');
+$countStart = strpos($source, 'function koshopUnreadCounts(');
+$countEnd = strpos($source, "}\nfunction ", $countStart);
 $start = strpos($source, 'if ($action === ' . "'unread')");
 $end = strpos($source, 'if ($action === ' . "'conversations')", $start);
-checkPlan($start !== false && $end !== false, 'Unread action must be present.');
-// Evaluate only the seller unread action, with fake chat storage and counts above.
+checkPlan($countStart !== false && $countEnd !== false && $start !== false && $end !== false,
+    'Unread action and count helper must be present.');
+eval(substr($source, $countStart, $countEnd - $countStart + 1));
 $branch = str_replace('        out(', '        return out(', substr($source, $start, $end - $start));
+
+$db = new PDO('sqlite::memory:', null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+ezcDbInstance::$db = $db;
+$db->exec('CREATE TABLE lh_msg (id INTEGER PRIMARY KEY, chat_id INTEGER, user_id INTEGER, time INTEGER)');
+$insert = $db->prepare('INSERT INTO lh_msg VALUES (?, ?, ?, ?)');
+$rows = [];
+foreach (range(1101, 1) as $id) {
+    $rows[] = (object) ['id' => $id, 'user_status' => 0];
+    $insert->execute([10000 + $id, $id, 0, 123]);
+}
+// Sending a seller message sets user_status to 1 without advancing the read cursor.
+$afterSend = (object) ['id' => 1300, 'user_status' => 1, 'vars' => ['koshop_seller_read_message_id' => 500]];
+$legacy = (object) ['id' => 1301, 'user_status' => 1, 'vars' => ['koshop_seller_read_at' => 80]];
+$noMarker = (object) ['id' => 2000, 'user_status' => 1];
+foreach ([[499,1300,0,123], [501,1300,0,123], [502,1300,1,124],
+          [601,1301,0,80], [602,1301,0,81], [700,2000,0,99], [800,2200,0,99]] as $row) {
+    $insert->execute($row);
+}
+checkPlan(koshopUnreadCounts([$afterSend, $legacy, $noMarker]) === [1300 => 1, 1301 => 1],
+    'The conversation count must retain cursor-based unread messages after seller sends.');
 $action = 'unread';
-erLhcoreClassModelChat::$rows = array_map(fn($id) => (object) ['id' => $id, 'user_status' => 0], range(1101, 1));
-erLhcoreClassModelChat::$rows[] = (object) ['id' => 2000, 'user_status' => 1];
+erLhcoreClassModelChat::$rows = [$noMarker, $legacy, $afterSend, ...$rows];
 $result = eval($branch);
-checkPlan($result === ['ok' => true, 'count' => 1101], 'A concurrent head insert must not increase this sweep count.');
-checkPlan($visitedChats === range(1101, 1) && erLhcoreClassModelChat::$pages === 3,
+checkPlan($result === ['ok' => true, 'count' => 1103],
+    'Badge must agree with conversation counts for read cursors even when user_status is 1.');
+checkPlan(erLhcoreClassModelChat::$visited === [2000, 1301, 1300, ...range(1101, 1)] && erLhcoreClassModelChat::$pages === 3,
     'The unread action must count each original chat once in descending batches.');
-echo "PASS unread action cursor amid a concurrent head insert.\n";
+echo "PASS unread action counts both cursor types after seller sends and keeps stable pagination during a head insert.\n";
