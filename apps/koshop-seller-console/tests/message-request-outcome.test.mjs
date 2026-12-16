@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { isUncertainMessageRequest, uncertainMessageRequestText } from '../src/utils/message-request-outcome.mjs'
+import { clearIdempotencyKey, getOrCreateIdempotencyKey, isUncertainMessageRequest, uncertainMessageRequestText } from '../src/utils/message-request-outcome.mjs'
 
 test('timeouts, upstream 5xx, network failures, and malformed success bodies are uncertain', () => {
   assert.equal(isUncertainMessageRequest({ timedOut: true, errorName: 'AbortError' }), true)
@@ -21,4 +21,40 @@ test('uncertain outcomes tell the seller to inspect the current conversation bef
   assert.match(uncertainMessageRequestText('发送'), /先刷新并检查当前会话消息记录/)
   assert.match(uncertainMessageRequestText('卡片发送'), /如果已出现，请勿重发/)
   assert.match(uncertainMessageRequestText('图片上传'), /确认未出现后再重试/)
+})
+
+class MemoryStorage {
+  values = new Map()
+  getItem(key) { return this.values.get(key) ?? null }
+  setItem(key, value) { this.values.set(key, value) }
+  removeItem(key) { this.values.delete(key) }
+}
+
+test('idempotency keys survive uncertain retries, differ by payload, and clear only after a definitive result', () => {
+  const storage = new MemoryStorage()
+  let sequence = 0
+  const makeId = () => `request-id-${String(++sequence).padStart(4, '0')}`
+  const payload = { content: '同一条回复' }
+  const first = getOrCreateIdempotencyKey('chat-1', 'text', payload, storage, 1000, makeId)
+  const retry = getOrCreateIdempotencyKey('chat-1', 'text', { content: '同一条回复' }, storage, 2000, makeId)
+  assert.equal(retry, first)
+
+  const otherPayload = getOrCreateIdempotencyKey('chat-1', 'text', { content: '另一条回复' }, storage, 2000, makeId)
+  assert.notEqual(otherPayload, first)
+
+  assert.equal(clearIdempotencyKey('chat-1', 'text', payload, 'wrong-request-id', storage), false)
+  assert.equal(clearIdempotencyKey('chat-1', 'text', payload, first, storage), true)
+  const afterSuccess = getOrCreateIdempotencyKey('chat-1', 'text', payload, storage, 3000, makeId)
+  assert.notEqual(afterSuccess, first)
+})
+
+test('idempotency records expire after seven days and object key order is canonical', () => {
+  const storage = new MemoryStorage()
+  let sequence = 0
+  const makeId = () => `expired-id-${++sequence}`
+  const first = getOrCreateIdempotencyKey('chat-2', 'card', { b: 2, a: 1 }, storage, 1000, makeId)
+  const same = getOrCreateIdempotencyKey('chat-2', 'card', { a: 1, b: 2 }, storage, 2000, makeId)
+  assert.equal(same, first)
+  const expired = getOrCreateIdempotencyKey('chat-2', 'card', { a: 1, b: 2 }, storage, 1000 + 7 * 24 * 60 * 60 * 1000 + 1, makeId)
+  assert.notEqual(expired, first)
 })
