@@ -7,8 +7,8 @@ const read = path => readFileSync(new URL(path, root), 'utf8')
 
 test('unread benchmark compares standard and optimized indexes on identical MariaDB data', () => {
   const source = read('scripts/benchmark-chat-unread.php')
-  assert.match(source, /CREATE TABLE lh_msg_standard/)
-  assert.match(source, /CREATE TABLE lh_msg_optimized/)
+  assert.match(source, /createBenchmarkTable\(\$pdo, 'lh_msg_standard', false\)/)
+  assert.match(source, /createBenchmarkTable\(\$pdo, 'lh_msg_optimized', true\)/)
   assert.match(source, /KEY chat_id_id \(chat_id, id\)/)
   assert.match(source, /KEY user_id \(user_id\)/)
   assert.match(source, /KEY chat_user_id_id \(chat_id, user_id, id\)/)
