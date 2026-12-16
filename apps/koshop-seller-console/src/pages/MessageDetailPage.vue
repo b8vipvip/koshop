@@ -56,7 +56,7 @@ import { createConversationLoader } from '../utils/conversation-loader.mjs'
 import { mergeMessages, latestMessageId } from '../utils/message-history.mjs'
 import { resolveChatAction } from '../utils/chatActionPolicy.mjs'
 import { getConversationDraft, setConversationDraft } from '../utils/conversation-drafts.mjs'
-import { isUncertainMessageRequest, uncertainMessageRequestText } from '../utils/message-request-outcome.mjs'
+import { clearIdempotencyKey, getOrCreateIdempotencyKey, isUncertainMessageRequest, uncertainMessageRequestText } from '../utils/message-request-outcome.mjs'
 import { compressImage, getVideoThumbnail, isImage, isVideo } from '../utils/chatMedia'
 import TopBar from '../components/TopBar.vue'
 import MessageBubble from '../components/MessageBubble.vue'
@@ -214,6 +214,8 @@ async function sendCard(item: any) {
         createdAt: item.createdAt,
         text: `[订单] ${item.orderNo}`,
       }
+  const requestId = getOrCreateIdempotencyKey(id, 'card', payload)
+  payload.requestId = requestId
 
   try {
     const response = await fetch(`/api/koshop-seller/messages/conversations/${id}/cards`, {
@@ -225,14 +227,19 @@ async function sendCard(item: any) {
     responseStatus = response.status
     const data = await response.json().then(value => { if (value && typeof value === 'object' && !Array.isArray(value) && typeof value.ok === 'boolean') return value; responseParsed = false; return {} }).catch(() => { responseParsed = false; return {} })
     if (!response.ok || !data.ok) throw new Error(data.message || '卡片发送失败')
+    clearIdempotencyKey(id, 'card', Object.fromEntries(Object.entries(payload).filter(([key]) => key !== 'requestId')), requestId)
     if (route.value.chatId === id) {
       picker.value = ''
       choices.value = []
       if (data.message) appendMessages([data.message], true, false)
     }
   } catch (e: any) {
+    const uncertain = isUncertainMessageRequest({ timedOut: operation.timedOut(), status: responseStatus, responseParsed, errorName: e?.name })
+    if (!uncertain && e?.name !== 'AbortError') {
+      clearIdempotencyKey(id, 'card', Object.fromEntries(Object.entries(payload).filter(([key]) => key !== 'requestId')), requestId)
+    }
     if (route.value.chatId === id) {
-      if (isUncertainMessageRequest({ timedOut: operation.timedOut(), status: responseStatus, responseParsed, errorName: e?.name })) {
+      if (uncertain) {
         error.value = uncertainMessageRequestText('卡片发送')
       } else if (e?.name !== 'AbortError') {
         error.value = e.message || '卡片发送失败'
@@ -359,24 +366,29 @@ async function send(content: string, complete: (success: boolean) => void = () =
   const operation = beginOperation(15000)
   let responseStatus: number | undefined
   let responseParsed = true
+  const requestPayload = { content }
+  const requestId = getOrCreateIdempotencyKey(id, 'text', requestPayload)
   try {
     const response = await fetch(`/api/koshop-seller/messages/conversations/${id}/messages`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ content }),
+      body: JSON.stringify({ ...requestPayload, requestId }),
       signal: operation.controller.signal,
     })
     responseStatus = response.status
     const data = await response.json().then(value => { if (value && typeof value === 'object' && !Array.isArray(value) && typeof value.ok === 'boolean') return value; responseParsed = false; return {} }).catch(() => { responseParsed = false; return {} })
     if (!response.ok || !data.ok) throw new Error(data.message || '发送失败')
+    clearIdempotencyKey(id, 'text', requestPayload, requestId)
     if (route.value.chatId === id) {
       complete(true)
       if (data.message) appendMessages([data.message], true, false)
     } else complete(false)
   } catch (e: any) {
     complete(false)
+    const uncertain = isUncertainMessageRequest({ timedOut: operation.timedOut(), status: responseStatus, responseParsed, errorName: e?.name })
+    if (!uncertain && e?.name !== 'AbortError') clearIdempotencyKey(id, 'text', requestPayload, requestId)
     if (route.value.chatId === id) {
-      if (isUncertainMessageRequest({ timedOut: operation.timedOut(), status: responseStatus, responseParsed, errorName: e?.name })) {
+      if (uncertain) {
         error.value = uncertainMessageRequestText('发送')
       } else if (e?.name !== 'AbortError') {
         error.value = e.message || '发送失败，请稍后重试'
@@ -403,11 +415,14 @@ async function upload(file: File, done: () => void) {
   let responseStatus: number | undefined
   let responseParsed = true
   let uploadAction = '上传'
+  let requestId = ''
 
   try {
     const type = isVideo(file) ? 'video' : isImage(file) ? 'image' : ''
     if (!type) throw new Error('文件格式不支持')
     uploadAction = type === 'image' ? '图片上传' : '视频上传'
+    const requestPayload = { type, name: file.name, size: file.size, lastModified: file.lastModified }
+    requestId = getOrCreateIdempotencyKey(id, 'media', requestPayload)
     error.value = '正在上传...'
     const uploadFile = type === 'image' ? await compressImage(file) : file
     const thumbnail = type === 'video' ? await getVideoThumbnail(file) : null
@@ -418,6 +433,7 @@ async function upload(file: File, done: () => void) {
     const form = new FormData()
     form.append('file', uploadFile, file.name)
     form.append('type', type)
+    form.append('requestId', requestId)
     if (thumbnail) form.append('thumbnail', thumbnail, file.name + '.thumbnail.jpg')
 
     const response = await fetch(`/api/koshop-seller/messages/conversations/${id}/upload`, {
@@ -428,10 +444,17 @@ async function upload(file: File, done: () => void) {
     responseStatus = response.status
     const data = await response.json().then(value => { if (value && typeof value === 'object' && !Array.isArray(value) && typeof value.ok === 'boolean') return value; responseParsed = false; return {} }).catch(() => { responseParsed = false; return {} })
     if (!response.ok || !data.ok) throw new Error(data.message || '上传失败')
+    clearIdempotencyKey(id, 'media', { type, name: file.name, size: file.size, lastModified: file.lastModified }, requestId)
     if (route.value.chatId === id && data.message) appendMessages([data.message], true, false)
   } catch (e: any) {
+    const uncertain = isUncertainMessageRequest({ timedOut: operation.timedOut(), status: responseStatus, responseParsed, errorName: e?.name })
+    if (!uncertain && e?.name !== 'AbortError' && requestId) {
+      clearIdempotencyKey(id, 'media', {
+        type: isVideo(file) ? 'video' : 'image', name: file.name, size: file.size, lastModified: file.lastModified
+      }, requestId)
+    }
     if (route.value.chatId === id) {
-      if (isUncertainMessageRequest({ timedOut: operation.timedOut(), status: responseStatus, responseParsed, errorName: e?.name })) {
+      if (uncertain) {
         error.value = uncertainMessageRequestText(uploadAction)
       } else if (e?.name !== 'AbortError') {
         error.value = e.message || '上传失败'
