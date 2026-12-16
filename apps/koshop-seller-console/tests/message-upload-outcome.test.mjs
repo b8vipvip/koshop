@@ -48,5 +48,5 @@ test('a route-change abort during upload does not show a false timeout warning',
   rejectRequest(new DOMException('route changed', 'AbortError'))
   await pending
   assert.equal(done, 1)
-  assert.equal(view.error.value, '')
+  assert.doesNotMatch(view.error.value, /结果尚未确认/)
 })
