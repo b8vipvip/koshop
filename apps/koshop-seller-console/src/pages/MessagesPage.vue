@@ -6,6 +6,7 @@
       </div>
       <input v-if="searchOpen" v-model="keyword" class="message-search" placeholder="搜索买家、消息或会话编号" @input="scheduleSearch" />
       <button type="button" aria-label="搜索会话" @click="toggleSearch"><Search/></button>
+      <button type="button" class="history-link" @click="navigate('/messages/history')">历史会话</button>
     </header>
 
     <div class="chips">
@@ -29,7 +30,7 @@
 
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, computed } from 'vue'
-import { route } from '../router'
+import { route, navigate } from '../router'
 import { Search } from 'lucide-vue-next'
 import ConversationList from '../components/ConversationList.vue'
 import { mergeConversationItems, canLoadMoreConversations, isConversationScanLimited } from '../utils/conversation-list.mjs'
@@ -236,3 +237,7 @@ onBeforeUnmount(() => {
   document.removeEventListener('visibilitychange', visibility)
 })
 </script>
+
+<style scoped>
+.history-link{border:1px solid #e2e8f0;border-radius:8px;background:#fff;padding:7px 10px;color:#475569;font-size:13px;white-space:nowrap}
+</style>

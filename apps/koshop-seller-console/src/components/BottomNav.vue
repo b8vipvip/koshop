@@ -1,4 +1,4 @@
-<template><nav class="bottom-nav"><button v-for="item in items" :class="{active:route.path===item.path}" @click="navigate(item.path)"><span class="nav-icon"><component :is="item.icon"/><b v-if="item.path==='/messages'&&unread">{{unread>99?'99+':unread}}</b></span><small>{{item.label}}</small></button></nav></template>
+<template><nav class="bottom-nav"><button v-for="item in items" :class="{active:route.path===item.path || (item.path==='/messages' && route.path.startsWith('/messages/'))}" @click="navigate(item.path)"><span class="nav-icon"><component :is="item.icon"/><b v-if="item.path==='/messages'&&unread">{{unread>99?'99+':unread}}</b></span><small>{{item.label}}</small></button></nav></template>
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from 'vue';
 import { House, MessageCircle, ClipboardList, Package, Wallet, Settings } from 'lucide-vue-next';
