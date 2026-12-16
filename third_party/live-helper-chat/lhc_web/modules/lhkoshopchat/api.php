@@ -596,8 +596,8 @@ try {
             }
         }
         $payloadHash = koshopSellerReplyPayloadHash('media', array(
-            'type' => $type, 'fileHash' => $fileHash, 'thumbnailHash' => $thumbnailHash,
-            'fileName' => $fileName, 'size' => (int)$f['size'], 'sellerName' => $sellerName
+            'type' => $type, 'fileHash' => $fileHash,
+            'fileName' => $fileName, 'size' => (int)$f['size']
         ));
         $storedFiles = array();
         try {
@@ -647,7 +647,9 @@ try {
         unset($b['requestId']);
         if (!in_array($b['koshopType'] ?? '', array('product_card', 'order_card'), true)) throw new Exception('卡片类型无效');
         $sellerName = trim((string)($b['sellerName'] ?? '')) ?: 'admin';
-        $payloadHash = koshopSellerReplyPayloadHash('card', $b);
+        $hashPayload = $b;
+        unset($hashPayload['sellerName'], $hashPayload['sellerAvatar']);
+        $payloadHash = koshopSellerReplyPayloadHash('card', $hashPayload);
         $response = koshopExecuteIdempotentSellerReply($id, 'card', $requestId, $payloadHash, function () use ($c, $id, $b, $sellerName) {
             koshopAutoAcceptChat($c, $sellerName);
             $m = new erLhcoreClassModelmsg();
@@ -674,9 +676,7 @@ try {
 
         $sellerName = trim((string)($b['sellerName'] ?? '')) ?: 'admin';
         $sellerAvatar = trim((string)($b['sellerAvatar'] ?? ''));
-        $payloadHash = koshopSellerReplyPayloadHash('text', array(
-            'content' => $content, 'sellerName' => $sellerName, 'sellerAvatar' => $sellerAvatar
-        ));
+        $payloadHash = koshopSellerReplyPayloadHash('text', array('content' => $content));
 
         $response = koshopExecuteIdempotentSellerReply($id, 'text', $requestId, $payloadHash, function () use ($c, $id, $content, $sellerName, $sellerAvatar) {
             // Auto-accept, message insertion, read cursor and idempotency result
