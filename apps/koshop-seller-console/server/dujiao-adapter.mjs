@@ -57,10 +57,20 @@ const statusText=s=>({
 
 export function normalizePagination(raw={},fallback={}){
   const p=raw.pagination||raw.meta||raw
+  const positiveInteger=(value,defaultValue)=>{
+    if(value===undefined||value===null||value==='')return defaultValue
+    const n=Number(value)
+    return Number.isSafeInteger(n)&&n>0?n:defaultValue
+  }
+  const nonNegativeInteger=(value,defaultValue=0)=>{
+    if(value===undefined||value===null||value==='')return defaultValue
+    const n=Number(value)
+    return Number.isSafeInteger(n)&&n>=0?n:defaultValue
+  }
   return {
-    page:Number(p.page||fallback.page||1),
-    pageSize:Number(p.page_size||p.pageSize||fallback.pageSize||20),
-    total:Number(p.total||p.total_count||0)
+    page:positiveInteger(p.page??p.current_page??p.currentPage,fallback.page??1),
+    pageSize:positiveInteger(p.page_size??p.pageSize??p.per_page??p.perPage,fallback.pageSize??20),
+    total:nonNegativeInteger(p.total??p.total_count??p.totalCount,0)
   }
 }
 
@@ -101,8 +111,10 @@ function versionedUploadUrl(url, version){
 export function normalizeProduct(x={}){
   const active=pick(x,'is_active','active')
   const activeFlag=booleanOrNull(active)
+  const rawStatus=String(pick(x,'status','product_status')??'').trim().toLowerCase()
+  const inactiveStatus=['0','false','off','off_sale','offline','inactive','disabled','unpublished','下架']
   const status=activeFlag===null
-    ? (String(x.status||'').includes('off')?'off_sale':'on_sale')
+    ? (inactiveStatus.includes(rawStatus)||rawStatus.includes('off')?'off_sale':'on_sale')
     : (activeFlag?'on_sale':'off_sale')
 
   return {

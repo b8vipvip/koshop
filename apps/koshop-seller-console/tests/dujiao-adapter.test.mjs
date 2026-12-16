@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { normalizeDashboard, normalizeProduct, safeSettings } from '../server/dujiao-adapter.mjs'
+import { normalizeDashboard, normalizePagination, normalizeProduct, safeSettings } from '../server/dujiao-adapter.mjs'
 
 test('dashboard adapter preserves real zero and marks absent metrics unavailable', () => {
   const data = normalizeDashboard({ today_revenue: 0, today_orders: '0', low_stock_products: 0 })
@@ -23,4 +23,26 @@ test('settings flags do not treat string zero or false as configured', () => {
   const settings = safeSettings({ payment_configured: '0', fulfillment_configured: 'false' })
   assert.equal(settings.paymentConfigured, false)
   assert.equal(settings.fulfillmentConfigured, false)
+})
+
+test('product status normalization recognizes numeric and case-insensitive inactive states', () => {
+  assert.equal(normalizeProduct({ id: 10, status: 0 }).status, 'off_sale')
+  assert.equal(normalizeProduct({ id: 11, status: 'OFF_SALE' }).status, 'off_sale')
+  assert.equal(normalizeProduct({ id: 12, status: 'inactive' }).status, 'off_sale')
+  assert.equal(normalizeProduct({ id: 13, status: '下架' }).status, 'off_sale')
+  assert.equal(normalizeProduct({ id: 14, status: 'ON_SALE' }).status, 'on_sale')
+})
+
+test('pagination accepts common upstream field names and rejects invalid bounds', () => {
+  assert.deepEqual(normalizePagination({
+    current_page: '3', per_page: '10', total_count: '25',
+  }), { page: 3, pageSize: 10, total: 25 })
+
+  assert.deepEqual(normalizePagination({
+    page: 0, page_size: -10, total: -1,
+  }, { page: 2, pageSize: 20 }), { page: 2, pageSize: 20, total: 0 })
+
+  assert.deepEqual(normalizePagination({
+    page: 1, page_size: 20, total: 0, total_count: 99,
+  }), { page: 1, pageSize: 20, total: 0 })
 })
