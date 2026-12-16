@@ -196,7 +196,10 @@ function koshopUnreadCounts($chats) {
 
     $db = ezcDbInstance::get();
     $legacySql = 'SELECT chat_id, COUNT(*) AS unread_count FROM lh_msg WHERE (' . $plan['where'] . ') GROUP BY chat_id';
-    if ($db->getAttribute(PDO::ATTR_DRIVER_NAME) === 'mysql') {
+    // An unread poll can query many batches before the index migration runs.
+    // Remember error 1176 for this PDO connection only, within this request.
+    static $missingCompositeIndexFor = null;
+    if ($db !== $missingCompositeIndexFor && $db->getAttribute(PDO::ATTR_DRIVER_NAME) === 'mysql') {
         // MariaDB's automatic range choice is materially slower for this large
         // OR predicate even when EXPLAIN names the composite key. Force the
         // measured plan, but preserve compatibility before DB_VERSION 354 runs.
@@ -206,12 +209,13 @@ function koshopUnreadCounts($chats) {
             $stmt->execute($plan['params']);
         } catch (PDOException $e) {
             if ((int)($e->errorInfo[1] ?? 0) !== 1176) throw $e;
+            $missingCompositeIndexFor = $db;
             error_log('[koshopchat] Unread composite index chat_user_id_id is missing; using legacy query until LHC schema update completes.');
             $stmt = $db->prepare($legacySql);
             $stmt->execute($plan['params']);
         }
     } else {
-        // SQLite regression tests use the same predicate without MySQL index hints.
+        // Older schemas and SQLite both use the same predicate without an index hint.
         $stmt = $db->prepare($legacySql);
         $stmt->execute($plan['params']);
     }

@@ -95,3 +95,46 @@ checkPlan($result === ['ok' => true, 'count' => 1103],
 checkPlan(erLhcoreClassModelChat::$visited === [2000, 1301, 1300, ...range(1101, 1)] && erLhcoreClassModelChat::$pages === 3,
     'The unread action must count each original chat once in descending batches.');
 echo "PASS unread action counts both cursor types after seller sends and keeps stable pagination during a head insert.\n";
+
+class UnreadPlanMysqlFixture extends PDO {
+    public int $optimizedAttempts = 0;
+    public int $legacyAttempts = 0;
+
+    public function __construct(private PDO $sqlite, private bool $hasCompositeIndex) {}
+
+    public function getAttribute(int $attribute): mixed {
+        return $attribute === PDO::ATTR_DRIVER_NAME ? 'mysql' : $this->sqlite->getAttribute($attribute);
+    }
+
+    public function prepare(string $query, array $options = []): PDOStatement|false {
+        $hint = ' FORCE INDEX (chat_user_id_id)';
+        if (str_contains($query, $hint)) {
+            ++$this->optimizedAttempts;
+            if (!$this->hasCompositeIndex) {
+                $e = new PDOException('Missing composite index');
+                $e->errorInfo = ['42000', 1176, 'Missing composite index'];
+                throw $e;
+            }
+            $query = str_replace($hint, '', $query);
+        } else {
+            ++$this->legacyAttempts;
+        }
+        return $this->sqlite->prepare($query, $options);
+    }
+}
+
+$legacyMysql = new UnreadPlanMysqlFixture($db, false);
+ezcDbInstance::$db = $legacyMysql;
+foreach ([$afterSend, $legacy, $rows[0]] as $chat) {
+    checkPlan(koshopUnreadCounts([$chat]) === [$chat->id => 1], 'Each fallback batch must preserve its unread count.');
+}
+checkPlan($legacyMysql->optimizedAttempts === 1 && $legacyMysql->legacyAttempts === 3,
+    'A missing composite index must be tried only once across batches on the same connection.');
+
+$migratedMysql = new UnreadPlanMysqlFixture($db, true);
+ezcDbInstance::$db = $migratedMysql;
+checkPlan(koshopUnreadCounts([$afterSend]) === [1300 => 1],
+    'A different connection must retain the optimized result.');
+checkPlan($migratedMysql->optimizedAttempts === 1 && $migratedMysql->legacyAttempts === 0,
+    'The missing-index result must not disable the optimized plan on a different connection.');
+echo "PASS unread index fallback probes once for repeated batches and retains the optimized plan for a migrated connection.\n";
