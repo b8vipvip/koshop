@@ -1,0 +1,86 @@
+"""Isolated MariaDB regression for two concurrent seller replies."""
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import time
+
+WORKER = Path(__file__).with_name("seller-message-idempotency-mariadb.php")
+
+
+def spawn(folder, mode, actor, case):
+    return subprocess.Popen(
+        ["php", str(WORKER), str(folder), mode, actor, str(case)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+
+
+def result(proc):
+    out, err = proc.communicate(timeout=10)
+    assert proc.returncode == 0, (proc.returncode, err)
+    return json.loads(out) if out else None
+
+
+def wait_for(predicate, reason):
+    deadline = time.monotonic() + 4
+    while time.monotonic() < deadline:
+        if predicate():
+            return
+        time.sleep(0.05)
+    raise AssertionError(reason)
+
+
+def stop(proc):
+    if proc is not None and proc.poll() is None:
+        proc.kill()
+    if proc is not None:
+        proc.communicate()
+
+
+def run_case(case, first_mode, follow_mode):
+    with tempfile.TemporaryDirectory(prefix="koshop-send-ci-") as tmp:
+        folder = Path(tmp)
+        first = spawn(folder, first_mode, "A", case)
+        follower = None
+        try:
+            wait_for(lambda: (folder / "callback-A").exists(), "First transaction did not reach its callback")
+            follower = spawn(folder, follow_mode, "B", case)
+            wait_for(
+                lambda: (folder / "follower-connection").exists()
+                and result(spawn(folder, "check-lock", "L", case)),
+                "Follower did not wait in a ledger statement on a separate MariaDB connection",
+            )
+            assert not (folder / "callback-B").exists()
+            (folder / "release").touch()
+            one, two = result(first), result(follower)
+            messages, ledger = result(spawn(folder, "verify", "V", case))
+            assert len(messages) == len(ledger) == 1, (messages, ledger)
+            assert int(messages[0]["id"]) == int(ledger[0]["message_id"])
+            assert messages[0]["msg"] == "Synthetic payload"
+            if first_mode == "rollback":
+                assert one == {"rolledBack": True} and two["ok"] and not two.get("idempotentReplay")
+                assert (folder / "callback-B").exists()
+                assert int(two["message"]["id"]) == int(messages[0]["id"])
+            elif follow_mode == "conflict":
+                assert one["ok"] and two == {"status": 409}
+                assert not (folder / "callback-B").exists()
+                assert int(one["message"]["id"]) == int(messages[0]["id"])
+            else:
+                assert one["message"] == two["message"] and two["idempotentReplay"]
+                assert not (folder / "callback-B").exists()
+                assert int(one["message"]["id"]) == int(messages[0]["id"])
+            print(f"{first_mode}/{follow_mode}: one persisted message and one matching ledger entry")
+        finally:
+            stop(follower)
+            stop(first)
+
+
+if __name__ == "__main__":
+    result(spawn(".", "init", "I", 0))
+    for case, (first_mode, follow_mode) in enumerate(
+        [("commit", "replay"), ("commit", "conflict"), ("rollback", "replay")],
+        start=44,
+    ):
+        run_case(case, first_mode, follow_mode)
