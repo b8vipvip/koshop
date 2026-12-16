@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import ts from 'typescript'
+import { isUncertainMessageRequest, uncertainMessageRequestText } from '../src/utils/message-request-outcome.mjs'
 
 function deferred() {
   let resolve
@@ -9,7 +10,7 @@ function deferred() {
   return { promise, resolve }
 }
 
-function fixture(fetchImpl) {
+function fixture(fetchImpl, timedOut = false) {
   const source = readFileSync(new URL('../src/pages/MessageDetailPage.vue', import.meta.url), 'utf8')
   const start = source.indexOf('async function sendCard(')
   const end = source.indexOf('\n\nconst nearBottom', start)
@@ -23,11 +24,13 @@ function fixture(fetchImpl) {
   const choices = { value: [{ id: 'product-1' }] }
   const error = { value: '' }
   const appended = []
-  const beginOperation = () => ({ controller: new AbortController(), finish() {} })
+  const beginOperation = () => ({ controller: new AbortController(), timedOut: () => timedOut, finish() {} })
   const appendMessages = messages => appended.push(...messages)
   const sendCard = new Function('route', 'sendingCard', 'picker', 'choices', 'error',
-    'beginOperation', 'appendMessages', 'fetch', outputText + '; return sendCard')(
+    'beginOperation', 'appendMessages', 'fetch', 'isUncertainMessageRequest', 'uncertainMessageRequestText',
+    outputText + '; return sendCard')(
     route, sendingCard, picker, choices, error, beginOperation, appendMessages, fetchImpl,
+    isUncertainMessageRequest, uncertainMessageRequestText,
   )
   return { sendCard, sendingCard, picker, error, appended }
 }
@@ -54,6 +57,7 @@ test('card sends are single-flight while a request is pending', async () => {
 test('a failed card send releases the lock and preserves the selected card picker', async () => {
   const view = fixture(async () => ({
     ok: false,
+    status: 400,
     json: async () => ({ ok: false, message: '上游发送失败' }),
   }))
 
@@ -62,4 +66,15 @@ test('a failed card send releases the lock and preserves the selected card picke
   assert.equal(view.sendingCard.value, false)
   assert.equal(view.picker.value, 'products')
   assert.equal(view.error.value, '上游发送失败')
+})
+
+test('a timed-out card request is reported as uncertain instead of a safe-to-retry failure', async () => {
+  const view = fixture(async () => { throw new DOMException('request aborted', 'AbortError') }, true)
+
+  await view.sendCard({ id: 'product-1', title: '商品 A', price: '10.00' })
+
+  assert.equal(view.sendingCard.value, false)
+  assert.equal(view.picker.value, 'products')
+  assert.match(view.error.value, /结果尚未确认/)
+  assert.match(view.error.value, /检查当前会话消息记录/)
 })
