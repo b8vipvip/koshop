@@ -57,6 +57,10 @@ $start = strpos($source, 'function koshopLegacyLastMessages(');
 if ($start === false) $start = strpos($source, 'function koshopChatItems(');
 $end = strpos($source, 'function koshopAttachment(');
 expect($first !== false && $beforeUnread > $first && $start > $beforeUnread && $end > $start, true, 'Missing production lookup functions');
+expect(strpos($source, 'Batched legacy last-message lookup failed; using per-chat fallback') !== false, true,
+    'Batch fallback must log when it degrades to per-chat lookups');
+expect(strpos($source, 'Legacy last-message lookup failed for chat ') !== false, true,
+    'Individual fallback failures must be logged');
 eval(substr($source, $first, $beforeUnread - $first) . substr($source, $start, $end - $start));
 
 $dsn = getenv('KOSHOP_FIXTURE_DSN') ?: 'sqlite::memory:';
