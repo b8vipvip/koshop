@@ -19,5 +19,5 @@ export function isUncertainMessageRequest({
 }
 
 export function uncertainMessageRequestText(action = '发送') {
-  return `${action}结果尚未确认。请先检查当前会话消息记录，确认没有${action}成功后再重试，避免重复操作。`
+  return `${action}结果尚未确认。请先刷新并检查当前会话消息记录；如果已出现，请勿重发；确认未出现后再重试。`
 }
