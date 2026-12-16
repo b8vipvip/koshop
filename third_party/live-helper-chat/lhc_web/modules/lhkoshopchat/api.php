@@ -584,14 +584,12 @@ try {
         $fileName = basename((string)$f['name']);
         $sellerName = trim((string)($_POST['sellerName'] ?? '')) ?: 'admin';
         $thumbnailFile = null;
-        $thumbnailHash = '';
         $thumbnailExtension = '';
         if ($type === 'video' && isset($_FILES['thumbnail']) && (int)$_FILES['thumbnail']['error'] === UPLOAD_ERR_OK) {
             $tf = $_FILES['thumbnail'];
             $tm = (new finfo(FILEINFO_MIME_TYPE))->file($tf['tmp_name']);
             if (in_array($tm, array('image/jpeg', 'image/webp'), true) && $tf['size'] <= 2097152) {
                 $thumbnailFile = $tf;
-                $thumbnailHash = hash_file('sha256', $tf['tmp_name']) ?: '';
                 $thumbnailExtension = $tm === 'image/webp' ? '.webp' : '.jpg';
             }
         }
