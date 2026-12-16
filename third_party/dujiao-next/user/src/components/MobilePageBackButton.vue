@@ -17,9 +17,10 @@ import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 const route = useRoute()
+const navigationPath = computed(() => route.path.replace(/\/$/, '') || '/')
 const router = useRouter()
 const topLevelPaths = new Set(['/', '/products', '/cart', '/auth/login', '/me', '/blog', '/notice', '/about'])
-const showBackButton = computed(() => !topLevelPaths.has(route.path))
+const showBackButton = computed(() => !topLevelPaths.has(navigationPath.value))
 
 const goBack = () => {
   if (window.history.length > 1) router.back()

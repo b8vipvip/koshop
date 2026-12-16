@@ -109,13 +109,12 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted } from 'vue'
+import { ref, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '../stores/app'
 import { postAPI } from '../api'
 import { getImageUrl } from '../utils/image'
-import { debounceAsync } from '../utils/debounce'
 import { usePageSeo } from '../composables/usePageSeo'
 
 const router = useRouter()
@@ -151,15 +150,16 @@ const formatDate = (dateString: string) => {
   })
 }
 
-const loadNotices = async () => {
+const loadNotices = async (page = currentPage.value) => {
   loading.value = true
   try {
     const response = await postAPI.list({
       type: 'notice',
-      page: currentPage.value,
+      page,
       page_size: pageSize.value,
     })
     notices.value = response.data.data || []
+    currentPage.value = page
     if (response.data.pagination) {
       total.value = response.data.pagination.total || 0
       totalPages.value = response.data.pagination.total_page || 0
@@ -171,16 +171,13 @@ const loadNotices = async () => {
   }
 }
 
-const debouncedLoadNotices = debounceAsync(loadNotices, 300)
-
 const goToNotice = (slug: string) => {
   router.push(`/blog/${slug}`) // 使用同一个详情页
 }
 
 const changePage = (page: number) => {
-  if (page < 1 || page > totalPages.value) return
-  currentPage.value = page
-  debouncedLoadNotices()
+  if (loading.value || page < 1 || page > totalPages.value) return
+  void loadNotices(page)
   window.scrollTo({ top: 0, behavior: 'smooth' })
 }
 
@@ -188,9 +185,6 @@ onMounted(() => {
   loadNotices()
 })
 
-onUnmounted(() => {
-  debouncedLoadNotices.cancel()
-})
 </script>
 
 <style scoped>

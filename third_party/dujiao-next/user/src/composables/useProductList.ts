@@ -35,6 +35,7 @@ export function useProductList(options: UseProductListOptions = {}) {
   const categoryMap = computed(() => createCategoryMap(categories.value))
 
   let initializing = true
+  let disposed = false
 
   const isParentExpanded = (categoryId: number) => {
     return expandedParentIds.value.includes(categoryId)
@@ -85,6 +86,8 @@ export function useProductList(options: UseProductListOptions = {}) {
   }
 
   const loadProducts = async () => {
+    const keyword = searchQuery.value.trim()
+    const isCurrent = () => !disposed && (!initializing || keyword === searchQuery.value.trim())
     loading.value = true
     try {
       const params: any = {
@@ -94,19 +97,19 @@ export function useProductList(options: UseProductListOptions = {}) {
       if (selectedCategory.value) {
         params.category_id = selectedCategory.value
       }
-      const keyword = searchQuery.value.trim()
       if (keyword) {
         params.search = keyword
       }
       const response = await productAPI.list(params)
+      if (!isCurrent()) return
       products.value = response.data.data || []
       if (response.data.pagination) {
         totalPages.value = response.data.pagination.total_page || 0
       }
     } catch (error) {
-      console.error('Failed to load products:', error)
+      if (isCurrent()) console.error('Failed to load products:', error)
     } finally {
-      loading.value = false
+      if (isCurrent()) loading.value = false
     }
   }
 
@@ -132,12 +135,12 @@ export function useProductList(options: UseProductListOptions = {}) {
     if (!searchQuery.value) return
     searchQuery.value = ''
     currentPage.value = 1
-    debouncedLoadProducts()
+    if (!initializing) debouncedLoadProducts()
   }
 
   const onSearch = () => {
     currentPage.value = 1
-    debouncedLoadProducts()
+    if (!initializing) debouncedLoadProducts()
   }
 
   const syncSelectedCategoryFromRoute = () => {
@@ -194,14 +197,22 @@ export function useProductList(options: UseProductListOptions = {}) {
 
   const initialize = async () => {
     await loadCategories()
+    if (disposed) return
     if (syncSelectedCategoryFromRoute()) {
       syncExpandedCategoryState()
     }
-    await loadProducts()
+    // The search control is usable while the first request is pending.
+    // Reconcile any newer input before handing off to the normal debounced watchers.
+    let requestedKeyword: string
+    do {
+      requestedKeyword = searchQuery.value.trim()
+      await loadProducts()
+    } while (!disposed && requestedKeyword !== searchQuery.value.trim())
     initializing = false
   }
 
   const cleanup = () => {
+    disposed = true
     debouncedLoadProducts.cancel()
   }
 
