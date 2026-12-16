@@ -24,10 +24,10 @@
         </div>
       </button>
       <div class="conversation-actions">
-        <button type="button" :aria-label="c.isStarred?'取消星标':'添加星标'" :title="c.isStarred?'取消星标':'添加星标'" @click.stop="$emit('toggle-star',c)">
+        <button type="button" :aria-label="(c.isStarred?'取消星标':'添加星标') + '：' + (String(c.buyerName ?? '').trim() || '访客')" :title="c.isStarred?'取消星标':'添加星标'" @click.stop="$emit('toggle-star',c)">
           <Star :fill="c.isStarred?'currentColor':'none'" :class="{marked:c.isStarred}"/>
         </button>
-        <button type="button" :aria-label="c.isPinned?'取消置顶':'置顶会话'" :title="c.isPinned?'取消置顶':'置顶会话'" @click.stop="$emit('toggle-pin',c)">
+        <button type="button" :aria-label="(c.isPinned?'取消置顶':'置顶会话') + '：' + (String(c.buyerName ?? '').trim() || '访客')" :title="c.isPinned?'取消置顶':'置顶会话'" @click.stop="$emit('toggle-pin',c)">
           <Pin :fill="c.isPinned?'currentColor':'none'" :class="{marked:c.isPinned}"/>
         </button>
       </div>
