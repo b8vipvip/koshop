@@ -20,7 +20,7 @@ function fixture() {
     ok, json: async () => ok ? { ok, data } : { ok, message: '模拟仪表盘不可用' },
   }) }))
   const view = new Function('ref', 'onMounted', 'Package', 'ClipboardList', 'Wallet', 'MessageCircle', 'Settings', 'fetch',
-    outputText + '\nreturn {d,error,entries,load,loading:typeof loading==="undefined"?undefined:loading,hasData:typeof hasData==="undefined"?undefined:hasData};')(
+    outputText + '\nreturn {d,error,entries,load,formatMetric,loading:typeof loading==="undefined"?undefined:loading,hasData:typeof hasData==="undefined"?undefined:hasData};')(
     Vue.ref, fn => { initial = fn }, icon, icon, icon, icon, icon, fetch,
   )
   const html = () => renderToString(Vue.createSSRApp({
@@ -59,4 +59,15 @@ test('real zeros display and a later refresh error retains the last successful d
   assert.match(html, /模拟仪表盘不可用/)
   assert.match(html, /今日订单<\/span><b>0<\/b>/)
   assert.match(html, /<b>3<\/b><span>待发货/)
+})
+
+test('missing dashboard metrics render as unavailable while actual zero remains zero', async () => {
+  const f = fixture()
+  const done = f.start()
+  f.pending[0].respond(true, { todayOrders: 0, pendingDelivery: 3 })
+  await done
+  const html = await f.html()
+  assert.ok(html.includes('今日订单</span><b>0</b>'))
+  assert.ok(html.includes('今日支付金额</span><b>—</b>'))
+  assert.ok(html.includes('<b>—</b><span>访客</span>'))
 })

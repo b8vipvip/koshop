@@ -7,12 +7,12 @@
     />
 
     <section v-if="!isDetail && kind!=='settings'" class="filters">
-      <input v-model="keyword" :placeholder="placeholder" @keyup.enter="load">
-      <select v-if="kind!=='finance'" v-model="status" @change="load">
+      <input v-model="keyword" :placeholder="placeholder" @keyup.enter="applyFilters">
+      <select v-if="kind!=='finance'" v-model="status" @change="applyFilters">
         <option value="">全部状态</option>
         <option v-for="x in statuses" :key="x[1]" :value="x[1]">{{x[0]}}</option>
       </select>
-      <button @click="load">查询</button>
+      <button @click="applyFilters">查询</button>
     </section>
 
     <p v-if="loading" class="empty">加载中...</p>
@@ -50,9 +50,9 @@
 
     <template v-else>
       <section v-if="kind==='finance'" class="core summary">
-        <article><span>今日收入</span><b>¥{{summary.todayIncome || '0.00'}}</b></article>
-        <article><span>总收入</span><b>¥{{summary.totalIncome || '0.00'}}</b></article>
-        <article><span>退款</span><b>¥{{summary.refundAmount || '0.00'}}</b></article>
+        <article><span>今日收入</span><b>{{summaryMoney(summary.todayIncome)}}</b></article>
+        <article><span>当前页支付流水金额</span><b>{{summaryMoney(summary.totalIncome)}}</b></article>
+        <article><span>退款统计</span><b>{{summaryMoney(summary.refundAmount)}}</b></article>
       </section>
 
       <p v-if="!items.length" class="empty">{{empty}}</p>
@@ -71,6 +71,11 @@
           </div>
         </article>
       </section>
+      <div v-if="pagination.total > pagination.pageSize" class="data-pagination">
+        <button type="button" :disabled="loading || pagination.page <= 1" @click="changePage(-1)">上一页</button>
+        <span>第 {{pagination.page}} / {{totalPages}} 页 · 共 {{pagination.total}} 条</span>
+        <button type="button" :disabled="loading || pagination.page >= totalPages" @click="changePage(1)">下一页</button>
+      </div>
     </template>
   </div>
 </template>
@@ -89,6 +94,8 @@ const items=ref<any[]>([])
 const data=ref<any>({})
 const detail=ref<any>()
 const summary=ref<any>({})
+const pagination=ref({page:1,pageSize:20,total:0})
+const totalPages=computed(()=>Math.max(1,Math.ceil((Number(pagination.value.total)||0)/Math.max(1,Number(pagination.value.pageSize)||20))))
 const keyword=ref('')
 const status=ref('')
 
@@ -103,7 +110,7 @@ const statuses=[
 ]
 
 const empty=props.kind==='orders'?'暂无订单':props.kind==='products'?'暂无商品':'暂无财务记录'
-const placeholder=computed(()=>props.kind==='products'?'搜索商品名称':'搜索订单号、买家或商品')
+const placeholder=computed(()=>props.kind==='products'?'搜索商品名称':props.kind==='orders'?'搜索订单号、买家或商品':'搜索订单号')
 const isDetail=computed(()=>Boolean(route.value.path.match(new RegExp(`^/${props.kind}/([^/]+)$`))))
 
 const detailTitle=computed(()=>{
@@ -147,6 +154,12 @@ const detailRows=computed(()=>{
     .map(([key,label])=>({key,label,value:formatValue(d[key])}))
     .filter(x=>x.value!==''&&x.value!==undefined&&x.value!==null)
 })
+
+function summaryMoney(value:any){
+  if(value===undefined||value===null||value==='')return '—'
+  const amount=Number(value)
+  return Number.isFinite(amount)?'¥'+amount.toFixed(2):'—'
+}
 
 function formatValue(v:any){
   if(v===undefined||v===null)return ''
@@ -192,7 +205,8 @@ async function load(){
   error.value=''
   try{
     const id=path.match(new RegExp(`^/${props.kind}/([^/]+)$`))?.[1]
-    const q=new URLSearchParams({page:'1',pageSize:'20',keyword:keyword.value,status:status.value})
+    const requestedPage=pagination.value.page
+    const q=new URLSearchParams({page:String(requestedPage),pageSize:String(pagination.value.pageSize),keyword:keyword.value,status:status.value})
     const url=`/api/koshop-seller/${props.kind}${id?'/'+id:'?'+q}`
     const r=await fetch(url,{credentials:'include',signal:request.signal})
     const j=await r.json()
@@ -203,6 +217,12 @@ async function load(){
     else{
       items.value=j.items||[]
       summary.value=j.summary||{}
+      const p=j.pagination||{}
+      pagination.value={
+        page:Number(p.page)||requestedPage,
+        pageSize:Number(p.pageSize)||20,
+        total:Number(p.total)||0
+      }
     }
   }catch(e:any){
     if(activeLoad === request) error.value=e.message||'Dujiao Admin 接口暂不可用'
@@ -214,6 +234,18 @@ async function load(){
   }
 }
 
+function applyFilters(){
+  pagination.value.page=1
+  return load()
+}
+
+function changePage(delta:number){
+  const next=pagination.value.page+delta
+  if(next<1||next>totalPages.value||loading.value)return
+  pagination.value.page=next
+  return load()
+}
+
 function open(id:any){
   if(['orders','products'].includes(props.kind))navigate(`/${props.kind}/${id}`)
 }
@@ -222,3 +254,9 @@ watch(()=>route.value.path,()=>load())
 onMounted(load)
 onBeforeUnmount(cancelLoad)
 </script>
+
+<style scoped>
+.data-pagination{display:flex;align-items:center;justify-content:center;gap:12px;padding:18px 0;color:#64748b;font-size:13px}
+.data-pagination button{border:1px solid #e2e8f0;border-radius:8px;background:#fff;padding:8px 12px;color:#334155}
+.data-pagination button:disabled{cursor:not-allowed;opacity:.45}
+</style>

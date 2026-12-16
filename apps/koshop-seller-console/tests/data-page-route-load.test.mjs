@@ -14,9 +14,10 @@ function fixture() {
   const fetch = (url, options) => new Promise((resolve, reject) => pending.push({
     url, signal: options.signal, reject,
     reply: id => resolve({ ok: true, json: async () => ({ ok: true, data: { id } }) }),
+    replyList: (items, pagination, summary = {}) => resolve({ ok: true, json: async () => ({ ok: true, items, pagination, summary }) }),
   }))
   const state = new Function('ref', 'computed', 'defineProps', 'fetch', 'route', 'watch', 'onMounted', 'onBeforeUnmount',
-    outputText + '\nreturn {load,detail,error,loading};')(
+    outputText + '\nreturn {load,detail,error,loading,pagination,totalPages,changePage,applyFilters,summaryMoney,keyword,status};')(
     value => ({ value }), fn => ({ get value() { return fn() } }),
     () => ({ kind: 'products', title: '商品' }), fetch, route, () => {}, () => {}, fn => { unmount = fn },
   )
@@ -56,4 +57,36 @@ test('old failures cannot end the current loading state, and unmount cancels cur
   f.pending[2].reply('b')
   await current
   assert.equal(f.detail.value, undefined)
+})
+
+test('seller data lists paginate through server totals and filters reset to page one', async () => {
+  const f = fixture()
+  f.route.value.path = '/products'
+  const first = f.load()
+  assert.match(f.pending[0].url, /page=1/)
+  f.pending[0].replyList([{ id: 1 }], { page: 1, pageSize: 20, total: 45 })
+  await first
+  assert.equal(f.pagination.value.total, 45)
+  assert.equal(f.totalPages.value, 3)
+
+  const second = f.changePage(1)
+  assert.match(f.pending[1].url, /page=2/)
+  f.pending[1].replyList([{ id: 21 }], { page: 2, pageSize: 20, total: 45 })
+  await second
+  assert.equal(f.pagination.value.page, 2)
+
+  f.keyword.value = '茶'
+  const filtered = f.applyFilters()
+  assert.match(f.pending[2].url, /page=1/)
+  assert.match(f.pending[2].url, /keyword=%E8%8C%B6/)
+  f.pending[2].replyList([{ id: 1 }], { page: 1, pageSize: 20, total: 1 })
+  await filtered
+  assert.equal(f.pagination.value.page, 1)
+})
+
+test('finance metrics distinguish unavailable totals from a real zero', () => {
+  const f = fixture()
+  assert.equal(f.summaryMoney(null), '—')
+  assert.equal(f.summaryMoney(undefined), '—')
+  assert.equal(f.summaryMoney('0.00'), '¥0.00')
 })
