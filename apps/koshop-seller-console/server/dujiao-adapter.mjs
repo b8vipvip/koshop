@@ -14,6 +14,8 @@ const money=v=>{
   const n=Number(v??0)
   return Number.isFinite(n)?n.toFixed(2):'0.00'
 }
+const numericOrNull=v=>{if(v===undefined||v===null||v==='')return null;const n=Number(v);return Number.isFinite(n)?n:null}
+const booleanOrNull=v=>{if(typeof v==='boolean')return v;if(typeof v==='number')return v!==0;if(typeof v==='string'){const s=v.trim().toLowerCase();if(['1','true','yes','on','active','enabled'].includes(s))return true;if(['0','false','no','off','inactive','disabled',''].includes(s))return false}return null}
 
 const time=v=>{
   if(!v)return ''
@@ -72,11 +74,11 @@ export function listOf(raw){
 }
 
 function productStock(x){
-  const manual=Number(x.manual_stock_total??0)-Number(x.manual_stock_locked??0)-Number(x.manual_stock_sold??0)
-  const auto=Number(x.auto_stock_available??0)
-  const direct=Number(pick(x,'stock','available_stock','inventory')??NaN)
-  if(Number.isFinite(direct))return direct
-  return Math.max(0, manual) + Math.max(0, auto)
+  const manual=(numericOrNull(x.manual_stock_total)??0)-(numericOrNull(x.manual_stock_locked)??0)-(numericOrNull(x.manual_stock_sold)??0)
+  const auto=numericOrNull(x.auto_stock_available)??0
+  const direct=numericOrNull(pick(x,'stock','available_stock','inventory'))
+  if(direct!==null)return Math.max(0,direct)
+  return Math.max(0,manual)+Math.max(0,auto)
 }
 
 function firstImage(x){
@@ -98,9 +100,10 @@ function versionedUploadUrl(url, version){
 
 export function normalizeProduct(x={}){
   const active=pick(x,'is_active','active')
-  const status=active===undefined
+  const activeFlag=booleanOrNull(active)
+  const status=activeFlag===null
     ? (String(x.status||'').includes('off')?'off_sale':'on_sale')
-    : (active?'on_sale':'off_sale')
+    : (activeFlag?'on_sale':'off_sale')
 
   return {
     id:pick(x,'id','ID'),
@@ -169,13 +172,13 @@ export function normalizeFinanceItem(x={}){
 export function normalizeDashboard(raw={}){
   const d=unwrap(raw)||{}
   return {
-    todayPaidAmount:Number(pick(d,'today_revenue','today_paid_amount')||0),
-    todayOrders:Number(pick(d,'today_orders')||0),
-    todayVisitors:0,
-    pendingPayment:Number(pick(d,'pending_orders','pending_payment_orders')||0),
-    pendingDelivery:Number(pick(d,'processing_orders','pending_delivery')||0),
-    afterSale:Number(pick(d,'after_sale','refund_orders')||0),
-    lowStock:Number(pick(d,'low_stock_products')||0),
+    todayPaidAmount:numericOrNull(pick(d,'today_revenue','today_paid_amount')),
+    todayOrders:numericOrNull(pick(d,'today_orders')),
+    todayVisitors:null,
+    pendingPayment:numericOrNull(pick(d,'pending_orders','pending_payment_orders')),
+    pendingDelivery:numericOrNull(pick(d,'processing_orders','pending_delivery')),
+    afterSale:numericOrNull(pick(d,'after_sale','refund_orders')),
+    lowStock:numericOrNull(pick(d,'low_stock_products')),
     recentOrders:(d.recent_orders||[]).map(normalizeOrder),
     updatedAt:new Date().toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false})
   }
@@ -188,7 +191,7 @@ export function safeSettings(raw={}){
     siteName:vals.site_name||vals.siteName||'Dujiao-Next',
     siteLogo:vals.site_logo||vals.logo||'',
     customerService:vals.customer_service||vals.customer_service_url||'',
-    paymentConfigured:Boolean(vals.payment_configured),
-    fulfillmentConfigured:Boolean(vals.fulfillment_configured)
+    paymentConfigured:booleanOrNull(vals.payment_configured)===true,
+    fulfillmentConfigured:booleanOrNull(vals.fulfillment_configured)===true
   }
 }
