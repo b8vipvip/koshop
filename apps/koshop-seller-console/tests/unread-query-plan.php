@@ -22,18 +22,21 @@ checkPlan($empty['where'] === '' && $empty['params'] === array(), 'An active cha
 echo "PASS unread query plan: batched ID cursor and legacy timestamp conditions are parameterized.\\n";
 
 class erLhcoreClassModelChat {
-    public static $ids;
+    public static $rows;
     public static $pages = 0;
 
     public static function getList($params) {
-        $ids = self::$ids;
-        if (isset($params['filterlt']['id'])) {
-            $ids = array_values(array_filter($ids, fn($id) => $id < $params['filterlt']['id']));
+        if (($params['filter']['user_status'] ?? null) !== 0) {
+            throw new RuntimeException('Unread badge scan must query only chats with unread seller state.');
         }
-        $rows = array_map(fn($id) => (object) ['id' => $id], array_slice($ids, $params['offset'] ?? 0, $params['limit']));
+        $rows = array_values(array_filter(self::$rows, fn($row) => (int)$row->user_status === 0));
+        if (isset($params['filterlt']['id'])) {
+            $rows = array_values(array_filter($rows, fn($row) => $row->id < $params['filterlt']['id']));
+        }
+        $rows = array_slice($rows, $params['offset'] ?? 0, $params['limit']);
         if (++self::$pages === 1) {
-            // A new chat at the head of the list must not repeat the previous batch's oldest chat.
-            array_unshift(self::$ids, 1102);
+            // A new unread chat at the head must not repeat the previous batch's oldest chat.
+            array_unshift(self::$rows, (object) ['id' => 1102, 'user_status' => 0]);
         }
         return $rows;
     }
@@ -54,7 +57,8 @@ checkPlan($start !== false && $end !== false, 'Unread action must be present.');
 // Evaluate only the seller unread action, with fake chat storage and counts above.
 $branch = str_replace('        out(', '        return out(', substr($source, $start, $end - $start));
 $action = 'unread';
-erLhcoreClassModelChat::$ids = range(1101, 1);
+erLhcoreClassModelChat::$rows = array_map(fn($id) => (object) ['id' => $id, 'user_status' => 0], range(1101, 1));
+erLhcoreClassModelChat::$rows[] = (object) ['id' => 2000, 'user_status' => 1];
 $result = eval($branch);
 checkPlan($result === ['ok' => true, 'count' => 1101], 'A concurrent head insert must not increase this sweep count.');
 checkPlan($visitedChats === range(1101, 1) && erLhcoreClassModelChat::$pages === 3,
