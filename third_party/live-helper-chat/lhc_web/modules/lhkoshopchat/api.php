@@ -174,6 +174,7 @@ function koshopLastMessage($id) {
         $messages = erLhcoreClassModelmsg::getList(array('filter' => array('chat_id' => (int)$id), 'sort' => 'id DESC', 'limit' => 1));
         return $messages ? reset($messages) : null;
     } catch (Throwable $e) {
+        error_log('[koshopchat] Legacy last-message lookup failed for chat ' . (int)$id . ': ' . $e->getMessage());
         return null;
     }
 }
@@ -225,7 +226,9 @@ function koshopLegacyLastMessages($chatIds) {
                 $messages[(int)$message->chat_id] = $message;
             }
         } catch (Throwable $e) {
-            // Preserve best-effort behavior if a batch read fails.
+            // Preserve best-effort behavior if a batch read fails, but make the
+            // N+1 fallback visible so database/index regressions are diagnosable.
+            error_log('[koshopchat] Batched legacy last-message lookup failed; using per-chat fallback: ' . $e->getMessage());
             foreach ($batch as $id) $messages[$id] = koshopLastMessage($id);
         }
     }
