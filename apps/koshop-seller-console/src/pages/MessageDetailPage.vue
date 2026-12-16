@@ -391,14 +391,13 @@ async function upload(file: File, done: () => void) {
   }
 }
 
-function stop() {
+function stopReads() {
   if (timer !== undefined) {
     clearInterval(timer)
     timer = undefined
   }
   pollController?.abort()
   pollController = undefined
-  abortOperations()
   choicesController?.abort()
   choicesController = undefined
   olderController?.abort()
@@ -406,8 +405,13 @@ function stop() {
   loadingOlder.value = false
 }
 
+function stop() {
+  stopReads()
+  abortOperations()
+}
+
 function start() {
-  stop()
+  stopReads()
   if (!document.hidden && !readOnly.value) {
     timer = window.setInterval(() => {
       if (initialLoaded.value) void pollNewer()
@@ -418,7 +422,7 @@ function start() {
 
 function visibility() {
   if (document.hidden) {
-    stop()
+    stopReads()
     conversationLoader.cancel()
     choicesController?.abort()
   } else if (!readOnly.value) {
