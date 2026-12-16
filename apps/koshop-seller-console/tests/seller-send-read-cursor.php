@@ -32,5 +32,9 @@ sellerCursorCheck($sendStart !== false && $sendEnd !== false, 'Seller send actio
 $sendBranch = substr($source, $sendStart, $sendEnd - $sendStart);
 sellerCursorCheck(strpos($sendBranch, 'koshopMarkSellerRead($c)') !== false,
     'The seller send action must advance the cursor after saving the reply.');
+sellerCursorCheck(strpos($sendBranch, 'Failed to persist seller reply chat state') !== false,
+    'Seller chat state persistence failures must be logged.');
+sellerCursorCheck(strpos($sendBranch, 'Failed to advance seller read cursor after reply') !== false,
+    'Seller read cursor failures must be logged.');
 
 echo "PASS seller send advances both message-ID and timestamp read cursors.\n";
