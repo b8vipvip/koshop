@@ -19,20 +19,29 @@ $pdo = benchmarkPdo();
 if ($mode === 'seed') {
     $chatCount = max(1000, min(200000, (int)($argv[2] ?? 10000)));
     $pdo->exec('DROP TABLE IF EXISTS lh_msg');
+    // Match the upstream Live Helper Chat installer schema exactly:
+    // PRIMARY KEY(id), chat_id_id(chat_id,id), and user_id(user_id).
+    // Do not give the benchmark a composite index that production does not have.
     $pdo->exec('CREATE TABLE lh_msg (
-        id BIGINT UNSIGNED NOT NULL PRIMARY KEY,
-        chat_id BIGINT UNSIGNED NOT NULL,
-        user_id INT NOT NULL,
+        id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+        msg LONGTEXT NOT NULL,
+        meta_msg LONGTEXT NOT NULL,
         time INT NOT NULL,
-        KEY idx_chat_user_id (chat_id, user_id, id)
-    ) ENGINE=InnoDB');
-    $insert = $pdo->prepare('INSERT INTO lh_msg (id, chat_id, user_id, time) VALUES (?, ?, ?, ?)');
+        chat_id INT NOT NULL DEFAULT 0,
+        user_id INT NOT NULL DEFAULT 0,
+        name_support VARCHAR(100) NOT NULL,
+        del_st TINYINT(1) UNSIGNED NOT NULL DEFAULT 0,
+        PRIMARY KEY (id),
+        KEY chat_id_id (chat_id, id),
+        KEY user_id (user_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci');
+    $insert = $pdo->prepare('INSERT INTO lh_msg (id, msg, meta_msg, time, chat_id, user_id, name_support, del_st) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
     $pdo->beginTransaction();
     for ($chatId = 1; $chatId <= $chatCount; $chatId++) {
         for ($offset = 0; $offset < 4; $offset++) {
             $messageId = (($chatId - 1) * 4) + $offset + 1;
             $userId = ($offset % 2) === 0 ? 0 : 1;
-            $insert->execute(array($messageId, $chatId, $userId, 1700000000 + $messageId));
+            $insert->execute(array($messageId, '', '', 1700000000 + $messageId, $chatId, $userId, '', 0));
         }
         if (($chatId % 500) === 0) {
             $pdo->commit();
@@ -51,6 +60,7 @@ $worker = max(0, (int)(getenv('KOSHOP_BENCH_WORKER') ?: 0));
 $iterations = max(1, min(100, (int)(getenv('KOSHOP_BENCH_ITERATIONS') ?: 10)));
 $batchSize = 500;
 $samples = array();
+$queryPlan = array();
 $rowsChecked = 0;
 $unreadChecked = 0;
 for ($iteration = 0; $iteration < $iterations; $iteration++) {
@@ -69,6 +79,19 @@ for ($iteration = 0; $iteration < $iterations; $iteration++) {
     $plan = koshopBuildUnreadQueryPlan($markers);
     $query = 'SELECT chat_id, COUNT(*) AS unread_count FROM lh_msg WHERE user_id = 0 AND (' . $plan['where'] . ') GROUP BY chat_id';
     $statement = $pdo->prepare($query);
+    if ($iteration === 0) {
+        $explain = $pdo->prepare('EXPLAIN ' . $query);
+        $explain->execute($plan['params']);
+        $queryPlan = array_map(static function ($row) {
+            return array(
+                'table' => $row['table'] ?? null,
+                'access_type' => $row['type'] ?? null,
+                'key' => $row['key'] ?? null,
+                'estimated_rows' => isset($row['rows']) ? (int)$row['rows'] : null,
+                'extra' => $row['Extra'] ?? null,
+            );
+        }, $explain->fetchAll());
+    }
     $started = hrtime(true);
     $statement->execute($plan['params']);
     $rows = $statement->fetchAll();
@@ -87,4 +110,6 @@ echo json_encode(array(
     'samples_ms' => $samples,
     'rows_checked' => $rowsChecked,
     'unread_checked' => $unreadChecked,
+    'schema' => 'LHC installer lh_msg schema: PRIMARY(id), chat_id_id(chat_id,id), user_id(user_id)',
+    'query_plan' => $queryPlan,
 ), JSON_THROW_ON_ERROR) . PHP_EOL;
