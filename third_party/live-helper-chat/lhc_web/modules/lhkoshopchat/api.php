@@ -200,12 +200,16 @@ function chatItem($c,$last=null,$unreadCount=0) { $avatar=koshopBuyerAvatar($c);
 try {
     if ($action === 'unread') {
         $count = 0;
-        $offset = 0;
+        $beforeId = null;
         do {
-            $unreadChats = erLhcoreClassModelChat::getList(array('sort' => 'id DESC', 'limit' => 500, 'offset' => $offset));
+            $params = array('sort' => 'id DESC', 'limit' => 500);
+            if ($beforeId !== null) $params['filterlt'] = array('id' => $beforeId);
+            $unreadChats = erLhcoreClassModelChat::getList($params);
             if (!$unreadChats) break;
             $count += array_sum(koshopUnreadCounts($unreadChats));
-            $offset += count($unreadChats);
+            // Seek past the oldest chat in this batch; newer inserts belong to the next poll.
+            $oldestChat = end($unreadChats);
+            $beforeId = (int)$oldestChat->id;
         } while (count($unreadChats) === 500);
         out(array('ok' => true, 'count' => (int)$count));
     }
