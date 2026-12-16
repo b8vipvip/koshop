@@ -223,7 +223,7 @@ async function sendCard(item: any) {
       signal: operation.controller.signal,
     })
     responseStatus = response.status
-    const data = await response.json().then(value => value && typeof value === 'object' ? value : {}).catch(() => { responseParsed = false; return {} })
+    const data = await response.json().then(value => { if (value && typeof value === 'object' && !Array.isArray(value)) return value; responseParsed = false; return {} }).catch(() => { responseParsed = false; return {} })
     if (!response.ok || !data.ok) throw new Error(data.message || '卡片发送失败')
     if (route.value.chatId === id) {
       picker.value = ''
@@ -367,7 +367,7 @@ async function send(content: string, complete: (success: boolean) => void = () =
       signal: operation.controller.signal,
     })
     responseStatus = response.status
-    const data = await response.json().then(value => value && typeof value === 'object' ? value : {}).catch(() => { responseParsed = false; return {} })
+    const data = await response.json().then(value => { if (value && typeof value === 'object' && !Array.isArray(value)) return value; responseParsed = false; return {} }).catch(() => { responseParsed = false; return {} })
     if (!response.ok || !data.ok) throw new Error(data.message || '发送失败')
     if (route.value.chatId === id) {
       complete(true)
@@ -426,7 +426,7 @@ async function upload(file: File, done: () => void) {
       signal: operation.controller.signal,
     })
     responseStatus = response.status
-    const data = await response.json().then(value => value && typeof value === 'object' ? value : {}).catch(() => { responseParsed = false; return {} })
+    const data = await response.json().then(value => { if (value && typeof value === 'object' && !Array.isArray(value)) return value; responseParsed = false; return {} }).catch(() => { responseParsed = false; return {} })
     if (!response.ok || !data.ok) throw new Error(data.message || '上传失败')
     if (route.value.chatId === id && data.message) appendMessages([data.message], true, false)
   } catch (e: any) {
