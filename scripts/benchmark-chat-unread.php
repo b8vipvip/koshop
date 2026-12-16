@@ -33,7 +33,8 @@ if ($mode === 'seed') {
         del_st TINYINT(1) UNSIGNED NOT NULL DEFAULT 0,
         PRIMARY KEY (id),
         KEY chat_id_id (chat_id, id),
-        KEY user_id (user_id)
+        KEY user_id (user_id),
+        KEY chat_user_id_id (chat_id, user_id, id)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci');
     $insert = $pdo->prepare('INSERT INTO lh_msg (id, msg, meta_msg, time, chat_id, user_id, name_support, del_st) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
     $pdo->beginTransaction();
@@ -110,6 +111,6 @@ echo json_encode(array(
     'samples_ms' => $samples,
     'rows_checked' => $rowsChecked,
     'unread_checked' => $unreadChecked,
-    'schema' => 'LHC installer lh_msg schema: PRIMARY(id), chat_id_id(chat_id,id), user_id(user_id)',
+    'schema' => 'LHC installer lh_msg schema + koshop index: PRIMARY(id), chat_id_id(chat_id,id), user_id(user_id), chat_user_id_id(chat_id,user_id,id)',
     'query_plan' => $queryPlan,
 ), JSON_THROW_ON_ERROR) . PHP_EOL;

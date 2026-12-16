@@ -2,7 +2,7 @@
 
 class erLhcoreClassUpdate
 {
-    const DB_VERSION = 353;
+    const DB_VERSION = 354;
     const LHC_RELEASE = 486;
 
 	public static function doTablesUpdate($definition){

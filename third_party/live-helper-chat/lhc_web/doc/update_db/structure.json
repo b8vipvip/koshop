@@ -12248,7 +12248,8 @@
     },
     "lh_msg" : {
       "new" : {
-        "user_id" : "ALTER TABLE `lh_msg` ADD INDEX `user_id` (`user_id`);"
+        "user_id" : "ALTER TABLE `lh_msg` ADD INDEX `user_id` (`user_id`);",
+        "chat_user_id_id" : "ALTER TABLE `lh_msg` ADD INDEX `chat_user_id_id` (`chat_id`, `user_id`, `id`);"
       },
       "old" : []
     },
