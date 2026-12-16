@@ -214,8 +214,14 @@ function start() {
 }
 
 function visibility() {
-  if (document.hidden) stop()
-  else start()
+  if (document.hidden) {
+    if (searchTimer !== undefined) {
+      clearTimeout(searchTimer)
+      searchTimer = undefined
+    }
+    searchVersion++
+    stop()
+  } else start()
 }
 
 onMounted(() => {
