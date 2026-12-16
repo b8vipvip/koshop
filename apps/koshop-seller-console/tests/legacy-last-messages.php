@@ -6,12 +6,18 @@ function expect($actual, $expected, string $reason): void {
 
 class FixtureDb extends PDO {
     public int $batches = 0;
+    public int $aggregateFallbacks = 0;
     public bool $failBatch = false;
+    public bool $failAggregate = false;
 
     public function prepare(string $query, array $options = []): PDOStatement|false {
         if (str_contains($query, 'AS wanted')) {
             ++$this->batches;
             if ($this->failBatch) throw new PDOException('synthetic batch failure');
+        }
+        if (str_contains($query, 'MAX(id) AS latest_id')) {
+            ++$this->aggregateFallbacks;
+            if ($this->failAggregate) throw new PDOException('synthetic aggregate fallback failure');
         }
         return parent::prepare($query, $options);
     }
@@ -92,6 +98,7 @@ expect(koshopChatItems([$chats[0]]), [$expected[0]], 'Cached-only views should r
 expect($db->batches, 3, 'Cached-only views must not issue a legacy batch query');
 
 $db->failBatch = true;
-expect(koshopChatItems(array_slice($chats, 0, 12)), array_slice($expected, 0, 12), 'A failed batch should retain best-effort legacy behavior');
-expect(erLhcoreClassModelmsg::$individual, 11, 'Only the failed batch should use individual lookups');
+expect(koshopChatItems(array_slice($chats, 0, 12)), array_slice($expected, 0, 12), 'A failed optimized batch should retain best-effort grouped fallback behavior');
+expect($db->aggregateFallbacks, 1, 'A failed optimized batch must use one grouped fallback query.');
+expect(erLhcoreClassModelmsg::$individual, 0, 'A batch failure must never degrade into per-conversation queries.');
 echo "PASS bounded latest-message lookup: cached, stale, missing, latest ID, chunking and batch-error fallback.\n";
