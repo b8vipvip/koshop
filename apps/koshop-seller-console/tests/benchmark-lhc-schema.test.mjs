@@ -13,6 +13,7 @@ test('unread benchmark compares standard and optimized indexes on identical Mari
   assert.match(source, /KEY user_id \(user_id\)/)
   assert.match(source, /KEY chat_user_id_id \(chat_id, user_id, id\)/)
   assert.match(source, /same seeded messages|lh_msg_standard/)
+  assert.match(source, /\$iteration % 2/)
   assert.match(source, /EXPLAIN ' \. \$query/)
 })
 

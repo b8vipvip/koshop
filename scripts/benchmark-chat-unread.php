@@ -89,7 +89,9 @@ for ($iteration = 0; $iteration < $iterations; $iteration++) {
         );
     }
     $plan = koshopBuildUnreadQueryPlan($markers);
-    foreach ($tables as $variant => $table) {
+    $variantOrder = ($iteration % 2) === 0 ? array('standard', 'optimized') : array('optimized', 'standard');
+    foreach ($variantOrder as $variant) {
+        $table = $tables[$variant];
         $query = 'SELECT chat_id, COUNT(*) AS unread_count FROM ' . $table . ' WHERE user_id = 0 AND (' . $plan['where'] . ') GROUP BY chat_id';
         $statement = $pdo->prepare($query);
         if ($iteration === 0) {
