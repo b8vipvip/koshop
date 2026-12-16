@@ -131,6 +131,10 @@ jobs:
         working-directory: apps/koshop-seller-console
         run: npm ci
 
+      - name: Audit seller dependencies
+        working-directory: apps/koshop-seller-console
+        run: npm audit --audit-level=high
+
       - name: Run seller console tests
         working-directory: apps/koshop-seller-console
         run: npm run test --if-present
