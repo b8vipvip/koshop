@@ -46,6 +46,17 @@ test('an upstream 504 is not presented as a definitive message rejection', async
   assert.match(view.error.value, /发送结果尚未确认/)
 })
 
+test('a 2xx response without the API success flag is treated as uncertain', async () => {
+  const view = fixture(async () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({ message: 'response body missing the success flag' }),
+  }))
+  await view.send('保留的回复', success => view.outcomes.push(success))
+  assert.deepEqual(view.outcomes, [false])
+  assert.match(view.error.value, /发送结果尚未确认/)
+})
+
 test('a definitive 4xx rejection keeps its server error and a route-change abort stays silent', async () => {
   const rejected = fixture(async () => ({
     ok: false,
