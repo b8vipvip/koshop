@@ -113,6 +113,8 @@ for ($iteration = 0; $iteration < $iterations + $warmupIterations; $iteration++)
                     'table' => $row['table'] ?? null,
                     'access_type' => $row['type'] ?? null,
                     'key' => $row['key'] ?? null,
+                    'key_length' => $row['key_len'] ?? null,
+                    'ref' => $row['ref'] ?? null,
                     'estimated_rows' => isset($row['rows']) ? (int)$row['rows'] : null,
                     'extra' => $row['Extra'] ?? null,
                 );
