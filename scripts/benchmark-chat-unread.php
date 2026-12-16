@@ -99,6 +99,7 @@ if ($mode === 'full-worker') {
     $worker = max(0, (int)(getenv('KOSHOP_BENCH_WORKER') ?: 0));
     $iterations = max(1, min(5, (int)(getenv('KOSHOP_BENCH_ITERATIONS') ?: 1)));
     $samples = array();
+    $firstBatchDebug = array();
 
     for ($iteration = 0; $iteration < $iterations; $iteration++) {
         $beforeId = null;
@@ -146,6 +147,18 @@ if ($mode === 'full-worker') {
             $plan = koshopBuildUnreadQueryPlan($markers);
             $decodeMs += (hrtime(true) - $decodeStarted) / 1000000;
 
+            if ($batches === 0 && $iteration === 0) {
+                $sampleChatId = (int)$chats[0]['id'];
+                $sampleMessages = $pdo->query('SELECT id, chat_id, user_id FROM lh_msg WHERE chat_id = ' . $sampleChatId . ' ORDER BY id')->fetchAll();
+                $firstBatchDebug = array(
+                    'first_chat' => $chats[0],
+                    'first_marker' => $markers[0] ?? null,
+                    'where_length' => strlen($plan['where']),
+                    'params_count' => count($plan['params']),
+                    'sample_messages' => $sampleMessages,
+                );
+            }
+
             if ($plan['where'] !== '') {
                 $messageSql = 'SELECT chat_id, COUNT(*) AS unread_count FROM lh_msg FORCE INDEX (chat_user_id_id) WHERE (' . $plan['where'] . ') GROUP BY chat_id';
                 $queryStarted = hrtime(true);
@@ -165,7 +178,7 @@ if ($mode === 'full-worker') {
 
         $elapsedMs = (hrtime(true) - $started) / 1000000;
         if ($scanned !== $targetChats || $unreadCount !== $targetChats) {
-            throw new RuntimeException('Full unread scan mismatch: scanned=' . $scanned . ', unread=' . $unreadCount . ', expected=' . $targetChats);
+            throw new RuntimeException('Full unread scan mismatch: scanned=' . $scanned . ', unread=' . $unreadCount . ', expected=' . $targetChats . ', batches=' . $batches . ', message_queries=' . $messageQueries . ', debug=' . json_encode($firstBatchDebug));
         }
 
         $samples[] = array(
