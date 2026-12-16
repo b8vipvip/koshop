@@ -16,7 +16,7 @@ class Install
     }
 
     function step1() {
-        $Errors = []
+        $Errors = [];
         $directories = $this->_scandir('cache');
         $this->file_is_writable(['cache'],'', $Errors);
         $this->file_is_writable($directories, 'cache/', $Errors);
