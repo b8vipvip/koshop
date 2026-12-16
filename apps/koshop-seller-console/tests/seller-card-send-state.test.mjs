@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import ts from 'typescript'
-import { isUncertainMessageRequest, uncertainMessageRequestText } from '../src/utils/message-request-outcome.mjs'
+import { clearIdempotencyKey, getOrCreateIdempotencyKey, isUncertainMessageRequest, uncertainMessageRequestText } from '../src/utils/message-request-outcome.mjs'
 
 function deferred() {
   let resolve
@@ -27,10 +27,10 @@ function fixture(fetchImpl, timedOut = false) {
   const beginOperation = () => ({ controller: new AbortController(), timedOut: () => timedOut, finish() {} })
   const appendMessages = messages => appended.push(...messages)
   const sendCard = new Function('route', 'sendingCard', 'picker', 'choices', 'error',
-    'beginOperation', 'appendMessages', 'fetch', 'isUncertainMessageRequest', 'uncertainMessageRequestText',
+    'beginOperation', 'appendMessages', 'fetch', 'isUncertainMessageRequest', 'uncertainMessageRequestText', 'getOrCreateIdempotencyKey', 'clearIdempotencyKey',
     outputText + '; return sendCard')(
     route, sendingCard, picker, choices, error, beginOperation, appendMessages, fetchImpl,
-    isUncertainMessageRequest, uncertainMessageRequestText,
+    isUncertainMessageRequest, uncertainMessageRequestText, getOrCreateIdempotencyKey, clearIdempotencyKey,
   )
   return { sendCard, sendingCard, picker, error, appended }
 }
@@ -77,4 +77,21 @@ test('a timed-out card request is reported as uncertain instead of a safe-to-ret
   assert.equal(view.picker.value, 'products')
   assert.match(view.error.value, /结果尚未确认/)
   assert.match(view.error.value, /检查当前会话消息记录/)
+})
+
+test('retrying the same uncertain card send reuses its idempotency key', async () => {
+  const requestIds = []
+  let calls = 0
+  const view = fixture(async (_url, options) => {
+    requestIds.push(JSON.parse(options.body).requestId)
+    calls++
+    if (calls === 1) throw new DOMException('aborted', 'AbortError')
+    return { ok: true, status: 200, json: async () => ({ ok: true, message: { id: 903 } }) }
+  }, true)
+  const item = { id: 'product-1', title: '商品 A', price: '10.00', cover: '/a.png' }
+
+  await view.sendCard(item)
+  await view.sendCard(item)
+  assert.equal(requestIds.length, 2)
+  assert.equal(requestIds[0], requestIds[1])
 })
