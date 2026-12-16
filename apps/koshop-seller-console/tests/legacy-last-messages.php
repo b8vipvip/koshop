@@ -6,12 +6,18 @@ function expect($actual, $expected, string $reason): void {
 
 class FixtureDb extends PDO {
     public int $batches = 0;
+    public int $aggregateFallbacks = 0;
     public bool $failBatch = false;
+    public bool $failAggregate = false;
 
     public function prepare(string $query, array $options = []): PDOStatement|false {
         if (str_contains($query, 'AS wanted')) {
             ++$this->batches;
             if ($this->failBatch) throw new PDOException('synthetic batch failure');
+        }
+        if (str_contains($query, 'MAX(id) AS latest_id')) {
+            ++$this->aggregateFallbacks;
+            if ($this->failAggregate) throw new PDOException('synthetic aggregate fallback failure');
         }
         return parent::prepare($query, $options);
     }
@@ -51,17 +57,16 @@ function chatItem($chat, $last, $unread) {
 
 // Evaluate the production lookup functions with disposable storage and local model stubs.
 $source = file_get_contents($argv[1] ?? dirname(__DIR__, 3) . '/third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/api.php');
-$first = strpos($source, 'function koshopLastMessage(');
-$beforeUnread = strpos($source, 'function koshopUnreadCounts(');
 $start = strpos($source, 'function koshopLegacyLastMessages(');
-if ($start === false) $start = strpos($source, 'function koshopChatItems(');
 $end = strpos($source, 'function koshopAttachment(');
-expect($first !== false && $beforeUnread > $first && $start > $beforeUnread && $end > $start, true, 'Missing production lookup functions');
-expect(strpos($source, 'Batched legacy last-message lookup failed; using per-chat fallback') !== false, true,
-    'Batch fallback must log when it degrades to per-chat lookups');
-expect(strpos($source, 'Legacy last-message lookup failed for chat ') !== false, true,
-    'Individual fallback failures must be logged');
-eval(substr($source, $first, $beforeUnread - $first) . substr($source, $start, $end - $start));
+expect($start !== false && $end > $start, true, 'Missing production batched lookup functions');
+expect(strpos($source, 'Batched legacy last-message lookup failed; using grouped fallback') !== false, true,
+    'A failed optimized lookup must fall back to one grouped query');
+expect(strpos($source, 'Grouped legacy last-message fallback failed; leaving messages unavailable') !== false, true,
+    'A failed grouped fallback must be logged without per-chat retries');
+expect(strpos($source, 'function koshopLastMessage(') === false, true,
+    'The obsolete per-conversation last-message query helper must be removed');
+eval(substr($source, $start, $end - $start));
 
 $dsn = getenv('KOSHOP_FIXTURE_DSN') ?: 'sqlite::memory:';
 $db = new FixtureDb($dsn, getenv('KOSHOP_FIXTURE_USER') ?: null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
@@ -92,6 +97,7 @@ expect(koshopChatItems([$chats[0]]), [$expected[0]], 'Cached-only views should r
 expect($db->batches, 3, 'Cached-only views must not issue a legacy batch query');
 
 $db->failBatch = true;
-expect(koshopChatItems(array_slice($chats, 0, 12)), array_slice($expected, 0, 12), 'A failed batch should retain best-effort legacy behavior');
-expect(erLhcoreClassModelmsg::$individual, 11, 'Only the failed batch should use individual lookups');
+expect(koshopChatItems(array_slice($chats, 0, 12)), array_slice($expected, 0, 12), 'A failed optimized batch should retain best-effort grouped fallback behavior');
+expect($db->aggregateFallbacks, 1, 'A failed optimized batch must use one grouped fallback query.');
+expect(erLhcoreClassModelmsg::$individual, 0, 'A batch failure must never degrade into per-conversation queries.');
 echo "PASS bounded latest-message lookup: cached, stale, missing, latest ID, chunking and batch-error fallback.\n";
