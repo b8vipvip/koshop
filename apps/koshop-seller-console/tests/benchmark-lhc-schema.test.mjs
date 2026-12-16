@@ -5,15 +5,16 @@ import test from 'node:test'
 const root = new URL('../../../', import.meta.url)
 const read = path => readFileSync(new URL(path, root), 'utf8')
 
-test('unread benchmark compares standard and optimized indexes on identical MariaDB data', () => {
+test('unread benchmark compares old, composite and automatic plans on one lh_msg table', () => {
   const source = read('scripts/benchmark-chat-unread.php')
-  assert.match(source, /createBenchmarkTable\(\$pdo, 'lh_msg_standard', false\)/)
-  assert.match(source, /createBenchmarkTable\(\$pdo, 'lh_msg_optimized', true\)/)
+  assert.match(source, /CREATE TABLE lh_msg/)
+  assert.match(source, /FORCE INDEX \(chat_id_id\)/)
+  assert.match(source, /FORCE INDEX \(chat_user_id_id\)/)
+  assert.match(source, /'automatic' => 'lh_msg'/)
+  assert.match(source, /warmupIterations = 3/)
+  assert.match(source, /\$iteration % count\(\$variantNames\)/)
   assert.match(source, /KEY chat_id_id \(chat_id, id\)/)
-  assert.match(source, /KEY user_id \(user_id\)/)
   assert.match(source, /KEY chat_user_id_id \(chat_id, user_id, id\)/)
-  assert.match(source, /same seeded messages|lh_msg_standard/)
-  assert.match(source, /\$iteration % 2/)
   assert.match(source, /EXPLAIN ' \. \$query/)
 })
 

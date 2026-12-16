@@ -13,12 +13,24 @@ function benchmarkPdo(): PDO {
     ));
 }
 
-function createBenchmarkTable(PDO $pdo, string $table, bool $optimized): void {
-    if (!in_array($table, array('lh_msg_standard', 'lh_msg_optimized'), true)) {
-        throw new InvalidArgumentException('Invalid benchmark table name.');
-    }
-    $index = $optimized ? ', KEY chat_user_id_id (chat_id, user_id, id)' : '';
-    $pdo->exec("CREATE TABLE {$table} (
+function insertBenchmarkRows(PDO $pdo, array $rows): void {
+    if (!$rows) return;
+    $tuple = '(' . implode(',', array_fill(0, 8, '?')) . ')';
+    $sql = 'INSERT INTO lh_msg (id, msg, meta_msg, time, chat_id, user_id, name_support, del_st) VALUES '
+        . implode(',', array_fill(0, count($rows), $tuple));
+    $params = array();
+    foreach ($rows as $row) foreach ($row as $value) $params[] = $value;
+    $statement = $pdo->prepare($sql);
+    $statement->execute($params);
+}
+
+$mode = (string)($argv[1] ?? 'worker');
+$pdo = benchmarkPdo();
+
+if ($mode === 'seed') {
+    $chatCount = max(1000, min(200000, (int)($argv[2] ?? 10000)));
+    $pdo->exec('DROP TABLE IF EXISTS lh_msg');
+    $pdo->exec('CREATE TABLE lh_msg (
         id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
         msg LONGTEXT NOT NULL,
         meta_msg LONGTEXT NOT NULL,
@@ -29,51 +41,29 @@ function createBenchmarkTable(PDO $pdo, string $table, bool $optimized): void {
         del_st TINYINT(1) UNSIGNED NOT NULL DEFAULT 0,
         PRIMARY KEY (id),
         KEY chat_id_id (chat_id, id),
-        KEY user_id (user_id){$index}
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
-}
+        KEY user_id (user_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci');
 
-$mode = (string)($argv[1] ?? 'worker');
-$pdo = benchmarkPdo();
-
-if ($mode === 'seed') {
-    $chatCount = max(1000, min(200000, (int)($argv[2] ?? 10000)));
-    $pdo->exec('DROP TABLE IF EXISTS lh_msg_standard');
-    $pdo->exec('DROP TABLE IF EXISTS lh_msg_optimized');
-    createBenchmarkTable($pdo, 'lh_msg_standard', false);
-    createBenchmarkTable($pdo, 'lh_msg_optimized', true);
-    $insertBatch = static function (string $table, array $rows) use ($pdo): void {
-        if (!in_array($table, array('lh_msg_standard', 'lh_msg_optimized'), true)) {
-            throw new InvalidArgumentException('Invalid benchmark table name.');
-        }
-        if (!$rows) return;
-        $tuple = '(' . implode(',', array_fill(0, 8, '?')) . ')';
-        $sql = 'INSERT INTO ' . $table . ' (id, msg, meta_msg, time, chat_id, user_id, name_support, del_st) VALUES '
-            . implode(',', array_fill(0, count($rows), $tuple));
-        $params = array();
-        foreach ($rows as $row) foreach ($row as $value) $params[] = $value;
-        $statement = $pdo->prepare($sql);
-        $statement->execute($params);
-    };
     for ($batchStart = 1; $batchStart <= $chatCount; $batchStart += 500) {
-        $standardRows = array();
-        $optimizedRows = array();
+        $rows = array();
         $batchEnd = min($chatCount, $batchStart + 499);
         for ($chatId = $batchStart; $chatId <= $batchEnd; $chatId++) {
             for ($offset = 0; $offset < 4; $offset++) {
                 $messageId = (($chatId - 1) * 4) + $offset + 1;
                 $userId = ($offset % 2) === 0 ? 0 : 1;
-                $row = array($messageId, '', '', 1700000000 + $messageId, $chatId, $userId, '', 0);
-                $standardRows[] = $row;
-                $optimizedRows[] = $row;
+                $rows[] = array($messageId, '', '', 1700000000 + $messageId, $chatId, $userId, '', 0);
             }
         }
         $pdo->beginTransaction();
-        $insertBatch('lh_msg_standard', $standardRows);
-        $insertBatch('lh_msg_optimized', $optimizedRows);
+        insertBenchmarkRows($pdo, $rows);
         $pdo->commit();
     }
-    echo json_encode(array('seeded_chats' => $chatCount, 'seeded_messages_per_schema' => $chatCount * 4), JSON_THROW_ON_ERROR) . PHP_EOL;
+
+    // Keep the original LHC indexes and add the candidate index to the same
+    // table. Both forced-index variants therefore read identical rows/pages.
+    $pdo->exec('ALTER TABLE lh_msg ADD INDEX chat_user_id_id (chat_id, user_id, id)');
+    $pdo->query('ANALYZE TABLE lh_msg')->fetchAll();
+    echo json_encode(array('seeded_chats' => $chatCount, 'seeded_messages' => $chatCount * 4), JSON_THROW_ON_ERROR) . PHP_EOL;
     exit(0);
 }
 
@@ -82,15 +72,20 @@ if ($mode !== 'worker') throw new RuntimeException('Mode must be seed or worker.
 $chatCount = max(1000, (int)(getenv('KOSHOP_BENCH_CHATS') ?: 10000));
 $worker = max(0, (int)(getenv('KOSHOP_BENCH_WORKER') ?: 0));
 $iterations = max(1, min(100, (int)(getenv('KOSHOP_BENCH_ITERATIONS') ?: 10)));
+$warmupIterations = 3;
 $batchSize = 500;
-$results = array(
-    'standard' => array('samples_ms' => array(), 'rows_checked' => 0, 'unread_checked' => 0, 'query_plan' => array()),
-    'optimized' => array('samples_ms' => array(), 'rows_checked' => 0, 'unread_checked' => 0, 'query_plan' => array()),
+$results = array();
+$variants = array(
+    'standard' => 'lh_msg FORCE INDEX (chat_id_id)',
+    'optimized' => 'lh_msg FORCE INDEX (chat_user_id_id)',
+    'automatic' => 'lh_msg',
 );
-$tables = array('standard' => 'lh_msg_standard', 'optimized' => 'lh_msg_optimized');
+foreach ($variants as $name => $_table) {
+    $results[$name] = array('samples_ms' => array(), 'rows_checked' => 0, 'unread_checked' => 0, 'query_plan' => array());
+}
 
-for ($iteration = 0; $iteration < $iterations; $iteration++) {
-    $startChat = (($worker * $iterations + $iteration) * $batchSize) % ($chatCount - $batchSize + 1) + 1;
+for ($iteration = 0; $iteration < $iterations + $warmupIterations; $iteration++) {
+    $startChat = (($worker * ($iterations + $warmupIterations) + $iteration) * $batchSize) % ($chatCount - $batchSize + 1) + 1;
     $markers = array();
     for ($chatId = $startChat; $chatId < $startChat + $batchSize; $chatId++) {
         // Each chat has buyer/seller/buyer/seller messages; the cursor sits
@@ -103,10 +98,12 @@ for ($iteration = 0; $iteration < $iterations; $iteration++) {
         );
     }
     $plan = koshopBuildUnreadQueryPlan($markers);
-    $variantOrder = ($iteration % 2) === 0 ? array('standard', 'optimized') : array('optimized', 'standard');
+    $variantNames = array_keys($variants);
+    $shift = $iteration % count($variantNames);
+    $variantOrder = array_merge(array_slice($variantNames, $shift), array_slice($variantNames, 0, $shift));
     foreach ($variantOrder as $variant) {
-        $table = $tables[$variant];
-        $query = 'SELECT chat_id, COUNT(*) AS unread_count FROM ' . $table . ' WHERE user_id = 0 AND (' . $plan['where'] . ') GROUP BY chat_id';
+        $tableClause = $variants[$variant];
+        $query = 'SELECT chat_id, COUNT(*) AS unread_count FROM ' . $tableClause . ' WHERE user_id = 0 AND (' . $plan['where'] . ') GROUP BY chat_id';
         $statement = $pdo->prepare($query);
         if ($iteration === 0) {
             $explain = $pdo->prepare('EXPLAIN ' . $query);
@@ -129,9 +126,11 @@ for ($iteration = 0; $iteration < $iterations; $iteration++) {
         if (count($rows) !== $batchSize || $unread !== $batchSize) {
             throw new RuntimeException($variant . ' unread query mismatch: rows=' . count($rows) . ', unread=' . $unread);
         }
-        $results[$variant]['samples_ms'][] = round($elapsedMs, 3);
-        $results[$variant]['rows_checked'] += count($rows);
-        $results[$variant]['unread_checked'] += $unread;
+        if ($iteration >= $warmupIterations) {
+            $results[$variant]['samples_ms'][] = round($elapsedMs, 3);
+            $results[$variant]['rows_checked'] += count($rows);
+            $results[$variant]['unread_checked'] += $unread;
+        }
     }
 }
 

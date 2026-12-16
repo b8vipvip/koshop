@@ -65,15 +65,19 @@ const chats = Math.max(1000, Math.min(200000, arg('chats', 10000)))
 const workers = await Promise.all(Array.from({ length: clients }, (_, index) => runWorker(index, clients, iterations, chats)))
 const standard = summarize(workers, 'standard', clients, iterations)
 const optimized = summarize(workers, 'optimized', clients, iterations)
+const automatic = summarize(workers, 'automatic', clients, iterations)
 const report = {
   dataset_chats: chats,
-  dataset_messages_per_schema: chats * 4,
+  dataset_messages: chats * 4,
   concurrent_clients: clients,
   iterations_per_client: iterations,
-  queries_per_poll_per_schema: 1,
-  comparison: 'same MariaDB instance, same seeded messages, same workers and iteration order',
+  warmup_iterations_per_client: 3,
+  queries_per_poll: 1,
+  comparison: 'same lh_msg table, same rows, forced old index vs forced composite index vs optimizer-selected index; variant order alternated after warmup',
   standard,
   optimized,
+  automatic,
   p95_improvement_percent: Number(((1 - optimized.p95_ms / standard.p95_ms) * 100).toFixed(2)),
+  automatic_vs_standard_p95_percent: Number(((1 - automatic.p95_ms / standard.p95_ms) * 100).toFixed(2)),
 }
 process.stdout.write(JSON.stringify(report, null, 2) + '\n')
