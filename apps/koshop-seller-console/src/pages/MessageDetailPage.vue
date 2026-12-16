@@ -453,7 +453,6 @@ function open() {
   choicesSequence++
   picker.value = ''
   choices.value = []
-  sendingCard.value = false
   keyword.value = ''
   more.value = false
   quickPage.value = false
