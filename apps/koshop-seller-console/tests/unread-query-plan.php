@@ -13,8 +13,10 @@ $plan = koshopBuildUnreadQueryPlan(array(
 ));
 
 checkPlan(substr_count($plan['where'], '(chat_id = ?') === 3, 'Only chats with a read cursor or pending state should be included.');
-checkPlan($plan['params'] === array(10, 200, 11, 1700000000, 12, 0), 'Message ID cursors must take precedence over second-resolution timestamps.');
+checkPlan($plan['params'] === array(10, 0, 200, 11, 0, 1700000000, 12, 0, 0), 'Message ID cursors must take precedence over second-resolution timestamps.');
 checkPlan(strpos($plan['where'], 'id > ?') !== false, 'New chats must use stable message ID cursors.');
+checkPlan(strpos($plan['where'], 'user_id = ?') !== false, 'Buyer-message filter must be part of each cursor branch.');
+checkPlan(substr_count($plan['where'], 'user_id = ?') === 3, 'Buyer-message filtering must be inside each OR branch for composite-index range access.');
 
 $empty = koshopBuildUnreadQueryPlan(array(array('chat_id' => 20, 'user_status' => 1)));
 checkPlan($empty['where'] === '' && $empty['params'] === array(), 'An active chat without a read marker must not be counted as unread.');
@@ -54,6 +56,9 @@ function koshopSafeProp($chat, $key, $default) { return $chat->$key ?? $default;
 function out($body) { return $body; }
 
 $source = file_get_contents($argv[1] ?? dirname(__DIR__, 3) . '/third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/api.php');
+checkPlan(strpos($source, 'FORCE INDEX (chat_user_id_id)') !== false, 'MariaDB must force the measured composite-index plan.');
+checkPlan(strpos($source, 'Unread composite index chat_user_id_id is missing; using legacy query') !== false,
+    'Older installations must fall back safely until the LHC schema update runs.');
 $countStart = strpos($source, 'function koshopUnreadCounts(');
 $countEnd = strpos($source, "}\nfunction ", $countStart);
 $start = strpos($source, 'if ($action === ' . "'unread')");

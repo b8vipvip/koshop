@@ -2187,7 +2187,8 @@ class Install
                   `del_st` tinyint(1) unsigned NOT NULL DEFAULT '0',
 				  PRIMARY KEY (`id`),
 				  KEY `chat_id_id` (`chat_id`, `id`),
-				  KEY `user_id` (`user_id`)
+				  KEY `user_id` (`user_id`),
+                  KEY `chat_user_id_id` (`chat_id`, `user_id`, `id`)
 				) ENGINE=InnoDB CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;");
 
             // Forgot password table
