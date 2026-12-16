@@ -42,23 +42,37 @@ if ($mode === 'seed') {
     $pdo->exec('DROP TABLE IF EXISTS lh_msg_optimized');
     createBenchmarkTable($pdo, 'lh_msg_standard', false);
     createBenchmarkTable($pdo, 'lh_msg_optimized', true);
-    $standardInsert = $pdo->prepare('INSERT INTO lh_msg_standard (id, msg, meta_msg, time, chat_id, user_id, name_support, del_st) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
-    $optimizedInsert = $pdo->prepare('INSERT INTO lh_msg_optimized (id, msg, meta_msg, time, chat_id, user_id, name_support, del_st) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
-    $pdo->beginTransaction();
-    for ($chatId = 1; $chatId <= $chatCount; $chatId++) {
-        for ($offset = 0; $offset < 4; $offset++) {
-            $messageId = (($chatId - 1) * 4) + $offset + 1;
-            $userId = ($offset % 2) === 0 ? 0 : 1;
-            $row = array($messageId, '', '', 1700000000 + $messageId, $chatId, $userId, '', 0);
-            $standardInsert->execute($row);
-            $optimizedInsert->execute($row);
+    $insertBatch = static function (string $table, array $rows) use ($pdo): void {
+        if (!in_array($table, array('lh_msg_standard', 'lh_msg_optimized'), true)) {
+            throw new InvalidArgumentException('Invalid benchmark table name.');
         }
-        if (($chatId % 500) === 0) {
-            $pdo->commit();
-            $pdo->beginTransaction();
+        if (!$rows) return;
+        $tuple = '(' . implode(',', array_fill(0, 8, '?')) . ')';
+        $sql = 'INSERT INTO ' . $table . ' (id, msg, meta_msg, time, chat_id, user_id, name_support, del_st) VALUES '
+            . implode(',', array_fill(0, count($rows), $tuple));
+        $params = array();
+        foreach ($rows as $row) foreach ($row as $value) $params[] = $value;
+        $statement = $pdo->prepare($sql);
+        $statement->execute($params);
+    };
+    for ($batchStart = 1; $batchStart <= $chatCount; $batchStart += 500) {
+        $standardRows = array();
+        $optimizedRows = array();
+        $batchEnd = min($chatCount, $batchStart + 499);
+        for ($chatId = $batchStart; $chatId <= $batchEnd; $chatId++) {
+            for ($offset = 0; $offset < 4; $offset++) {
+                $messageId = (($chatId - 1) * 4) + $offset + 1;
+                $userId = ($offset % 2) === 0 ? 0 : 1;
+                $row = array($messageId, '', '', 1700000000 + $messageId, $chatId, $userId, '', 0);
+                $standardRows[] = $row;
+                $optimizedRows[] = $row;
+            }
         }
+        $pdo->beginTransaction();
+        $insertBatch('lh_msg_standard', $standardRows);
+        $insertBatch('lh_msg_optimized', $optimizedRows);
+        $pdo->commit();
     }
-    if ($pdo->inTransaction()) $pdo->commit();
     echo json_encode(array('seeded_chats' => $chatCount, 'seeded_messages_per_schema' => $chatCount * 4), JSON_THROW_ON_ERROR) . PHP_EOL;
     exit(0);
 }
