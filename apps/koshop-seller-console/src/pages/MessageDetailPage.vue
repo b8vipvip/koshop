@@ -493,6 +493,7 @@ function open() {
   choices.value = []
   keyword.value = ''
   more.value = false
+  error.value = ''
   quickPage.value = false
   conversation.value = {}
   messages.value = []
