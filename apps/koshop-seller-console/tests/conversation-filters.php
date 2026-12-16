@@ -20,4 +20,15 @@ checkFilter(count(koshopFilterConversationItems($items, 'reception', 'closed')) 
 checkFilter(count(koshopFilterConversationItems($items, 'reception', 'all', 'alice')) === 1, 'Search must match buyer names case-insensitively.');
 checkFilter(count(koshopFilterConversationItems($items, 'reception', 'all', '物流')) === 1, 'Search must match message previews.');
 
+$sorted = koshopSortConversationItems(array(
+    array('id' => 1, 'isPinned' => false, 'lastMessageTime' => 100, 'lastMessageId' => 10),
+    array('id' => 2, 'isPinned' => false, 'lastMessageTime' => 100, 'lastMessageId' => 20),
+    array('id' => 4, 'isPinned' => false, 'lastMessageTime' => 100, 'lastMessageId' => 0),
+    array('id' => 5, 'isPinned' => false, 'lastMessageTime' => 100, 'lastMessageId' => 0),
+    array('id' => 3, 'isPinned' => true, 'lastMessageTime' => 50, 'lastMessageId' => 5),
+));
+checkFilter(array_column($sorted, 'id') === array(3, 2, 1, 5, 4),
+    'Pinned chats must lead; same-second activity must sort by message ID, then chat ID.');
+
+
 echo "PASS conversation filters: tabs, online/starred/closed filters, and buyer/message search.\\n";
