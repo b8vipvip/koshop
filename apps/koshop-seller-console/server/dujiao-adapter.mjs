@@ -91,10 +91,19 @@ function productStock(x){
   return Math.max(0,manual)+Math.max(0,auto)
 }
 
+function imageUrl(value){
+  if(typeof value==='string')return value
+  if(!value||typeof value!=='object')return ''
+  return String(pick(value,'url','image_url','imageUrl','src','path','original_url','full_url')||'')
+}
+
 function firstImage(x){
   const imgs=x.images
-  if(Array.isArray(imgs)&&imgs.length)return imgs[0]
-  return pick(x,'cover','image','main_image','thumbnail')||''
+  if(Array.isArray(imgs)){
+    const image=imgs.map(imageUrl).find(Boolean)
+    if(image)return image
+  }
+  return imageUrl(pick(x,'cover','image','main_image','thumbnail'))
 }
 
 function versionedUploadUrl(url, version){
