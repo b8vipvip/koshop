@@ -19,5 +19,6 @@ test('definitive 4xx failures and route-change aborts are not marked uncertain',
 
 test('uncertain outcomes tell the seller to inspect the current conversation before retrying', () => {
   assert.match(uncertainMessageRequestText('发送'), /先检查当前会话消息记录/)
-  assert.match(uncertainMessageRequestText('卡片发送'), /避免重复操作/)
+  assert.match(uncertainMessageRequestText('卡片发送'), /如果已出现，请勿重发/)
+  assert.match(uncertainMessageRequestText('图片上传'), /确认未出现后再重试/)
 })
