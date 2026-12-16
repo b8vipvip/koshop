@@ -142,6 +142,27 @@ function koshopAutoAcceptChat($c, $sellerName = 'admin') {
 function koshopSaveChatVariables($c, $vars) { $c->chat_variables=json_encode($vars,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES); $c->updateThis(); }
 function koshopMarkSellerRead($c) { $v=koshopChatVariables($c);$v['koshop_seller_read_at']=time();$lastId=(int)koshopSafeProp($c,'last_msg_id',0);if($lastId>0)$v['koshop_seller_read_message_id']=$lastId;$c->user_status=1;koshopSaveChatVariables($c,$v); }
 function koshopMarkBuyerRead($c) { $v=koshopChatVariables($c);$v['koshop_buyer_read_at']=time();$lastId=(int)koshopSafeProp($c,'last_msg_id',0);if($lastId>0)$v['koshop_buyer_read_message_id']=$lastId;koshopSaveChatVariables($c,$v); }
+function koshopPersistSellerReply($c, $m, $kind = 'text') {
+    $messageId = (int)koshopSafeProp($m, 'id', 0);
+    $replyTime = (int)koshopSafeProp($m, 'time', time());
+
+    try {
+        if ($messageId > 0) $c->last_msg_id = $messageId;
+        $c->last_op_msg_time = $replyTime;
+        $c->time = $replyTime;
+        $c->user_status = 1;
+        $c->updateThis();
+    } catch (Throwable $e) {
+        error_log('[koshopchat] Failed to persist seller ' . $kind . ' reply chat state: ' . $e->getMessage());
+    }
+
+    try {
+        koshopMarkSellerRead($c);
+    } catch (Throwable $e) {
+        error_log('[koshopchat] Failed to advance seller read cursor after ' . $kind . ' reply: ' . $e->getMessage());
+    }
+}
+
 function koshopLastMessage($id) {
     try {
         $messages = erLhcoreClassModelmsg::getList(array('filter' => array('chat_id' => (int)$id), 'sort' => 'id DESC', 'limit' => 1));
@@ -387,9 +408,66 @@ try {
         ));
     }
 
-    if ($action === 'upload' && $_SERVER['REQUEST_METHOD'] === 'POST') { if(!isset($_FILES['file'])) throw new Exception('请选择文件'); $f=$_FILES['file'];$type=(string)($_POST['type']??'file');$allowed=array('image'=>array('image/jpeg'=>'jpg','image/png'=>'png','image/gif'=>'gif','image/webp'=>'webp'),'video'=>array('video/mp4'=>'mp4','video/webm'=>'webm','video/quicktime'=>'mov'));if(!isset($allowed[$type])||(int)$f['error']!==UPLOAD_ERR_OK)throw new Exception('上传失败');$max=$type==='image'?10485760:52428800;if((int)$f['size']>$max)throw new Exception('文件过大');$mime=(new finfo(FILEINFO_MIME_TYPE))->file($f['tmp_name']);if(!isset($allowed[$type][$mime]))throw new Exception('文件格式不支持');$dir=getenv('KOSHOP_UPLOAD_DIR')?:dirname(__DIR__,3).'/var/koshop_uploads';if(!is_dir($dir))mkdir($dir,0750,true);$name=bin2hex(random_bytes(20)).'.'.$allowed[$type][$mime];if(!move_uploaded_file($f['tmp_name'],$dir.'/'.$name))throw new Exception('保存失败');$base=rtrim(getenv('KOSHOP_UPLOAD_BASE_URL')?:'https://kefu.cn12.vip/var/koshop_uploads','/');$thumbUrl=$type==='image'?$base.'/'.$name:'';if($type==='video'&&isset($_FILES['thumbnail'])&&(int)$_FILES['thumbnail']['error']===UPLOAD_ERR_OK){$tf=$_FILES['thumbnail'];$tm=(new finfo(FILEINFO_MIME_TYPE))->file($tf['tmp_name']);if(in_array($tm,array('image/jpeg','image/webp'),true)&&$tf['size']<=2097152){$tn=bin2hex(random_bytes(20)).($tm==='image/webp'?'.webp':'.jpg');if(move_uploaded_file($tf['tmp_name'],$dir.'/'.$tn))$thumbUrl=$base.'/'.$tn;}}$payload=array('koshopType'=>$type,'url'=>$base.'/'.$name,'thumbnailUrl'=>$thumbUrl,'fileName'=>basename((string)$f['name']),'mimeType'=>$mime,'size'=>(int)$f['size'],'text'=>$type==='image'?'图片':'视频');$m=new erLhcoreClassModelmsg();$m->chat_id=$id;$m->user_id=1;$m->name_support=(string)($_POST['sellerName']??'admin');$m->time=time();$m->msg=json_encode($payload,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES);$m->saveThis();$c->last_msg_id=$m->id;$c->time=$m->time;$c->user_status=1;$c->updateThis();out(array('ok'=>true,'message'=>koshopMessageItem($m,$c))); }
+    if ($action === 'upload' && $_SERVER['REQUEST_METHOD'] === 'POST') {
+        if (!isset($_FILES['file'])) throw new Exception('请选择文件');
+        $f = $_FILES['file'];
+        $type = (string)($_POST['type'] ?? 'file');
+        $allowed = array(
+            'image' => array('image/jpeg' => 'jpg', 'image/png' => 'png', 'image/gif' => 'gif', 'image/webp' => 'webp'),
+            'video' => array('video/mp4' => 'mp4', 'video/webm' => 'webm', 'video/quicktime' => 'mov')
+        );
+        if (!isset($allowed[$type]) || (int)$f['error'] !== UPLOAD_ERR_OK) throw new Exception('上传失败');
+        $max = $type === 'image' ? 10485760 : 52428800;
+        if ((int)$f['size'] > $max) throw new Exception('文件过大');
+        $mime = (new finfo(FILEINFO_MIME_TYPE))->file($f['tmp_name']);
+        if (!isset($allowed[$type][$mime])) throw new Exception('文件格式不支持');
+        $dir = getenv('KOSHOP_UPLOAD_DIR') ?: dirname(__DIR__, 3) . '/var/koshop_uploads';
+        if (!is_dir($dir) && !mkdir($dir, 0750, true) && !is_dir($dir)) throw new Exception('上传目录不可用');
+        $name = bin2hex(random_bytes(20)) . '.' . $allowed[$type][$mime];
+        if (!move_uploaded_file($f['tmp_name'], $dir . '/' . $name)) throw new Exception('保存失败');
+        $base = rtrim(getenv('KOSHOP_UPLOAD_BASE_URL') ?: 'https://kefu.cn12.vip/var/koshop_uploads', '/');
+        $thumbUrl = $type === 'image' ? $base . '/' . $name : '';
+        if ($type === 'video' && isset($_FILES['thumbnail']) && (int)$_FILES['thumbnail']['error'] === UPLOAD_ERR_OK) {
+            $tf = $_FILES['thumbnail'];
+            $tm = (new finfo(FILEINFO_MIME_TYPE))->file($tf['tmp_name']);
+            if (in_array($tm, array('image/jpeg', 'image/webp'), true) && $tf['size'] <= 2097152) {
+                $tn = bin2hex(random_bytes(20)) . ($tm === 'image/webp' ? '.webp' : '.jpg');
+                if (move_uploaded_file($tf['tmp_name'], $dir . '/' . $tn)) $thumbUrl = $base . '/' . $tn;
+            }
+        }
+        $sellerName = trim((string)($_POST['sellerName'] ?? '')) ?: 'admin';
+        koshopAutoAcceptChat($c, $sellerName);
+        $payload = array(
+            'koshopType' => $type, 'url' => $base . '/' . $name, 'thumbnailUrl' => $thumbUrl,
+            'fileName' => basename((string)$f['name']), 'mimeType' => $mime, 'size' => (int)$f['size'],
+            'text' => $type === 'image' ? '图片' : '视频'
+        );
+        $m = new erLhcoreClassModelmsg();
+        $m->chat_id = $id;
+        $m->user_id = 1;
+        $m->name_support = $sellerName;
+        $m->time = time();
+        $m->msg = json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        $m->saveThis();
+        koshopPersistSellerReply($c, $m, 'media');
+        out(array('ok' => true, 'message' => koshopMessageItem($m, $c)));
+    }
 
-    if ($action === 'cards' && $_SERVER['REQUEST_METHOD'] === 'POST') { $b=body();if(!in_array($b['koshopType']??'',array('product_card','order_card'),true))throw new Exception('卡片类型无效');$m=new erLhcoreClassModelmsg();$m->chat_id=$id;$m->user_id=1;$m->name_support=(string)($b['sellerName']??'admin');$m->time=time();$m->msg=json_encode($b,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES);$m->saveThis();$c->last_msg_id=$m->id;$c->time=$m->time;$c->updateThis();out(array('ok'=>true,'message'=>koshopMessageItem($m,$c))); }
+    if ($action === 'cards' && $_SERVER['REQUEST_METHOD'] === 'POST') {
+        $b = body();
+        if (!in_array($b['koshopType'] ?? '', array('product_card', 'order_card'), true)) throw new Exception('卡片类型无效');
+        $sellerName = trim((string)($b['sellerName'] ?? '')) ?: 'admin';
+        koshopAutoAcceptChat($c, $sellerName);
+        $m = new erLhcoreClassModelmsg();
+        $m->chat_id = $id;
+        $m->user_id = 1;
+        $m->name_support = $sellerName;
+        $m->time = time();
+        $m->msg = json_encode($b, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        $m->saveThis();
+        koshopPersistSellerReply($c, $m, 'card');
+        out(array('ok' => true, 'message' => koshopMessageItem($m, $c)));
+    }
 
     if ($action === 'messages' && $_SERVER['REQUEST_METHOD'] === 'POST') {
         $b = body();
@@ -413,23 +491,7 @@ try {
         $m->msg = $content;
         $m->saveThis();
 
-        try {
-            $c->last_msg_id = $m->id;
-            $c->last_op_msg_time = time();
-            $c->time = time();
-            $c->user_status = 1;
-            $c->updateThis();
-        } catch (Throwable $e) {
-            error_log('[koshopchat] Failed to persist seller reply chat state: ' . $e->getMessage());
-        }
-
-        // A seller reply acknowledges all buyer messages up to this new message ID.
-        // Keep the stable read cursor in sync with user_status=1.
-        try {
-            koshopMarkSellerRead($c);
-        } catch (Throwable $e) {
-            error_log('[koshopchat] Failed to advance seller read cursor after reply: ' . $e->getMessage());
-        }
+        koshopPersistSellerReply($c, $m, 'text');
 
         out(array('ok' => true, 'message' => koshopMessageItem($m, $c, $sellerAvatar)));    }
 
