@@ -271,7 +271,33 @@ class erLhcoreClassUpdate
 
 
 
-		foreach ($definition['tables_data'] as $table => $dataTable) {
+		// Koshop unread-count optimization must be applied even when the admin
+        // updater is configured to use the upstream (remote) LHC schema JSON.
+        // The local schema also declares this index; avoid scheduling it twice.
+        try {
+            $stmt = $db->prepare('SHOW INDEX FROM lh_msg');
+            $stmt->execute();
+            $existingIndexes = array();
+            foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $indexData) {
+                $existingIndexes[] = $indexData['key_name'];
+            }
+            $alreadyScheduled = false;
+            foreach (($tablesStatus['lh_msg']['queries'] ?? array()) as $scheduledQuery) {
+                if (strpos($scheduledQuery, 'ADD INDEX `chat_user_id_id`') !== false) {
+                    $alreadyScheduled = true;
+                    break;
+                }
+            }
+            if (!in_array('chat_user_id_id', $existingIndexes, true) && !$alreadyScheduled) {
+                $tablesStatus['lh_msg']['queries'][] = "ALTER TABLE `lh_msg` ADD INDEX `chat_user_id_id` (`chat_id`, `user_id`, `id`);";
+                $tablesStatus['lh_msg']['status'] = trim(($tablesStatus['lh_msg']['status'] ?? '') . ', chat_user_id_id index was not found', ', ');
+                $tablesStatus['lh_msg']['error'] = true;
+            }
+        } catch (Exception $e) {
+            // The regular table checks report a missing lh_msg table separately.
+        }
+
+foreach ($definition['tables_data'] as $table => $dataTable) {
 			$tableIdentifier = $definition['tables_data_identifier'][$table];
 			
 			$status = array();

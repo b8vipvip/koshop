@@ -26,4 +26,7 @@ test('LHC fresh install and automatic schema updater both create the unread comp
     'ALTER TABLE `lh_msg` ADD INDEX `chat_user_id_id` (`chat_id`, `user_id`, `id`);'
   )
   assert.match(updater, /const DB_VERSION = 354;/)
+  assert.match(updater, /Koshop unread-count optimization must be applied even when the admin/)
+  assert.match(updater, /ADD INDEX \`chat_user_id_id\`/)
+  assert.match(updater, /alreadyScheduled/)
 })
