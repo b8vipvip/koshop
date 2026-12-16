@@ -13,8 +13,9 @@ $plan = koshopBuildUnreadQueryPlan(array(
 ));
 
 checkPlan(substr_count($plan['where'], '(chat_id = ?') === 3, 'Only chats with a read cursor or pending state should be included.');
-checkPlan($plan['params'] === array(10, 200, 11, 1700000000, 12, 0), 'Message ID cursors must take precedence over second-resolution timestamps.');
+checkPlan($plan['params'] === array(10, 0, 200, 11, 0, 1700000000, 12, 0, 0), 'Message ID cursors must take precedence over second-resolution timestamps.');
 checkPlan(strpos($plan['where'], 'id > ?') !== false, 'New chats must use stable message ID cursors.');
+checkPlan(substr_count($plan['where'], 'user_id = ?') === 3, 'Buyer-message filtering must be inside each OR branch for composite-index range access.');
 
 $empty = koshopBuildUnreadQueryPlan(array(array('chat_id' => 20, 'user_status' => 1)));
 checkPlan($empty['where'] === '' && $empty['params'] === array(), 'An active chat without a read marker must not be counted as unread.');

@@ -103,7 +103,7 @@ for ($iteration = 0; $iteration < $iterations + $warmupIterations; $iteration++)
     $variantOrder = array_merge(array_slice($variantNames, $shift), array_slice($variantNames, 0, $shift));
     foreach ($variantOrder as $variant) {
         $tableClause = $variants[$variant];
-        $query = 'SELECT chat_id, COUNT(*) AS unread_count FROM ' . $tableClause . ' WHERE user_id = 0 AND (' . $plan['where'] . ') GROUP BY chat_id';
+        $query = 'SELECT chat_id, COUNT(*) AS unread_count FROM ' . $tableClause . ' WHERE (' . $plan['where'] . ') GROUP BY chat_id';
         $statement = $pdo->prepare($query);
         if ($iteration === 0) {
             $explain = $pdo->prepare('EXPLAIN ' . $query);

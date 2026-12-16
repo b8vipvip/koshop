@@ -195,7 +195,7 @@ function koshopUnreadCounts($chats) {
     if ($plan['where'] === '') return array();
 
     $db = ezcDbInstance::get();
-    $stmt = $db->prepare('SELECT chat_id, COUNT(*) AS unread_count FROM lh_msg WHERE user_id = 0 AND (' . $plan['where'] . ') GROUP BY chat_id');
+    $stmt = $db->prepare('SELECT chat_id, COUNT(*) AS unread_count FROM lh_msg WHERE (' . $plan['where'] . ') GROUP BY chat_id');
     $stmt->execute($plan['params']);
     $counts = array();
     foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
