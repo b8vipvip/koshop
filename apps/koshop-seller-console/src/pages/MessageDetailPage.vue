@@ -237,7 +237,7 @@ async function sendCard(item: any) {
   } catch (e: any) {
     const uncertain = isUncertainMessageRequest({ timedOut: operation.timedOut(), status: responseStatus, responseParsed, errorName: e?.name })
     if (!uncertain && e?.name !== 'AbortError') {
-      clearIdempotencyKey(id, 'card', Object.fromEntries(Object.entries(payload).filter(([key]) => key !== 'requestId')), requestId)
+      clearIdempotencyKey(id, 'card', requestPayload, requestId)
     }
     if (route.value.chatId === id) {
       if (uncertain) {
