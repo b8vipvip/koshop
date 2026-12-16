@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import ts from 'typescript'
-import { isUncertainMessageRequest, uncertainMessageRequestText } from '../src/utils/message-request-outcome.mjs'
+import { clearIdempotencyKey, getOrCreateIdempotencyKey, isUncertainMessageRequest, uncertainMessageRequestText } from '../src/utils/message-request-outcome.mjs'
 
 function fixture(fetchImpl, timedOut = false) {
   const source = readFileSync(new URL('../src/pages/MessageDetailPage.vue', import.meta.url), 'utf8')
@@ -18,12 +18,12 @@ function fixture(fetchImpl, timedOut = false) {
   const beginOperation = () => operation
   const appendMessages = () => {}
   const upload = new Function('route', 'error', 'beginOperation', 'appendMessages', 'fetch',
-    'isUncertainMessageRequest', 'uncertainMessageRequestText', 'isImage', 'isVideo',
+    'isUncertainMessageRequest', 'uncertainMessageRequestText', 'getOrCreateIdempotencyKey', 'clearIdempotencyKey', 'isImage', 'isVideo',
     'compressImage', 'getVideoThumbnail', 'FormData', outputText + '; return upload')(
     route, error, beginOperation, appendMessages, fetchImpl,
-    isUncertainMessageRequest, uncertainMessageRequestText,
+    isUncertainMessageRequest, uncertainMessageRequestText, getOrCreateIdempotencyKey, clearIdempotencyKey,
     file => file.name.endsWith('.png'), () => false,
-    async file => file, async () => null, class FormDataFixture { append() {} },
+    async file => file, async () => null, class FormDataFixture { constructor() { this.values = new Map() } append(key, value) { this.values.set(key, value) } get(key) { return this.values.get(key) } },
   )
   return { upload, route, error }
 }
@@ -49,4 +49,19 @@ test('a route-change abort during upload does not show a false timeout warning',
   await pending
   assert.equal(done, 1)
   assert.doesNotMatch(view.error.value, /结果尚未确认/)
+})
+
+test('retrying the same timed-out media upload reuses its idempotency key', async () => {
+  const requestIds = []
+  let calls = 0
+  const view = fixture(async (_url, options) => {
+    requestIds.push(options.body.get('requestId'))
+    calls++
+    if (calls === 1) throw new DOMException('aborted', 'AbortError')
+    return { ok: true, status: 200, json: async () => ({ ok: true, message: { id: 902 } }) }
+  }, true)
+  await view.upload({ name: 'buyer-proof.png', size: 1234, lastModified: 77 }, () => {})
+  await view.upload({ name: 'buyer-proof.png', size: 1234, lastModified: 77 }, () => {})
+  assert.equal(requestIds.length, 2)
+  assert.equal(requestIds[0], requestIds[1])
 })

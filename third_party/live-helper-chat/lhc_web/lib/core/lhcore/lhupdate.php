@@ -2,7 +2,7 @@
 
 class erLhcoreClassUpdate
 {
-    const DB_VERSION = 354;
+    const DB_VERSION = 355;
     const LHC_RELEASE = 486;
 
 	public static function doTablesUpdate($definition){
@@ -295,6 +295,24 @@ class erLhcoreClassUpdate
             }
         } catch (Exception $e) {
             // The regular table checks report a missing lh_msg table separately.
+        }
+
+        // Koshop seller message idempotency is a required part of the send path.
+        // Check it independently of the selected local/remote LHC schema definition.
+        try {
+            $stmt = $db->query("SHOW TABLES LIKE 'lh_koshop_message_idempotency'");
+            $idempotencyTableExists = $stmt && $stmt->fetchColumn() !== false;
+        } catch (Exception $e) {
+            $idempotencyTableExists = false;
+        }
+        if (!$idempotencyTableExists) {
+            $tablesStatus['lh_koshop_message_idempotency'] = array(
+                'error' => true,
+                'status' => 'Koshop seller message idempotency table was not found',
+                'queries' => array(
+                    "CREATE TABLE IF NOT EXISTS `lh_koshop_message_idempotency` (\n  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,\n  `chat_id` bigint(20) unsigned NOT NULL,\n  `action` varchar(16) NOT NULL,\n  `request_id` varchar(128) NOT NULL,\n  `payload_hash` char(64) NOT NULL,\n  `message_id` bigint(20) unsigned NOT NULL DEFAULT 0,\n  `response_json` longtext DEFAULT NULL,\n  `created_at` bigint(20) unsigned NOT NULL,\n  `updated_at` bigint(20) unsigned NOT NULL,\n  PRIMARY KEY (`id`),\n  UNIQUE KEY `chat_action_request` (`chat_id`, `action`, `request_id`),\n  KEY `created_at` (`created_at`),\n  KEY `message_id` (`message_id`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;"
+                )
+            );
         }
 
 foreach ($definition['tables_data'] as $table => $dataTable) {

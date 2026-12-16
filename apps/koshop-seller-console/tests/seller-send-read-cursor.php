@@ -30,7 +30,7 @@ $sendStart = strpos($source, "if (\$action === 'messages' && \$_SERVER['REQUEST_
 $sendEnd = strpos($source, 'if ($action === ' . "'messages')", $sendStart + 1);
 sellerCursorCheck($sendStart !== false && $sendEnd !== false, 'Seller send action must exist.');
 $sendBranch = substr($source, $sendStart, $sendEnd - $sendStart);
-sellerCursorCheck(strpos($sendBranch, 'koshopPersistSellerReply($c, $m, \'text\')') !== false,
+sellerCursorCheck(strpos($sendBranch, 'koshopPersistSellerReply($c, $m, \'text\', true)') !== false,
     'The seller text-send action must use the shared reply-state helper.');
 $replyStart = strpos($source, 'function koshopPersistSellerReply(');
 $replyEnd = strpos($source, "\nfunction ", $replyStart + 1);

@@ -58,6 +58,12 @@ foreach (array('upload' => $upload, 'card' => $cards, 'text' => $textSend) as $k
         $kind . ' send must auto-accept a queued conversation consistently.');
     sellerReplyCheck(strpos($branch, 'koshopPersistSellerReply($c, $m') !== false,
         $kind . ' send must persist last-message and unread state through the shared helper.');
+    sellerReplyCheck(strpos($branch, 'koshopRequireIdempotencyKey') !== false,
+        $kind . ' send must require a stable client idempotency key.');
+    sellerReplyCheck(strpos($branch, 'koshopExecuteIdempotentSellerReply') !== false,
+        $kind . ' send must persist its message and replay response transactionally.');
+    sellerReplyCheck(strpos($branch, 'koshopPersistSellerReply($c, $m,') !== false && strpos($branch, ', true)') !== false,
+        $kind . ' send must roll back the message if activity or read-cursor persistence fails.');
 }
 
 echo "PASS text, media and card replies share activity, acceptance and unread cursor updates.\n";
