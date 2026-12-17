@@ -226,7 +226,7 @@ function koshopExecuteIdempotentSellerReply($chatId, $kind, $requestId, $payload
     try {
         $insertSql = $driver === 'sqlite'
             ? 'INSERT OR IGNORE INTO lh_koshop_message_idempotency (chat_id, action, request_id, payload_hash, message_id, response_json, created_at, updated_at) VALUES (?, ?, ?, ?, 0, NULL, ?, ?)'
-            : 'INSERT IGNORE INTO lh_koshop_message_idempotency (chat_id, action, request_id, payload_hash, message_id, response_json, created_at, updated_at) VALUES (?, ?, ?, ?, 0, NULL, ?, ?)';
+            : 'INSERT INTO lh_koshop_message_idempotency (chat_id, action, request_id, payload_hash, message_id, response_json, created_at, updated_at) VALUES (?, ?, ?, ?, 0, NULL, ?, ?) ON DUPLICATE KEY UPDATE id = id';
         $insert = $db->prepare($insertSql);
         $now = time();
         $insert->execute(array((int)$chatId, (string)$kind, (string)$requestId, (string)$payloadHash, $now, $now));
@@ -244,7 +244,10 @@ function koshopExecuteIdempotentSellerReply($chatId, $kind, $requestId, $payload
             throw new KoshopIdempotencyException(409, '该发送请求 ID 已用于不同内容，请重新发送当前内容。');
         }
 
-        if (!$inserted) {
+        // A duplicate-key no-op takes an exclusive record lock on MySQL.
+        // Avoid INSERT IGNORE's shared-lock upgrade race and swallowed SQL errors.
+        // Also replay a stored result regardless of the driver's FOUND_ROWS flag.
+        if (!$inserted || (int)$existing['message_id'] > 0 || $existing['response_json'] !== null) {
             if (!is_string($existing['response_json']) || $existing['response_json'] === '') {
                 throw new KoshopIdempotencyException(409, '相同发送请求仍在处理中，请刷新会话后确认发送结果。');
             }
