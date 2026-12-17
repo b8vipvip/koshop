@@ -8,6 +8,9 @@ on:
       - 'scripts/run-chat-unread-benchmark.mjs'
       - 'scripts/run-chat-unread-full-benchmark.mjs'
       - 'third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/unread-query-plan.php'
+      - 'third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/unread-cache.php'
+      - 'third_party/live-helper-chat/lhc_web/cli/lib/install.php'
+      - 'third_party/live-helper-chat/lhc_web/lib/core/lhcore/lhupdate.php'
       - 'third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/api.php'
   workflow_dispatch:
     inputs:
@@ -139,3 +142,5 @@ jobs:
             php scripts/benchmark-chat-unread.php reset-cache
             node scripts/run-chat-unread-full-benchmark.mjs --cached --clients="$clients" --iterations=2 --dataset-chats="$BENCH_DATASET_CHATS" --chats=100000
           done
+      - name: Verify production cache invalidation, TTL, lock fallback and missing-schema fallback
+        run: php scripts/benchmark-chat-unread.php verify-cache

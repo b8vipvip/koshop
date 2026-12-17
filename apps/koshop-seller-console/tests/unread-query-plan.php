@@ -1,5 +1,6 @@
 <?php
 require_once dirname(__DIR__, 3) . '/third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/unread-query-plan.php';
+require_once dirname(__DIR__, 3) . '/third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/unread-cache.php';
 
 function checkPlan(bool $condition, string $message): void {
     if (!$condition) throw new RuntimeException($message);
@@ -107,6 +108,9 @@ class UnreadPlanMysqlFixture extends PDO {
     }
 
     public function prepare(string $query, array $options = []): PDOStatement|false {
+        if (str_contains($query, 'lh_koshop_unread_cache')) {
+            return $this->sqlite->prepare($query, $options);
+        }
         $hint = ' FORCE INDEX (chat_user_id_id)';
         if (str_contains($query, $hint)) {
             ++$this->optimizedAttempts;

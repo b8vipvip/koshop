@@ -1,5 +1,5 @@
 <?php
-header('Content-Type: application/json; charset=utf-8'); require_once __DIR__ . '/unread-query-plan.php'; require_once __DIR__ . '/conversation-filters.php'; require_once __DIR__ . '/conversation-flags.php';
+header('Content-Type: application/json; charset=utf-8'); require_once __DIR__ . '/unread-query-plan.php'; require_once __DIR__ . '/unread-cache.php'; require_once __DIR__ . '/conversation-filters.php'; require_once __DIR__ . '/conversation-flags.php';
 header('Cache-Control: no-store');
 
 require_once __DIR__ . '/auth.php';
@@ -146,7 +146,7 @@ function koshopAutoAcceptChat($c, $sellerName = 'admin') {
 }
 
 function koshopSaveChatVariables($c, $vars) { $c->chat_variables=json_encode($vars,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES); $c->updateThis(); }
-function koshopMarkSellerRead($c) { $v=koshopChatVariables($c);$v['koshop_seller_read_at']=time();$lastId=(int)koshopSafeProp($c,'last_msg_id',0);if($lastId>0)$v['koshop_seller_read_message_id']=$lastId;$c->user_status=1;koshopSaveChatVariables($c,$v); }
+function koshopMarkSellerRead($c) { $v=koshopChatVariables($c);$v['koshop_seller_read_at']=time();$lastId=(int)koshopSafeProp($c,'last_msg_id',0);if($lastId>0)$v['koshop_seller_read_message_id']=$lastId;$c->user_status=1;koshopSaveChatVariables($c,$v);try{koshopInvalidateUnreadTotalCache(ezcDbInstance::get());}catch(Throwable $e){error_log('[koshopchat] Failed to invalidate unread total cache: '.$e->getMessage());} }
 function koshopMarkBuyerRead($c) { $v=koshopChatVariables($c);$v['koshop_buyer_read_at']=time();$lastId=(int)koshopSafeProp($c,'last_msg_id',0);if($lastId>0)$v['koshop_buyer_read_message_id']=$lastId;koshopSaveChatVariables($c,$v); }
 function koshopPersistSellerReply($c, $m, $kind = 'text', $throwOnFailure = false) {
     $messageId = (int)koshopSafeProp($m, 'id', 0);
@@ -429,16 +429,21 @@ function chatItem($c,$last=null,$unreadCount=0) { $avatar=koshopBuyerAvatar($c);
 
 try {
     if ($action === 'unread') {
+        $cachedCount = koshopGetCachedUnreadTotal(ezcDbInstance::get());
+        if ($cachedCount !== null) {
+            out(array('ok' => true, 'count' => (int)$cachedCount));
+        }
+
+        // Older schemas, unavailable named locks, or failed cache refreshes
+        // retain the existing bounded PHP scan as a safe fallback.
         $count = 0;
         $beforeId = null;
         do {
-            // Preserve cursor-based unread semantics across status 0 and status 1 chats.
             $params = array('sort' => 'id DESC', 'limit' => 500);
             if ($beforeId !== null) $params['filterlt'] = array('id' => $beforeId);
             $unreadChats = erLhcoreClassModelChat::getList($params);
             if (!$unreadChats) break;
             $count += array_sum(koshopUnreadCounts($unreadChats));
-            // Seek past the oldest chat in this batch; newer inserts belong to the next poll.
             $oldestChat = end($unreadChats);
             $beforeId = (int)$oldestChat->id;
         } while (count($unreadChats) === 500);
