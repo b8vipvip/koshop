@@ -120,3 +120,21 @@ test('production unread cache schema is installed and upgraded at DB_VERSION 356
   assert.match(helper, /RELEASE_LOCK/)
   assert.match(helper, /generation = \?/)
 })
+
+
+test('seller send idempotency wraps the real LHC ORM on the same ezcDbInstance PDO', () => {
+  const api = read('third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/api.php')
+  const chat = read('third_party/live-helper-chat/lhc_web/lib/core/lhchat/lhchat.php')
+  const trait = read('third_party/live-helper-chat/lhc_web/lib/core/lhcore/lhdbtrait.php')
+  const sendCalls = api.match(/koshopExecuteIdempotentSellerReply\(\$id, '(?:media|card|text)'/g) || []
+
+  // LHC's persistent session is created from the exact PDO returned by
+  // ezcDbInstance::get(), which is also the connection opened by the ledger.
+  assert.match(chat, /new ezcPersistentSession\(\s*ezcDbInstance::get\(\)/)
+  assert.match(trait, /self::getSession\(\)->saveOrUpdate\(\$this/)
+  assert.match(api, /\$db = ezcDbInstance::get\(\);[\s\S]*?\$db->beginTransaction\(\);/)
+  assert.equal(sendCalls.length, 3, 'text, media and card sends must all use the idempotency transaction')
+  assert.match(api, /\$m->saveThis\(\);\s*koshopPersistSellerReply\(\$c, \$m, '(?:media|card|text)', true\);/)
+  assert.match(api, /\$db->commit\(\);/)
+  assert.match(api, /if \(\$db->inTransaction\(\)\) \$db->rollBack\(\);/)
+})
