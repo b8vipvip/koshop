@@ -618,7 +618,7 @@ try {
         // Commit a durable manifest before entering the message transaction. If
         // PHP is killed after moving a file, cron can still identify and reclaim it.
         try {
-            $uploadId = koshopRegisterMediaUpload($db, $id, $requestId, $storedName, $thumbnailName);
+            $uploadId = koshopRegisterMediaUpload($db, $id, $requestId, $storedName, $thumbnailName, null, $dir);
         } catch (Throwable $e) {
             throw new Exception('媒体上传回收表不可用，请先将 LHC 数据库升级到 DB_VERSION 357');
         }
@@ -659,7 +659,7 @@ try {
             });
             // A duplicate idempotency key returns the prior result without running
             // the callback; its unused manifest must not accumulate.
-            if (!$uploadAttached) koshopDeleteMediaUploadManifest($db, $uploadId);
+            if (!$uploadAttached) koshopDeleteMediaUploadManifest($db, $uploadId, $dir);
         } catch (Throwable $e) {
             $state = null;
             try { $state = koshopMediaUploadState($db, $uploadId); } catch (Throwable $ignored) {}
@@ -667,7 +667,7 @@ try {
             // referenced by the committed message.
             if ($state !== 1) {
                 koshopCleanupStoredFiles($storedFiles);
-                koshopDeleteMediaUploadManifest($db, $uploadId);
+                koshopDeleteMediaUploadManifest($db, $uploadId, $dir);
             }
             throw $e;
         }
