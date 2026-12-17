@@ -35,6 +35,7 @@ function insertBenchmarkChatRows(PDO $pdo, array $rows): void {
     $statement->execute($params);
 }
 
+// Keep the benchmark query aligned with the deployed LHC schema.
 function buildSingleQueryUnreadSql(bool $perChat = false): string {
     $chatReadId = "CASE WHEN JSON_VALID(c.chat_variables) THEN JSON_EXTRACT(c.chat_variables, '$.koshop_seller_read_message_id') END";
     $readId = $chatReadId;
