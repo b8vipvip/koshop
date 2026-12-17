@@ -40,6 +40,7 @@ class DraftStorage {
   values = new Map()
   getItem(key) { return this.values.get(key) ?? null }
   setItem(key, value) { this.values.set(key, value) }
+  removeItem(key) { this.values.delete(key) }
 }
 
 test('conversation drafts survive reload through bounded persistent storage', () => {
@@ -51,4 +52,15 @@ test('conversation drafts survive reload through bounded persistent storage', ()
   drafts = setConversationDraft(afterReload, 'chat-persist', '')
   persistConversationDrafts(drafts, storage)
   assert.equal(getConversationDraft(loadConversationDrafts(storage), 'chat-persist'), '')
+})
+
+
+test('conversation drafts are isolated by seller username', () => {
+  const storage = new DraftStorage()
+  const alice = setConversationDraft({}, 'chat-shared', 'Alice 的未发送内容')
+  const bob = setConversationDraft({}, 'chat-shared', 'Bob 的未发送内容')
+  persistConversationDrafts(alice, storage, 'alice')
+  persistConversationDrafts(bob, storage, 'bob')
+  assert.equal(getConversationDraft(loadConversationDrafts(storage, 'alice'), 'chat-shared'), 'Alice 的未发送内容')
+  assert.equal(getConversationDraft(loadConversationDrafts(storage, 'bob'), 'chat-shared'), 'Bob 的未发送内容')
 })
