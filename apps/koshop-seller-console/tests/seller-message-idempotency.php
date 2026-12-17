@@ -137,3 +137,47 @@ idempotencyCheck((int)$db->query('SELECT COUNT(*) FROM lh_msg')->fetchColumn() =
     'The failed media message must roll back without disturbing committed messages.');
 idempotencyCheck((int)$db->query("SELECT COUNT(*) FROM lh_koshop_message_idempotency WHERE request_id = '$mediaRequestId'")->fetchColumn() === 0,
     'The failed media idempotency reservation must roll back.');
+
+$secondTextRequestId = 'a5f87b1d-6c91-4d13-9f20-5e2a7b3c4d51';
+$secondSameText = koshopExecuteIdempotentSellerReply(44, 'text', $secondTextRequestId, $payloadHash, $create);
+idempotencyCheck($created === 3 && (int)$secondSameText['message']['id'] === 3,
+    'A new request ID with identical text must create a second intentional message.');
+
+$crossActionCardHash = koshopSellerReplyPayloadHash('card', array('productId' => 99));
+$crossActionCard = koshopExecuteIdempotentSellerReply(44, 'card', $requestId, $crossActionCardHash, $create);
+idempotencyCheck($created === 4 && (int)$crossActionCard['message']['id'] === 4,
+    'The same request ID in a different action scope must remain independent.');
+
+$textStatus = koshopGetSellerReplyStatus(44, 'text', $requestId);
+$cardStatus = koshopGetSellerReplyStatus(44, 'card', $requestId);
+$missingStatus = koshopGetSellerReplyStatus(44, 'text', 'a5f87b1d-6c91-4d13-9f20-5e2a7b3c4d52');
+idempotencyCheck($textStatus['status'] === 'committed' && (int)$textStatus['message']['id'] === 1,
+    'Status lookup must return the original text result in its action scope.');
+idempotencyCheck($cardStatus['status'] === 'committed' && (int)$cardStatus['message']['id'] === 4,
+    'Status lookup must isolate the same request ID across action scopes.');
+idempotencyCheck($missingStatus['status'] === 'not_found',
+    'Status lookup for an unknown request must return not_found without creating a message.');
+
+$mediaCommitId = 'media-commit-request-0002';
+$mediaCommitHash = koshopSellerReplyPayloadHash('media', array('fileHash' => 'committed-media-hash'));
+$mediaCreated = 0;
+$mediaCreate = function () use ($db, &$mediaCreated) {
+    ++$mediaCreated;
+    $stmt = $db->prepare('INSERT INTO lh_msg (chat_id, msg) VALUES (?, ?)');
+    $stmt->execute(array(44, 'committed media message'));
+    $messageId = (int)$db->lastInsertId();
+    return array('ok' => true, 'message' => array('id' => $messageId, 'content' => 'committed media message'));
+};
+$mediaFirst = koshopExecuteIdempotentSellerReply(44, 'media', $mediaCommitId, $mediaCommitHash, $mediaCreate);
+$mediaReplay = koshopExecuteIdempotentSellerReply(44, 'media', $mediaCommitId, $mediaCommitHash, function () use (&$mediaCreated) {
+    ++$mediaCreated;
+    throw new RuntimeException('A committed media replay must not create another message.');
+});
+idempotencyCheck($mediaCreated === 1 && (int)$mediaFirst['message']['id'] === 5,
+    'The first committed media send must create exactly one message.');
+idempotencyCheck(!empty($mediaReplay['idempotentReplay']) && (int)$mediaReplay['message']['id'] === 5,
+    'A repeated media request must replay its original message.');
+idempotencyCheck(koshopGetSellerReplyStatus(44, 'media', $mediaCommitId)['status'] === 'committed',
+    'Committed media requests must be discoverable through the status endpoint.');
+idempotencyCheck((int)$db->query('SELECT COUNT(*) FROM lh_msg')->fetchColumn() === 5,
+    'Distinct request IDs and action scopes must persist only their intentional messages.');
