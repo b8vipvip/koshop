@@ -176,7 +176,13 @@ if ($mode === 'verify-cursors') {
     $setCursorJson = $pdo->prepare('SET @koshop_cursor_fixture = ?');
     foreach ($castFixtures as $jsonValue) {
         $setCursorJson->execute(array($jsonValue));
-        $castSql = $pdo->query("SELECT " . koshopJsonIntegerExpression("JSON_EXTRACT(@koshop_cursor_fixture, '    // Each chat receives buyer(10), seller(20), buyer(30), seller(40).
+        $castSql = $pdo->query('SELECT ' . koshopJsonIntegerExpression('@koshop_cursor_fixture'))->fetchColumn();
+        $castPhp = (int)json_decode($jsonValue, true);
+        if ((int)$castSql !== $castPhp) {
+            throw new RuntimeException('JSON cursor cast mismatch for ' . $jsonValue . ': SQL=' . var_export($castSql, true) . ', PHP=' . $castPhp);
+        }
+    }
+    // Each chat receives buyer(10), seller(20), buyer(30), seller(40).
     // IDs are based on the chat ID, so each fixture specifies its own cursor.
     $cases = array(
         array('message id', 1, $encode(array($idKey => 2)), 1),
