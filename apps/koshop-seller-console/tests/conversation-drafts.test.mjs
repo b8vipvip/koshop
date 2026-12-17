@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { readFileSync } from 'node:fs'
-import { getConversationDraft, setConversationDraft } from '../src/utils/conversation-drafts.mjs'
+import { getConversationDraft, loadConversationDrafts, persistConversationDrafts, setConversationDraft } from '../src/utils/conversation-drafts.mjs'
 
 test('drafts stay isolated by conversation and can be cleared independently', () => {
   let drafts = setConversationDraft({}, 'chat-a', 'A 的未发送内容')
@@ -33,4 +33,22 @@ test('message detail binds the composer to the active conversation draft', () =>
   assert.ok(page.includes(':draft="currentDraft"'))
   assert.ok(page.includes('@draft-change="saveDraft(route.chatId, $event)"'))
   assert.ok(page.includes('const currentDraft = computed(() => getConversationDraft('))
+})
+
+
+class DraftStorage {
+  values = new Map()
+  getItem(key) { return this.values.get(key) ?? null }
+  setItem(key, value) { this.values.set(key, value) }
+}
+
+test('conversation drafts survive reload through bounded persistent storage', () => {
+  const storage = new DraftStorage()
+  let drafts = setConversationDraft({}, 'chat-persist', '断线后需要继续确认的回复')
+  assert.equal(persistConversationDrafts(drafts, storage), true)
+  const afterReload = loadConversationDrafts(storage)
+  assert.equal(getConversationDraft(afterReload, 'chat-persist'), '断线后需要继续确认的回复')
+  drafts = setConversationDraft(afterReload, 'chat-persist', '')
+  persistConversationDrafts(drafts, storage)
+  assert.equal(getConversationDraft(loadConversationDrafts(storage), 'chat-persist'), '')
 })

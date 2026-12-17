@@ -8,3 +8,14 @@ export function setConversationDraft(
   chatId: string | number | null | undefined,
   value?: string | null,
 ): Record<string, string>
+
+
+// Browser-local draft persistence is deliberately bounded and short-lived.
+export function loadConversationDrafts(
+  storage?: { getItem(key: string): string | null } | null,
+): Record<string, string>
+
+export function persistConversationDrafts(
+  drafts?: Record<string, string> | null,
+  storage?: { setItem(key: string, value: string): void } | null,
+): boolean

@@ -25,3 +25,47 @@ export function setConversationDraft(drafts = {}, chatId, value = '') {
   }
   return next
 }
+
+
+const CONVERSATION_DRAFTS_STORAGE_KEY = 'koshop:seller-conversation-drafts:v1'
+const CONVERSATION_DRAFTS_TTL_MS = 7 * 24 * 60 * 60 * 1000
+
+function getDraftStorage() {
+  try {
+    return typeof window !== 'undefined' ? window.localStorage : null
+  } catch {
+    return null
+  }
+}
+
+export function loadConversationDrafts(storage = getDraftStorage()) {
+  try {
+    const raw = storage?.getItem(CONVERSATION_DRAFTS_STORAGE_KEY)
+    if (!raw) return {}
+    const record = JSON.parse(raw)
+    if (!record || typeof record !== 'object' || Array.isArray(record)
+      || !Number.isFinite(Number(record.savedAt))
+      || Date.now() - Number(record.savedAt) > CONVERSATION_DRAFTS_TTL_MS
+      || Date.now() < Number(record.savedAt)
+      || !record.drafts || typeof record.drafts !== 'object' || Array.isArray(record.drafts)) return {}
+    const entries = Object.entries(record.drafts).filter(([, value]) => typeof value === 'string')
+    return entries.slice(-MAX_CONVERSATION_DRAFTS).reduce((drafts, [chatId, value]) => {
+      if (value) drafts[String(chatId)] = value
+      return drafts
+    }, {})
+  } catch {
+    return {}
+  }
+}
+
+export function persistConversationDrafts(drafts = {}, storage = getDraftStorage()) {
+  try {
+    const bounded = Object.entries(drafts)
+      .filter(([, value]) => typeof value === 'string' && value.length > 0)
+      .slice(-MAX_CONVERSATION_DRAFTS)
+    storage?.setItem(CONVERSATION_DRAFTS_STORAGE_KEY, JSON.stringify({ savedAt: Date.now(), drafts: Object.fromEntries(bounded) }))
+    return true
+  } catch {
+    return false
+  }
+}

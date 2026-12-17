@@ -55,7 +55,7 @@ import { formatBeijingDateTime } from '../utils/time'
 import { createConversationLoader } from '../utils/conversation-loader.mjs'
 import { mergeMessages, latestMessageId } from '../utils/message-history.mjs'
 import { resolveChatAction } from '../utils/chatActionPolicy.mjs'
-import { getConversationDraft, setConversationDraft } from '../utils/conversation-drafts.mjs'
+import { getConversationDraft, loadConversationDrafts, persistConversationDrafts, setConversationDraft } from '../utils/conversation-drafts.mjs'
 import { clearIdempotencyKey, getOrCreateIdempotencyKey, isUncertainMessageRequest, uncertainMessageRequestText } from '../utils/message-request-outcome.mjs'
 import { compressImage, getVideoThumbnail, isImage, isVideo } from '../utils/chatMedia'
 import TopBar from '../components/TopBar.vue'
@@ -75,7 +75,7 @@ const conversationLoader = createConversationLoader()
 const picker = ref('')
 const choices = ref<any[]>([])
 const sendingCard = ref(false)
-const draftsByConversation = ref<Record<string, string>>({})
+const draftsByConversation = ref<Record<string, string>>(loadConversationDrafts())
 const currentDraft = computed(() => getConversationDraft(draftsByConversation.value, route.value.chatId))
 const keyword = ref('')
 const hasOlder = ref(false)
@@ -111,6 +111,7 @@ function beginOperation(timeoutMs: number) {
 function saveDraft(chatId: string | number | null | undefined, value: string) {
   if (chatId === undefined || chatId === null || String(chatId) === '') return
   draftsByConversation.value = setConversationDraft(draftsByConversation.value, chatId, value)
+  persistConversationDrafts(draftsByConversation.value)
 }
 
 function abortOperations() {

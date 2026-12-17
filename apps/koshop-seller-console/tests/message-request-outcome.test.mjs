@@ -58,3 +58,25 @@ test('idempotency records expire after seven days and object key order is canoni
   const expired = getOrCreateIdempotencyKey('chat-2', 'card', { a: 1, b: 2 }, storage, 1000 + 7 * 24 * 60 * 60 * 1000 + 1, makeId)
   assert.notEqual(expired, first)
 })
+
+
+test('pending idempotency keys survive a fresh module context via persistent localStorage', async () => {
+  const persistent = new MemoryStorage()
+  const previousWindow = globalThis.window
+  globalThis.window = {
+    localStorage: persistent,
+    sessionStorage: new MemoryStorage(),
+  }
+  try {
+    const firstModule = await import('../src/utils/message-request-outcome.mjs?persistent-first')
+    const secondModule = await import('../src/utils/message-request-outcome.mjs?persistent-second')
+    const payload = { content: '重启后继续确认的消息' }
+    const first = firstModule.getOrCreateIdempotencyKey('chat-persist', 'text', payload, undefined, 1000, () => 'persistent-request-id-0001')
+    const afterReload = secondModule.getOrCreateIdempotencyKey('chat-persist', 'text', payload, undefined, 2000, () => 'persistent-request-id-0002')
+    assert.equal(afterReload, first)
+    assert.equal(persistent.values.size, 1)
+  } finally {
+    if (previousWindow === undefined) delete globalThis.window
+    else globalThis.window = previousWindow
+  }
+})
