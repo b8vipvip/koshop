@@ -19,11 +19,11 @@ function fixture(fetchImpl, timedOut = false) {
   const appendMessages = () => {}
   const upload = new Function('route', 'error', 'beginOperation', 'appendMessages', 'fetch',
     'isUncertainMessageRequest', 'uncertainMessageRequestText', 'getOrCreateIdempotencyKey', 'clearIdempotencyKey', 'isImage', 'isVideo',
-    'compressImage', 'getVideoThumbnail', 'FormData', outputText + '; return upload')(
+    'compressImage', 'getVideoThumbnail', 'FormData', 'reconcilePendingSends', outputText + '; return upload')(
     route, error, beginOperation, appendMessages, fetchImpl,
     isUncertainMessageRequest, uncertainMessageRequestText, getOrCreateIdempotencyKey, clearIdempotencyKey,
     file => file.name.endsWith('.png'), () => false,
-    async file => file, async () => null, class FormDataFixture { constructor() { this.values = new Map() } append(key, value) { this.values.set(key, value) } get(key) { return this.values.get(key) } },
+    async file => file, async () => null, class FormDataFixture { constructor() { this.values = new Map() } append(key, value) { this.values.set(key, value) } get(key) { return this.values.get(key) } }, () => {},
   )
   return { upload, route, error }
 }
