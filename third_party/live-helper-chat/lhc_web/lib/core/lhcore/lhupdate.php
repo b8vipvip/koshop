@@ -2,7 +2,7 @@
 
 class erLhcoreClassUpdate
 {
-    const DB_VERSION = 355;
+    const DB_VERSION = 356;
     const LHC_RELEASE = 486;
 
 	public static function doTablesUpdate($definition){
@@ -314,6 +314,38 @@ class erLhcoreClassUpdate
                 )
             );
         }
+
+        // The unread cache is optional until DB_VERSION 356 completes; the API
+        // falls back to the bounded legacy scan when this table or its seed row is unavailable.
+        $unreadCacheReady = false;
+        try {
+            $stmt = $db->query("SHOW TABLES LIKE 'lh_koshop_unread_cache'");
+            $unreadCacheTableExists = $stmt && $stmt->fetchColumn() !== false;
+            if ($unreadCacheTableExists) {
+                $rowCount = $db->query("SELECT COUNT(*) FROM `lh_koshop_unread_cache` WHERE `id` = 1")->fetchColumn();
+                $unreadCacheReady = (int)$rowCount > 0;
+            }
+        } catch (Exception $e) {
+            $unreadCacheReady = false;
+        }
+        if (!$unreadCacheReady) {
+            $tablesStatus['lh_koshop_unread_cache'] = array(
+                'error' => true,
+                'status' => 'Koshop shared unread cache table or seed row was not found',
+                'queries' => array(
+                    "CREATE TABLE IF NOT EXISTS `lh_koshop_unread_cache` (
+  `id` tinyint(3) unsigned NOT NULL,
+  `unread_count` bigint(20) unsigned NOT NULL DEFAULT 0,
+  `refreshed_at` bigint(20) unsigned NOT NULL DEFAULT 0,
+  `refresh_count` bigint(20) unsigned NOT NULL DEFAULT 0,
+  `generation` bigint(20) unsigned NOT NULL DEFAULT 0,
+  PRIMARY KEY (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;",
+                    "INSERT IGNORE INTO `lh_koshop_unread_cache` (`id`) VALUES (1);"
+                )
+            );
+        }
+
 
 foreach ($definition['tables_data'] as $table => $dataTable) {
 			$tableIdentifier = $definition['tables_data_identifier'][$table];
