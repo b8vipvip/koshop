@@ -17,7 +17,10 @@ async function load() {
   try {
     const response = await fetch('/api/koshop-seller/messages/unread-count', { signal: current.signal });
     const result = await response.json();
-    if (!current.signal.aborted && response.ok) unread.value = Number(result.count) || 0;
+    const count = result?.count;
+    if (!current.signal.aborted && response.ok && typeof count === 'number' && Number.isSafeInteger(count) && count >= 0) {
+      unread.value = count;
+    }
   } catch {
     // Keep the last good count on failure.
   } finally {
