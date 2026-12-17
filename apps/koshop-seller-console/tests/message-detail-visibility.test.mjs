@@ -33,12 +33,12 @@ test('hiding the seller chat pauses polling, not an explicit send; route exit an
     init.signal.addEventListener('abort', () => reject(new DOMException('synthetic abort', 'AbortError')), { once: true })
   })
   const bind = new Function('ref', 'computed', 'watch', 'onMounted', 'onBeforeUnmount',
-    'route', 'document', 'window', 'clearInterval', 'clearTimeout', 'fetch', 'outcomes', 'isUncertainMessageRequest', 'uncertainMessageRequestText', 'getOrCreateIdempotencyKey', 'clearIdempotencyKey', 'h',
+    'route', 'document', 'window', 'clearInterval', 'clearTimeout', 'fetch', 'outcomes', 'isUncertainMessageRequest', 'uncertainMessageRequestText', 'getOrCreateIdempotencyKey', 'clearIdempotencyKey', 'listPendingIdempotencyKeys', 'clearIdempotencyKeyByRequestId', 'h',
     `const readOnly = computed(() => route.value.readOnly), picker = ref(''), choices = ref([]), keyword = ref('');
      const more = ref(false), quickPage = ref(false), conversation = ref({}), messages = ref([]);
      const hasOlder = ref(false), loadingOlder = ref(false), error = ref('');
      const conversationLoader = { cancel(){} };
-     function load() {} function pollNewer() {} function appendMessages() {}
+     function load() {} function pollNewer() {} function appendMessages() {} function saveDraft() {}
      ${script}
      return () => h('button',{ onClick: () => void send('synthetic', ok => outcomes.push(ok)) },'Send');`)
   let click
@@ -55,7 +55,7 @@ test('hiding the seller chat pauses polling, not an explicit send; route exit an
     patchProp(_node, key, _prev, value) { if (key === 'onClick') click = value },
   })
   const app = renderer.createApp({ setup: () => bind(ref, computed, watch, onMounted, onBeforeUnmount,
-    route, document, window, id => intervals.delete(id), () => {}, fetch, outcomes, isUncertainMessageRequest, uncertainMessageRequestText, getOrCreateIdempotencyKey, clearIdempotencyKey, h) })
+    route, document, window, id => intervals.delete(id), () => {}, fetch, outcomes, isUncertainMessageRequest, uncertainMessageRequestText, getOrCreateIdempotencyKey, clearIdempotencyKey, () => [], () => false, h) })
   const visibility = hidden => { document.hidden = hidden; listeners.get('visibilitychange')() }
   const settle = () => new Promise(setImmediate)
   app.mount({})
