@@ -39,7 +39,7 @@ function koshopRegisterMediaUpload(PDO $db, $chatId, $requestId, $fileName, $thu
         'VALUES (:upload_id, :chat_id, :request_id, :file_name, :thumbnail_name, 0, :created_at, :updated_at)'
     );
     try {
-    $stmt->execute(array(
+        $stmt->execute(array(
         ':upload_id' => $uploadId,
         ':chat_id' => (int)$chatId,
         ':request_id' => (string)$requestId,
@@ -47,7 +47,7 @@ function koshopRegisterMediaUpload(PDO $db, $chatId, $requestId, $fileName, $thu
         ':thumbnail_name' => $thumbnailName !== null ? (string)$thumbnailName : null,
         ':created_at' => $now,
         ':updated_at' => $now,
-    ));
+        ));
     } catch (Throwable $e) {
         @unlink($guardPath);
         throw $e;
@@ -75,6 +75,13 @@ function koshopMarkMediaUploadAttached(PDO $db, $uploadId, $now = null)
     }
 }
 
+function koshopRemoveMediaUploadGuard($uploadDir, $uploadId)
+{
+    if (!is_string($uploadDir) || !is_dir($uploadDir)) return false;
+    $directory = realpath($uploadDir);
+    return $directory !== false && @unlink($directory . DIRECTORY_SEPARATOR . koshopMediaUploadGuardName($uploadId));
+}
+
 function koshopDeleteMediaUploadManifest(PDO $db, $uploadId, $uploadDir = null)
 {
     $stmt = $db->prepare('DELETE FROM lh_koshop_media_uploads WHERE upload_id = ? AND state IN (0, 2)');
@@ -82,7 +89,7 @@ function koshopDeleteMediaUploadManifest(PDO $db, $uploadId, $uploadDir = null)
     $deleted = $stmt->rowCount();
     if ($deleted === 1 && is_string($uploadDir) && is_dir($uploadDir)) {
         $directory = realpath($uploadDir);
-        if ($directory !== false) @unlink($directory . DIRECTORY_SEPARATOR . koshopMediaUploadGuardName($uploadId));
+        if ($directory !== false) koshopRemoveMediaUploadGuard($directory, $uploadId);
     }
     return $deleted;
 }
