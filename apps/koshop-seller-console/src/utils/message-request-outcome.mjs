@@ -1,4 +1,5 @@
 const memoryRequests = new Map()
+const memoryOnlyRequests = new Set()
 // Keep uncertain client retries aligned with the server's 30-day idempotency ledger.
 const REQUEST_TTL_MS = 30 * 24 * 60 * 60 * 1000
 
@@ -41,14 +42,42 @@ function requestStorageKey(chatId, action, fingerprint) {
   return `koshop:pending-send:${String(chatId)}:${String(action)}:${fingerprint}`
 }
 
+// Successful persistent reads are authoritative across browser tabs. Keep an
+// in-memory fallback only for keys that could not be persisted (e.g. quota).
+function readRequest(key, storage) {
+  try {
+    if (storage) {
+      const stored = storage.getItem(key)
+      if (stored !== null) {
+        const record = JSON.parse(stored)
+        const memory = memoryRequests.get(key)
+        // A failed replacement write may leave an older, expired record in
+        // storage. In that case retain the newer in-memory request ID.
+        if (memoryOnlyRequests.has(key) && memory
+          && Number(record?.createdAt) < Number(memory.createdAt)) return memory
+        if (memoryRequests.has(key)) memoryRequests.set(key, record)
+        memoryOnlyRequests.delete(key)
+        return record
+      }
+      if (!memoryOnlyRequests.has(key)) {
+        memoryRequests.delete(key)
+        return undefined
+      }
+    }
+  } catch {}
+  return memoryRequests.get(key)
+}
+
+function forgetRequest(key, storage) {
+  memoryRequests.delete(key)
+  memoryOnlyRequests.delete(key)
+  try { storage?.removeItem(key) } catch {}
+}
+
 export function getOrCreateIdempotencyKey(chatId, action, payload, storage = getPersistentStorage(), now = Date.now(), makeId = createRequestId) {
   const fingerprint = payloadFingerprint(payload)
   const key = requestStorageKey(chatId, action, fingerprint)
-  let record = memoryRequests.get(key)
-  try {
-    const stored = storage?.getItem(key)
-    if (stored) record = JSON.parse(stored)
-  } catch {}
+  const record = readRequest(key, storage)
 
   if (record && record.fingerprint === fingerprint
     && typeof record.requestId === 'string'
@@ -60,8 +89,12 @@ export function getOrCreateIdempotencyKey(chatId, action, payload, storage = get
 
   const next = { fingerprint, requestId: makeId(), createdAt: now }
   memoryRequests.set(key, next)
+  memoryOnlyRequests.add(key)
   try {
-    storage?.setItem(key, JSON.stringify(next))
+    if (storage) {
+      storage.setItem(key, JSON.stringify(next))
+      memoryOnlyRequests.delete(key)
+    }
   } catch {}
   return next.requestId
 }
@@ -69,17 +102,10 @@ export function getOrCreateIdempotencyKey(chatId, action, payload, storage = get
 export function clearIdempotencyKey(chatId, action, payload, requestId, storage = getPersistentStorage()) {
   const fingerprint = payloadFingerprint(payload)
   const key = requestStorageKey(chatId, action, fingerprint)
-  let record = memoryRequests.get(key)
-  try {
-    const stored = storage?.getItem(key)
-    if (stored) record = JSON.parse(stored)
-  } catch {}
+  const record = readRequest(key, storage)
 
   if (!record || record.requestId !== requestId) return false
-  memoryRequests.delete(key)
-  try {
-    storage?.removeItem(key)
-  } catch {}
+  forgetRequest(key, storage)
   return true
 }
 
@@ -124,44 +150,40 @@ export function listPendingIdempotencyKeys(chatId, storage = getPersistentStorag
     records.set(record.requestId, { action, requestId: record.requestId, fingerprint: record.fingerprint })
   }
 
+  const keys = new Set()
   try {
     if (storage) {
       for (let index = 0; index < storage.length; index++) {
         const key = storage.key(index)
-        if (!key || !key.startsWith(prefix)) continue
-        try { add(key, JSON.parse(storage.getItem(key) || 'null')) } catch {}
+        if (key && key.startsWith(prefix)) keys.add(key)
       }
     }
   } catch {}
-
-  for (const [key, record] of memoryRequests.entries()) add(key, record)
+  for (const key of memoryRequests.keys()) {
+    if (key.startsWith(prefix)) keys.add(key)
+  }
+  for (const key of keys) add(key, readRequest(key, storage))
   return Array.from(records.values())
 }
 
 export function clearIdempotencyKeyByRequestId(chatId, action, requestId, storage = getPersistentStorage()) {
   const prefix = `koshop:pending-send:${String(chatId)}:${String(action)}:`
   let removed = false
+  const keys = new Set()
   try {
     if (storage) {
-      const keys = []
       for (let index = 0; index < storage.length; index++) {
         const key = storage.key(index)
-        if (key && key.startsWith(prefix)) keys.push(key)
-      }
-      for (const key of keys) {
-        try {
-          const record = JSON.parse(storage.getItem(key) || 'null')
-          if (record?.requestId === requestId) {
-            storage.removeItem(key)
-            removed = true
-          }
-        } catch {}
+        if (key && key.startsWith(prefix)) keys.add(key)
       }
     }
   } catch {}
-  for (const [key, record] of memoryRequests.entries()) {
-    if (key.startsWith(prefix) && record?.requestId === requestId) {
-      memoryRequests.delete(key)
+  for (const key of memoryRequests.keys()) {
+    if (key.startsWith(prefix)) keys.add(key)
+  }
+  for (const key of keys) {
+    if (readRequest(key, storage)?.requestId === requestId) {
+      forgetRequest(key, storage)
       removed = true
     }
   }

@@ -94,3 +94,46 @@ test('pending send IDs can be listed after route changes and cleared by committe
   assert.equal(clearIdempotencyKeyByRequestId('chat-status', 'text', first, storage), true)
   assert.deepEqual(listPendingIdempotencyKeys('chat-status', storage, 2000).map(item => item.requestId), [second])
 })
+
+test('a confirmed send in another tab cannot resurrect a cached request ID', async () => {
+  const storage = new MemoryStorage()
+  const a = await import('../src/utils/message-request-outcome.mjs?tab-confirm-a')
+  const b = await import('../src/utils/message-request-outcome.mjs?tab-confirm-b')
+  const payload = { content: '可以故意发送两次的消息' }
+  const first = a.getOrCreateIdempotencyKey('chat-tabs', 'text', payload, storage, 1000, () => 'tab-first')
+  assert.equal(b.getOrCreateIdempotencyKey('chat-tabs', 'text', payload, storage, 2000, () => 'tab-other'), first)
+  assert.equal(b.clearIdempotencyKey('chat-tabs', 'text', payload, first, storage), true)
+  assert.deepEqual(a.listPendingIdempotencyKeys('chat-tabs', storage, 3000), [])
+  const next = a.getOrCreateIdempotencyKey('chat-tabs', 'text', payload, storage, 3000, () => 'tab-next')
+  assert.equal(next, 'tab-next')
+  assert.equal(b.getOrCreateIdempotencyKey('chat-tabs', 'text', payload, storage, 4000, () => 'tab-unexpected'), next)
+})
+
+test('a stale request-status lookup in another tab must not claim or remove an already confirmed request', async () => {
+  const storage = new MemoryStorage()
+  const a = await import('../src/utils/message-request-outcome.mjs?tab-status-a')
+  const b = await import('../src/utils/message-request-outcome.mjs?tab-status-b')
+  const payload = { content: '已经确认的旧消息' }
+  const first = a.getOrCreateIdempotencyKey('chat-stale-tab', 'text', payload, storage, 1000, () => 'status-old')
+  b.getOrCreateIdempotencyKey('chat-stale-tab', 'text', payload, storage, 2000, () => 'unexpected')
+  assert.equal(b.clearIdempotencyKeyByRequestId('chat-stale-tab', 'text', first, storage), true)
+  assert.equal(a.clearIdempotencyKeyByRequestId('chat-stale-tab', 'text', first, storage), false)
+  const next = b.getOrCreateIdempotencyKey('chat-stale-tab', 'text', payload, storage, 3000, () => 'status-new')
+  assert.equal(a.clearIdempotencyKey('chat-stale-tab', 'text', payload, first, storage), false)
+  assert.equal(a.getOrCreateIdempotencyKey('chat-stale-tab', 'text', payload, storage, 4000, () => 'unexpected'), next)
+})
+
+test('failed localStorage writes retain the new in-memory request key for retries', async () => {
+  const mod = await import('../src/utils/message-request-outcome.mjs?quota-fallback')
+  const storage = new MemoryStorage()
+  const payload = { content: '存储空间不足' }
+  const old = mod.getOrCreateIdempotencyKey('chat-quota', 'text', payload, storage, 1000, () => 'quota-old')
+  storage.setItem = () => { throw new DOMException('quota exceeded', 'QuotaExceededError') }
+  const now = 1000 + 31 * 24 * 60 * 60 * 1000
+  const current = mod.getOrCreateIdempotencyKey('chat-quota', 'text', payload, storage, now, () => 'quota-current')
+  assert.notEqual(current, old)
+  assert.equal(mod.getOrCreateIdempotencyKey('chat-quota', 'text', payload, storage, now + 1, () => 'unexpected'), current)
+  assert.deepEqual(mod.listPendingIdempotencyKeys('chat-quota', storage, now + 1).map(item => item.requestId), [current])
+  assert.equal(mod.clearIdempotencyKeyByRequestId('chat-quota', 'text', current, storage), true)
+  assert.deepEqual(mod.listPendingIdempotencyKeys('chat-quota', storage, now + 2), [])
+})
