@@ -25,6 +25,8 @@ test('uncertain outcomes tell the seller to inspect the current conversation bef
 
 class MemoryStorage {
   values = new Map()
+  get length() { return this.values.size }
+  key(index) { return Array.from(this.values.keys())[index] ?? null }
   getItem(key) { return this.values.get(key) ?? null }
   setItem(key, value) { this.values.set(key, value) }
   removeItem(key) { this.values.delete(key) }
