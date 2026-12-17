@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { clearIdempotencyKey, getOrCreateIdempotencyKey, isUncertainMessageRequest, uncertainMessageRequestText } from '../src/utils/message-request-outcome.mjs'
+import { clearIdempotencyKey, clearIdempotencyKeyByRequestId, getOrCreateIdempotencyKey, isUncertainMessageRequest, listPendingIdempotencyKeys, uncertainMessageRequestText } from '../src/utils/message-request-outcome.mjs'
 
 test('timeouts, upstream 5xx, network failures, and malformed success bodies are uncertain', () => {
   assert.equal(isUncertainMessageRequest({ timedOut: true, errorName: 'AbortError' }), true)
@@ -25,6 +25,8 @@ test('uncertain outcomes tell the seller to inspect the current conversation bef
 
 class MemoryStorage {
   values = new Map()
+  get length() { return this.values.size }
+  key(index) { return Array.from(this.values.keys())[index] ?? null }
   getItem(key) { return this.values.get(key) ?? null }
   setItem(key, value) { this.values.set(key, value) }
   removeItem(key) { this.values.delete(key) }
@@ -81,4 +83,14 @@ test('pending idempotency keys survive a fresh module context via persistent loc
     if (previousWindow === undefined) delete globalThis.window
     else globalThis.window = previousWindow
   }
+})
+
+test('pending send IDs can be listed after route changes and cleared by committed status', () => {
+  const storage = new MemoryStorage()
+  const first = getOrCreateIdempotencyKey('chat-status', 'text', { content: '已发送但响应丢失' }, storage, 1000, () => 'status-request-id-0001')
+  const second = getOrCreateIdempotencyKey('chat-status', 'card', { productId: 'p-1' }, storage, 1000, () => 'status-request-id-0002')
+  const pending = listPendingIdempotencyKeys('chat-status', storage, 2000)
+  assert.deepEqual(pending.map(item => [item.action, item.requestId]).sort(), [['card', second], ['text', first]])
+  assert.equal(clearIdempotencyKeyByRequestId('chat-status', 'text', first, storage), true)
+  assert.deepEqual(listPendingIdempotencyKeys('chat-status', storage, 2000).map(item => item.requestId), [second])
 })

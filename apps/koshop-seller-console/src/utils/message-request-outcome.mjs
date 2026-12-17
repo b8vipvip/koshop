@@ -106,3 +106,64 @@ export function isUncertainMessageRequest({
 export function uncertainMessageRequestText(action = '发送') {
   return `${action}结果尚未确认。请先刷新并检查当前会话消息记录；如果已出现，请勿重发；确认未出现后再重试。`
 }
+
+export function listPendingIdempotencyKeys(chatId, storage = getPersistentStorage(), now = Date.now()) {
+  const prefix = `koshop:pending-send:${String(chatId)}:`
+  const records = new Map()
+  const add = (key, record) => {
+    if (!key.startsWith(prefix) || !record || typeof record !== 'object') return
+    const rest = key.slice(prefix.length)
+    const separator = rest.lastIndexOf(':')
+    if (separator <= 0) return
+    const action = rest.slice(0, separator)
+    if (!['text', 'media', 'card'].includes(action)) return
+    if (typeof record.requestId !== 'string' || !record.requestId
+      || !Number.isFinite(Number(record.createdAt))
+      || now < Number(record.createdAt)
+      || now - Number(record.createdAt) > REQUEST_TTL_MS) return
+    records.set(record.requestId, { action, requestId: record.requestId, fingerprint: record.fingerprint })
+  }
+
+  try {
+    if (storage) {
+      for (let index = 0; index < storage.length; index++) {
+        const key = storage.key(index)
+        if (!key || !key.startsWith(prefix)) continue
+        try { add(key, JSON.parse(storage.getItem(key) || 'null')) } catch {}
+      }
+    }
+  } catch {}
+
+  for (const [key, record] of memoryRequests.entries()) add(key, record)
+  return Array.from(records.values())
+}
+
+export function clearIdempotencyKeyByRequestId(chatId, action, requestId, storage = getPersistentStorage()) {
+  const prefix = `koshop:pending-send:${String(chatId)}:${String(action)}:`
+  let removed = false
+  try {
+    if (storage) {
+      const keys = []
+      for (let index = 0; index < storage.length; index++) {
+        const key = storage.key(index)
+        if (key && key.startsWith(prefix)) keys.push(key)
+      }
+      for (const key of keys) {
+        try {
+          const record = JSON.parse(storage.getItem(key) || 'null')
+          if (record?.requestId === requestId) {
+            storage.removeItem(key)
+            removed = true
+          }
+        } catch {}
+      }
+    }
+  } catch {}
+  for (const [key, record] of memoryRequests.entries()) {
+    if (key.startsWith(prefix) && record?.requestId === requestId) {
+      memoryRequests.delete(key)
+      removed = true
+    }
+  }
+  return removed
+}
