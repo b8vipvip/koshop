@@ -10,6 +10,7 @@ export function setConversationDraft(
 ): Record<string, string>
 
 
+// Browser-local draft persistence is deliberately bounded and short-lived.
 export function loadConversationDrafts(
   storage?: { getItem(key: string): string | null } | null,
 ): Record<string, string>
