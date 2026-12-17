@@ -77,6 +77,28 @@ def run_case(case, first_mode, follow_mode):
             stop(first)
 
 
+def run_lost_response_after_commit(case):
+    with tempfile.TemporaryDirectory(prefix="koshop-send-lost-response-") as tmp:
+        folder = Path(tmp)
+        first = spawn(folder, "lost-response", "A", case)
+        try:
+            wait_for(lambda: (folder / "committed").exists(),
+                     "First request did not commit before simulated response loss")
+            first.kill()
+            first.communicate(timeout=5)
+            retry = spawn(folder, "replay", "B", case)
+            replay = result(retry)
+            assert replay["ok"] and replay.get("idempotentReplay"), replay
+            assert not (folder / "callback-B").exists(), "A lost-response retry must not execute message creation"
+            messages, ledger = result(spawn(folder, "verify", "V", case))
+            assert len(messages) == len(ledger) == 1, (messages, ledger)
+            assert int(messages[0]["id"]) == int(ledger[0]["message_id"])
+            assert messages[0]["msg"] == "Synthetic payload"
+            print("commit/kill-before-response/retry: one persisted message and cached replay")
+        finally:
+            stop(first)
+
+
 if __name__ == "__main__":
     result(spawn(".", "init", "I", 0))
     for case, (first_mode, follow_mode) in enumerate(
@@ -84,3 +106,4 @@ if __name__ == "__main__":
         start=44,
     ):
         run_case(case, first_mode, follow_mode)
+    run_lost_response_after_commit(47)
