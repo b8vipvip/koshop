@@ -152,7 +152,7 @@ test('seller media uploads have durable crash-recovery manifests and scheduled c
   assert.match(updater, /const DB_VERSION = 357;/)
   assert.match(installer, /CREATE TABLE IF NOT EXISTS `lh_koshop_media_uploads`/)
   assert.match(updater, /CREATE TABLE IF NOT EXISTS `lh_koshop_media_uploads`/)
-  assert.match(api, /require_once __DIR__ \. '\/media-upload-reconciliation\.php'/)
+  assert.ok(api.includes("require_once __DIR__ . '/media-upload-reconciliation.php'"))
   assert.match(api, /koshopRegisterMediaUpload\(\$db, \$id, \$requestId/)
   assert.match(api, /koshopMarkMediaUploadAttached\(\$db, \$uploadId\)/)
   assert.match(api, /if \(\$state !== 1\)[\s\S]*?koshopCleanupStoredFiles/)
