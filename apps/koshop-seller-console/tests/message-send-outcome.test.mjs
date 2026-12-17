@@ -19,10 +19,10 @@ function fixture(fetchImpl, timedOut = false) {
   const beginOperation = () => operation
   const appendMessages = () => {}
   const send = new Function('route', 'error', 'beginOperation', 'appendMessages', 'fetch',
-    'isUncertainMessageRequest', 'uncertainMessageRequestText', 'getOrCreateIdempotencyKey', 'clearIdempotencyKey',
+    'isUncertainMessageRequest', 'uncertainMessageRequestText', 'getOrCreateIdempotencyKey', 'reconcilePendingSends', 'clearIdempotencyKey',
     outputText + '; return send')(
     route, error, beginOperation, appendMessages, fetchImpl,
-    isUncertainMessageRequest, uncertainMessageRequestText, getOrCreateIdempotencyKey, clearIdempotencyKey,
+    isUncertainMessageRequest, uncertainMessageRequestText, getOrCreateIdempotencyKey, clearIdempotencyKey, () => {},
   )
   return { send, route, error, outcomes }
 }
