@@ -106,6 +106,10 @@ function koshopCleanupStaleMediaUploads(PDO $db, $uploadDir, $now = null, $grace
         $db->commit();
 
         $directory = is_dir($uploadDir) ? realpath($uploadDir) : false;
+        if ($directory === false) {
+            $result['failed'] = $result['claimed'];
+            return $result;
+        }
         $delete = $db->prepare('DELETE FROM lh_koshop_media_uploads WHERE upload_id = ? AND state = 2');
         foreach ($rows as $row) {
             $safe = true;
@@ -115,18 +119,17 @@ function koshopCleanupStaleMediaUploads(PDO $db, $uploadDir, $now = null, $grace
                     $safe = false;
                     break;
                 }
-                if ($directory !== false) {
-                    $path = $directory . DIRECTORY_SEPARATOR . $name;
-                    if (is_file($path) && !@unlink($path)) {
+                $path = $directory . DIRECTORY_SEPARATOR . $name;
+                if (is_link($path)) {
+                    $safe = false;
+                    break;
+                }
+                if (is_file($path)) {
+                    if (!@unlink($path)) {
                         $safe = false;
                         break;
                     }
-                    if (is_link($path)) {
-                        $safe = false;
-                        break;
-                    }
-                    if (!is_file($path)) $result['removed_files']++;
-                    else $result['removed_files']++;
+                    $result['removed_files']++;
                 }
             }
             if (!$safe) {
