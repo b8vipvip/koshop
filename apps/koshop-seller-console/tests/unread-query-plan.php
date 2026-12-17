@@ -1,5 +1,6 @@
 <?php
 require_once dirname(__DIR__, 3) . '/third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/unread-query-plan.php';
+require_once dirname(__DIR__, 3) . '/third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/unread-cache.php';
 
 function checkPlan(bool $condition, string $message): void {
     if (!$condition) throw new RuntimeException($message);
