@@ -200,9 +200,13 @@ function koshopSellerReplyPayloadHash($kind, $payload) {
     return hash('sha256', json_encode($canonical, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR));
 }
 
-function koshopExecuteIdempotentSellerReply($chatId, $kind, $requestId, $payloadHash, callable $createResponse) {
+function koshopExecuteIdempotentSellerReply($chatId, $kind, $requestId, $payloadHash, callable $createResponse, ?callable $onRollback = null) {
     $db = ezcDbInstance::get();
     $driver = $db->getAttribute(PDO::ATTR_DRIVER_NAME);
+
+    if ($db->inTransaction()) {
+        throw new KoshopIdempotencyException(503, '客服发送事务状态异常，请稍后重试。');
+    }
 
     // Keep only a bounded tail of expired keys. The indexed delete is capped so
     // old idempotency rows cannot turn a normal send into a large cleanup job.
@@ -215,11 +219,10 @@ function koshopExecuteIdempotentSellerReply($chatId, $kind, $requestId, $payload
         }
     }
 
-    if ($db->inTransaction()) {
-        throw new KoshopIdempotencyException(503, '客服发送事务状态异常，请稍后重试。');
+    if (!$db->beginTransaction()) {
+        throw new KoshopIdempotencyException(503, '客服发送事务无法启动，请稍后重试。');
     }
-
-    $db->beginTransaction();
+    $commitAttempted = false;
     try {
         $insertSql = $driver === 'sqlite'
             ? 'INSERT OR IGNORE INTO lh_koshop_message_idempotency (chat_id, action, request_id, payload_hash, message_id, response_json, created_at, updated_at) VALUES (?, ?, ?, ?, 0, NULL, ?, ?)'
@@ -249,7 +252,8 @@ function koshopExecuteIdempotentSellerReply($chatId, $kind, $requestId, $payload
             if (!is_array($cached) || empty($cached['ok']) || empty($cached['message']['id'])) {
                 throw new RuntimeException('Stored seller message idempotency response is invalid');
             }
-            $db->commit();
+            $commitAttempted = true;
+            if (!$db->commit()) throw new RuntimeException('Seller reply commit failed');
             $cached['idempotentReplay'] = true;
             return $cached;
         }
@@ -266,10 +270,30 @@ function koshopExecuteIdempotentSellerReply($chatId, $kind, $requestId, $payload
             throw new RuntimeException('Could not persist seller message idempotency response');
         }
 
-        $db->commit();
+        $commitAttempted = true;
+        if (!$db->commit()) throw new RuntimeException('Seller reply commit failed');
         return $response;
     } catch (Throwable $e) {
-        if ($db->inTransaction()) $db->rollBack();
+        // A disconnect during COMMIT can occur after the database has made
+        // the message durable. Never remove media on an ambiguous outcome.
+        $rolledBack = false;
+        try {
+            if ($db->inTransaction()) $rolledBack = $db->rollBack();
+        } catch (Throwable $rollbackError) {
+            error_log('[koshopchat] Seller reply rollback could not be confirmed: ' . $rollbackError->getMessage());
+        }
+        if (!$commitAttempted && $rolledBack && $onRollback !== null) {
+            try {
+                $onRollback();
+            } catch (Throwable $cleanupError) {
+                error_log('[koshopchat] Seller media rollback cleanup failed: ' . $cleanupError->getMessage());
+            }
+        }
+        if ($commitAttempted || !$rolledBack) {
+            error_log('[koshopchat] Seller reply outcome is uncertain; preserve media and retry the same request ID: ' . $e->getMessage());
+            // A missing table can be detected before a transaction has any
+            // writes; preserve the more actionable error below if applicable.
+        }
         if ($e instanceof KoshopIdempotencyException) throw $e;
 
         $errorInfo = $e instanceof PDOException ? ($e->errorInfo ?? array()) : array();
@@ -280,7 +304,18 @@ function koshopExecuteIdempotentSellerReply($chatId, $kind, $requestId, $payload
             error_log('[koshopchat] Seller message idempotency table is missing; run the LHC database update to DB_VERSION 355.');
             throw new KoshopIdempotencyException(503, '客服发送保护尚未初始化，请先完成 Live Helper Chat 数据库升级。');
         }
+        if ($commitAttempted || !$rolledBack) {
+            throw new KoshopIdempotencyException(503, '发送结果暂时无法确认，请使用原请求 ID 重试。');
+        }
         throw $e;
+    }
+}
+
+function koshopCleanupRolledBackMedia(array $files): void {
+    foreach ($files as $file) {
+        if (is_file($file) && !@unlink($file)) {
+            error_log('[koshopchat] Failed to remove rolled-back seller media: ' . $file);
+        }
     }
 }
 
@@ -598,44 +633,41 @@ try {
             'fileName' => $fileName, 'size' => (int)$f['size']
         ));
         $storedFiles = array();
-        try {
-            $response = koshopExecuteIdempotentSellerReply($id, 'media', $requestId, $payloadHash, function () use ($c, $id, $f, $type, $allowed, $mime, $fileName, $sellerName, $thumbnailFile, $thumbnailExtension, &$storedFiles) {
-                $dir = getenv('KOSHOP_UPLOAD_DIR') ?: dirname(__DIR__, 3) . '/var/koshop_uploads';
-                if (!is_dir($dir) && !mkdir($dir, 0750, true) && !is_dir($dir)) throw new Exception('上传目录不可用');
-                $name = bin2hex(random_bytes(20)) . '.' . $allowed[$type][$mime];
-                $filePath = $dir . '/' . $name;
-                if (!move_uploaded_file($f['tmp_name'], $filePath)) throw new Exception('保存失败');
-                $storedFiles[] = $filePath;
-                $base = rtrim(getenv('KOSHOP_UPLOAD_BASE_URL') ?: 'https://kefu.cn12.vip/var/koshop_uploads', '/');
-                $thumbUrl = $type === 'image' ? $base . '/' . $name : '';
-                if ($thumbnailFile !== null) {
-                    $thumbnailName = bin2hex(random_bytes(20)) . $thumbnailExtension;
-                    $thumbnailPath = $dir . '/' . $thumbnailName;
-                    if (move_uploaded_file($thumbnailFile['tmp_name'], $thumbnailPath)) {
-                        $storedFiles[] = $thumbnailPath;
-                        $thumbUrl = $base . '/' . $thumbnailName;
-                    }
+        $response = koshopExecuteIdempotentSellerReply($id, 'media', $requestId, $payloadHash, function () use ($c, $id, $f, $type, $allowed, $mime, $fileName, $sellerName, $thumbnailFile, $thumbnailExtension, &$storedFiles) {
+            $dir = getenv('KOSHOP_UPLOAD_DIR') ?: dirname(__DIR__, 3) . '/var/koshop_uploads';
+            if (!is_dir($dir) && !mkdir($dir, 0750, true) && !is_dir($dir)) throw new Exception('上传目录不可用');
+            $name = bin2hex(random_bytes(20)) . '.' . $allowed[$type][$mime];
+            $filePath = $dir . '/' . $name;
+            if (!move_uploaded_file($f['tmp_name'], $filePath)) throw new Exception('保存失败');
+            $storedFiles[] = $filePath;
+            $base = rtrim(getenv('KOSHOP_UPLOAD_BASE_URL') ?: 'https://kefu.cn12.vip/var/koshop_uploads', '/');
+            $thumbUrl = $type === 'image' ? $base . '/' . $name : '';
+            if ($thumbnailFile !== null) {
+                $thumbnailName = bin2hex(random_bytes(20)) . $thumbnailExtension;
+                $thumbnailPath = $dir . '/' . $thumbnailName;
+                if (move_uploaded_file($thumbnailFile['tmp_name'], $thumbnailPath)) {
+                    $storedFiles[] = $thumbnailPath;
+                    $thumbUrl = $base . '/' . $thumbnailName;
                 }
-                koshopAutoAcceptChat($c, $sellerName);
-                $payload = array(
-                    'koshopType' => $type, 'url' => $base . '/' . $name, 'thumbnailUrl' => $thumbUrl,
-                    'fileName' => $fileName, 'mimeType' => $mime, 'size' => (int)$f['size'],
-                    'text' => $type === 'image' ? '图片' : '视频'
-                );
-                $m = new erLhcoreClassModelmsg();
-                $m->chat_id = $id;
-                $m->user_id = 1;
-                $m->name_support = $sellerName;
-                $m->time = time();
-                $m->msg = json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-                $m->saveThis();
-                koshopPersistSellerReply($c, $m, 'media', true);
-                return array('ok' => true, 'message' => koshopMessageItem($m, $c));
-            });
-        } catch (Throwable $e) {
-            foreach ($storedFiles as $storedFile) if (is_file($storedFile)) @unlink($storedFile);
-            throw $e;
-        }
+            }
+            koshopAutoAcceptChat($c, $sellerName);
+            $payload = array(
+                'koshopType' => $type, 'url' => $base . '/' . $name, 'thumbnailUrl' => $thumbUrl,
+                'fileName' => $fileName, 'mimeType' => $mime, 'size' => (int)$f['size'],
+                'text' => $type === 'image' ? '图片' : '视频'
+            );
+            $m = new erLhcoreClassModelmsg();
+            $m->chat_id = $id;
+            $m->user_id = 1;
+            $m->name_support = $sellerName;
+            $m->time = time();
+            $m->msg = json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+            $m->saveThis();
+            koshopPersistSellerReply($c, $m, 'media', true);
+            return array('ok' => true, 'message' => koshopMessageItem($m, $c));
+        }, function () use (&$storedFiles) {
+            koshopCleanupRolledBackMedia($storedFiles);
+        });
         out($response);
     }
 
