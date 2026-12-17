@@ -35,11 +35,53 @@ function insertBenchmarkChatRows(PDO $pdo, array $rows): void {
     $statement->execute($params);
 }
 
+// Keep the benchmark query aligned with the deployed LHC schema.
+// Use only persisted fields from the checked-in LHC schema.
+function buildSingleQueryUnreadSql(bool $perChat = false): string {
+    $chatReadId = "CASE WHEN JSON_VALID(c.chat_variables) THEN JSON_EXTRACT(c.chat_variables, '$.koshop_seller_read_message_id') END";
+    $readId = $chatReadId;
+    $chatReadAt = "CASE WHEN JSON_VALID(c.chat_variables) THEN JSON_EXTRACT(c.chat_variables, '$.koshop_seller_read_at') END";
+    $readAt = $chatReadAt;
+
+    // Match PHP integer casts for the supported integer, null and numeric-string fixtures.
+    $idValue = "CASE WHEN JSON_TYPE($readId) = 'NULL' THEN 0 ELSE CAST(JSON_UNQUOTE($readId) AS SIGNED) END";
+    $atValue = "CASE WHEN JSON_TYPE($readAt) = 'NULL' THEN 0 ELSE CAST(JSON_UNQUOTE($readAt) AS SIGNED) END";
+    $select = $perChat ? "c.id AS chat_id, COUNT(*) AS unread_count" : "COUNT(*) AS unread_count";
+    return "SELECT $select
+        FROM lh_chat AS c
+        STRAIGHT_JOIN lh_msg AS m FORCE INDEX (chat_user_id_id)
+            ON m.chat_id = c.id AND m.user_id = 0
+        WHERE c.id <= ?
+          AND (
+            ($readId IS NOT NULL AND CAST(m.id AS SIGNED) > ($idValue))
+            OR ($readId IS NULL AND $readAt IS NOT NULL AND m.time > ($atValue))
+            OR ($readId IS NULL AND $readAt IS NULL AND c.user_status = 0 AND m.time > 0)
+          )" . ($perChat ? " GROUP BY c.id" : "");
+}
+
+function benchmarkUnreadMarkers(array $chats): array {
+    $markers = array();
+    foreach ($chats as $chat) {
+        $variables = json_decode((string)$chat['chat_variables'], true);
+        if (!is_array($variables)) $variables = array();
+        $markers[] = array(
+            'chat_id' => (int)$chat['id'],
+            'has_read_message_id' => array_key_exists('koshop_seller_read_message_id', $variables),
+            'read_message_id' => (int)($variables['koshop_seller_read_message_id'] ?? 0),
+            'has_read_at' => array_key_exists('koshop_seller_read_at', $variables),
+            'read_at' => (int)($variables['koshop_seller_read_at'] ?? 0),
+            'user_status' => (int)$chat['user_status'],
+        );
+    }
+    return $markers;
+}
+
 $mode = (string)($argv[1] ?? 'worker');
 $pdo = benchmarkPdo();
 
 if ($mode === 'seed') {
     $chatCount = max(1000, min(200000, (int)($argv[2] ?? 10000)));
+    $pdo->exec('DROP TABLE IF EXISTS lh_koshop_unread_cache');
     $pdo->exec('DROP TABLE IF EXISTS lh_chat');
     $pdo->exec('DROP TABLE IF EXISTS lh_msg');
     $pdo->exec('CREATE TABLE lh_msg (
@@ -62,6 +104,14 @@ if ($mode === 'seed') {
         chat_variables LONGTEXT NOT NULL,
         PRIMARY KEY (id)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci');
+    $pdo->exec('CREATE TABLE lh_koshop_unread_cache (
+        id TINYINT UNSIGNED NOT NULL,
+        unread_count BIGINT UNSIGNED NOT NULL DEFAULT 0,
+        refreshed_at BIGINT UNSIGNED NOT NULL DEFAULT 0,
+        refresh_count BIGINT UNSIGNED NOT NULL DEFAULT 0,
+        PRIMARY KEY (id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci');
+    $pdo->exec('INSERT INTO lh_koshop_unread_cache (id, unread_count, refreshed_at, refresh_count) VALUES (1, 0, 0, 0)');
 
     for ($batchStart = 1; $batchStart <= $chatCount; $batchStart += 500) {
         $rows = array();
@@ -90,6 +140,100 @@ if ($mode === 'seed') {
     $pdo->exec('ALTER TABLE lh_msg ADD INDEX chat_user_id_id (chat_id, user_id, id)');
     $pdo->query('ANALYZE TABLE lh_msg')->fetchAll();
     echo json_encode(array('seeded_chats' => $chatCount, 'seeded_messages' => $chatCount * 4), JSON_THROW_ON_ERROR) . PHP_EOL;
+    exit(0);
+}
+
+if ($mode === 'verify-cursors') {
+    // Temporary tables shadow the synthetic benchmark tables only on this
+    // connection. The independently specified per-chat expectations catch
+    // offsetting overcounts and undercounts that a total alone would miss.
+    $pdo->exec('CREATE TEMPORARY TABLE lh_chat (
+        id INT UNSIGNED NOT NULL,
+        user_status TINYINT(1) NOT NULL DEFAULT 1,
+        chat_variables LONGTEXT NOT NULL,
+        PRIMARY KEY (id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci');
+    $pdo->exec('CREATE TEMPORARY TABLE lh_msg (
+        id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+        msg LONGTEXT NOT NULL,
+        meta_msg LONGTEXT NOT NULL,
+        time INT NOT NULL,
+        chat_id INT NOT NULL DEFAULT 0,
+        user_id INT NOT NULL DEFAULT 0,
+        name_support VARCHAR(100) NOT NULL,
+        del_st TINYINT(1) UNSIGNED NOT NULL DEFAULT 0,
+        PRIMARY KEY (id),
+        KEY chat_id_id (chat_id, id),
+        KEY user_id (user_id),
+        KEY chat_user_id_id (chat_id, user_id, id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci');
+    $idKey = 'koshop_seller_read_message_id';
+    $atKey = 'koshop_seller_read_at';
+    $encode = static fn(array $v): string => json_encode($v, JSON_THROW_ON_ERROR);
+    // Each chat receives buyer(10), seller(20), buyer(30), seller(40).
+    // IDs are based on the chat ID, so each fixture specifies its own cursor.
+    $cases = array(
+        array('message id', 1, $encode(array($idKey => 2)), 1),
+        array('timestamp', 1, $encode(array($atKey => 10)), 1),
+        array('queued', 0, '{}', 2),
+        array('active, no cursor', 1, '{}', 0),
+        array('negative message id', 1, $encode(array($idKey => -1)), 2),
+        array('negative timestamp', 1, $encode(array($atKey => -1)), 2),
+        array('null timestamp present', 1, $encode(array($atKey => null)), 2),
+        array('invalid stored json', 1, '{bad', 0),
+        array('numeric string id', 1, $encode(array($idKey => '34')), 1),
+        array('zero id present', 1, $encode(array($idKey => 0, $atKey => 40)), 2),
+    );
+    $chatRows = array();
+    $rows = array();
+    $expected = array();
+    foreach ($cases as $index => [$label, $status, $variables, $unread]) {
+        $id = $index + 1;
+        $chatRows[] = array($id, $status, $variables);
+        $expected[$id] = $unread;
+        for ($offset = 0; $offset < 4; $offset++) {
+            $rows[] = array(($id - 1) * 4 + $offset + 1, '', '', ($offset + 1) * 10, $id, $offset % 2, '', 0);
+        }
+    }
+    insertBenchmarkChatRows($pdo, $chatRows);
+    insertBenchmarkRows($pdo, $rows);
+    $chats = $pdo->query('SELECT id, user_status, chat_variables FROM lh_chat ORDER BY id')->fetchAll();
+    $plan = koshopBuildUnreadQueryPlan(benchmarkUnreadMarkers($chats));
+    $reference = $pdo->prepare('SELECT chat_id, COUNT(*) AS unread_count FROM lh_msg WHERE (' . $plan['where'] . ') GROUP BY chat_id');
+    $reference->execute($plan['params']);
+    $phpCounts = $reference->fetchAll(PDO::FETCH_KEY_PAIR);
+    $candidate = $pdo->prepare(buildSingleQueryUnreadSql(true));
+    $candidate->execute(array(count($cases)));
+    $sqlCounts = $candidate->fetchAll(PDO::FETCH_KEY_PAIR);
+    foreach ($expected as $id => $count) {
+        $phpCount = (int)($phpCounts[$id] ?? 0);
+        $sqlCount = (int)($sqlCounts[$id] ?? 0);
+        if ($phpCount !== $count || $sqlCount !== $count) {
+            throw new RuntimeException('Cursor fixture ' . $cases[$id - 1][0] . ': expected=' . $count . ', PHP=' . $phpCount . ', SQL=' . $sqlCount);
+        }
+    }
+    echo json_encode(array('cursor_fixtures_passed' => count($cases), 'expected_unread' => array_sum($expected)), JSON_THROW_ON_ERROR) . PHP_EOL;
+    exit(0);
+}
+
+if ($mode === 'reset-cache') {
+    $pdo->exec('UPDATE lh_koshop_unread_cache SET unread_count = 0, refreshed_at = 0, refresh_count = 0 WHERE id = 1');
+    echo json_encode(array('cache_reset' => true), JSON_THROW_ON_ERROR) . PHP_EOL;
+    exit(0);
+}
+
+if ($mode === 'mix-cursors') {
+    // Exercise the message-ID, legacy timestamp and queued-chat fallbacks.
+    $pdo->exec("UPDATE lh_chat
+        SET user_status = CASE WHEN MOD(id, 4) = 3 THEN 0 ELSE 1 END,
+            chat_variables = CASE
+                WHEN MOD(id, 20) = 1 THEN JSON_OBJECT('koshop_seller_read_at', 1700000000 + (((id - 1) * 4) + 2))
+                WHEN MOD(id, 4) = 1 THEN JSON_OBJECT('koshop_seller_read_message_id', ((id - 1) * 4) + 2)
+                WHEN MOD(id, 4) = 2 THEN JSON_OBJECT('koshop_seller_read_at', 1700000000 + (((id - 1) * 4) + 2))
+                ELSE JSON_OBJECT()
+            END");
+    $pdo->exec('UPDATE lh_koshop_unread_cache SET unread_count = 0, refreshed_at = 0, refresh_count = 0 WHERE id = 1');
+    echo json_encode(array('mixed_cursor_chats' => (int)$pdo->query('SELECT COUNT(*) FROM lh_chat')->fetchColumn()), JSON_THROW_ON_ERROR) . PHP_EOL;
     exit(0);
 }
 
@@ -130,19 +274,7 @@ if ($mode === 'full-worker') {
             if (!$chats) break;
 
             $decodeStarted = hrtime(true);
-            $markers = array();
-            foreach ($chats as $chat) {
-                $variables = json_decode((string)$chat['chat_variables'], true);
-                if (!is_array($variables)) $variables = array();
-                $markers[] = array(
-                    'chat_id' => (int)$chat['id'],
-                    'has_read_message_id' => array_key_exists('koshop_seller_read_message_id', $variables),
-                    'read_message_id' => (int)($variables['koshop_seller_read_message_id'] ?? 0),
-                    'has_read_at' => array_key_exists('koshop_seller_read_at', $variables),
-                    'read_at' => (int)($variables['koshop_seller_read_at'] ?? 0),
-                    'user_status' => (int)$chat['user_status'],
-                );
-            }
+            $markers = benchmarkUnreadMarkers($chats);
             $plan = koshopBuildUnreadQueryPlan($markers);
             $decodeMs += (hrtime(true) - $decodeStarted) / 1000000;
 
@@ -194,7 +326,156 @@ if ($mode === 'full-worker') {
     exit(0);
 }
 
-if ($mode !== 'worker') throw new RuntimeException('Mode must be seed, worker, or full-worker.');
+if ($mode === 'single-worker') {
+    $chatCount = max(1000, (int)(getenv('KOSHOP_BENCH_CHATS') ?: 10000));
+    $targetChats = max(1000, min($chatCount, (int)(getenv('KOSHOP_BENCH_FULL_CHATS') ?: $chatCount)));
+    $worker = max(0, (int)(getenv('KOSHOP_BENCH_WORKER') ?: 0));
+    $iterations = max(1, min(5, (int)(getenv('KOSHOP_BENCH_ITERATIONS') ?: 1)));
+
+    $sql = buildSingleQueryUnreadSql();
+
+    $explain = $pdo->prepare('EXPLAIN ' . $sql);
+    $explain->execute(array($targetChats));
+    $queryPlan = array_map(static function ($row) {
+        return array(
+            'table' => $row['table'] ?? null,
+            'access_type' => $row['type'] ?? null,
+            'key' => $row['key'] ?? null,
+            'estimated_rows' => isset($row['rows']) ? (int)$row['rows'] : null,
+            'extra' => $row['Extra'] ?? null,
+        );
+    }, $explain->fetchAll());
+
+    $statement = $pdo->prepare($sql);
+    $samples = array();
+    for ($iteration = 0; $iteration < $iterations; $iteration++) {
+        $started = hrtime(true);
+        $statement->execute(array($targetChats));
+        $unreadCount = (int)$statement->fetchColumn();
+        $elapsedMs = (hrtime(true) - $started) / 1000000;
+        if ($unreadCount !== $targetChats) {
+            throw new RuntimeException('Single-query unread mismatch: unread=' . $unreadCount . ', expected=' . $targetChats);
+        }
+        $samples[] = array(
+            'elapsed_ms' => round($elapsedMs, 3),
+            'database_ms' => round($elapsedMs, 3),
+            'decode_ms' => 0.0,
+            'php_overhead_ms' => 0.0,
+            'batches' => 1,
+            'chats_scanned' => $targetChats,
+            'unread_count' => $unreadCount,
+            'chat_queries' => 0,
+            'message_queries' => 1,
+            'total_queries' => 1,
+        );
+    }
+
+    echo json_encode(array(
+        'worker' => $worker,
+        'dataset_chats' => $chatCount,
+        'scanned_chats' => $targetChats,
+        'iterations' => $iterations,
+        'query_plan' => $queryPlan,
+        'samples' => $samples,
+        'scope' => 'Single set-based SQL unread aggregation with message-ID, timestamp and queued-chat fallbacks; uses the actual LHC lh_chat schema, excludes HTTP/BFF and LHC ORM overhead.'
+    ), JSON_THROW_ON_ERROR) . PHP_EOL;
+    exit(0);
+}
+
+if ($mode === 'cached-single-worker') {
+    $chatCount = max(1000, (int)(getenv('KOSHOP_BENCH_CHATS') ?: 10000));
+    $targetChats = max(1000, min($chatCount, (int)(getenv('KOSHOP_BENCH_FULL_CHATS') ?: $chatCount)));
+    $worker = max(0, (int)(getenv('KOSHOP_BENCH_WORKER') ?: 0));
+    $iterations = max(1, min(5, (int)(getenv('KOSHOP_BENCH_ITERATIONS') ?: 1)));
+    $cacheTtlSeconds = 2;
+    $lockName = 'koshop_unread_benchmark';
+    $sql = buildSingleQueryUnreadSql();
+    $statement = $pdo->prepare($sql);
+    $cacheRead = $pdo->prepare('SELECT unread_count, refreshed_at, refresh_count FROM lh_koshop_unread_cache WHERE id = 1');
+    $cacheWrite = $pdo->prepare('UPDATE lh_koshop_unread_cache SET unread_count = ?, refreshed_at = ?, refresh_count = refresh_count + 1 WHERE id = 1');
+    $samples = array();
+
+    for ($iteration = 0; $iteration < $iterations; $iteration++) {
+        $started = hrtime(true);
+        $cacheQueries = 0;
+        $unreadQueries = 0;
+        $cacheHit = false;
+
+        $cacheRead->execute();
+        $cacheQueries++;
+        $cached = $cacheRead->fetch(PDO::FETCH_ASSOC);
+        if (!is_array($cached)) throw new RuntimeException('Unread cache row is missing');
+
+        if (time() - (int)$cached['refreshed_at'] <= $cacheTtlSeconds) {
+            $unreadCount = (int)$cached['unread_count'];
+            $cacheHit = true;
+        } else {
+            $lockStatement = $pdo->query("SELECT GET_LOCK('$lockName', 10)");
+            $cacheQueries++;
+            if ((int)$lockStatement->fetchColumn() !== 1) {
+                throw new RuntimeException('Timed out waiting for the shared unread refresh lock');
+            }
+            try {
+                $cacheRead->execute();
+                $cacheQueries++;
+                $cached = $cacheRead->fetch(PDO::FETCH_ASSOC);
+                if (!is_array($cached)) throw new RuntimeException('Unread cache row disappeared');
+
+                if (time() - (int)$cached['refreshed_at'] <= $cacheTtlSeconds) {
+                    $unreadCount = (int)$cached['unread_count'];
+                    $cacheHit = true;
+                } else {
+                    $statement->execute(array($targetChats));
+                    $unreadCount = (int)$statement->fetchColumn();
+                    $unreadQueries++;
+                    if ($unreadCount !== $targetChats) {
+                        throw new RuntimeException('Cached single-query unread mismatch: unread=' . $unreadCount . ', expected=' . $targetChats);
+                    }
+                    $cacheWrite->execute(array($unreadCount, time()));
+                    $cacheQueries++;
+                }
+            } finally {
+                $pdo->query("SELECT RELEASE_LOCK('$lockName')")->fetchColumn();
+                $cacheQueries++;
+            }
+        }
+
+        if ($unreadCount !== $targetChats) {
+            throw new RuntimeException('Cached unread count mismatch: unread=' . $unreadCount . ', expected=' . $targetChats);
+        }
+        $refreshCount = (int)$pdo->query('SELECT refresh_count FROM lh_koshop_unread_cache WHERE id = 1')->fetchColumn();
+        $cacheQueries++;
+        $elapsedMs = (hrtime(true) - $started) / 1000000;
+        $samples[] = array(
+            'elapsed_ms' => round($elapsedMs, 3),
+            'database_ms' => round($elapsedMs, 3),
+            'decode_ms' => 0.0,
+            'php_overhead_ms' => 0.0,
+            'batches' => 1,
+            'chats_scanned' => $targetChats,
+            'unread_count' => $unreadCount,
+            'chat_queries' => 0,
+            'message_queries' => $unreadQueries,
+            'unread_queries' => $unreadQueries,
+            'cache_queries' => $cacheQueries,
+            'cache_hit' => $cacheHit,
+            'cache_refresh_count' => $refreshCount,
+            'total_queries' => $cacheQueries + $unreadQueries,
+        );
+    }
+
+    echo json_encode(array(
+        'worker' => $worker,
+        'dataset_chats' => $chatCount,
+        'scanned_chats' => $targetChats,
+        'iterations' => $iterations,
+        'samples' => $samples,
+        'scope' => 'Single-flight shared unread cache with a 2-second TTL and a MySQL named lock; includes cache/lock query latency, excludes HTTP/BFF and LHC ORM overhead.'
+    ), JSON_THROW_ON_ERROR) . PHP_EOL;
+    exit(0);
+}
+
+if ($mode !== 'worker') throw new RuntimeException('Mode must be seed, verify-cursors, reset-cache, mix-cursors, worker, full-worker, single-worker, or cached-single-worker.');
 
 $chatCount = max(1000, (int)(getenv('KOSHOP_BENCH_CHATS') ?: 10000));
 $worker = max(0, (int)(getenv('KOSHOP_BENCH_WORKER') ?: 0));
