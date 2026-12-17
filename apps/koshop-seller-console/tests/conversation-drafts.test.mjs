@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import { getConversationDraft, loadConversationDrafts, persistConversationDrafts, setConversationDraft } from '../src/utils/conversation-drafts.mjs'
 
 test('drafts stay isolated by conversation and can be cleared independently', () => {
-  let drafts = setConversationDraft({}, 'chat-a', 'A 的未发送内容')
+  let drafts = setConversationDraft(new Map(), 'chat-a', 'A 的未发送内容')
   drafts = setConversationDraft(drafts, 'chat-b', 'B 的未发送内容')
 
   assert.equal(getConversationDraft(drafts, 'chat-a'), 'A 的未发送内容')
@@ -16,12 +16,12 @@ test('drafts stay isolated by conversation and can be cleared independently', ()
 })
 
 test('draft storage is bounded and evicts the oldest inactive conversation', () => {
-  let drafts = {}
+  let drafts = new Map()
   for (let id = 1; id <= 101; id++) {
     drafts = setConversationDraft(drafts, id, `draft-${id}`)
   }
 
-  assert.equal(Object.keys(drafts).length, 100)
+  assert.equal(drafts.size, 100)
   assert.equal(getConversationDraft(drafts, 1), '')
   assert.equal(getConversationDraft(drafts, 2), 'draft-2')
   assert.equal(getConversationDraft(drafts, 101), 'draft-101')
@@ -45,7 +45,7 @@ class DraftStorage {
 
 test('conversation drafts survive reload through bounded persistent storage', () => {
   const storage = new DraftStorage()
-  let drafts = setConversationDraft({}, 'chat-persist', '断线后需要继续确认的回复')
+  let drafts = setConversationDraft(new Map(), 'chat-persist', '断线后需要继续确认的回复')
   assert.equal(persistConversationDrafts(drafts, storage), true)
   const afterReload = loadConversationDrafts(storage)
   assert.equal(getConversationDraft(afterReload, 'chat-persist'), '断线后需要继续确认的回复')
@@ -57,10 +57,41 @@ test('conversation drafts survive reload through bounded persistent storage', ()
 
 test('conversation drafts are isolated by seller username', () => {
   const storage = new DraftStorage()
-  const alice = setConversationDraft({}, 'chat-shared', 'Alice 的未发送内容')
-  const bob = setConversationDraft({}, 'chat-shared', 'Bob 的未发送内容')
+  const alice = setConversationDraft(new Map(), 'chat-shared', 'Alice 的未发送内容')
+  const bob = setConversationDraft(new Map(), 'chat-shared', 'Bob 的未发送内容')
   persistConversationDrafts(alice, storage, 'alice')
   persistConversationDrafts(bob, storage, 'bob')
   assert.equal(getConversationDraft(loadConversationDrafts(storage, 'alice'), 'chat-shared'), 'Alice 的未发送内容')
   assert.equal(getConversationDraft(loadConversationDrafts(storage, 'bob'), 'chat-shared'), 'Bob 的未发送内容')
+})
+
+test('editing a numeric conversation keeps it newest even after a reload', () => {
+  const storage = new DraftStorage()
+  let drafts = loadConversationDrafts(storage)
+  for (let id = 1; id <= 100; id++) drafts = setConversationDraft(drafts, id, `draft-${id}`)
+  drafts = setConversationDraft(drafts, 1, 'recently edited')
+  persistConversationDrafts(drafts, storage)
+  drafts = setConversationDraft(loadConversationDrafts(storage), 101, 'new draft')
+  assert.equal(getConversationDraft(drafts, 1), 'recently edited')
+  assert.equal(getConversationDraft(drafts, 2), '')
+  assert.equal(getConversationDraft(drafts, 101), 'new draft')
+})
+
+test('a newly typed low numeric ID survives when the draft list is full', () => {
+  const storage = new DraftStorage()
+  let drafts = loadConversationDrafts(storage)
+  for (let id = 2; id <= 101; id++) drafts = setConversationDraft(drafts, id, `draft-${id}`)
+  drafts = setConversationDraft(drafts, 1, 'just typed')
+  assert.equal(getConversationDraft(drafts, 1), 'just typed')
+  assert.equal(getConversationDraft(drafts, 2), '')
+})
+
+test('legacy seller records without explicit order are still readable', () => {
+  const storage = new DraftStorage()
+  storage.setItem('koshop:seller-conversation-drafts:v1:alice', JSON.stringify({
+    savedAt: Date.now(), drafts: { 9: 'nine', 4: 'four' },
+  }))
+  const drafts = loadConversationDrafts(storage, 'alice')
+  assert.equal(getConversationDraft(drafts, 9), 'nine')
+  assert.equal(getConversationDraft(drafts, 4), 'four')
 })
