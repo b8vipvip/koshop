@@ -55,6 +55,7 @@ jobs:
           php -l apps/koshop-seller-console/tests/public-order-card.php
           php -l third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/public.php
           php -l third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/unread-query-plan.php
+          php -l third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/unread-cache.php
           php -l third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/conversation-filters.php
           php -l third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/conversation-flags.php
           php -l apps/koshop-seller-console/tests/conversation-flags.php
