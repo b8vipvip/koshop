@@ -1,0 +1,12 @@
+[Unit]
+Description=Hourly Koshop interrupted seller media upload reconciliation
+
+[Timer]
+OnBootSec=15min
+OnUnitActiveSec=1h
+RandomizedDelaySec=5min
+Persistent=true
+Unit=koshop-media-reconcile.service
+
+[Install]
+WantedBy=timers.target
