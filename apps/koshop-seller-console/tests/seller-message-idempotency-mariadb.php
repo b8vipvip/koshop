@@ -40,6 +40,21 @@ $db = new PDO('mysql:host=127.0.0.1;port=3306;dbname=koshop_send_ci;charset=utf8
 if ($db->query('SELECT DATABASE()')->fetchColumn() !== 'koshop_send_ci') throw new RuntimeException('Wrong fixture database');
 $db->exec('SET SESSION innodb_lock_wait_timeout = 8');
 ezcDbInstance::$db = $db;
+
+if ($mode === 'status-seed') {
+    $response = ['ok' => true, 'message' => ['id' => 77, 'content' => 'Committed synthetic reply']];
+    $stmt = $db->prepare('INSERT INTO lh_koshop_message_idempotency (chat_id, action, request_id, payload_hash, message_id, response_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+    $stmt->execute([(int)$case, 'text', 'status-req-000000001', str_repeat('a', 64), 77, json_encode($response, JSON_THROW_ON_ERROR), time(), time()]);
+    exit;
+}
+if ($mode === 'status') {
+    echo json_encode(koshopGetSellerReplyStatus((int)$case, 'text', 'status-req-000000001'), JSON_THROW_ON_ERROR);
+    exit;
+}
+if ($mode === 'status-missing') {
+    echo json_encode(koshopGetSellerReplyStatus((int)$case, 'text', 'status-req-000000002'), JSON_THROW_ON_ERROR);
+    exit;
+}
 if ($mode === 'init') {
     if ((int)$db->query("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE()")->fetchColumn() !== 0) {
         throw new RuntimeException('Fixture database must be empty');
