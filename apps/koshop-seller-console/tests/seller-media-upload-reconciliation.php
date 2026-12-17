@@ -66,6 +66,22 @@ try {
     mediaReconcileCheck(file_exists($outside), 'Cleanup must never unlink a path outside the upload directory');
     $db->prepare('DELETE FROM lh_koshop_media_uploads WHERE upload_id = ?')->execute(array($unsafeId));
 
+    for ($i = 0; $i < 100; $i++) {
+        koshopRegisterMediaUpload($db, 44, 'blocked-' . $i, 'legacy-' . $i . '.jpg', null, 1000);
+    }
+    $cleanable = str_repeat('e', 40) . '.jpg';
+    file_put_contents($dir . '/' . $cleanable, 'interrupted upload');
+    $cleanableId = koshopRegisterMediaUpload($db, 44, 'cleanable-after-blocked', $cleanable, null, 1000);
+    $blockedBatch = koshopCleanupStaleMediaUploads($db, $dir, 200100);
+    mediaReconcileCheck($blockedBatch['failed'] === 100, 'The first batch must preserve the blocked manifests');
+    mediaReconcileCheck(file_exists($dir . '/' . $cleanable), 'The first batch has reached its size limit');
+    $nextBatch = koshopCleanupStaleMediaUploads($db, $dir, 200101);
+    mediaReconcileCheck($nextBatch['removed_rows'] === 1, 'Previously failed rows must not monopolize subsequent sweeps');
+    mediaReconcileCheck(koshopMediaUploadState($db, $cleanableId) === null, 'The next sweep must reclaim the valid manifest');
+    mediaReconcileCheck(!file_exists($dir . '/' . $cleanable), 'The next sweep must remove the orphan');
+    mediaReconcileCheck((int)$db->query('SELECT COUNT(*) FROM lh_koshop_media_uploads WHERE state = 2')->fetchColumn() === 100, 'Failed cleanup claims remain retryable');
+    mediaReconcileCheck(file_exists($dir . '/' . $attachedFile), 'Attached media must remain untouched across sweeps');
+
     echo "Seller media upload reconciliation checks passed.\n";
 } finally {
     foreach (glob($dir . '/*') ?: array() as $path) @unlink($path);
