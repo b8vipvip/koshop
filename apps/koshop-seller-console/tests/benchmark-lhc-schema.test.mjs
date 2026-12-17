@@ -116,6 +116,8 @@ test('production unread cache schema is installed and upgraded at DB_VERSION 356
   assert.match(updater, /INSERT IGNORE INTO `lh_koshop_unread_cache`/)
   assert.match(api, /koshopGetCachedUnreadTotal/)
   assert.match(api, /koshopInvalidateUnreadTotalCache/)
+  assert.match(api, /database update to DB_VERSION 356/)
+  assert.doesNotMatch(api, /database update to DB_VERSION 355/)
   assert.match(helper, /GET_LOCK/)
   assert.match(helper, /RELEASE_LOCK/)
   assert.match(helper, /generation = \?/)
