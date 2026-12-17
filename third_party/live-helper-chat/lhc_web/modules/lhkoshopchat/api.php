@@ -277,7 +277,7 @@ function koshopExecuteIdempotentSellerReply($chatId, $kind, $requestId, $payload
             || (int)($errorInfo[1] ?? 0) === 1146
             || stripos($e->getMessage(), 'no such table') !== false;
         if ($missingTable) {
-            error_log('[koshopchat] Seller message idempotency table is missing; run the LHC database update to DB_VERSION 355.');
+            error_log('[koshopchat] Seller message idempotency table is missing; run the LHC database update to DB_VERSION 356.');
             throw new KoshopIdempotencyException(503, '客服发送保护尚未初始化，请先完成 Live Helper Chat 数据库升级。');
         }
         throw $e;
