@@ -519,7 +519,7 @@ async function reconcilePendingSends(chatId: string | number, attempts = 1) {
   const pending = listPendingIdempotencyKeys(id).slice(0, 20)
   for (const record of pending) {
     for (let attempt = 0; attempt < attempts; attempt++) {
-      if (String(route.value.chatId || '') !== id) return
+      if (readOnly.value || String(route.value.chatId || '') !== id) return
       try {
         const query = new URLSearchParams({ kind: record.action, requestId: record.requestId })
         const response = await fetch(`/api/koshop-seller/messages/conversations/${encodeURIComponent(id)}/send-status?${query}`, {
@@ -527,13 +527,16 @@ async function reconcilePendingSends(chatId: string | number, attempts = 1) {
         })
         const data = await response.json().catch(() => ({}))
         if (response.ok && data.ok && data.status === 'committed' && data.message) {
-          clearIdempotencyKeyByRequestId(id, record.action, record.requestId)
-          if (record.action === 'text') saveDraft(id, '')
-          if (record.action === 'card') {
-            picker.value = ''
-            choices.value = []
+          const cleared = clearIdempotencyKeyByRequestId(id, record.action, record.requestId)
+          // A delayed status response may refer to an older send while the seller is
+          // already composing another reply. Only clear the exact committed text.
+          if (cleared && record.action === 'text' && data.message.type === 'text'
+            && typeof data.message.content === 'string'
+            && getConversationDraft(draftsByConversation.value, id).trim() === data.message.content) {
+            saveDraft(id, '')
           }
-          if (String(route.value.chatId || '') === id) appendMessages([data.message], false, false)
+          // Background reconciliation must not close a newly opened card picker.
+          if (!readOnly.value && String(route.value.chatId || '') === id) appendMessages([data.message], false, false)
           break
         }
         if (attempt + 1 < attempts) {
