@@ -43,7 +43,7 @@ test('seller message idempotency table is created on fresh install and DB_VERSIO
 
   assert.match(installer, /CREATE TABLE IF NOT EXISTS `lh_koshop_message_idempotency`/)
   assert.ok(installer.includes('UNIQUE KEY `chat_action_request` (`chat_id`, `action`, `request_id`)'))
-  assert.match(updater, /const DB_VERSION = 356;/)
+  assert.match(updater, /const DB_VERSION = 357;/)
   assert.match(updater, /SHOW TABLES LIKE 'lh_koshop_message_idempotency'/)
   assert.ok(updater.includes('lh_koshop_message_idempotency'))
   assert.match(api, /INSERT IGNORE INTO lh_koshop_message_idempotency/)
@@ -112,7 +112,7 @@ test('production unread cache schema is installed and upgraded at DB_VERSION 356
   assert.match(installer, /CREATE TABLE IF NOT EXISTS `lh_koshop_unread_cache`/)
   assert.match(installer, /generation/)
   assert.match(updater, /SHOW TABLES LIKE 'lh_koshop_unread_cache'/)
-  assert.match(updater, /const DB_VERSION = 356;/)
+  assert.match(updater, /const DB_VERSION = 357;/)
   assert.match(updater, /INSERT IGNORE INTO `lh_koshop_unread_cache`/)
   assert.match(api, /koshopGetCachedUnreadTotal/)
   assert.match(api, /koshopInvalidateUnreadTotalCache/)
