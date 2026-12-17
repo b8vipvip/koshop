@@ -2194,6 +2194,17 @@ class Install
             // Koshop seller message idempotency
             $db->query("CREATE TABLE IF NOT EXISTS `lh_koshop_message_idempotency` (\n  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,\n  `chat_id` bigint(20) unsigned NOT NULL,\n  `action` varchar(16) NOT NULL,\n  `request_id` varchar(128) NOT NULL,\n  `payload_hash` char(64) NOT NULL,\n  `message_id` bigint(20) unsigned NOT NULL DEFAULT 0,\n  `response_json` longtext DEFAULT NULL,\n  `created_at` bigint(20) unsigned NOT NULL,\n  `updated_at` bigint(20) unsigned NOT NULL,\n  PRIMARY KEY (`id`),\n  UNIQUE KEY `chat_action_request` (`chat_id`, `action`, `request_id`),\n  KEY `created_at` (`created_at`),\n  KEY `message_id` (`message_id`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;");
 
+            // Koshop shared unread-count cache
+            $db->query("CREATE TABLE IF NOT EXISTS `lh_koshop_unread_cache` (
+  `id` tinyint(3) unsigned NOT NULL,
+  `unread_count` bigint(20) unsigned NOT NULL DEFAULT 0,
+  `refreshed_at` bigint(20) unsigned NOT NULL DEFAULT 0,
+  `refresh_count` bigint(20) unsigned NOT NULL DEFAULT 0,
+  `generation` bigint(20) unsigned NOT NULL DEFAULT 0,
+  PRIMARY KEY (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;");
+            $db->query("INSERT IGNORE INTO `lh_koshop_unread_cache` (`id`) VALUES (1);");
+
             // Forgot password table
             $db->query("CREATE TABLE IF NOT EXISTS `lh_forgotpasswordhash` (
                 `id` INT NOT NULL AUTO_INCREMENT PRIMARY KEY ,
