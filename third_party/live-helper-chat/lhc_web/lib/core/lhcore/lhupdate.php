@@ -2,7 +2,7 @@
 
 class erLhcoreClassUpdate
 {
-    const DB_VERSION = 356;
+    const DB_VERSION = 357;
     const LHC_RELEASE = 486;
 
 	public static function doTablesUpdate($definition){
@@ -342,6 +342,40 @@ class erLhcoreClassUpdate
   PRIMARY KEY (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;",
                     "INSERT IGNORE INTO `lh_koshop_unread_cache` (`id`) VALUES (1);"
+                )
+            );
+        }
+
+
+        // Pending seller media uploads are durably tracked so cron can reclaim
+        // files left behind by a killed PHP process. Attached rows are retained.
+        $mediaUploadTableReady = false;
+        try {
+            $stmt = $db->query("SHOW TABLES LIKE 'lh_koshop_media_uploads'");
+            $mediaUploadTableReady = $stmt && $stmt->fetchColumn() !== false;
+        } catch (Exception $e) {
+            $mediaUploadTableReady = false;
+        }
+        if (!$mediaUploadTableReady) {
+            $tablesStatus['lh_koshop_media_uploads'] = array(
+                'error' => true,
+                'status' => 'Koshop seller media upload reconciliation table was not found',
+                'queries' => array(
+                    "CREATE TABLE IF NOT EXISTS `lh_koshop_media_uploads` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `upload_id` char(32) NOT NULL,
+  `chat_id` bigint(20) unsigned NOT NULL,
+  `request_id` varchar(128) NOT NULL,
+  `file_name` varchar(255) NOT NULL,
+  `thumbnail_name` varchar(255) DEFAULT NULL,
+  `state` tinyint(3) unsigned NOT NULL DEFAULT 0,
+  `created_at` bigint(20) unsigned NOT NULL,
+  `updated_at` bigint(20) unsigned NOT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `upload_id` (`upload_id`),
+  KEY `state_created` (`state`, `created_at`),
+  KEY `chat_request` (`chat_id`, `request_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;"
                 )
             );
         }
