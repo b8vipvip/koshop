@@ -22,7 +22,7 @@ function fixture(fetchImpl, timedOut = false) {
     'isUncertainMessageRequest', 'uncertainMessageRequestText', 'getOrCreateIdempotencyKey', 'reconcilePendingSends', 'clearIdempotencyKey',
     outputText + '; return send')(
     route, error, beginOperation, appendMessages, fetchImpl,
-    isUncertainMessageRequest, uncertainMessageRequestText, getOrCreateIdempotencyKey, clearIdempotencyKey, () => {},
+    isUncertainMessageRequest, uncertainMessageRequestText, getOrCreateIdempotencyKey, () => {}, clearIdempotencyKey,
   )
   return { send, route, error, outcomes }
 }
