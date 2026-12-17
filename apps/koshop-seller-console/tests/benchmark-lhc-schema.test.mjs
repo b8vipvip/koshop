@@ -101,7 +101,7 @@ test('production unread cache schema is installed and upgraded at DB_VERSION 356
   const seed = read('scripts/benchmark-chat-unread.php')
   const installerDdl = installer.match(/CREATE TABLE IF NOT EXISTS `lh_koshop_unread_cache`[\s\S]*?;/)?.[0]
   const updaterDdl = updater.match(/"CREATE TABLE IF NOT EXISTS `lh_koshop_unread_cache`[\s\S]*?;"/)?.[0]?.slice(1, -1)
-  const installerSeed = installer.match(/INSERT IGNORE INTO `lh_koshop_unread_cache` (`id`) VALUES \(1\);/)?.[0]
+  const installerSeed = installer.match(/INSERT IGNORE INTO `lh_koshop_unread_cache` \(`id`\) VALUES \(1\);/)?.[0]
   const updaterSeed = updater.match(/"INSERT IGNORE INTO `lh_koshop_unread_cache` (`id`) VALUES \(1\);"/)?.[0]?.slice(1, -1)
   const normalize = value => value?.replace(/\s+/g, ' ').trim()
   assert.ok(installerDdl && updaterDdl)
