@@ -94,6 +94,17 @@ try {
             }
             return ['ok' => true, 'message' => ['id' => $messageId, 'content' => $content]];
         });
+    if ($mode === 'lost-response') {
+        // Simulate a committed request whose HTTP response is lost when the worker is killed.
+        file_put_contents($folder . '/committed', '1');
+        $until = microtime(true) + 10;
+        do {
+            clearstatcache();
+            if (file_exists($folder . '/release-lost')) break;
+            usleep(1000);
+        } while (microtime(true) < $until);
+        if (!file_exists($folder . '/release-lost')) throw new RuntimeException('lost-response fixture timed out');
+    }
     echo json_encode($result);
 } catch (KoshopIdempotencyException $e) {
     echo json_encode(['status' => $e->httpStatus]);
