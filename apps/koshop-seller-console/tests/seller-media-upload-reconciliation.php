@@ -64,6 +64,7 @@ try {
     $unsafe = koshopCleanupStaleMediaUploads($db, $dir, 200000, 3600, 100);
     mediaReconcileCheck($unsafe['failed'] === 1, 'Unsafe file paths must be rejected');
     mediaReconcileCheck(file_exists($outside), 'Cleanup must never unlink a path outside the upload directory');
+    $db->prepare('DELETE FROM lh_koshop_media_uploads WHERE upload_id = ?')->execute(array($unsafeId));
 
     echo "Seller media upload reconciliation checks passed.\n";
 } finally {
