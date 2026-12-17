@@ -19,19 +19,34 @@ class erLhcoreClassUpdate
             //$errorMessages[] = $e->getMessage();
         }
 
-		foreach ($updateInformation as $table => $tableData) {
-			if ($tableData['error'] == true) {
-				foreach ($tableData['queries'] as $query) {
-					try {
-						$db->query($query);
-					} catch (Exception $e) {
-						$errorMessages[] = $e->getMessage();
-					}
-				}
-			}
-		}
-		
-		return $errorMessages;
+        // Do not advertise a new DB_VERSION until every preceding schema
+        // change has succeeded. MySQL DDL auto-commits, so a retry must be able
+        // to finish an interrupted update without a false version marker.
+        $versionQuery = "UPDATE `lh_chat_config` SET value = '" . self::DB_VERSION . "' WHERE `identifier` = 'version_updates' LIMIT 1;";
+        $writeVersion = false;
+        foreach ($updateInformation as $table => $tableData) {
+            if ($tableData['error'] == true) {
+                foreach ($tableData['queries'] as $query) {
+                    if ($query === $versionQuery) {
+                        $writeVersion = true;
+                        continue;
+                    }
+                    try {
+                        if ($db->query($query) === false) throw new RuntimeException('Database schema query failed: ' . $table);
+                    } catch (Exception $e) {
+                        $errorMessages[] = $e->getMessage();
+                    }
+                }
+            }
+        }
+        if ($writeVersion && empty($errorMessages)) {
+            try {
+                if ($db->query($versionQuery) === false) throw new RuntimeException('Could not update database version marker');
+            } catch (Exception $e) {
+                $errorMessages[] = $e->getMessage();
+            }
+        }
+        return $errorMessages;
 	}
 	
 	public static function getTablesStatus($definition){
@@ -300,7 +315,7 @@ class erLhcoreClassUpdate
         // Koshop seller message idempotency is a required part of the send path.
         // Check it independently of the selected local/remote LHC schema definition.
         try {
-            $stmt = $db->query("SHOW TABLES LIKE 'lh_koshop_message_idempotency'");
+            $stmt = $db->query("SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'lh_koshop_message_idempotency' AND TABLE_TYPE = 'BASE TABLE'");
             $idempotencyTableExists = $stmt && $stmt->fetchColumn() !== false;
         } catch (Exception $e) {
             $idempotencyTableExists = false;
@@ -385,10 +400,7 @@ foreach ($definition['tables_data'] as $table => $dataTable) {
             }
         }
 
-        static $versionCompared = false;
-
-        if ($versionCompared === false && $version_updates < self::DB_VERSION) {
-            $versionCompared = true;
+        if ($version_updates < self::DB_VERSION) {
             $tablesStatus['update_queries']['queries'][] = "UPDATE `lh_chat_config` SET value = '" . self::DB_VERSION . "' WHERE `identifier` = 'version_updates' LIMIT 1;";
             $tablesStatus['update_queries']['error'] = true;
             $tablesStatus['update_queries']['status'] = 'Version migrate queries required';
