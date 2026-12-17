@@ -9,24 +9,49 @@
  * an untracked file. State=2 is a resumable cleanup claim.
  */
 
-function koshopRegisterMediaUpload(PDO $db, $chatId, $requestId, $fileName, $thumbnailName = null, $now = null)
+function koshopMediaUploadGuardName($uploadId)
+{
+    return '.koshop-media-' . (string)$uploadId . '.guard';
+}
+
+function koshopRegisterMediaUpload(PDO $db, $chatId, $requestId, $fileName, $thumbnailName = null, $now = null, $uploadDir = null)
 {
     $now = $now === null ? time() : (int)$now;
     $uploadId = bin2hex(random_bytes(16));
-    $stmt = $db->prepare(
-        'INSERT INTO lh_koshop_media_uploads ' .
-        '(upload_id, chat_id, request_id, file_name, thumbnail_name, state, created_at, updated_at) ' .
-        'VALUES (:upload_id, :chat_id, :request_id, :file_name, :thumbnail_name, 0, :created_at, :updated_at)'
-    );
-    $stmt->execute(array(
-        ':upload_id' => $uploadId,
-        ':chat_id' => (int)$chatId,
-        ':request_id' => (string)$requestId,
-        ':file_name' => (string)$fileName,
-        ':thumbnail_name' => $thumbnailName !== null ? (string)$thumbnailName : null,
-        ':created_at' => $now,
-        ':updated_at' => $now,
-    ));
+    $directory = is_string($uploadDir) && is_dir($uploadDir) ? realpath($uploadDir) : false;
+    if ($directory === false) throw new RuntimeException('Media upload storage directory is unavailable');
+    $guardPath = $directory . DIRECTORY_SEPARATOR . koshopMediaUploadGuardName($uploadId);
+    $guardHandle = @fopen($guardPath, 'x');
+    if ($guardHandle === false) throw new RuntimeException('Unable to create media upload storage guard');
+    try {
+        if (fwrite($guardHandle, 'koshop-media-upload:' . $uploadId . "\\n") === false || !fflush($guardHandle)) {
+            throw new RuntimeException('Unable to persist media upload storage guard');
+        }
+    } catch (Throwable $e) {
+        fclose($guardHandle);
+        @unlink($guardPath);
+        throw $e;
+    }
+    fclose($guardHandle);
+    try {
+        $stmt = $db->prepare(
+            'INSERT INTO lh_koshop_media_uploads ' .
+            '(upload_id, chat_id, request_id, file_name, thumbnail_name, state, created_at, updated_at) ' .
+            'VALUES (:upload_id, :chat_id, :request_id, :file_name, :thumbnail_name, 0, :created_at, :updated_at)'
+        );
+        $stmt->execute(array(
+            ':upload_id' => $uploadId,
+            ':chat_id' => (int)$chatId,
+            ':request_id' => (string)$requestId,
+            ':file_name' => (string)$fileName,
+            ':thumbnail_name' => $thumbnailName !== null ? (string)$thumbnailName : null,
+            ':created_at' => $now,
+            ':updated_at' => $now,
+        ));
+    } catch (Throwable $e) {
+        @unlink($guardPath);
+        throw $e;
+    }
     return $uploadId;
 }
 
@@ -50,11 +75,23 @@ function koshopMarkMediaUploadAttached(PDO $db, $uploadId, $now = null)
     }
 }
 
-function koshopDeleteMediaUploadManifest(PDO $db, $uploadId)
+function koshopRemoveMediaUploadGuard($uploadDir, $uploadId)
+{
+    if (!is_string($uploadDir) || !is_dir($uploadDir)) return false;
+    $directory = realpath($uploadDir);
+    return $directory !== false && @unlink($directory . DIRECTORY_SEPARATOR . koshopMediaUploadGuardName($uploadId));
+}
+
+function koshopDeleteMediaUploadManifest(PDO $db, $uploadId, $uploadDir = null)
 {
     $stmt = $db->prepare('DELETE FROM lh_koshop_media_uploads WHERE upload_id = ? AND state IN (0, 2)');
     $stmt->execute(array((string)$uploadId));
-    return $stmt->rowCount();
+    $deleted = $stmt->rowCount();
+    if ($deleted === 1 && is_string($uploadDir) && is_dir($uploadDir)) {
+        $directory = realpath($uploadDir);
+        if ($directory !== false) koshopRemoveMediaUploadGuard($directory, $uploadId);
+    }
+    return $deleted;
 }
 
 function koshopSafeMediaUploadFilename($name)
@@ -114,6 +151,13 @@ function koshopCleanupStaleMediaUploads(PDO $db, $uploadDir, $now = null, $grace
         $delete = $db->prepare('DELETE FROM lh_koshop_media_uploads WHERE upload_id = ? AND state = 2');
         foreach ($rows as $row) {
             $safe = true;
+            // A per-upload guard proves this is the same storage directory used
+            // by PHP-FPM. A different CLI directory must never consume the row.
+            $guardPath = $directory . DIRECTORY_SEPARATOR . koshopMediaUploadGuardName($row['upload_id']);
+            if (is_link($guardPath) || !is_file($guardPath) || @file_get_contents($guardPath) !== 'koshop-media-upload:' . $row['upload_id'] . "\\n") {
+                $result['failed']++;
+                continue;
+            }
             foreach (array($row['file_name'], $row['thumbnail_name']) as $name) {
                 if ($name === null || $name === '') continue;
                 if (!koshopSafeMediaUploadFilename($name)) {
@@ -138,7 +182,9 @@ function koshopCleanupStaleMediaUploads(PDO $db, $uploadDir, $now = null, $grace
                 continue;
             }
             $delete->execute(array($row['upload_id']));
-            $result['removed_rows'] += $delete->rowCount();
+            $deleted = $delete->rowCount();
+            $result['removed_rows'] += $deleted;
+            if ($deleted === 1) @unlink($guardPath);
         }
         return $result;
     } catch (Throwable $e) {
