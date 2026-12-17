@@ -73,6 +73,9 @@ jobs:
       - name: Seed synthetic LHC conversations and messages
         run: php scripts/benchmark-chat-unread.php seed "$BENCH_DATASET_CHATS"
 
+      - name: Verify each unread cursor fixture against PHP and SQL
+        run: php scripts/benchmark-chat-unread.php verify-cursors
+
       - name: Benchmark four concurrent seller sessions
         run: node scripts/run-chat-unread-benchmark.mjs --clients=4 --iterations="$BENCH_ITERATIONS" --chats="$BENCH_CHATS"
 
@@ -81,6 +84,9 @@ jobs:
 
       - name: Benchmark sixteen concurrent seller sessions
         run: node scripts/run-chat-unread-benchmark.mjs --clients=16 --iterations="$BENCH_ITERATIONS" --chats="$BENCH_CHATS"
+
+      - name: Mix message-ID, timestamp and queued cursors
+        run: php scripts/benchmark-chat-unread.php mix-cursors
 
       - name: Full unread action loop - 10k chats, 1 client
         run: node scripts/run-chat-unread-full-benchmark.mjs --clients=1 --iterations=2 --dataset-chats="$BENCH_DATASET_CHATS" --chats=10000
@@ -117,3 +123,19 @@ jobs:
 
       - name: Full unread action loop - 100k chats, 16 clients
         run: node scripts/run-chat-unread-full-benchmark.mjs --clients=16 --iterations=2 --dataset-chats="$BENCH_DATASET_CHATS" --chats=100000
+      - name: Single-query unread aggregation - 10k/50k/100k chats and 1/4/8/16 clients
+        run: |
+          for chats in 10000 50000 100000; do
+            for clients in 1 4 8 16; do
+              echo "Single-query unread benchmark: chats=$chats clients=$clients"
+              node scripts/run-chat-unread-full-benchmark.mjs --single --clients="$clients" --iterations=2 --dataset-chats="$BENCH_DATASET_CHATS" --chats="$chats"
+            done
+          done
+
+      - name: Single-flight cached unread aggregation - 100k chats and 1/4/8/16 clients
+        run: |
+          for clients in 1 4 8 16; do
+            echo "Cached unread benchmark: chats=100000 clients=$clients"
+            php scripts/benchmark-chat-unread.php reset-cache
+            node scripts/run-chat-unread-full-benchmark.mjs --cached --clients="$clients" --iterations=2 --dataset-chats="$BENCH_DATASET_CHATS" --chats=100000
+          done
