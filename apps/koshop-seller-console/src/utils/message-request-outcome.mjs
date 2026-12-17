@@ -1,5 +1,6 @@
 const memoryRequests = new Map()
-const REQUEST_TTL_MS = 7 * 24 * 60 * 60 * 1000
+// Keep uncertain client retries aligned with the server's 30-day idempotency ledger.
+const REQUEST_TTL_MS = 30 * 24 * 60 * 60 * 1000
 
 function getPersistentStorage() {
   try {
