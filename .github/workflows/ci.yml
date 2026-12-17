@@ -197,3 +197,38 @@ jobs:
       - name: Run API tests
         working-directory: third_party/dujiao-next/api
         run: go test ./...
+
+  mariadb-seller-send:
+    name: MariaDB seller-send integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      mariadb:
+        image: mariadb:11.4
+        env:
+          MARIADB_ROOT_PASSWORD: root
+          MARIADB_DATABASE: koshop_idempotency_test
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=10
+    env:
+      KOSHOP_IDEMPOTENCY_DSN: mysql:host=127.0.0.1;port=3306;dbname=koshop_idempotency_test;charset=utf8mb4
+      KOSHOP_IDEMPOTENCY_USER: root
+      KOSHOP_IDEMPOTENCY_PASSWORD: root
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: pdo_mysql
+          coverage: none
+      - name: Validate migration, concurrent replay and media recovery
+        run: |
+          php -l apps/koshop-seller-console/tests/seller-message-idempotency-mariadb.php
+          php apps/koshop-seller-console/tests/seller-message-idempotency-mariadb.php
