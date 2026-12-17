@@ -28,7 +28,7 @@ try {
     file_put_contents($dir . '/' . $file, 'video');
     file_put_contents($dir . '/' . $thumb, 'thumbnail');
 
-    $uploadId = koshopRegisterMediaUpload($db, 44, 'request-hard-crash', $file, $thumb, 1000);
+    $uploadId = koshopRegisterMediaUpload($db, 44, 'request-hard-crash', $file, $thumb, 1000, $dir);
     mediaReconcileCheck(koshopMediaUploadState($db, $uploadId) === 0, 'New manifest must be pending');
 
     $result = koshopCleanupStaleMediaUploads($db, $dir, 200000, 3600, 100);
@@ -39,7 +39,7 @@ try {
 
     $attachedFile = str_repeat('c', 40) . '.png';
     file_put_contents($dir . '/' . $attachedFile, 'attached');
-    $attachedId = koshopRegisterMediaUpload($db, 44, 'request-attached', $attachedFile, null, 1000);
+    $attachedId = koshopRegisterMediaUpload($db, 44, 'request-attached', $attachedFile, null, 1000, $dir);
     koshopMarkMediaUploadAttached($db, $attachedId, 1001);
     $result = koshopCleanupStaleMediaUploads($db, $dir, 200000, 3600, 100);
     mediaReconcileCheck($result['removed_rows'] === 0, 'Attached media must never be reclaimed');
@@ -47,7 +47,7 @@ try {
 
     $retryFile = str_repeat('d', 40) . '.webp';
     file_put_contents($dir . '/' . $retryFile, 'retry');
-    $retryId = koshopRegisterMediaUpload($db, 44, 'request-retry-cleanup', $retryFile, null, 1000);
+    $retryId = koshopRegisterMediaUpload($db, 44, 'request-retry-cleanup', $retryFile, null, 1000, $dir);
     $unavailable = koshopCleanupStaleMediaUploads($db, $dir . '/missing', 200000, 3600, 100);
     mediaReconcileCheck($unavailable['failed'] === 1, 'Missing storage directory must not delete the manifest');
     mediaReconcileCheck(koshopMediaUploadState($db, $retryId) === 2, 'Claim must remain retryable when storage is unavailable');
@@ -67,11 +67,11 @@ try {
     $db->prepare('DELETE FROM lh_koshop_media_uploads WHERE upload_id = ?')->execute(array($unsafeId));
 
     for ($i = 0; $i < 100; $i++) {
-        koshopRegisterMediaUpload($db, 44, 'blocked-' . $i, 'legacy-' . $i . '.jpg', null, 1000);
+        koshopRegisterMediaUpload($db, 44, 'blocked-' . $i, 'legacy-' . $i . '.jpg', null, 1000, $dir);
     }
     $cleanable = str_repeat('e', 40) . '.jpg';
     file_put_contents($dir . '/' . $cleanable, 'interrupted upload');
-    $cleanableId = koshopRegisterMediaUpload($db, 44, 'cleanable-after-blocked', $cleanable, null, 1000);
+    $cleanableId = koshopRegisterMediaUpload($db, 44, 'cleanable-after-blocked', $cleanable, null, 1000, $dir);
     $blockedBatch = koshopCleanupStaleMediaUploads($db, $dir, 200100);
     mediaReconcileCheck($blockedBatch['failed'] === 100, 'The first batch must preserve the blocked manifests');
     mediaReconcileCheck(file_exists($dir . '/' . $cleanable), 'The first batch has reached its size limit');
