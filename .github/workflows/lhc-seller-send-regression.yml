@@ -1,0 +1,43 @@
+name: LHC MariaDB seller send regression
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/lhc-seller-send-regression.yml'
+      - 'apps/koshop-seller-console/tests/seller-message-idempotency-mariadb.*'
+      - 'third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/api.php'
+      - 'third_party/live-helper-chat/lhc_web/cli/lib/install.php'
+      - 'third_party/live-helper-chat/lhc_web/lib/core/lhcore/lhupdate.php'
+
+permissions:
+  contents: read
+
+jobs:
+  seller-send:
+    name: MariaDB seller send concurrency
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    services:
+      mariadb:
+        image: mariadb:11.4
+        env:
+          MARIADB_RANDOM_ROOT_PASSWORD: '1'
+          MARIADB_DATABASE: koshop_send_ci
+          MARIADB_USER: send_fixture
+          MARIADB_PASSWORD: send_fixture_password
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: pdo_mysql
+          coverage: none
+      - name: Verify concurrent retries using a fresh fixture database
+        run: python3 apps/koshop-seller-console/tests/seller-message-idempotency-mariadb.py
