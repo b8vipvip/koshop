@@ -140,3 +140,25 @@ test('seller send idempotency wraps the real LHC ORM on the same ezcDbInstance P
   assert.match(api, /\$db->commit\(\);/)
   assert.match(api, /if \(\$db->inTransaction\(\)\) \$db->rollBack\(\);/)
 })
+
+
+test('seller media uploads have durable crash-recovery manifests and scheduled cleanup', () => {
+  const api = read('third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/api.php')
+  const helper = read('third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/media-upload-reconciliation.php')
+  const cron = read('third_party/live-helper-chat/lhc_web/modules/lhcron/koshop_media_uploads.php')
+  const installer = read('third_party/live-helper-chat/lhc_web/cli/lib/install.php')
+  const updater = read('third_party/live-helper-chat/lhc_web/lib/core/lhcore/lhupdate.php')
+
+  assert.match(updater, /const DB_VERSION = 357;/)
+  assert.match(installer, /CREATE TABLE IF NOT EXISTS `lh_koshop_media_uploads`/)
+  assert.match(updater, /CREATE TABLE IF NOT EXISTS `lh_koshop_media_uploads`/)
+  assert.match(api, /require_once __DIR__ \. '\/media-upload-reconciliation\.php'/)
+  assert.match(api, /koshopRegisterMediaUpload\(\$db, \$id, \$requestId/)
+  assert.match(api, /koshopMarkMediaUploadAttached\(\$db, \$uploadId\)/)
+  assert.match(api, /if \(\$state !== 1\)[\s\S]*?koshopCleanupStoredFiles/)
+  assert.match(helper, /state IN \(0, 2\)/)
+  assert.match(helper, /state = 1[\s\S]*?WHERE upload_id = \? AND state = 0/)
+  assert.match(helper, /koshopSafeMediaUploadFilename/)
+  assert.match(cron, /koshopCleanupStaleMediaUploads/)
+  assert.match(cron, /86400/)
+})
