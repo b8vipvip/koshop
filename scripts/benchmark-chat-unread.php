@@ -457,8 +457,8 @@ if ($mode === 'cached-single-worker') {
             throw new RuntimeException('Cached unread count mismatch: unread=' . $unreadCount . ', expected=' . $targetChats);
         }
         $refreshCount = (int)$pdo->query('SELECT refresh_count FROM lh_koshop_unread_cache WHERE id = 1')->fetchColumn();
-        $cacheQueries = (int)$stats['query_count'] + 1;
         $unreadQueries = !empty($stats['refreshed']) ? 1 : 0;
+        $cacheQueries = max(0, (int)$stats['query_count'] - $unreadQueries) + 1;
         $elapsedMs = (hrtime(true) - $started) / 1000000;
         $samples[] = array(
             'elapsed_ms' => round($elapsedMs, 3),
