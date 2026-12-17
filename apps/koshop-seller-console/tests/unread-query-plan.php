@@ -108,6 +108,9 @@ class UnreadPlanMysqlFixture extends PDO {
     }
 
     public function prepare(string $query, array $options = []): PDOStatement|false {
+        if (str_contains($query, 'lh_koshop_unread_cache')) {
+            return $this->sqlite->prepare($query, $options);
+        }
         $hint = ' FORCE INDEX (chat_user_id_id)';
         if (str_contains($query, $hint)) {
             ++$this->optimizedAttempts;
