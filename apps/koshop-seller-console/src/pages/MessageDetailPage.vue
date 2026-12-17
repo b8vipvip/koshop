@@ -57,7 +57,7 @@ import { mergeMessages, latestMessageId } from '../utils/message-history.mjs'
 import { resolveChatAction } from '../utils/chatActionPolicy.mjs'
 import { getConversationDraft, loadConversationDrafts, persistConversationDrafts, setConversationDraft } from '../utils/conversation-drafts.mjs'
 import { currentUser } from '../auth'
-import { clearIdempotencyKey, getOrCreateIdempotencyKey, isUncertainMessageRequest, uncertainMessageRequestText } from '../utils/message-request-outcome.mjs'
+import { clearIdempotencyKey, clearIdempotencyKeyByRequestId, getOrCreateIdempotencyKey, isUncertainMessageRequest, listPendingIdempotencyKeys, uncertainMessageRequestText } from '../utils/message-request-outcome.mjs'
 import { compressImage, getVideoThumbnail, isImage, isVideo } from '../utils/chatMedia'
 import TopBar from '../components/TopBar.vue'
 import MessageBubble from '../components/MessageBubble.vue'
@@ -245,6 +245,7 @@ async function sendCard(item: any) {
     if (route.value.chatId === id) {
       if (uncertain) {
         error.value = uncertainMessageRequestText('卡片发送')
+        void reconcilePendingSends(id, 3)
       } else if (e?.name !== 'AbortError') {
         error.value = e.message || '卡片发送失败'
       }
@@ -394,6 +395,7 @@ async function send(content: string, complete: (success: boolean) => void = () =
     if (route.value.chatId === id) {
       if (uncertain) {
         error.value = uncertainMessageRequestText('发送')
+        void reconcilePendingSends(id, 3)
       } else if (e?.name !== 'AbortError') {
         error.value = e.message || '发送失败，请稍后重试'
       }
@@ -460,6 +462,7 @@ async function upload(file: File, done: () => void) {
     if (route.value.chatId === id) {
       if (uncertain) {
         error.value = uncertainMessageRequestText(uploadAction)
+        void reconcilePendingSends(id, 3)
       } else if (e?.name !== 'AbortError') {
         error.value = e.message || '上传失败'
       }
@@ -511,6 +514,39 @@ function visibility() {
   }
 }
 
+async function reconcilePendingSends(chatId: string | number, attempts = 1) {
+  const id = String(chatId)
+  const pending = listPendingIdempotencyKeys(id).slice(0, 20)
+  for (const record of pending) {
+    for (let attempt = 0; attempt < attempts; attempt++) {
+      if (String(route.value.chatId || '') !== id) return
+      try {
+        const query = new URLSearchParams({ kind: record.action, requestId: record.requestId })
+        const response = await fetch(`/api/koshop-seller/messages/conversations/${encodeURIComponent(id)}/send-status?${query}`, {
+          signal: AbortSignal.timeout(5000),
+        })
+        const data = await response.json().catch(() => ({}))
+        if (response.ok && data.ok && data.status === 'committed' && data.message) {
+          clearIdempotencyKeyByRequestId(id, record.action, record.requestId)
+          if (record.action === 'text') saveDraft(id, '')
+          if (record.action === 'card') {
+            picker.value = ''
+            choices.value = []
+          }
+          if (String(route.value.chatId || '') === id) appendMessages([data.message], false, false)
+          break
+        }
+        if (attempt + 1 < attempts) {
+          await new Promise(resolve => window.setTimeout(resolve, 250 * (attempt + 1)))
+        }
+      } catch {
+        // Keep the request ID. The seller can safely retry the same payload with the same ID.
+        break
+      }
+    }
+  }
+}
+
 function open() {
   stop()
   conversationLoader.cancel()
@@ -529,7 +565,13 @@ function open() {
   initialLoaded.value = false
   lastMessageId.value = 0
   lastRead = undefined
-  void load(true)
+
+  const chatId = String(route.value.chatId || '')
+  void Promise.resolve(load(true)).then(() => {
+    if (!readOnly.value && chatId && String(route.value.chatId || '') === chatId) {
+      return reconcilePendingSends(chatId)
+    }
+  })
   start()
 }
 
