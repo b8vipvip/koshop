@@ -1,0 +1,73 @@
+<?php
+
+require_once dirname(__DIR__, 3) . '/third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/media-upload-reconciliation.php';
+
+function mediaReconcileCheck(bool $condition, string $message): void {
+    if (!$condition) throw new RuntimeException($message);
+}
+
+$db = new PDO('sqlite::memory:', null, null, array(PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION));
+$db->exec('CREATE TABLE lh_koshop_media_uploads (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    upload_id TEXT NOT NULL UNIQUE,
+    chat_id INTEGER NOT NULL,
+    request_id TEXT NOT NULL,
+    file_name TEXT NOT NULL,
+    thumbnail_name TEXT DEFAULT NULL,
+    state INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+)');
+
+$dir = sys_get_temp_dir() . '/koshop-media-reconcile-' . bin2hex(random_bytes(6));
+if (!mkdir($dir, 0700, true)) throw new RuntimeException('Could not create test upload directory');
+
+try {
+    $file = str_repeat('a', 40) . '.mp4';
+    $thumb = str_repeat('b', 40) . '.jpg';
+    file_put_contents($dir . '/' . $file, 'video');
+    file_put_contents($dir . '/' . $thumb, 'thumbnail');
+
+    $uploadId = koshopRegisterMediaUpload($db, 44, 'request-hard-crash', $file, $thumb, 1000);
+    mediaReconcileCheck(koshopMediaUploadState($db, $uploadId) === 0, 'New manifest must be pending');
+
+    $result = koshopCleanupStaleMediaUploads($db, $dir, 200000, 3600, 100);
+    mediaReconcileCheck($result['claimed'] === 1, 'Stale pending manifest must be claimed');
+    mediaReconcileCheck($result['removed_files'] === 2, 'Both interrupted upload files must be removed');
+    mediaReconcileCheck($result['removed_rows'] === 1, 'Reconciled manifest must be deleted');
+    mediaReconcileCheck(!file_exists($dir . '/' . $file) && !file_exists($dir . '/' . $thumb), 'Orphan files must be gone');
+
+    $attachedFile = str_repeat('c', 40) . '.png';
+    file_put_contents($dir . '/' . $attachedFile, 'attached');
+    $attachedId = koshopRegisterMediaUpload($db, 44, 'request-attached', $attachedFile, null, 1000);
+    koshopMarkMediaUploadAttached($db, $attachedId, 1001);
+    $result = koshopCleanupStaleMediaUploads($db, $dir, 200000, 3600, 100);
+    mediaReconcileCheck($result['removed_rows'] === 0, 'Attached media must never be reclaimed');
+    mediaReconcileCheck(file_exists($dir . '/' . $attachedFile), 'Attached media file must remain');
+
+    $retryFile = str_repeat('d', 40) . '.webp';
+    file_put_contents($dir . '/' . $retryFile, 'retry');
+    $retryId = koshopRegisterMediaUpload($db, 44, 'request-retry-cleanup', $retryFile, null, 1000);
+    $unavailable = koshopCleanupStaleMediaUploads($db, $dir . '/missing', 200000, 3600, 100);
+    mediaReconcileCheck($unavailable['failed'] === 1, 'Missing storage directory must not delete the manifest');
+    mediaReconcileCheck(koshopMediaUploadState($db, $retryId) === 2, 'Claim must remain retryable when storage is unavailable');
+    mediaReconcileCheck(file_exists($dir . '/' . $retryFile), 'File must remain until storage is available');
+    $retried = koshopCleanupStaleMediaUploads($db, $dir, 200001, 3600, 100);
+    mediaReconcileCheck($retried['removed_rows'] === 1, 'Interrupted cleanup claim must be retried');
+    mediaReconcileCheck(!file_exists($dir . '/' . $retryFile), 'Retried cleanup must remove the orphan');
+
+    $outside = $dir . '-outside';
+    file_put_contents($outside, 'must-not-delete');
+    $unsafeId = bin2hex(random_bytes(16));
+    $stmt = $db->prepare('INSERT INTO lh_koshop_media_uploads (upload_id, chat_id, request_id, file_name, state, created_at, updated_at) VALUES (?, 44, ?, ?, 0, 1000, 1000)');
+    $stmt->execute(array($unsafeId, 'unsafe-name', '../' . basename($outside)));
+    $unsafe = koshopCleanupStaleMediaUploads($db, $dir, 200000, 3600, 100);
+    mediaReconcileCheck($unsafe['failed'] === 1, 'Unsafe file paths must be rejected');
+    mediaReconcileCheck(file_exists($outside), 'Cleanup must never unlink a path outside the upload directory');
+
+    echo "Seller media upload reconciliation checks passed.\n";
+} finally {
+    foreach (glob($dir . '/*') ?: array() as $path) @unlink($path);
+    @rmdir($dir);
+    @unlink($dir . '-outside');
+}
