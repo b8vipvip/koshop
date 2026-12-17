@@ -245,6 +245,7 @@ async function sendCard(item: any) {
     if (route.value.chatId === id) {
       if (uncertain) {
         error.value = uncertainMessageRequestText('卡片发送')
+        void reconcilePendingSends(id, 3)
       } else if (e?.name !== 'AbortError') {
         error.value = e.message || '卡片发送失败'
       }
@@ -394,6 +395,7 @@ async function send(content: string, complete: (success: boolean) => void = () =
     if (route.value.chatId === id) {
       if (uncertain) {
         error.value = uncertainMessageRequestText('发送')
+        void reconcilePendingSends(id, 3)
       } else if (e?.name !== 'AbortError') {
         error.value = e.message || '发送失败，请稍后重试'
       }
@@ -460,6 +462,7 @@ async function upload(file: File, done: () => void) {
     if (route.value.chatId === id) {
       if (uncertain) {
         error.value = uncertainMessageRequestText(uploadAction)
+        void reconcilePendingSends(id, 3)
       } else if (e?.name !== 'AbortError') {
         error.value = e.message || '上传失败'
       }
@@ -530,23 +533,31 @@ function open() {
   lastMessageId.value = 0
   lastRead = undefined
 
-async function reconcilePendingSends(chatId: string | number) {
+async function reconcilePendingSends(chatId: string | number, attempts = 1) {
   const id = String(chatId)
-  const pending = listPendingIdempotencyKeys(id)
+  const pending = listPendingIdempotencyKeys(id).slice(0, 20)
   for (const record of pending) {
-    if (String(route.value.chatId || '') !== id) return
-    try {
-      const query = new URLSearchParams({ kind: record.action, requestId: record.requestId })
-      const response = await fetch(`/api/koshop-seller/messages/conversations/${encodeURIComponent(id)}/send-status?${query}`, {
-        signal: AbortSignal.timeout(5000),
-      })
-      const data = await response.json().catch(() => ({}))
-      if (!response.ok || !data.ok || data.status !== 'committed' || !data.message) continue
-      clearIdempotencyKeyByRequestId(id, record.action, record.requestId)
-      if (record.action === 'text') saveDraft(id, '')
-      if (String(route.value.chatId || '') === id) appendMessages([data.message], false, false)
-    } catch {
-      // Keep the request ID. The seller can safely retry the same payload with the same ID.
+    for (let attempt = 0; attempt < attempts; attempt++) {
+      if (String(route.value.chatId || '') !== id) return
+      try {
+        const query = new URLSearchParams({ kind: record.action, requestId: record.requestId })
+        const response = await fetch(`/api/koshop-seller/messages/conversations/${encodeURIComponent(id)}/send-status?${query}`, {
+          signal: AbortSignal.timeout(5000),
+        })
+        const data = await response.json().catch(() => ({}))
+        if (response.ok && data.ok && data.status === 'committed' && data.message) {
+          clearIdempotencyKeyByRequestId(id, record.action, record.requestId)
+          if (record.action === 'text') saveDraft(id, '')
+          if (String(route.value.chatId || '') === id) appendMessages([data.message], false, false)
+          break
+        }
+        if (attempt + 1 < attempts) {
+          await new Promise(resolve => window.setTimeout(resolve, 250 * (attempt + 1)))
+        }
+      } catch {
+        // Keep the request ID. The seller can safely retry the same payload with the same ID.
+        break
+      }
     }
   }
 }
