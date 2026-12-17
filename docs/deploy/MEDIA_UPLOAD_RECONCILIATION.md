@@ -43,15 +43,22 @@ Before enabling the timer:
 
 1. Back up the LHC database and upload directory.
 2. Determine the effective upload directory used by the active PHP-FPM pool. If `KOSHOP_UPLOAD_DIR` is not set in that pool, the current application fallback resolves to `/var/www/live-helper-chat/var/koshop_uploads`.
-3. Copy the example environment file to `/etc/koshop/media-reconcile.env` and set `KOSHOP_UPLOAD_DIR` to that exact absolute path. Do not assume the example path is correct for a customized installation.
+3. Initialize `/etc/koshop/media-reconcile.env` only if it is absent, then edit it to set `KOSHOP_UPLOAD_DIR` to that exact absolute path. Keep existing settings; do not copy the example over an existing file. On a customized host the example path may not be correct.
+
+   ```sh
+   sudo install -d -m 0750 /etc/koshop
+   if ! sudo test -e /etc/koshop/media-reconcile.env && ! sudo test -L /etc/koshop/media-reconcile.env; then
+     sudo sh -c 'umask 027; set -C; cat "$1" > "$2"' sh \
+       deploy/systemd/koshop-media-reconcile.env.example /etc/koshop/media-reconcile.env
+   fi
+   ```
+
+   If the environment file is a symlink, check its target before editing; do not proceed with a dangling link.
 4. Confirm the PHP-FPM pool user/group and adjust `User`, `Group`, and `ReadWritePaths` in the service unit to match the deployed host. The CLI user must be able to read the LHC runtime configuration/database credentials and create/delete files in the same upload directory.
 5. Confirm the CLI PHP version and extensions match the supported LHC runtime, and that the CLI process reads the same LHC database configuration as PHP-FPM.
-6. Run one manual reconciliation only after the directory and database have been verified:
+6. After installing or editing the unit, run `sudo systemctl daemon-reload` and inspect `sudo systemctl cat koshop-media-reconcile.service`, including drop-ins. Confirm the environment file still supplies the configured directory, the service can write to it, and both PHP-FPM and the service resolve it to the same real directory and mount. Confirm the service and PHP-FPM use the same LHC database. Do not start the service if any of these differ. Run one manual reconciliation only after these checks pass:
 
 ```sh
-sudo install -d -m 0750 /etc/koshop
-sudo install -m 0640 deploy/systemd/koshop-media-reconcile.env.example /etc/koshop/media-reconcile.env
-sudo systemctl daemon-reload
 sudo systemctl start koshop-media-reconcile.service
 sudo journalctl -u koshop-media-reconcile.service -n 100 --no-pager
 ```
