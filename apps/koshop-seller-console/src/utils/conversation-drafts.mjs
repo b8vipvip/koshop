@@ -38,9 +38,15 @@ function getDraftStorage() {
   }
 }
 
-export function loadConversationDrafts(storage = getDraftStorage()) {
+function conversationDraftStorageKey(scope = 'default') {
+  const owner = String(scope || 'default').trim() || 'default'
+  return `${CONVERSATION_DRAFTS_STORAGE_KEY}:${encodeURIComponent(owner)}`
+}
+
+export function loadConversationDrafts(storage = getDraftStorage(), scope = 'default') {
   try {
-    const raw = storage?.getItem(CONVERSATION_DRAFTS_STORAGE_KEY)
+    if (scope !== 'default') storage?.removeItem?.(CONVERSATION_DRAFTS_STORAGE_KEY)
+    const raw = storage?.getItem(conversationDraftStorageKey(scope))
     if (!raw) return {}
     const record = JSON.parse(raw)
     if (!record || typeof record !== 'object' || Array.isArray(record)
@@ -58,12 +64,12 @@ export function loadConversationDrafts(storage = getDraftStorage()) {
   }
 }
 
-export function persistConversationDrafts(drafts = {}, storage = getDraftStorage()) {
+export function persistConversationDrafts(drafts = {}, storage = getDraftStorage(), scope = 'default') {
   try {
     const bounded = Object.entries(drafts)
       .filter(([, value]) => typeof value === 'string' && value.length > 0)
       .slice(-MAX_CONVERSATION_DRAFTS)
-    storage?.setItem(CONVERSATION_DRAFTS_STORAGE_KEY, JSON.stringify({ savedAt: Date.now(), drafts: Object.fromEntries(bounded) }))
+    storage?.setItem(conversationDraftStorageKey(scope), JSON.stringify({ savedAt: Date.now(), drafts: Object.fromEntries(bounded) }))
     return true
   } catch {
     return false
