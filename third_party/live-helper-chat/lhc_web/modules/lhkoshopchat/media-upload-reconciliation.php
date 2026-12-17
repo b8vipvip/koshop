@@ -88,8 +88,9 @@ function koshopCleanupStaleMediaUploads(PDO $db, $uploadDir, $now = null, $grace
         }
 
         $db->beginTransaction();
+        // Put recently attempted failures behind older, unprocessed manifests.
         $sql = 'SELECT upload_id, file_name, thumbnail_name FROM lh_koshop_media_uploads ' .
-            'WHERE state IN (0, 2) AND created_at <= ? ORDER BY id ASC LIMIT ' . $limit;
+            'WHERE state IN (0, 2) AND created_at <= ? ORDER BY updated_at ASC, id ASC LIMIT ' . $limit;
         if ($driver === 'mysql') $sql .= ' FOR UPDATE';
         $stmt = $db->prepare($sql);
         $stmt->execute(array($cutoff));
