@@ -57,7 +57,7 @@ import { mergeMessages, latestMessageId } from '../utils/message-history.mjs'
 import { resolveChatAction } from '../utils/chatActionPolicy.mjs'
 import { getConversationDraft, loadConversationDrafts, persistConversationDrafts, setConversationDraft } from '../utils/conversation-drafts.mjs'
 import { currentUser } from '../auth'
-import { clearIdempotencyKey, getOrCreateIdempotencyKey, isUncertainMessageRequest, uncertainMessageRequestText } from '../utils/message-request-outcome.mjs'
+import { clearIdempotencyKey, clearIdempotencyKeyByRequestId, getOrCreateIdempotencyKey, isUncertainMessageRequest, listPendingIdempotencyKeys, uncertainMessageRequestText } from '../utils/message-request-outcome.mjs'
 import { compressImage, getVideoThumbnail, isImage, isVideo } from '../utils/chatMedia'
 import TopBar from '../components/TopBar.vue'
 import MessageBubble from '../components/MessageBubble.vue'
@@ -529,7 +529,29 @@ function open() {
   initialLoaded.value = false
   lastMessageId.value = 0
   lastRead = undefined
-  void load(true)
+
+async function reconcilePendingSends(chatId: string | number) {
+  const id = String(chatId)
+  const pending = listPendingIdempotencyKeys(id)
+  for (const record of pending) {
+    if (String(route.value.chatId || '') !== id) return
+    try {
+      const query = new URLSearchParams({ kind: record.action, requestId: record.requestId })
+      const response = await fetch(`/api/koshop-seller/messages/conversations/${encodeURIComponent(id)}/send-status?${query}`, {
+        signal: AbortSignal.timeout(5000),
+      })
+      const data = await response.json().catch(() => ({}))
+      if (!response.ok || !data.ok || data.status !== 'committed' || !data.message) continue
+      clearIdempotencyKeyByRequestId(id, record.action, record.requestId)
+      if (record.action === 'text') saveDraft(id, '')
+      if (String(route.value.chatId || '') === id) appendMessages([data.message], false, false)
+    } catch {
+      // Keep the request ID. The seller can safely retry the same payload with the same ID.
+    }
+  }
+}
+
+  void load(true).then(() => reconcilePendingSends(route.value.chatId || ''))
   start()
 }
 
