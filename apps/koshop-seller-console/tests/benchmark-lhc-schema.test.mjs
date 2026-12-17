@@ -30,7 +30,7 @@ test('LHC fresh install and automatic schema updater both create the unread comp
     structure.tables_indexes.lh_msg.new.chat_user_id_id,
     'ALTER TABLE `lh_msg` ADD INDEX `chat_user_id_id` (`chat_id`, `user_id`, `id`);'
   )
-  assert.match(updater, /const DB_VERSION = 356;/)
+  assert.match(updater, /const DB_VERSION = 357;/)
   assert.match(updater, /Koshop unread-count optimization must be applied even when the admin/)
   assert.match(updater, /ADD INDEX `chat_user_id_id`/)
   assert.match(updater, /alreadyScheduled/)
@@ -43,7 +43,7 @@ test('seller message idempotency table is created on fresh install and DB_VERSIO
 
   assert.match(installer, /CREATE TABLE IF NOT EXISTS `lh_koshop_message_idempotency`/)
   assert.ok(installer.includes('UNIQUE KEY `chat_action_request` (`chat_id`, `action`, `request_id`)'))
-  assert.match(updater, /const DB_VERSION = 356;/)
+  assert.match(updater, /const DB_VERSION = 357;/)
   assert.match(updater, /SHOW TABLES LIKE 'lh_koshop_message_idempotency'/)
   assert.ok(updater.includes('lh_koshop_message_idempotency'))
   assert.match(api, /INSERT IGNORE INTO lh_koshop_message_idempotency/)
@@ -112,7 +112,7 @@ test('production unread cache schema is installed and upgraded at DB_VERSION 356
   assert.match(installer, /CREATE TABLE IF NOT EXISTS `lh_koshop_unread_cache`/)
   assert.match(installer, /generation/)
   assert.match(updater, /SHOW TABLES LIKE 'lh_koshop_unread_cache'/)
-  assert.match(updater, /const DB_VERSION = 356;/)
+  assert.match(updater, /const DB_VERSION = 357;/)
   assert.match(updater, /INSERT IGNORE INTO `lh_koshop_unread_cache`/)
   assert.match(api, /koshopGetCachedUnreadTotal/)
   assert.match(api, /koshopInvalidateUnreadTotalCache/)
@@ -139,4 +139,26 @@ test('seller send idempotency wraps the real LHC ORM on the same ezcDbInstance P
   assert.match(api, /\$m->saveThis\(\);\s*koshopPersistSellerReply\(\$c, \$m, '(?:media|card|text)', true\);/)
   assert.match(api, /\$db->commit\(\);/)
   assert.match(api, /if \(\$db->inTransaction\(\)\) \$db->rollBack\(\);/)
+})
+
+
+test('seller media uploads have durable crash-recovery manifests and scheduled cleanup', () => {
+  const api = read('third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/api.php')
+  const helper = read('third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/media-upload-reconciliation.php')
+  const cron = read('third_party/live-helper-chat/lhc_web/modules/lhcron/koshop_media_uploads.php')
+  const installer = read('third_party/live-helper-chat/lhc_web/cli/lib/install.php')
+  const updater = read('third_party/live-helper-chat/lhc_web/lib/core/lhcore/lhupdate.php')
+
+  assert.match(updater, /const DB_VERSION = 357;/)
+  assert.match(installer, /CREATE TABLE IF NOT EXISTS `lh_koshop_media_uploads`/)
+  assert.match(updater, /CREATE TABLE IF NOT EXISTS `lh_koshop_media_uploads`/)
+  assert.ok(api.includes("require_once __DIR__ . '/media-upload-reconciliation.php'"))
+  assert.match(api, /koshopRegisterMediaUpload\(\$db, \$id, \$requestId/)
+  assert.match(api, /koshopMarkMediaUploadAttached\(\$db, \$uploadId\)/)
+  assert.match(api, /if \(\$state !== 1\)[\s\S]*?koshopCleanupStoredFiles/)
+  assert.match(helper, /state IN \(0, 2\)/)
+  assert.match(helper, /state = 1[\s\S]*?WHERE upload_id = \? AND state = 0/)
+  assert.match(helper, /koshopSafeMediaUploadFilename/)
+  assert.match(cron, /koshopCleanupStaleMediaUploads/)
+  assert.match(cron, /86400/)
 })

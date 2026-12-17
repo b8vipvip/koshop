@@ -1,0 +1,155 @@
+<?php
+
+/**
+ * Durable upload manifest for seller media.
+ *
+ * A pending row is committed before moving any file. The message insert and
+ * transition to state=1 are then committed in the same LHC PDO transaction.
+ * A hard process death therefore leaves a reclaimable state=0 row instead of
+ * an untracked file. State=2 is a resumable cleanup claim.
+ */
+
+function koshopRegisterMediaUpload(PDO $db, $chatId, $requestId, $fileName, $thumbnailName = null, $now = null)
+{
+    $now = $now === null ? time() : (int)$now;
+    $uploadId = bin2hex(random_bytes(16));
+    $stmt = $db->prepare(
+        'INSERT INTO lh_koshop_media_uploads ' .
+        '(upload_id, chat_id, request_id, file_name, thumbnail_name, state, created_at, updated_at) ' .
+        'VALUES (:upload_id, :chat_id, :request_id, :file_name, :thumbnail_name, 0, :created_at, :updated_at)'
+    );
+    $stmt->execute(array(
+        ':upload_id' => $uploadId,
+        ':chat_id' => (int)$chatId,
+        ':request_id' => (string)$requestId,
+        ':file_name' => (string)$fileName,
+        ':thumbnail_name' => $thumbnailName !== null ? (string)$thumbnailName : null,
+        ':created_at' => $now,
+        ':updated_at' => $now,
+    ));
+    return $uploadId;
+}
+
+function koshopMediaUploadState(PDO $db, $uploadId)
+{
+    $stmt = $db->prepare('SELECT state FROM lh_koshop_media_uploads WHERE upload_id = ? LIMIT 1');
+    $stmt->execute(array((string)$uploadId));
+    $state = $stmt->fetchColumn();
+    return $state === false ? null : (int)$state;
+}
+
+function koshopMarkMediaUploadAttached(PDO $db, $uploadId, $now = null)
+{
+    $stmt = $db->prepare(
+        'UPDATE lh_koshop_media_uploads SET state = 1, updated_at = ? ' .
+        'WHERE upload_id = ? AND state = 0'
+    );
+    $stmt->execute(array($now === null ? time() : (int)$now, (string)$uploadId));
+    if ($stmt->rowCount() !== 1) {
+        throw new RuntimeException('Media upload manifest is no longer pending');
+    }
+}
+
+function koshopDeleteMediaUploadManifest(PDO $db, $uploadId)
+{
+    $stmt = $db->prepare('DELETE FROM lh_koshop_media_uploads WHERE upload_id = ? AND state IN (0, 2)');
+    $stmt->execute(array((string)$uploadId));
+    return $stmt->rowCount();
+}
+
+function koshopSafeMediaUploadFilename($name)
+{
+    return is_string($name)
+        && preg_match('/\\A[a-f0-9]{40}\\.(?:jpg|png|gif|webp|mp4|webm|mov)\\z/D', $name) === 1;
+}
+
+/**
+ * Reclaim only manifest-owned pending files. Attached uploads are never touched.
+ * A 24-hour grace period is used by the cron entry point; state=2 rows are
+ * retried after interrupted cleanup.
+ */
+function koshopCleanupStaleMediaUploads(PDO $db, $uploadDir, $now = null, $graceSeconds = 86400, $limit = 100)
+{
+    $now = $now === null ? time() : (int)$now;
+    $graceSeconds = max(3600, (int)$graceSeconds);
+    $limit = min(500, max(1, (int)$limit));
+    $cutoff = $now - $graceSeconds;
+    $driver = $db->getAttribute(PDO::ATTR_DRIVER_NAME);
+    $lockName = 'koshop_media_upload_cleanup';
+    $locked = false;
+    $result = array('claimed' => 0, 'removed_files' => 0, 'removed_rows' => 0, 'failed' => 0);
+
+    try {
+        if ($driver === 'mysql') {
+            $lock = $db->prepare('SELECT GET_LOCK(?, 0)');
+            $lock->execute(array($lockName));
+            $locked = (int)$lock->fetchColumn() === 1;
+            if (!$locked) return $result;
+        }
+
+        $db->beginTransaction();
+        $sql = 'SELECT upload_id, file_name, thumbnail_name FROM lh_koshop_media_uploads ' .
+            'WHERE state IN (0, 2) AND created_at <= ? ORDER BY id ASC LIMIT ' . $limit;
+        if ($driver === 'mysql') $sql .= ' FOR UPDATE';
+        $stmt = $db->prepare($sql);
+        $stmt->execute(array($cutoff));
+        $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+
+        $claim = $db->prepare(
+            'UPDATE lh_koshop_media_uploads SET state = 2, updated_at = ? ' .
+            'WHERE upload_id = ? AND state IN (0, 2)'
+        );
+        foreach ($rows as $row) {
+            $claim->execute(array($now, $row['upload_id']));
+            if ($claim->rowCount() === 1) $result['claimed']++;
+        }
+        $db->commit();
+
+        $directory = is_dir($uploadDir) ? realpath($uploadDir) : false;
+        if ($directory === false) {
+            $result['failed'] = $result['claimed'];
+            return $result;
+        }
+        $delete = $db->prepare('DELETE FROM lh_koshop_media_uploads WHERE upload_id = ? AND state = 2');
+        foreach ($rows as $row) {
+            $safe = true;
+            foreach (array($row['file_name'], $row['thumbnail_name']) as $name) {
+                if ($name === null || $name === '') continue;
+                if (!koshopSafeMediaUploadFilename($name)) {
+                    $safe = false;
+                    break;
+                }
+                $path = $directory . DIRECTORY_SEPARATOR . $name;
+                if (is_link($path)) {
+                    $safe = false;
+                    break;
+                }
+                if (is_file($path)) {
+                    if (!@unlink($path)) {
+                        $safe = false;
+                        break;
+                    }
+                    $result['removed_files']++;
+                }
+            }
+            if (!$safe) {
+                $result['failed']++;
+                continue;
+            }
+            $delete->execute(array($row['upload_id']));
+            $result['removed_rows'] += $delete->rowCount();
+        }
+        return $result;
+    } catch (Throwable $e) {
+        if ($db->inTransaction()) $db->rollBack();
+        throw $e;
+    } finally {
+        if ($locked) {
+            try {
+                $release = $db->prepare('SELECT RELEASE_LOCK(?)');
+                $release->execute(array($lockName));
+            } catch (Throwable $ignored) {
+            }
+        }
+    }
+}

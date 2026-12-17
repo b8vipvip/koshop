@@ -1,5 +1,5 @@
 <?php
-header('Content-Type: application/json; charset=utf-8'); require_once __DIR__ . '/unread-query-plan.php'; require_once __DIR__ . '/unread-cache.php'; require_once __DIR__ . '/conversation-filters.php'; require_once __DIR__ . '/conversation-flags.php';
+header('Content-Type: application/json; charset=utf-8'); require_once __DIR__ . '/media-upload-reconciliation.php'; require_once __DIR__ . '/unread-query-plan.php'; require_once __DIR__ . '/unread-cache.php'; require_once __DIR__ . '/conversation-filters.php'; require_once __DIR__ . '/conversation-flags.php';
 header('Cache-Control: no-store');
 
 require_once __DIR__ . '/auth.php';
@@ -610,19 +610,28 @@ try {
             'type' => $type, 'fileHash' => $fileHash,
             'fileName' => $fileName, 'size' => (int)$f['size']
         ));
-        $storedFiles = array();
+        $db = ezcDbInstance::get();
+        $dir = getenv('KOSHOP_UPLOAD_DIR') ?: dirname(__DIR__, 3) . '/var/koshop_uploads';
+        if (!is_dir($dir) && !mkdir($dir, 0750, true) && !is_dir($dir)) throw new Exception('上传目录不可用');
+        $storedName = bin2hex(random_bytes(20)) . '.' . $allowed[$type][$mime];
+        $thumbnailName = $thumbnailFile !== null ? bin2hex(random_bytes(20)) . $thumbnailExtension : null;
+        // Commit a durable manifest before entering the message transaction. If
+        // PHP is killed after moving a file, cron can still identify and reclaim it.
         try {
-            $response = koshopExecuteIdempotentSellerReply($id, 'media', $requestId, $payloadHash, function () use ($c, $id, $f, $type, $allowed, $mime, $fileName, $sellerName, $thumbnailFile, $thumbnailExtension, &$storedFiles) {
-                $dir = getenv('KOSHOP_UPLOAD_DIR') ?: dirname(__DIR__, 3) . '/var/koshop_uploads';
-                if (!is_dir($dir) && !mkdir($dir, 0750, true) && !is_dir($dir)) throw new Exception('上传目录不可用');
-                $name = bin2hex(random_bytes(20)) . '.' . $allowed[$type][$mime];
-                $filePath = $dir . '/' . $name;
+            $uploadId = koshopRegisterMediaUpload($db, $id, $requestId, $storedName, $thumbnailName);
+        } catch (Throwable $e) {
+            throw new Exception('媒体上传回收表不可用，请先将 LHC 数据库升级到 DB_VERSION 357');
+        }
+        $storedFiles = array();
+        $uploadAttached = false;
+        try {
+            $response = koshopExecuteIdempotentSellerReply($id, 'media', $requestId, $payloadHash, function () use ($db, $c, $id, $f, $type, $mime, $fileName, $sellerName, $thumbnailFile, $storedName, $thumbnailName, $dir, &$storedFiles, &$uploadAttached, $uploadId) {
+                $filePath = $dir . '/' . $storedName;
                 if (!move_uploaded_file($f['tmp_name'], $filePath)) throw new Exception('保存失败');
                 $storedFiles[] = $filePath;
                 $base = rtrim(getenv('KOSHOP_UPLOAD_BASE_URL') ?: 'https://kefu.cn12.vip/var/koshop_uploads', '/');
-                $thumbUrl = $type === 'image' ? $base . '/' . $name : '';
-                if ($thumbnailFile !== null) {
-                    $thumbnailName = bin2hex(random_bytes(20)) . $thumbnailExtension;
+                $thumbUrl = $type === 'image' ? $base . '/' . $storedName : '';
+                if ($thumbnailFile !== null && $thumbnailName !== null) {
                     $thumbnailPath = $dir . '/' . $thumbnailName;
                     if (move_uploaded_file($thumbnailFile['tmp_name'], $thumbnailPath)) {
                         $storedFiles[] = $thumbnailPath;
@@ -631,7 +640,7 @@ try {
                 }
                 koshopAutoAcceptChat($c, $sellerName);
                 $payload = array(
-                    'koshopType' => $type, 'url' => $base . '/' . $name, 'thumbnailUrl' => $thumbUrl,
+                    'koshopType' => $type, 'url' => $base . '/' . $storedName, 'thumbnailUrl' => $thumbUrl,
                     'fileName' => $fileName, 'mimeType' => $mime, 'size' => (int)$f['size'],
                     'text' => $type === 'image' ? '图片' : '视频'
                 );
@@ -643,10 +652,23 @@ try {
                 $m->msg = json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
                 $m->saveThis();
                 koshopPersistSellerReply($c, $m, 'media', true);
+                // This transition shares the same PDO transaction as the message.
+                koshopMarkMediaUploadAttached($db, $uploadId);
+                $uploadAttached = true;
                 return array('ok' => true, 'message' => koshopMessageItem($m, $c));
             });
+            // A duplicate idempotency key returns the prior result without running
+            // the callback; its unused manifest must not accumulate.
+            if (!$uploadAttached) koshopDeleteMediaUploadManifest($db, $uploadId);
         } catch (Throwable $e) {
-            koshopCleanupStoredFiles($storedFiles);
+            $state = null;
+            try { $state = koshopMediaUploadState($db, $uploadId); } catch (Throwable $ignored) {}
+            // If commit succeeded but the response path failed, preserve files
+            // referenced by the committed message.
+            if ($state !== 1) {
+                koshopCleanupStoredFiles($storedFiles);
+                koshopDeleteMediaUploadManifest($db, $uploadId);
+            }
             throw $e;
         }
         out($response);
