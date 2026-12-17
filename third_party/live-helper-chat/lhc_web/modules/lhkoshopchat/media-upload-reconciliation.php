@@ -33,12 +33,12 @@ function koshopRegisterMediaUpload(PDO $db, $chatId, $requestId, $fileName, $thu
         throw $e;
     }
     fclose($guardHandle);
-    $stmt = $db->prepare(
-        'INSERT INTO lh_koshop_media_uploads ' .
-        '(upload_id, chat_id, request_id, file_name, thumbnail_name, state, created_at, updated_at) ' .
-        'VALUES (:upload_id, :chat_id, :request_id, :file_name, :thumbnail_name, 0, :created_at, :updated_at)'
-    );
     try {
+        $stmt = $db->prepare(
+            'INSERT INTO lh_koshop_media_uploads ' .
+            '(upload_id, chat_id, request_id, file_name, thumbnail_name, state, created_at, updated_at) ' .
+            'VALUES (:upload_id, :chat_id, :request_id, :file_name, :thumbnail_name, 0, :created_at, :updated_at)'
+        );
         $stmt->execute(array(
             ':upload_id' => $uploadId,
             ':chat_id' => (int)$chatId,
