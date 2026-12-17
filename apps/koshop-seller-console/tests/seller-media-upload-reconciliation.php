@@ -23,6 +23,16 @@ $dir = sys_get_temp_dir() . '/koshop-media-reconcile-' . bin2hex(random_bytes(6)
 if (!mkdir($dir, 0700, true)) throw new RuntimeException('Could not create test upload directory');
 
 try {
+    $missingDb = new PDO('sqlite::memory:', null, null, array(PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION));
+    $missingTableFailed = false;
+    try {
+        koshopRegisterMediaUpload($missingDb, 44, 'missing-manifest-table', str_repeat('f', 40) . '.jpg', null, 1000, $dir);
+    } catch (Throwable $e) {
+        $missingTableFailed = true;
+    }
+    mediaReconcileCheck($missingTableFailed, 'Missing manifest table must fail the upload registration');
+    mediaReconcileCheck(count(glob($dir . '/.koshop-media-*.guard') ?: array()) === 0, 'Failed manifest preparation must remove its guard file');
+
     $file = str_repeat('a', 40) . '.mp4';
     $thumb = str_repeat('b', 40) . '.jpg';
     file_put_contents($dir . '/' . $file, 'video');
