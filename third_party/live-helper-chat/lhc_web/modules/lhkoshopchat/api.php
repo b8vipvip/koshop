@@ -659,7 +659,12 @@ try {
             });
             // A duplicate idempotency key returns the prior result without running
             // the callback; its unused manifest must not accumulate.
-            if (!$uploadAttached) koshopDeleteMediaUploadManifest($db, $uploadId, $dir);
+            if (!$uploadAttached) {
+                koshopDeleteMediaUploadManifest($db, $uploadId, $dir);
+            } else {
+                // The DB transaction has committed; attached media no longer needs a cleanup guard.
+                koshopRemoveMediaUploadGuard($dir, $uploadId);
+            }
         } catch (Throwable $e) {
             $state = null;
             try { $state = koshopMediaUploadState($db, $uploadId); } catch (Throwable $ignored) {}
