@@ -23,3 +23,16 @@ export function isUncertainMessageRequest(input?: {
 }): boolean
 
 export function uncertainMessageRequestText(action?: string): string
+
+export function listPendingIdempotencyKeys(
+  chatId: string | number,
+  storage?: Storage | null,
+  now?: number,
+): Array<{ action: 'text' | 'media' | 'card'; requestId: string; fingerprint?: string }>
+
+export function clearIdempotencyKeyByRequestId(
+  chatId: string | number,
+  action: 'text' | 'media' | 'card',
+  requestId: string,
+  storage?: Storage | null,
+): boolean
