@@ -82,7 +82,7 @@ try {
             $stmt = $db->prepare('INSERT INTO lh_msg(chat_id,msg) VALUES(?,?)');
             $stmt->execute([$chatId, $content]);
             $messageId = (int)$db->lastInsertId();
-            if ($id === 'A') {
+            if ($id === 'A' && $mode !== 'lost-response') {
                 $until = microtime(true) + 7;
                 do {
                     clearstatcache();
