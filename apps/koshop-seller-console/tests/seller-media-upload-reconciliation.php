@@ -41,6 +41,7 @@ try {
     file_put_contents($dir . '/' . $attachedFile, 'attached');
     $attachedId = koshopRegisterMediaUpload($db, 44, 'request-attached', $attachedFile, null, 1000, $dir);
     koshopMarkMediaUploadAttached($db, $attachedId, 1001);
+    koshopRemoveMediaUploadGuard($dir, $attachedId);
     $result = koshopCleanupStaleMediaUploads($db, $dir, 200000, 3600, 100);
     mediaReconcileCheck($result['removed_rows'] === 0, 'Attached media must never be reclaimed');
     mediaReconcileCheck(file_exists($dir . '/' . $attachedFile), 'Attached media file must remain');
@@ -61,6 +62,7 @@ try {
     $unsafeId = bin2hex(random_bytes(16));
     $stmt = $db->prepare('INSERT INTO lh_koshop_media_uploads (upload_id, chat_id, request_id, file_name, state, created_at, updated_at) VALUES (?, 44, ?, ?, 0, 1000, 1000)');
     $stmt->execute(array($unsafeId, 'unsafe-name', '../' . basename($outside)));
+    file_put_contents($dir . '/' . koshopMediaUploadGuardName($unsafeId), 'koshop-media-upload:' . $unsafeId . "\\n");
     $unsafe = koshopCleanupStaleMediaUploads($db, $dir, 200000, 3600, 100);
     mediaReconcileCheck($unsafe['failed'] === 1, 'Unsafe file paths must be rejected');
     mediaReconcileCheck(file_exists($outside), 'Cleanup must never unlink a path outside the upload directory');
@@ -84,7 +86,9 @@ try {
 
     echo "Seller media upload reconciliation checks passed.\n";
 } finally {
-    foreach (glob($dir . '/*') ?: array() as $path) @unlink($path);
+    foreach (glob($dir . '/{,.}*', GLOB_BRACE) ?: array() as $path) {
+        if (is_file($path) || is_link($path)) @unlink($path);
+    }
     @rmdir($dir);
     @unlink($dir . '-outside');
 }
