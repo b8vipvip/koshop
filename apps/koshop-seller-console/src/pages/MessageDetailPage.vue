@@ -551,7 +551,12 @@ async function reconcilePendingSends(chatId: string | number) {
   }
 }
 
-  void load(true).then(() => reconcilePendingSends(route.value.chatId || ''))
+  const chatId = String(route.value.chatId || '')
+  void Promise.resolve(load(true)).then(() => {
+    if (!readOnly.value && chatId && String(route.value.chatId || '') === chatId) {
+      return reconcilePendingSends(chatId)
+    }
+  })
   start()
 }
 
