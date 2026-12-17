@@ -187,6 +187,40 @@ function koshopRequireIdempotencyKey($value) {
     return $key;
 }
 
+function koshopGetSellerReplyStatus($chatId, $kind, $requestId) {
+    if (!in_array((string)$kind, array('text', 'media', 'card'), true)) {
+        throw new KoshopIdempotencyException(400, '发送类型无效。');
+    }
+    $requestId = koshopRequireIdempotencyKey($requestId);
+    $db = ezcDbInstance::get();
+    try {
+        $stmt = $db->prepare(
+            'SELECT message_id, response_json FROM lh_koshop_message_idempotency ' .
+            'WHERE chat_id = ? AND action = ? AND request_id = ? LIMIT 1'
+        );
+        $stmt->execute(array((int)$chatId, (string)$kind, (string)$requestId));
+        $record = $stmt->fetch(PDO::FETCH_ASSOC);
+    } catch (Throwable $e) {
+        $errorInfo = $e instanceof PDOException ? ($e->errorInfo ?? array()) : array();
+        $missingTable = (string)($errorInfo[0] ?? '') === '42S02'
+            || (int)($errorInfo[1] ?? 0) === 1146
+            || stripos($e->getMessage(), 'no such table') !== false;
+        if ($missingTable) {
+            throw new KoshopIdempotencyException(503, '发送结果查询暂不可用，请先完成客服数据库升级。');
+        }
+        throw $e;
+    }
+    if (!is_array($record)) return array('status' => 'not_found');
+    if (!is_string($record['response_json']) || $record['response_json'] === '') {
+        return array('status' => 'processing');
+    }
+    $response = json_decode($record['response_json'], true);
+    if (!is_array($response) || empty($response['ok']) || empty($response['message']['id'])) {
+        throw new RuntimeException('Stored seller message idempotency response is invalid');
+    }
+    return array('status' => 'committed', 'message' => $response['message']);
+}
+
 function koshopCanonicalPayload($value) {
     if (!is_array($value)) return $value;
     if (array_is_list($value)) return array_map('koshopCanonicalPayload', $value);
@@ -561,6 +595,13 @@ try {
 
     $c = erLhcoreClassModelChat::fetch($id);
     if (!$c) throw new Exception('会话不存在');
+
+
+    if ($action === 'send-status' && $_SERVER['REQUEST_METHOD'] === 'GET') {
+        $kind = isset($_GET['kind']) ? (string)$_GET['kind'] : '';
+        $requestId = isset($_GET['requestId']) ? (string)$_GET['requestId'] : '';
+        out(array_merge(array('ok' => true), koshopGetSellerReplyStatus($id, $kind, $requestId)));
+    }
 
     if ($action === 'conversation') {
         out(array(
