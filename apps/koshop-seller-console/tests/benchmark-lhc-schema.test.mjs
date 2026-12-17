@@ -50,3 +50,34 @@ test('seller message idempotency table is created on fresh install and DB_VERSIO
   assert.match(api, /FOR UPDATE/)
   assert.match(api, /koshopExecuteIdempotentSellerReply/)
 })
+
+test('full unread benchmark compares a single SQL query with every PHP cursor fallback', () => {
+  const seed = read('scripts/benchmark-chat-unread.php')
+  const runner = read('scripts/run-chat-unread-full-benchmark.mjs')
+  const workflow = read('.github/workflows/lhc-unread-benchmark.yml')
+
+  assert.match(seed, /if \(\$mode === 'mix-cursors'\)/)
+  assert.match(seed, /koshop_seller_read_message_id/)
+  assert.match(seed, /koshop_seller_read_at/)
+  assert.match(seed, /identifier/)
+  assert.match(seed, /JSON_VALID/)
+  assert.match(seed, /STRAIGHT_JOIN lh_msg AS m FORCE INDEX \(chat_user_id_id\)/)
+  assert.match(seed, /if \(\$mode === 'single-worker'\)/)
+  assert.match(runner, /process\.argv\.includes\('--single'\)/)
+  assert.match(workflow, /Single-query unread aggregation - 10k\/50k\/100k chats/)
+})
+
+test('single-flight unread cache benchmark serializes concurrent refreshes', () => {
+  const seed = read('scripts/benchmark-chat-unread.php')
+  const runner = read('scripts/run-chat-unread-full-benchmark.mjs')
+  const workflow = read('.github/workflows/lhc-unread-benchmark.yml')
+
+  assert.match(seed, /CREATE TABLE lh_koshop_unread_cache/)
+  assert.match(seed, /GET_LOCK\(/)
+  assert.match(seed, /cached-single-worker/)
+  assert.ok(seed.includes("if ($mode === 'reset-cache')"))
+  assert.match(seed, /refresh_count = refresh_count \+ 1/)
+  assert.match(runner, /process\.argv\.includes\('--cached'\)/)
+  assert.match(runner, /exactly one shared unread cache refresh/)
+  assert.match(workflow, /Single-flight cached unread aggregation - 100k chats/)
+})
