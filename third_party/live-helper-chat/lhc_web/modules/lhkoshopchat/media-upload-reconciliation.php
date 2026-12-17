@@ -100,6 +100,74 @@ function koshopSafeMediaUploadFilename($name)
         && preg_match('/\\A[a-f0-9]{40}\\.(?:jpg|png|gif|webp|mp4|webm|mov)\\z/D', $name) === 1;
 }
 
+
+/**
+ * Remove only files protected by the manifest's same-directory guard.
+ * Missing files are harmless on a retry; a symlink, directory or failed
+ * unlink must leave the manifest available for a later recovery attempt.
+ */
+function koshopRemoveGuardedMediaFiles($directory, $row)
+{
+    $result = array('safe' => false, 'removed_files' => 0);
+    if (!is_string($directory) || !is_dir($directory)
+        || preg_match('/\\A[a-f0-9]{32}\\z/D', (string)$row['upload_id']) !== 1) return $result;
+    $guardPath = $directory . DIRECTORY_SEPARATOR . koshopMediaUploadGuardName($row['upload_id']);
+    if (is_link($guardPath) || !is_file($guardPath)
+        || @file_get_contents($guardPath) !== 'koshop-media-upload:' . $row['upload_id'] . "\\n") return $result;
+
+    $paths = array();
+    foreach (array($row['file_name'], $row['thumbnail_name']) as $name) {
+        if ($name === null || $name === '') continue;
+        if (!koshopSafeMediaUploadFilename($name)) return $result;
+        $path = $directory . DIRECTORY_SEPARATOR . $name;
+        clearstatcache(true, $path);
+        if (is_link($path) || (file_exists($path) && !is_file($path))) return $result;
+        $paths[] = $path;
+    }
+    foreach ($paths as $path) {
+        clearstatcache(true, $path);
+        if (is_link($path) || (file_exists($path) && !is_file($path))) return $result;
+        if (is_file($path)) {
+            if (!@unlink($path)) return $result;
+            $result['removed_files']++;
+        }
+    }
+    $result['safe'] = true;
+    return $result;
+}
+
+/**
+ * Best-effort recovery after a send exception. An exception from commit does
+ * not prove rollback: if the database cannot prove the manifest is pending,
+ * leave its files and guard alone. Cron can retry a verified orphan later.
+ */
+function koshopRecoverFailedMediaUpload(PDO $db, $uploadDir, $uploadId)
+{
+    try {
+        if ($db->inTransaction()) return false;
+        $stmt = $db->prepare('SELECT upload_id, file_name, thumbnail_name, state FROM lh_koshop_media_uploads WHERE upload_id = ? LIMIT 1');
+        $stmt->execute(array((string)$uploadId));
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        if (!is_array($row)) return false;
+
+        if ((int)$row['state'] === 1) {
+            koshopRemoveMediaUploadGuard($uploadDir, $uploadId);
+            return true;
+        }
+        // A cleanup claim belongs to the sweeper, not the failed request.
+        if ((int)$row['state'] !== 0) return false;
+        $directory = is_string($uploadDir) && is_dir($uploadDir) ? realpath($uploadDir) : false;
+        if ($directory === false) return false;
+        $result = koshopRemoveGuardedMediaFiles($directory, $row);
+        if (!$result['safe']) return false;
+        return koshopDeleteMediaUploadManifest($db, $uploadId, $directory) === 1;
+    } catch (Throwable $cleanupError) {
+        // Never replace the original send error or destroy ambiguous media.
+        error_log('[koshopchat] Failed to verify/recover media upload manifest: ' . $cleanupError->getMessage());
+        return false;
+    }
+}
+
 /**
  * Reclaim only manifest-owned pending files. Attached uploads are never touched.
  * A 24-hour grace period is used by the cron entry point; state=2 rows are
@@ -150,37 +218,13 @@ function koshopCleanupStaleMediaUploads(PDO $db, $uploadDir, $now = null, $grace
         }
         $delete = $db->prepare('DELETE FROM lh_koshop_media_uploads WHERE upload_id = ? AND state = 2');
         foreach ($rows as $row) {
-            $safe = true;
-            // A per-upload guard proves this is the same storage directory used
-            // by PHP-FPM. A different CLI directory must never consume the row.
+            $cleanup = koshopRemoveGuardedMediaFiles($directory, $row);
+            $result['removed_files'] += $cleanup['removed_files'];
+            if (!$cleanup['safe']) {
+                $result['failed']++;
+                continue;
+            }
             $guardPath = $directory . DIRECTORY_SEPARATOR . koshopMediaUploadGuardName($row['upload_id']);
-            if (is_link($guardPath) || !is_file($guardPath) || @file_get_contents($guardPath) !== 'koshop-media-upload:' . $row['upload_id'] . "\\n") {
-                $result['failed']++;
-                continue;
-            }
-            foreach (array($row['file_name'], $row['thumbnail_name']) as $name) {
-                if ($name === null || $name === '') continue;
-                if (!koshopSafeMediaUploadFilename($name)) {
-                    $safe = false;
-                    break;
-                }
-                $path = $directory . DIRECTORY_SEPARATOR . $name;
-                if (is_link($path)) {
-                    $safe = false;
-                    break;
-                }
-                if (is_file($path)) {
-                    if (!@unlink($path)) {
-                        $safe = false;
-                        break;
-                    }
-                    $result['removed_files']++;
-                }
-            }
-            if (!$safe) {
-                $result['failed']++;
-                continue;
-            }
             $delete->execute(array($row['upload_id']));
             $deleted = $delete->rowCount();
             $result['removed_rows'] += $deleted;
