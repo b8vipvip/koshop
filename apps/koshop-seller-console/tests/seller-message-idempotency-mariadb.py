@@ -101,6 +101,12 @@ def run_lost_response_after_commit(case):
 
 if __name__ == "__main__":
     result(spawn(".", "init", "I", 0))
+    result(spawn(".", "status-seed", "S", 91))
+    committed = result(spawn(".", "status", "S", 91))
+    assert committed["status"] == "committed" and committed["message"]["id"] == 77, committed
+    missing = result(spawn(".", "status-missing", "S", 91))
+    assert missing["status"] == "not_found", missing
+    print("send status endpoint helper: committed replay and not-found states")
     for case, (first_mode, follow_mode) in enumerate(
         [("commit", "replay"), ("commit", "conflict"), ("rollback", "replay")],
         start=44,
