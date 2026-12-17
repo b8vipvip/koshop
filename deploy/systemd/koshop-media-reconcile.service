@@ -1,0 +1,22 @@
+[Unit]
+Description=Koshop interrupted seller media upload reconciliation
+Wants=network-online.target
+After=network-online.target mariadb.service mysql.service
+
+[Service]
+Type=oneshot
+User=www-data
+Group=www-data
+WorkingDirectory=/var/www/live-helper-chat/lhc_web
+EnvironmentFile=/etc/koshop/media-reconcile.env
+ExecStart=/usr/bin/php cron.php -s site_admin -c cron/koshop_media_uploads
+UMask=0027
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=full
+ReadWritePaths=/var/www/live-helper-chat/var/koshop_uploads /var/www/live-helper-chat/lhc_web
+TimeoutStartSec=15min
+
+[Install]
+WantedBy=multi-user.target
