@@ -673,6 +673,9 @@ try {
             if ($state !== 1) {
                 koshopCleanupStoredFiles($storedFiles);
                 koshopDeleteMediaUploadManifest($db, $uploadId, $dir);
+            } else {
+                // The transaction committed despite the response-path failure.
+                koshopRemoveMediaUploadGuard($dir, $uploadId);
             }
             throw $e;
         }
