@@ -8,6 +8,29 @@ php cron.php -s site_admin -c cron/koshop_media_uploads
 
 It reclaims only stale pending manifests (24-hour grace, at most 100 per run). Attached uploads are retained. Cleanup requires the per-upload guard file in the selected storage directory; a CLI process pointed at a different directory must leave the manifest and files untouched.
 
+
+## Apply and verify the media manifest schema (existing installations)
+
+The media API requires the `lh_koshop_media_uploads` table (the application reports this prerequisite as DB_VERSION 357). A code deployment alone does not upgrade an existing production database.
+
+1. Back up the LHC database before applying any schema change.
+2. Deploy the version containing the media-manifest update check.
+3. Open the LHC administration database-update page and apply the generated `lh_koshop_media_uploads` creation query if the table is reported missing. Fresh installations create this table from `cli/lib/install.php`; existing installations must apply the database-update query.
+4. Verify the table and all three required indexes from the same production database used by PHP-FPM:
+
+```sql
+SHOW TABLES LIKE 'lh_koshop_media_uploads';
+SHOW CREATE TABLE lh_koshop_media_uploads;
+SHOW INDEX FROM lh_koshop_media_uploads;
+SELECT state, COUNT(*) AS rows_count
+FROM lh_koshop_media_uploads
+GROUP BY state;
+```
+
+Expected indexes are the unique `upload_id`, `state_created` on `(state, created_at)`, and `chat_request` on `(chat_id, request_id)`. The fresh installer and existing-database update definitions are regression-tested for exact DDL parity.
+
+Do not manually change an LHC version marker to make the API appear upgraded. If the database-update page does not offer the media table query, first confirm the deployed `lhupdate.php` and installer files are from the same release; do not enable media uploads or the reconciliation timer until the table and indexes are verified.
+
 ## Install the systemd timer
 
 The repository provides:
