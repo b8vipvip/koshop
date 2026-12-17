@@ -514,25 +514,6 @@ function visibility() {
   }
 }
 
-function open() {
-  stop()
-  conversationLoader.cancel()
-  choicesController?.abort()
-  choicesSequence++
-  picker.value = ''
-  choices.value = []
-  keyword.value = ''
-  more.value = false
-  error.value = ''
-  quickPage.value = false
-  conversation.value = {}
-  messages.value = []
-  hasOlder.value = false
-  loadingOlder.value = false
-  initialLoaded.value = false
-  lastMessageId.value = 0
-  lastRead = undefined
-
 async function reconcilePendingSends(chatId: string | number, attempts = 1) {
   const id = String(chatId)
   const pending = listPendingIdempotencyKeys(id).slice(0, 20)
@@ -561,6 +542,25 @@ async function reconcilePendingSends(chatId: string | number, attempts = 1) {
     }
   }
 }
+
+function open() {
+  stop()
+  conversationLoader.cancel()
+  choicesController?.abort()
+  choicesSequence++
+  picker.value = ''
+  choices.value = []
+  keyword.value = ''
+  more.value = false
+  error.value = ''
+  quickPage.value = false
+  conversation.value = {}
+  messages.value = []
+  hasOlder.value = false
+  loadingOlder.value = false
+  initialLoaded.value = false
+  lastMessageId.value = 0
+  lastRead = undefined
 
   const chatId = String(route.value.chatId || '')
   void Promise.resolve(load(true)).then(() => {
