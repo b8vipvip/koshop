@@ -40,13 +40,13 @@ function koshopRegisterMediaUpload(PDO $db, $chatId, $requestId, $fileName, $thu
     );
     try {
         $stmt->execute(array(
-        ':upload_id' => $uploadId,
-        ':chat_id' => (int)$chatId,
-        ':request_id' => (string)$requestId,
-        ':file_name' => (string)$fileName,
-        ':thumbnail_name' => $thumbnailName !== null ? (string)$thumbnailName : null,
-        ':created_at' => $now,
-        ':updated_at' => $now,
+            ':upload_id' => $uploadId,
+            ':chat_id' => (int)$chatId,
+            ':request_id' => (string)$requestId,
+            ':file_name' => (string)$fileName,
+            ':thumbnail_name' => $thumbnailName !== null ? (string)$thumbnailName : null,
+            ':created_at' => $now,
+            ':updated_at' => $now,
         ));
     } catch (Throwable $e) {
         @unlink($guardPath);
