@@ -375,7 +375,7 @@ if ($mode === 'single-worker') {
         'iterations' => $iterations,
         'query_plan' => $queryPlan,
         'samples' => $samples,
-        'scope' => 'Single set-based SQL unread aggregation with message-ID, timestamp and queued-chat fallbacks; uses the repository's actual lh_chat schema, excludes HTTP/BFF and LHC ORM overhead.'
+        'scope' => 'Single set-based SQL unread aggregation with message-ID, timestamp and queued-chat fallbacks; uses the actual LHC lh_chat schema, excludes HTTP/BFF and LHC ORM overhead.'
     ), JSON_THROW_ON_ERROR) . PHP_EOL;
     exit(0);
 }
