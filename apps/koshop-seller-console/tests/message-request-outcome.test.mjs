@@ -48,14 +48,16 @@ test('idempotency keys survive uncertain retries, differ by payload, and clear o
   assert.notEqual(afterSuccess, first)
 })
 
-test('idempotency records expire after seven days and object key order is canonical', () => {
+test('idempotency records survive the server ledger retention window and then expire; object key order is canonical', () => {
   const storage = new MemoryStorage()
   let sequence = 0
   const makeId = () => `expired-id-${++sequence}`
   const first = getOrCreateIdempotencyKey('chat-2', 'card', { b: 2, a: 1 }, storage, 1000, makeId)
   const same = getOrCreateIdempotencyKey('chat-2', 'card', { a: 1, b: 2 }, storage, 2000, makeId)
   assert.equal(same, first)
-  const expired = getOrCreateIdempotencyKey('chat-2', 'card', { a: 1, b: 2 }, storage, 1000 + 7 * 24 * 60 * 60 * 1000 + 1, makeId)
+  const beforeServerExpiry = getOrCreateIdempotencyKey('chat-2', 'card', { a: 1, b: 2 }, storage, 1000 + 29 * 24 * 60 * 60 * 1000, makeId)
+  assert.equal(beforeServerExpiry, first)
+  const expired = getOrCreateIdempotencyKey('chat-2', 'card', { a: 1, b: 2 }, storage, 1000 + 30 * 24 * 60 * 60 * 1000 + 1, makeId)
   assert.notEqual(expired, first)
 })
 
