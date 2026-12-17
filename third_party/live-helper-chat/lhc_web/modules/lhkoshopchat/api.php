@@ -284,6 +284,14 @@ function koshopExecuteIdempotentSellerReply($chatId, $kind, $requestId, $payload
     }
 }
 
+function koshopCleanupStoredFiles($storedFiles) {
+    foreach ((array)$storedFiles as $storedFile) {
+        if (is_string($storedFile) && $storedFile !== '' && is_file($storedFile)) {
+            @unlink($storedFile);
+        }
+    }
+}
+
 function koshopUnreadCounts($chats) {
     $markers = array();
     foreach ((array)$chats as $chat) {
@@ -633,7 +641,7 @@ try {
                 return array('ok' => true, 'message' => koshopMessageItem($m, $c));
             });
         } catch (Throwable $e) {
-            foreach ($storedFiles as $storedFile) if (is_file($storedFile)) @unlink($storedFile);
+            koshopCleanupStoredFiles($storedFiles);
             throw $e;
         }
         out($response);
