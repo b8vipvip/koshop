@@ -1,9 +1,9 @@
 const memoryRequests = new Map()
 const REQUEST_TTL_MS = 7 * 24 * 60 * 60 * 1000
 
-function getSessionStorage() {
+function getPersistentStorage() {
   try {
-    return typeof window !== 'undefined' ? window.sessionStorage : null
+    return typeof window !== 'undefined' ? window.localStorage : null
   } catch {
     return null
   }
@@ -40,7 +40,7 @@ function requestStorageKey(chatId, action, fingerprint) {
   return `koshop:pending-send:${String(chatId)}:${String(action)}:${fingerprint}`
 }
 
-export function getOrCreateIdempotencyKey(chatId, action, payload, storage = getSessionStorage(), now = Date.now(), makeId = createRequestId) {
+export function getOrCreateIdempotencyKey(chatId, action, payload, storage = getPersistentStorage(), now = Date.now(), makeId = createRequestId) {
   const fingerprint = payloadFingerprint(payload)
   const key = requestStorageKey(chatId, action, fingerprint)
   let record = memoryRequests.get(key)
@@ -65,7 +65,7 @@ export function getOrCreateIdempotencyKey(chatId, action, payload, storage = get
   return next.requestId
 }
 
-export function clearIdempotencyKey(chatId, action, payload, requestId, storage = getSessionStorage()) {
+export function clearIdempotencyKey(chatId, action, payload, requestId, storage = getPersistentStorage()) {
   const fingerprint = payloadFingerprint(payload)
   const key = requestStorageKey(chatId, action, fingerprint)
   let record = memoryRequests.get(key)
