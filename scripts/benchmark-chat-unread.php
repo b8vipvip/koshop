@@ -226,7 +226,7 @@ if ($mode === 'mix-cursors') {
     $pdo->exec("UPDATE lh_chat
         SET user_status = CASE WHEN MOD(id, 4) = 3 THEN 0 ELSE 1 END,
             chat_variables = CASE
-                WHEN MOD(id, 20) = 1 THEN JSON_OBJECT('koshop_seller_read_at', 1700000000 + (((id - 1) * 4) + 3))
+                WHEN MOD(id, 20) = 1 THEN JSON_OBJECT('koshop_seller_read_at', 1700000000 + (((id - 1) * 4) + 2))
                 WHEN MOD(id, 4) = 1 THEN JSON_OBJECT('koshop_seller_read_message_id', ((id - 1) * 4) + 2)
                 WHEN MOD(id, 4) = 2 THEN JSON_OBJECT('koshop_seller_read_at', 1700000000 + (((id - 1) * 4) + 2))
                 ELSE JSON_OBJECT()
