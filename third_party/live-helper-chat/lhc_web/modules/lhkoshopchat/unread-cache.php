@@ -92,7 +92,8 @@ function koshopGetCachedUnreadTotal(PDO $db, ?int $now = null, int $lockTimeoutS
         $lock->execute(array($lockName, max(0, $lockTimeoutSeconds)));
         $stats['query_count']++;
         if ((int)$lock->fetchColumn() !== 1) {
-            if ((int)$cached['refreshed_at'] > 0 && $age >= 0 && $age <= 10) {
+            $staleAge = ($fixedNow ?? time()) - (int)$cached['refreshed_at'];
+            if ((int)$cached['refreshed_at'] > 0 && $staleAge >= 0 && $staleAge <= 10) {
                 $stats['cache_hit'] = true;
                 $stats['stale_fallback'] = true;
                 return (int)$cached['unread_count'];
