@@ -529,6 +529,10 @@ async function reconcilePendingSends(chatId: string | number, attempts = 1) {
         if (response.ok && data.ok && data.status === 'committed' && data.message) {
           clearIdempotencyKeyByRequestId(id, record.action, record.requestId)
           if (record.action === 'text') saveDraft(id, '')
+          if (record.action === 'card') {
+            picker.value = ''
+            choices.value = []
+          }
           if (String(route.value.chatId || '') === id) appendMessages([data.message], false, false)
           break
         }
