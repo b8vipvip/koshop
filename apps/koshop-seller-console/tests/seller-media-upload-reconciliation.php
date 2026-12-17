@@ -74,6 +74,61 @@ try {
     mediaReconcileCheck($result['removed_rows'] === 0, 'Attached media must never be reclaimed');
     mediaReconcileCheck(file_exists($dir . '/' . $attachedFile), 'Attached media file must remain');
 
+
+    // A response-path error may occur after commit while the DB is temporarily
+    // unreachable. The recovery handler must preserve the attached bytes and
+    // guard, then safely resolve the manifest when the database comes back.
+    $ambiguousFile = str_repeat('1', 40) . '.jpg';
+    $ambiguousId = koshopRegisterMediaUpload($db, 44, 'response-lost-committed', $ambiguousFile, null, 1000, $dir);
+    file_put_contents($dir . '/' . $ambiguousFile, 'committed content');
+    koshopMarkMediaUploadAttached($db, $ambiguousId, 1001);
+    $unreachableDb = new class extends PDO {
+        public function __construct() {}
+        public function inTransaction(): bool { return false; }
+        public function prepare(string $query, array $options = array()): PDOStatement|false {
+            throw new PDOException('simulated unavailable manifest state');
+        }
+    };
+    mediaReconcileCheck(!koshopRecoverFailedMediaUpload($unreachableDb, $dir, $ambiguousId), 'An unavailable database must defer media recovery');
+    mediaReconcileCheck(file_get_contents($dir . '/' . $ambiguousFile) === 'committed content', 'An ambiguous commit must not remove attached media');
+    mediaReconcileCheck(is_file($dir . '/' . koshopMediaUploadGuardName($ambiguousId)), 'An ambiguous commit must retain its guard');
+    mediaReconcileCheck(koshopRecoverFailedMediaUpload($db, $dir, $ambiguousId), 'Recovered attached state should resolve safely');
+    mediaReconcileCheck(koshopMediaUploadState($db, $ambiguousId) === 1 && is_file($dir . '/' . $ambiguousFile), 'Confirmed attached media must remain');
+    mediaReconcileCheck(!file_exists($dir . '/' . koshopMediaUploadGuardName($ambiguousId)), 'Confirmed attached upload may remove its guard');
+
+    $pendingFile = str_repeat('2', 40) . '.jpg';
+    $pendingId = koshopRegisterMediaUpload($db, 44, 'confirmed-rollback', $pendingFile, null, 1000, $dir);
+    file_put_contents($dir . '/' . $pendingFile, 'orphan');
+    $db->beginTransaction();
+    mediaReconcileCheck(!koshopRecoverFailedMediaUpload($db, $dir, $pendingId), 'Unresolved transaction must defer cleanup');
+    $db->rollBack();
+    mediaReconcileCheck(is_file($dir . '/' . $pendingFile), 'Unresolved database transaction must preserve stored media');
+    mediaReconcileCheck(koshopRecoverFailedMediaUpload($db, $dir, $pendingId), 'Confirmed pending upload should clean up immediately');
+    mediaReconcileCheck(koshopMediaUploadState($db, $pendingId) === null && !file_exists($dir . '/' . $pendingFile), 'Confirmed rollback removes orphan and manifest');
+
+    $blockedFile = str_repeat('3', 40) . '.jpg';
+    $blockedId = koshopRegisterMediaUpload($db, 44, 'unexpected-directory', $blockedFile, null, 1000, $dir);
+    mkdir($dir . '/' . $blockedFile);
+    mediaReconcileCheck(!koshopRecoverFailedMediaUpload($db, $dir, $blockedId), 'A non-file at the media path must defer request cleanup');
+    mediaReconcileCheck(koshopMediaUploadState($db, $blockedId) === 0, 'Blocked request cleanup preserves manifest');
+    $blockedSweep = koshopCleanupStaleMediaUploads($db, $dir, 200000, 3600, 100);
+    mediaReconcileCheck($blockedSweep['failed'] === 1 && $blockedSweep['removed_rows'] === 0, 'Cron must not consume the manifest of a non-file path');
+    mediaReconcileCheck(koshopMediaUploadState($db, $blockedId) === 2 && is_dir($dir . '/' . $blockedFile), 'Blocked cron cleanup retains directory and claim');
+    rmdir($dir . '/' . $blockedFile);
+    $resolvedSweep = koshopCleanupStaleMediaUploads($db, $dir, 200001, 3600, 100);
+    mediaReconcileCheck($resolvedSweep['removed_rows'] === 1, 'Once the blocked path is resolved, cron can consume the original claim');
+
+    $legacyId = bin2hex(random_bytes(16));
+    $legacyFile = str_repeat('4', 40) . '.jpg';
+    $legacyInsert = $db->prepare('INSERT INTO lh_koshop_media_uploads (upload_id, chat_id, request_id, file_name, state, created_at, updated_at) VALUES (?, 44, ?, ?, 0, 1000, 1000)');
+    $legacyInsert->execute(array($legacyId, 'legacy-no-guard', $legacyFile));
+    file_put_contents($dir . '/' . $legacyFile, 'legacy file');
+    mediaReconcileCheck(!koshopRecoverFailedMediaUpload($db, $dir, $legacyId), 'Legacy manifest without guard must not be consumed by request recovery');
+    $legacySweep = koshopCleanupStaleMediaUploads($db, $dir, 200000, 3600, 100);
+    mediaReconcileCheck($legacySweep['failed'] === 1 && $legacySweep['removed_rows'] === 0, 'Legacy manifest remains available for explicit inventory');
+    mediaReconcileCheck(is_file($dir . '/' . $legacyFile) && koshopMediaUploadState($db, $legacyId) === 2, 'Legacy files and manifest are retained');
+    $db->prepare('DELETE FROM lh_koshop_media_uploads WHERE upload_id = ?')->execute(array($legacyId));
+
     $retryFile = str_repeat('d', 40) . '.webp';
     file_put_contents($dir . '/' . $retryFile, 'retry');
     $retryId = koshopRegisterMediaUpload($db, 44, 'request-retry-cleanup', $retryFile, null, 1000, $dir);
@@ -118,6 +173,7 @@ try {
 } finally {
     foreach (glob($dir . '/{,.}*', GLOB_BRACE) ?: array() as $path) {
         if (is_file($path) || is_link($path)) @unlink($path);
+        else if (is_dir($path) && !in_array(basename($path), array('.', '..'), true)) @rmdir($path);
     }
     @rmdir($dir);
     @rmdir($dir . '-wrong');
