@@ -112,6 +112,7 @@ try {
 echo "PASS seller send idempotency: replay, payload conflict, transaction rollback, retry and fail-closed migration.\n";
 
 
+ezcDbInstance::$db = $db;
 $mediaRequestId = 'media-rollback-request-0001';
 $mediaPayloadHash = koshopSellerReplyPayloadHash('media', array('fileHash' => 'synthetic-media-hash'));
 $mediaPath = tempnam(sys_get_temp_dir(), 'koshop-media-rollback-');
