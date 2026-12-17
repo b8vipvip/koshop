@@ -11,7 +11,7 @@ function productionUnreadCacheSchema(): array {
         $source = file_get_contents($root . '/' . $relativePath);
         if (!is_string($source)
             || !preg_match('/CREATE TABLE IF NOT EXISTS `lh_koshop_unread_cache`[\\s\\S]*?;/m', $source, $ddlMatch)
-            || !preg_match('/INSERT IGNORE INTO `lh_koshop_unread_cache` (`id`) VALUES \\(1\\);/m', $source, $seedMatch)) {
+            || !preg_match('/INSERT IGNORE INTO `lh_koshop_unread_cache` \\(`id`\\) VALUES \\(1\\);/m', $source, $seedMatch)) {
             throw new RuntimeException('Could not extract unread cache schema from ' . $relativePath);
         }
         $definitions[] = array(
