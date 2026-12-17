@@ -6,6 +6,24 @@ function mediaReconcileCheck(bool $condition, string $message): void {
     if (!$condition) throw new RuntimeException($message);
 }
 
+function mediaReconcileSchema(string $source, string $label): string {
+    $pattern = '/CREATE TABLE IF NOT EXISTS `lh_koshop_media_uploads` \\([\\s\\S]*?\\) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;/';
+    if (preg_match($pattern, $source, $matches) !== 1) {
+        throw new RuntimeException('Could not find media upload schema in ' . $label);
+    }
+    return str_replace('\\\\n', "\\n", $matches[0]);
+}
+
+$lhcRoot = dirname(__DIR__, 3) . '/third_party/live-helper-chat/lhc_web';
+$installSource = file_get_contents($lhcRoot . '/cli/lib/install.php');
+$upgradeSource = file_get_contents($lhcRoot . '/lib/core/lhcore/lhupdate.php');
+$installSchema = mediaReconcileSchema($installSource, 'fresh installer');
+$upgradeSchema = mediaReconcileSchema($upgradeSource, 'database update screen');
+mediaReconcileCheck($installSchema === $upgradeSchema, 'Fresh install and database update media schemas must match');
+foreach (array('upload_id', 'chat_id', 'request_id', 'file_name', 'thumbnail_name', 'state', 'created_at', 'updated_at', 'state_created', 'chat_request') as $required) {
+    mediaReconcileCheck(strpos($installSchema, $required) !== false, 'Media upload schema is missing ' . $required);
+}
+
 $db = new PDO('sqlite::memory:', null, null, array(PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION));
 $db->exec('CREATE TABLE lh_koshop_media_uploads (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -59,10 +77,12 @@ try {
     $retryFile = str_repeat('d', 40) . '.webp';
     file_put_contents($dir . '/' . $retryFile, 'retry');
     $retryId = koshopRegisterMediaUpload($db, 44, 'request-retry-cleanup', $retryFile, null, 1000, $dir);
-    $unavailable = koshopCleanupStaleMediaUploads($db, $dir . '/missing', 200000, 3600, 100);
-    mediaReconcileCheck($unavailable['failed'] === 1, 'Missing storage directory must not delete the manifest');
-    mediaReconcileCheck(koshopMediaUploadState($db, $retryId) === 2, 'Claim must remain retryable when storage is unavailable');
-    mediaReconcileCheck(file_exists($dir . '/' . $retryFile), 'File must remain until storage is available');
+    $wrongDir = $dir . '-wrong';
+    if (!mkdir($wrongDir, 0700, true)) throw new RuntimeException('Could not create wrong upload directory');
+    $unavailable = koshopCleanupStaleMediaUploads($db, $wrongDir, 200000, 3600, 100);
+    mediaReconcileCheck($unavailable['failed'] === 1, 'An existing but incorrect storage directory must not delete the manifest');
+    mediaReconcileCheck(koshopMediaUploadState($db, $retryId) === 2, 'A wrong-directory claim must remain retryable');
+    mediaReconcileCheck(file_exists($dir . '/' . $retryFile), 'A wrong-directory sweep must preserve the original media file');
     $retried = koshopCleanupStaleMediaUploads($db, $dir, 200001, 3600, 100);
     mediaReconcileCheck($retried['removed_rows'] === 1, 'Interrupted cleanup claim must be retried');
     mediaReconcileCheck(!file_exists($dir . '/' . $retryFile), 'Retried cleanup must remove the orphan');
@@ -100,5 +120,6 @@ try {
         if (is_file($path) || is_link($path)) @unlink($path);
     }
     @rmdir($dir);
+    @rmdir($dir . '-wrong');
     @unlink($dir . '-outside');
 }
