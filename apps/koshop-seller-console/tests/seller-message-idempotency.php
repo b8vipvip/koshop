@@ -110,3 +110,29 @@ try {
 }
 
 echo "PASS seller send idempotency: replay, payload conflict, transaction rollback, retry and fail-closed migration.\n";
+
+
+$mediaRequestId = 'media-rollback-request-0001';
+$mediaPayloadHash = koshopSellerReplyPayloadHash('media', array('fileHash' => 'synthetic-media-hash'));
+$mediaPath = tempnam(sys_get_temp_dir(), 'koshop-media-rollback-');
+if ($mediaPath === false) throw new RuntimeException('Could not create media rollback fixture');
+$storedMedia = array();
+try {
+    koshopExecuteIdempotentSellerReply(44, 'media', $mediaRequestId, $mediaPayloadHash, function () use ($db, $mediaPath, &$storedMedia) {
+        file_put_contents($mediaPath, 'synthetic uploaded media');
+        $storedMedia[] = $mediaPath;
+        $stmt = $db->prepare('INSERT INTO lh_msg (chat_id, msg) VALUES (?, ?)');
+        $stmt->execute(array(44, 'media message'));
+        throw new RuntimeException('synthetic media transaction failure');
+    });
+    throw new RuntimeException('A failed media transaction must propagate.');
+} catch (RuntimeException $e) {
+    idempotencyCheck($e->getMessage() === 'synthetic media transaction failure',
+        'The original media transaction failure must propagate.');
+    koshopCleanupStoredFiles($storedMedia);
+}
+idempotencyCheck(!file_exists($mediaPath), 'A media file created before transaction rollback must be removed.');
+idempotencyCheck((int)$db->query('SELECT COUNT(*) FROM lh_msg')->fetchColumn() === 2,
+    'The failed media message must roll back without disturbing committed messages.');
+idempotencyCheck((int)$db->query("SELECT COUNT(*) FROM lh_koshop_message_idempotency WHERE request_id = '$mediaRequestId'")->fetchColumn() === 0,
+    'The failed media idempotency reservation must roll back.');
