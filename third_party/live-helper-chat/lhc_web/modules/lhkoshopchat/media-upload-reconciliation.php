@@ -322,3 +322,10 @@ function koshopPurgeAttachedMediaUploadMetadata(PDO $db, $uploadDir, $now = null
         }
     }
 }
+
+
+/** Return true when either cron phase encountered a blocked or failed item. */
+function koshopMediaReconciliationHasFailures($cleanupResult, $purgeResult)
+{
+    return (int)($cleanupResult['failed'] ?? 0) > 0 || (int)($purgeResult['failed'] ?? 0) > 0;
+}
