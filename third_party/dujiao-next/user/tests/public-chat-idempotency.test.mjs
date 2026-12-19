@@ -49,12 +49,24 @@ test('a successful operation clears its pending key so intentional identical sen
   assert.notEqual(first.requestId, second.requestId)
 })
 
+test('pending request IDs survive the full 30-day server ledger window', () => {
+  const storage = memoryStorage()
+  let next = 0
+  const createId = () => `request-${++next}-000000000000`
+  const first = getPendingPublicChatRequest(storage, 7, 'media', { file: 'a' }, createId, 1000)
+  const afterOneDay = getPendingPublicChatRequest(storage, 7, 'media', { file: 'a' }, createId, 1000 + 24 * 60 * 60 * 1000 + 1)
+  const beforeServerExpiry = getPendingPublicChatRequest(storage, 7, 'media', { file: 'a' }, createId, 1000 + 29 * 24 * 60 * 60 * 1000)
+  assert.equal(afterOneDay.requestId, first.requestId)
+  assert.equal(beforeServerExpiry.requestId, first.requestId)
+  assert.equal(next, 1)
+})
+
 test('expired and storage-restricted pending entries fail safely', () => {
   const storage = memoryStorage()
   let next = 0
   const createId = () => `request-${++next}-000000000000`
   const first = getPendingPublicChatRequest(storage, 7, 'media', { file: 'a' }, createId, 1000)
-  const expired = getPendingPublicChatRequest(storage, 7, 'media', { file: 'a' }, createId, 1000 + 24 * 60 * 60 * 1000 + 1)
+  const expired = getPendingPublicChatRequest(storage, 7, 'media', { file: 'a' }, createId, 1000 + 30 * 24 * 60 * 60 * 1000 + 1)
   assert.notEqual(first.requestId, expired.requestId)
   const unavailable = { getItem() { throw new Error('blocked') }, setItem() { throw new Error('blocked') }, removeItem() { throw new Error('blocked') } }
   const fallback = getPendingPublicChatRequest(unavailable, 7, 'text', { content: 'x' }, createId, 5000)
