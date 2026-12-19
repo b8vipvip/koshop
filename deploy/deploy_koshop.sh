@@ -16,7 +16,7 @@ fi
 
 if grep -q '^third_party/live-helper-chat/' <<<"$changed"; then
   echo '[koshop] syncing Live Helper Chat customizations'
-  rsync -a --delete "$REPO/third_party/live-helper-chat/lhc_web/" /var/www/live-helper-chat/lhc_web/
+  rsync -a --delete --exclude='/settings/settings.ini.php' "$REPO/third_party/live-helper-chat/lhc_web/" /var/www/live-helper-chat/lhc_web/
   rm -rf /var/www/live-helper-chat/lhc_web/cache/cacheconfig/* /var/www/live-helper-chat/lhc_web/cache/compiledtemplates/*
 fi
 
