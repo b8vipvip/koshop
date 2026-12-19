@@ -48,11 +48,12 @@ if ($mode === 'schema') {
 }
 $db = publicMariaDb();
 if ($mode === 'init') {
-    if ((int)$db->query("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE()")->fetchColumn() !== 0) {
-        throw new RuntimeException('Public idempotency fixture database must be empty');
+    $ledgerExists = (bool)$db->query("SHOW TABLES LIKE 'lh_koshop_message_idempotency'")->fetchColumn();
+    $messagesExist = (bool)$db->query("SHOW TABLES LIKE 'lh_msg'")->fetchColumn();
+    if (!$ledgerExists) $db->exec(publicMariaSchema($root));
+    if (!$messagesExist) {
+        $db->exec('CREATE TABLE lh_msg (id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, chat_id BIGINT UNSIGNED NOT NULL, msg TEXT NOT NULL) ENGINE=InnoDB');
     }
-    $db->exec(publicMariaSchema($root));
-    $db->exec('CREATE TABLE lh_msg (id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, chat_id BIGINT UNSIGNED NOT NULL, msg TEXT NOT NULL) ENGINE=InnoDB');
     exit;
 }
 $chatId = 7000 + (int)$case;
