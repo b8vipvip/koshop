@@ -26,8 +26,10 @@ jobs:
         working-directory: third_party/dujiao-next/user
         run: |
           npm ci
+          npm install vue-i18n@^11.5.2
           npm audit fix || true
           npm audit --audit-level=high || true
+          npm run build
 
       - name: Update admin dependency lockfile
         working-directory: third_party/dujiao-next/admin
