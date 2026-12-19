@@ -539,6 +539,7 @@ const start = async () => {
     if (startVersion !== identityVersion) return
     await loadContext()
     await load()
+    await reconcilePendingRequests()
 
     if (startVersion !== identityVersion) return
     startPolling()
@@ -572,31 +573,41 @@ const send = async (canRebuildSession: boolean | Event = true) => {
   const content = draft.value.trim()
   if (!content || isComposing.value || sending.value) return
   sending.value = true
+  let pending: { key: string; requestId: string } | null = null
 
   try {
     if (!session.value) await start()
     if (!session.value) throw new Error('客服连接失败，请稍后重试')
+    pending = pendingRequest('text', { content })
 
     const postMessage = () => request('send', {
       method: 'POST',
-      body: JSON.stringify({ content })
+      body: JSON.stringify({ content, requestId: pending!.requestId })
     })
     let data: any
     try {
       data = await postMessage()
     } catch (error: any) {
       const invalidSession = error?.status === 403 || String(error?.message).includes('会话无效')
-      if (canRebuildSession === false || !invalidSession) throw error
-      clearSession()
-      session.value = null
-      messagesLoaded = false
-      messageCursor = 0
-      await start()
-      if (!session.value) throw error
-      data = await postMessage()
+      if (canRebuildSession !== false && invalidSession) {
+        clearSession()
+        session.value = null
+        messagesLoaded = false
+        messageCursor = 0
+        await start()
+        if (!session.value) throw error
+        data = await postMessage()
+      } else if (await reconcilePendingRequest('text', pending)) {
+        if (draft.value.trim() === content) draft.value = ''
+        status.value = '店铺客服在线，您可以直接留言'
+        return
+      } else {
+        throw error
+      }
     }
 
     if (!data.ok || !data.message) throw new Error(data.message || '消息发送失败，请重试')
+    clearPendingRequest(pending.key)
     messages.value = mergePublicChatMessages(messages.value, [data.message])
     messageCursor = Math.max(messageCursor, latestPublicChatMessageId(messages.value))
     if (draft.value.trim() === content) draft.value = ''
@@ -604,8 +615,11 @@ const send = async (canRebuildSession: boolean | Event = true) => {
     await scroll()
   } catch (e: any) {
     if (e?.name !== 'AbortError') {
-      console.warn('[KoshopChat]', 'send', { status: e?.status || 0 })
-      status.value = '消息发送失败，请稍后重试'
+      const reconciled = pending ? await reconcilePendingRequest('text', pending) : false
+      if (!reconciled) {
+        console.warn('[KoshopChat]', 'send', { status: e?.status || 0 })
+        status.value = '消息发送失败，请稍后重试'
+      }
     }
   } finally {
     sending.value = false
