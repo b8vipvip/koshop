@@ -103,3 +103,14 @@ function koshopFilterChatsForOperator($chats, $operatorId) {
     }
     return $visible;
 }
+
+function koshopOperatorDisplayName($operatorId, $fallback = '店铺客服') {
+    $operator = koshopLoadOperatorContext($operatorId);
+    if ($operator === null) return $fallback;
+    $user = $operator['user'];
+    foreach (array('chat_nickname', 'name_official', 'name', 'username') as $field) {
+        $value = trim((string)($user->$field ?? ''));
+        if ($value !== '') return $value;
+    }
+    return $fallback;
+}
