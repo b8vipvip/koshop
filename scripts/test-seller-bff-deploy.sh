@@ -10,6 +10,8 @@ grep -Fq 'source "$REPO/deploy/lib/seller-bff-runtime.sh"' "$DEPLOY_SCRIPT"
 grep -Fq 'assert_seller_bff_runtime_paths "$DEPLOY_ROOT"' "$DEPLOY_SCRIPT"
 grep -Fq 'sync_seller_bff_artifacts "$REPO" "$DEPLOY_ROOT"' "$DEPLOY_SCRIPT"
 grep -Fq 'prepare_seller_bff_state_dir /var/lib/koshop-seller-bff' "$DEPLOY_SCRIPT"
+grep -Fq 'install -m 644 "$REPO/deploy/systemd/koshop-seller-bff.service" /etc/systemd/system/koshop-seller-bff.service' "$DEPLOY_SCRIPT"
+grep -Fq 'systemctl daemon-reload' "$DEPLOY_SCRIPT"
 if grep -Fq '[[ -d node_modules ]] || npm ci' "$DEPLOY_SCRIPT"; then
   echo "Production builds must not skip npm ci when node_modules already exists" >&2
   exit 1
