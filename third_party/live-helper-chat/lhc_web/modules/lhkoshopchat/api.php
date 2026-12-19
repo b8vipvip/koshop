@@ -473,12 +473,12 @@ try {
         $count = 0;
         $beforeId = null;
         do {
-            $params = array('sort' => 'id DESC', 'limit' => 500);
-            if ($beforeId !== null) $params['filterlt'] = array('id' => $beforeId);
-            $batch = erLhcoreClassModelChat::getList($params);
+            // Apply the LHC operator's owner/department/remote/closed scope in
+            // SQL first, then re-check each returned row through the canonical
+            // permission policy before counting unread messages.
+            $batch = koshopGetOperatorChatBatch($operatorId, $beforeId, 500);
             if (!$batch) break;
-            $visibleChats = koshopFilterChatsForOperator($batch, $operatorId);
-            if ($visibleChats) $count += array_sum(koshopUnreadCounts($visibleChats));
+            $count += array_sum(koshopUnreadCounts($batch));
             $oldestChat = end($batch);
             $beforeId = (int)$oldestChat->id;
         } while (count($batch) === 500);
