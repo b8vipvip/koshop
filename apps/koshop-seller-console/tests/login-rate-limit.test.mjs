@@ -55,6 +55,21 @@ test('rate limits survive process restart and expire after the window', async ()
   assert.equal((await restarted.consume('203.0.113.1', 'seller')).allowed, true)
 })
 
+test('block duration remains effective after the rate window expires', async () => {
+  const store = memoryStore()
+  let current = 6_000_000
+  const limiter = createLoginRateLimiter({ store, maxAttempts: 1, windowSeconds: 60, blockSeconds: 120, now: () => current })
+  await limiter.load()
+  await limiter.consume('203.0.113.1', 'seller')
+  assert.equal((await limiter.consume('203.0.113.1', 'seller')).allowed, false)
+  current += 61_000
+  const stillBlocked = await limiter.consume('203.0.113.1', 'seller')
+  assert.equal(stillBlocked.allowed, false)
+  assert.equal(stillBlocked.retryAfter, 59)
+  current += 60_000
+  assert.equal((await limiter.consume('203.0.113.1', 'seller')).allowed, true)
+})
+
 test('stored rate-limit keys do not expose usernames or IPs', async () => {
   const store = memoryStore()
   const limiter = createLoginRateLimiter({ store, maxAttempts: 1, now: () => 5_000_000 })
