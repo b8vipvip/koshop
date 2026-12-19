@@ -2,6 +2,10 @@
 set -euo pipefail
 
 REPO=${REPO:-/opt/koshop}
+DEPLOY_ROOT=${DEPLOY_ROOT:-/var/www/koshop}
+BFF_USER=${BFF_USER:-www-data}
+BFF_GROUP=${BFF_GROUP:-www-data}
+source "$REPO/deploy/lib/seller-bff-runtime.sh"
 BASE_REF=${BASE_REF:-HEAD~1}
 TARGET_REF=${TARGET_REF:-HEAD}
 changed=$(git -C "$REPO" diff --name-only "$BASE_REF" "$TARGET_REF")
@@ -9,7 +13,7 @@ changed=$(git -C "$REPO" diff --name-only "$BASE_REF" "$TARGET_REF")
 if grep -q '^third_party/dujiao-next/user/' <<<"$changed"; then
   echo '[koshop] building Dujiao-Next buyer frontend'
   cd "$REPO/third_party/dujiao-next/user"
-  [[ -d node_modules ]] || npm ci
+  npm ci
   npm run build
   rsync -a --delete dist/ /var/www/dujiao-next-user/
 fi
@@ -22,7 +26,10 @@ fi
 
 if grep -q '^apps/koshop-seller-console/' <<<"$changed"; then
   echo '[koshop] building seller console and preserving seller BFF configuration'
-  cd "$REPO/apps/koshop-seller-console"; [[ -d node_modules ]] || npm ci; npm run build
+  cd "$REPO/apps/koshop-seller-console"; npm ci; npm run build
+  if [[ "$(realpath -m "$REPO")" != "$(realpath -m "$DEPLOY_ROOT")" ]]; then
+    sync_seller_bff_artifacts "$REPO" "$DEPLOY_ROOT"
+  fi
   install -d -m 750 /etc/koshop; touch /etc/koshop/seller-bff.env; chmod 640 /etc/koshop/seller-bff.env
   ensure_env(){ grep -q "^$1=" /etc/koshop/seller-bff.env || printf '%s=%s\n' "$1" "$2" >> /etc/koshop/seller-bff.env; }
   ensure_env DUJIAO_API_BASE http://127.0.0.1:8080
@@ -34,7 +41,7 @@ if grep -q '^apps/koshop-seller-console/' <<<"$changed"; then
     echo '[koshop] ERROR: set LHC_API_TOKEN in /etc/koshop/seller-bff.env and configure the same value as KOSHOP_CHAT_API_TOKEN in the active PHP runtime before deployment.' >&2
     exit 1
   fi
-  install -d -m 700 /var/lib/koshop-seller-bff
+  prepare_seller_bff_state_dir /var/lib/koshop-seller-bff "$BFF_USER" "$BFF_GROUP"
   echo '[koshop] Dujiao Admin token is optional; sign in through the seller console'; systemctl restart koshop-seller-bff
   for path in health auth/me; do curl -sS "http://127.0.0.1:18100/api/koshop-seller/$path" | head -c 500; echo; done
 fi
