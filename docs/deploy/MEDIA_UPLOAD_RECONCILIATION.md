@@ -79,3 +79,49 @@ systemctl list-timers koshop-media-reconcile.timer
 - The 24-hour grace period is intentionally conservative. Do not lower it without a crash/retry test.
 - Legacy manifests created before guard files existed are not automatically safe to reclaim. Inventory and reconcile them separately; do not delete them solely because they are old.
 - This timer is intentionally not enabled by the application deploy script. Production operators must verify the host-specific paths, user, database and runtime first.
+
+
+## Production acceptance for idempotency and unread polling
+
+The application code and synthetic MariaDB regressions do not prove that an existing production LHC database has completed its migrations or that PHP-FPM, CLI cron and the seller BFF use the same runtime configuration. Before enabling media cleanup or treating seller-send/unread performance as accepted, capture the following from the **same production LHC database connection used by PHP-FPM**:
+
+```sql
+SELECT DATABASE() AS database_name, @@hostname AS database_host, @@port AS database_port;
+SELECT value AS db_version
+FROM lh_chat_config
+WHERE identifier = 'version_updates';
+
+SHOW CREATE TABLE lh_koshop_message_idempotency;
+SHOW INDEX FROM lh_koshop_message_idempotency;
+
+SHOW CREATE TABLE lh_koshop_media_uploads;
+SHOW INDEX FROM lh_koshop_media_uploads;
+
+SHOW CREATE TABLE lh_koshop_unread_cache;
+SELECT id, unread_count, refreshed_at, generation, refresh_count
+FROM lh_koshop_unread_cache
+WHERE id = 1;
+
+SHOW INDEX FROM lh_msg;
+```
+
+Acceptance criteria:
+
+- The stored LHC `version_updates` value is `358`; do not update the marker manually. The LHC database-update page must report no pending required migration or blocking index-definition conflict.
+- `lh_koshop_message_idempotency` exists with a UNIQUE `chat_action_request(chat_id, action, request_id)` index and the `created_at` and `message_id` indexes. The unique index must be genuinely unique and have the exact ordered columns.
+- `lh_koshop_media_uploads` exists with the unique `upload_id` index and exact `state_created(state,created_at)`, `chat_request(chat_id,request_id)`, and `state_updated(state,updated_at,id)` indexes.
+- `lh_koshop_unread_cache` exists and contains the singleton row `id=1`. Its freshness/generation fields must be readable; an absent table or row causes the application to fall back rather than proving the optimized cache is active.
+- `lh_msg` retains the expected `chat_user_id_id(chat_id,user_id,id)` index used by the measured unread query plan.
+
+Capture the same connection identity (`DATABASE()`, `@@hostname`, `@@port`) from the PHP-FPM application runtime and from the CLI cron runtime, without exposing credentials. They must resolve to the same intended database. Separately record `realpath(KOSHOP_UPLOAD_DIR)`, owner/group, permissions and mount identity from both PHP-FPM and CLI; a matching environment-variable string is not sufficient if symlinks or bind mounts resolve differently.
+
+After schema and runtime parity are verified:
+
+1. Keep the systemd timer disabled. Run one manual reconciliation with a backed-up database and upload directory.
+2. Confirm the cron reports zero failed items and that no attached media, recent upload, thumbnail or referenced file is removed.
+3. Verify one controlled stale pending upload is reclaimed and its manifest/guard are removed; do not use customer media as a test fixture.
+4. Exercise seller text, card, image and video sends through the actual BFF/PHP-FPM/LHC path. Simulate a committed send whose HTTP response is lost, then retry the same request ID; verify exactly one LHC message and the original response is returned.
+5. Run 8- and 16-session seller polling through the real BFF/PHP-FPM/LHC path using representative production-like data. Record end-to-end P50/P95/P99, timeout/error rate, SQL query count, cache refreshes and lock waits. The existing MariaDB synthetic benchmark excludes HTTP/BFF/PHP-FPM/LHC ORM and is not a production SLA.
+6. Only after all checks pass, enable the hourly media reconciliation timer and monitor systemd failures and application logs.
+
+Do not paste database credentials, session cookies, customer message contents or personal data into issue comments. Redact identifiers and report aggregate timings/counts only.
