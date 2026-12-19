@@ -44,6 +44,8 @@ sudo nginx -t && sudo systemctl reload nginx
 卖家后台消息请求全部经过 `koshop-seller-bff`，浏览器不持有 LHC 密钥。部署时在 `/etc/koshop/seller-bff.env` 设置 `LHC_API_BASE` 与 `LHC_API_TOKEN`，并在 Live Helper Chat PHP-FPM 环境中设置同值的 `KOSHOP_CHAT_API_TOKEN`，随后重启 PHP-FPM 与 `koshop-seller-bff`。
 
 现有 `/root/deploy_koshop_phase2.sh` 无需改变部署结构；它需继续复制卖家前端构建产物、BFF `server.mjs` 和 `lhkoshopchat` 模块。首次启用消息 API 时必须补充上述环境变量。
+卖家后台登录还会执行持久化 IP + 账号双维度限流：默认 8 次/15 分钟，触发后阻断 15 分钟；可通过 `SELLER_LOGIN_MAX_ATTEMPTS`、`SELLER_LOGIN_WINDOW_SECONDS`、`SELLER_LOGIN_BLOCK_SECONDS` 调整。状态保存在 `/var/lib/koshop-seller-bff/login-attempts.json`，不依赖 Redis。Cloudflare Tunnel 部署时，Nginx 仅在请求来自本机 tunnel 时使用 `CF-Connecting-IP`，否则使用真实连接来源 IP；请勿绕过 Nginx 直接暴露 BFF 监听端口。
+
 
 ```bash
 cd /root/koshop
