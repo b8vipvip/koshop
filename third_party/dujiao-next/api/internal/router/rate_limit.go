@@ -172,6 +172,9 @@ func KeyByUpstreamApiKey(c *gin.Context) string {
 func KeyByIPAndJSONField(field string) RateLimitKeyFunc {
 	return func(c *gin.Context) string {
 		value := strings.ToLower(strings.TrimSpace(readJSONField(c, field)))
+		if c.IsAborted() {
+			return ""
+		}
 		if value == "" {
 			return c.ClientIP()
 		}
