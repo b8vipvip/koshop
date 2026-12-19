@@ -61,6 +61,11 @@ if [[ "$seller_deploy_changed" == true ]]; then
   ensure_env DUJIAO_API_BASE http://127.0.0.1:8080
   ensure_env LHC_API_BASE http://127.0.0.1
   ensure_env LHC_API_TOKEN ''
+  if ! grep -Eq '^SELLER_BFF_HEALTH_TOKEN=.+$' /etc/koshop/seller-bff.env; then
+    sed -i '/^SELLER_BFF_HEALTH_TOKEN=/d' /etc/koshop/seller-bff.env
+    health_token_value=$(node -e 'process.stdout.write(require("node:crypto").randomBytes(32).toString("hex"))')
+    ensure_env SELLER_BFF_HEALTH_TOKEN "$health_token_value"
+  fi
   for key in DUJIAO_ADMIN_TOKEN SELLER_SESSION_FILE SELLER_SESSION_TTL_SECONDS DUJIAO_DASHBOARD_PATH DUJIAO_PRODUCTS_PATH DUJIAO_PRODUCT_DETAIL_PATH DUJIAO_ORDERS_PATH DUJIAO_ORDER_DETAIL_PATH DUJIAO_FINANCE_PATH DUJIAO_SETTINGS_PATH; do
     ensure_env "$key" ''
   done
@@ -74,5 +79,17 @@ if [[ "$seller_deploy_changed" == true ]]; then
   prepare_seller_bff_state_dir /var/lib/koshop-seller-bff "$BFF_USER" "$BFF_GROUP"
   echo '[koshop] restarting seller BFF'
   systemctl restart koshop-seller-bff
-  curl --fail --silent --show-error --max-time 10 http://127.0.0.1:18100/api/koshop-seller/health >/dev/null
+  health_token=$(sed -n 's/^SELLER_BFF_HEALTH_TOKEN=//p' /etc/koshop/seller-bff.env | tail -n 1)
+  if [[ -z "$health_token" ]]; then echo '[koshop] ERROR: SELLER_BFF_HEALTH_TOKEN is empty' >&2; exit 1; fi
+  health_header_file=$(mktemp /run/koshop-health-header.XXXXXX)
+  chmod 600 "$health_header_file"
+  printf 'header = "X-Koshop-Health-Token: %s"\n' "$health_token" > "$health_header_file"
+  unset health_token
+  if ! health_response=$(curl --config "$health_header_file" --fail --silent --show-error --max-time 15 'http://127.0.0.1:18100/api/koshop-seller/health?deep=1'); then
+    rm -f "$health_header_file"
+    echo '[koshop] ERROR: authenticated deep health check failed' >&2
+    exit 1
+  fi
+  rm -f "$health_header_file"
+  printf '%s' "$health_response" | node -e 'let raw="";process.stdin.on("data",c=>raw+=c);process.stdin.on("end",()=>{const h=JSON.parse(raw);if(h.ok!==true||h.stateWritable!==true||h.integrations?.dujiao?.reachable!==true||h.integrations?.lhc?.authenticated!==true)process.exit(1)})'
 fi
