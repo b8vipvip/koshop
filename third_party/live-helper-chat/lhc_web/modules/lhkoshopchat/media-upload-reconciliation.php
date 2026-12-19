@@ -14,6 +14,22 @@ function koshopMediaUploadGuardName($uploadId)
     return '.koshop-media-' . (string)$uploadId . '.guard';
 }
 
+/**
+ * Bind every upload guard to the actual filesystem object used by PHP-FPM.
+ * A copied guard file on a different mount/directory is not proof that the
+ * CLI process is looking at the same upload storage.
+ */
+function koshopMediaUploadGuardContent($uploadDir, $uploadId)
+{
+    if (!is_string($uploadDir) || !is_dir($uploadDir)) return false;
+    $directory = realpath($uploadDir);
+    if ($directory === false) return false;
+    clearstatcache(true, $directory);
+    $stat = @stat($directory);
+    if (!is_array($stat) || !isset($stat['dev'], $stat['ino'])) return false;
+    return 'koshop-media-upload:' . (string)$uploadId . ':' . (string)$stat['dev'] . ':' . (string)$stat['ino'] . "\n";
+}
+
 function koshopRegisterMediaUpload(PDO $db, $chatId, $requestId, $fileName, $thumbnailName = null, $now = null, $uploadDir = null)
 {
     $now = $now === null ? time() : (int)$now;
@@ -21,10 +37,12 @@ function koshopRegisterMediaUpload(PDO $db, $chatId, $requestId, $fileName, $thu
     $directory = is_string($uploadDir) && is_dir($uploadDir) ? realpath($uploadDir) : false;
     if ($directory === false) throw new RuntimeException('Media upload storage directory is unavailable');
     $guardPath = $directory . DIRECTORY_SEPARATOR . koshopMediaUploadGuardName($uploadId);
+    $guardContent = koshopMediaUploadGuardContent($directory, $uploadId);
+    if (!is_string($guardContent)) throw new RuntimeException('Unable to identify media upload storage directory');
     $guardHandle = @fopen($guardPath, 'x');
     if ($guardHandle === false) throw new RuntimeException('Unable to create media upload storage guard');
     try {
-        if (fwrite($guardHandle, 'koshop-media-upload:' . $uploadId . "\\n") === false || !fflush($guardHandle)) {
+        if (fwrite($guardHandle, $guardContent) === false || !fflush($guardHandle)) {
             throw new RuntimeException('Unable to persist media upload storage guard');
         }
     } catch (Throwable $e) {
@@ -79,7 +97,11 @@ function koshopRemoveMediaUploadGuard($uploadDir, $uploadId)
 {
     if (!is_string($uploadDir) || !is_dir($uploadDir)) return false;
     $directory = realpath($uploadDir);
-    return $directory !== false && @unlink($directory . DIRECTORY_SEPARATOR . koshopMediaUploadGuardName($uploadId));
+    if ($directory === false) return false;
+    $guardPath = $directory . DIRECTORY_SEPARATOR . koshopMediaUploadGuardName($uploadId);
+    if (is_link($guardPath) || !is_file($guardPath)
+        || @file_get_contents($guardPath) !== koshopMediaUploadGuardContent($directory, $uploadId)) return false;
+    return @unlink($guardPath);
 }
 
 function koshopDeleteMediaUploadManifest(PDO $db, $uploadId, $uploadDir = null)
@@ -113,7 +135,7 @@ function koshopRemoveGuardedMediaFiles($directory, $row)
         || preg_match('/\\A[a-f0-9]{32}\\z/D', (string)$row['upload_id']) !== 1) return $result;
     $guardPath = $directory . DIRECTORY_SEPARATOR . koshopMediaUploadGuardName($row['upload_id']);
     if (is_link($guardPath) || !is_file($guardPath)
-        || @file_get_contents($guardPath) !== 'koshop-media-upload:' . $row['upload_id'] . "\\n") return $result;
+        || @file_get_contents($guardPath) !== koshopMediaUploadGuardContent($directory, $row['upload_id'])) return $result;
 
     $paths = array();
     foreach (array($row['file_name'], $row['thumbnail_name']) as $name) {
@@ -256,7 +278,7 @@ function koshopRemoveAttachedMediaUploadGuard($uploadDir, $uploadId)
     clearstatcache(true, $guardPath);
     if (!file_exists($guardPath)) return true;
     if (is_link($guardPath) || !is_file($guardPath)
-        || @file_get_contents($guardPath) !== 'koshop-media-upload:' . $uploadId . "\\n") return false;
+        || @file_get_contents($guardPath) !== koshopMediaUploadGuardContent($directory, $uploadId)) return false;
     return @unlink($guardPath);
 }
 
