@@ -61,8 +61,10 @@ if [[ "$seller_deploy_changed" == true ]]; then
   ensure_env DUJIAO_API_BASE http://127.0.0.1:8080
   ensure_env LHC_API_BASE http://127.0.0.1
   ensure_env LHC_API_TOKEN ''
-  if ! grep -q '^SELLER_BFF_HEALTH_TOKEN=' /etc/koshop/seller-bff.env; then
-    ensure_env SELLER_BFF_HEALTH_TOKEN "$(node -e \"process.stdout.write(require('node:crypto').randomBytes(32).toString('hex'))\")"
+  if ! grep -Eq '^SELLER_BFF_HEALTH_TOKEN=.+$' /etc/koshop/seller-bff.env; then
+    sed -i '/^SELLER_BFF_HEALTH_TOKEN=/d' /etc/koshop/seller-bff.env
+    health_token_value=$(node -e 'process.stdout.write(require("node:crypto").randomBytes(32).toString("hex"))')
+    ensure_env SELLER_BFF_HEALTH_TOKEN "$health_token_value"
   fi
   for key in DUJIAO_ADMIN_TOKEN SELLER_SESSION_FILE SELLER_SESSION_TTL_SECONDS DUJIAO_DASHBOARD_PATH DUJIAO_PRODUCTS_PATH DUJIAO_PRODUCT_DETAIL_PATH DUJIAO_ORDERS_PATH DUJIAO_ORDER_DETAIL_PATH DUJIAO_FINANCE_PATH DUJIAO_SETTINGS_PATH; do
     ensure_env "$key" ''
