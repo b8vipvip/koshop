@@ -1,4 +1,17 @@
 import { createHash } from 'node:crypto'
+import { isIP } from 'node:net'
+
+
+export function resolveLoginClientIp(headers = {}, remoteAddress = '') {
+  for (const name of ['cf-connecting-ip', 'x-real-ip']) {
+    const raw = headers[name]
+    const candidate = Array.isArray(raw) ? raw[0] : raw
+    const value = String(candidate || '').split(',')[0].trim()
+    if (isIP(value)) return value
+  }
+  const remote = String(remoteAddress || '').trim()
+  return isIP(remote) ? remote : 'unknown'
+}
 
 const digest = value => createHash('sha256').update(String(value)).digest('hex')
 
