@@ -204,4 +204,4 @@ if($action==='messages'){
         'nextAfterId'=>$lastId
     )));
 }}
-catch(Throwable $e){error_log('koshop public chat: '.$e->getMessage());$status=$e instanceof KoshopPublicIdempotencyException?$e->httpStatus:500;pout(array('ok'=>false,'message'=>$e->getMessage()===''?'客服服务暂时不可用':$e->getMessage()),$status);}pout(array('ok'=>false,'message'=>'接口不存在'),404);
+catch(Throwable $e){error_log('koshop public chat: '.$e->getMessage());$isIdempotencyError=$e instanceof KoshopPublicIdempotencyException;$status=$isIdempotencyError?$e->httpStatus:500;$message=$isIdempotencyError?$e->getMessage():'客服服务暂时不可用';pout(array('ok'=>false,'message'=>$message),$status);}pout(array('ok'=>false,'message'=>'接口不存在'),404);
