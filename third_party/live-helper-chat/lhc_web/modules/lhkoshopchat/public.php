@@ -1,5 +1,5 @@
 <?php
-header('Content-Type: application/json; charset=utf-8'); header('Cache-Control: no-store'); require_once __DIR__ . '/identity.php'; require_once __DIR__ . '/rate-limit.php'; require_once __DIR__ . '/order-card.php'; require_once __DIR__ . '/public-request-guard.php';
+header('Content-Type: application/json; charset=utf-8'); header('Cache-Control: no-store'); require_once __DIR__ . '/identity.php'; require_once __DIR__ . '/rate-limit.php'; require_once __DIR__ . '/order-card.php'; require_once __DIR__ . '/media-upload-reconciliation.php'; require_once __DIR__ . '/public-media-upload.php'; require_once __DIR__ . '/public-request-guard.php';
 $origin=$_SERVER['HTTP_ORIGIN']??''; if(in_array($origin,array('https://shop.cn12.vip','https://www.shop.cn12.vip'),true)||preg_match('#^https?://localhost(?::\d+)?$#',$origin)){header('Access-Control-Allow-Origin: '.$origin);header('Vary: Origin');} header('Access-Control-Allow-Methods: GET, POST, OPTIONS');header('Access-Control-Allow-Headers: Content-Type, Authorization');if(($_SERVER['REQUEST_METHOD']??'')==='OPTIONS'){http_response_code(204);exit;}
 function pout($v,$code=200){http_response_code($code);echo json_encode($v,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES);exit;}
 function pbody($maxBytes=16384){$raw=file_get_contents('php://input',false,null,0,(int)$maxBytes+1);if(!is_string($raw))return array();if(strlen($raw)>(int)$maxBytes)pout(array('ok'=>false,'message'=>'请求内容过大'),413);$v=json_decode($raw,true);return is_array($v)?$v:array();}
@@ -27,7 +27,77 @@ if($action==='context'){enforcePublicLimit('order_lookup',60,300,$sessionRateKey
 if($action==='products'){enforcePublicLimit('products',120,300,$sessionRateKey,30,300);pout(array('ok'=>true,'items'=>array_values(array_filter(array(publicProduct(vars($c)))))));}
 if($action==='orders'){enforcePublicLimit('order_lookup',60,300,$sessionRateKey,20,300);$v=vars($c);$identity=koshopVerifyBuyerIdentity();$verifiedUserId=koshopPublicOrderUserId($v,$identity);if($verifiedUserId==='')pout(array('ok'=>false,'message'=>'登录后才能查看订单'),401);pout(array('ok'=>true,'items'=>publicOrders($v,$verifiedUserId)));}
 if($action==='send-card'){if(($_SERVER['REQUEST_METHOD']??'')!=='POST')pout(array('ok'=>false,'message'=>'请求方法无效'),405);enforcePublicLimit('send_card',120,60,$sessionRateKey,30,60);$b=pbody(8192);if(($b['koshopType']??'')==='order_card'){enforcePublicLimit('order_lookup',60,300,$sessionRateKey,20,300);$v=vars($c);$identity=koshopVerifyBuyerIdentity();$verifiedUserId=koshopPublicOrderUserId($v,$identity);if($verifiedUserId==='')pout(array('ok'=>false,'message'=>'登录后才能发送订单卡片'),401);$orders=publicOrders($v,$verifiedUserId);$normalized=koshopNormalizePublicOrderCard($b,$orders);if($normalized===null)pout(array('ok'=>false,'message'=>'订单不属于当前买家或订单信息无效'),403);$b=$normalized;}elseif(($b['koshopType']??'')==='product_card'){$productId=ptext($b['productId']??'',64);$title=ptext($b['title']??'',600);if($productId===''||$title==='')pout(array('ok'=>false,'message'=>'商品卡片信息无效'),422);$b=array('koshopType'=>'product_card','productId'=>$productId,'title'=>$title,'price'=>ptext($b['price']??'',32),'cover'=>purl($b['cover']??''),'url'=>purl($b['url']??''),'text'=>'[商品] '.$title);}$m=savePublicCard($c,$id,$b);pout(array('ok'=>true,'message'=>messageItem($m,$c)));}
-if($action==='upload'){enforcePublicLimit('upload',30,3600,$sessionRateKey,10,3600);$contentLength=(int)($_SERVER['CONTENT_LENGTH']??0);if($contentLength>54*1024*1024)pout(array('ok'=>false,'message'=>'上传请求不能超过 54MB'),413);if(($_SERVER['REQUEST_METHOD']??'')!=='POST'||!isset($_FILES['file']))pout(array('ok'=>false,'message'=>'请选择文件'),422);$f=$_FILES['file'];if((int)$f['error']!==UPLOAD_ERR_OK)pout(array('ok'=>false,'message'=>'上传失败'),422);$type=(string)($_POST['type']??'file');$allowed=array('image'=>array('image/jpeg'=>'jpg','image/png'=>'png','image/gif'=>'gif','image/webp'=>'webp'),'video'=>array('video/mp4'=>'mp4','video/webm'=>'webm','video/quicktime'=>'mov'));if(!isset($allowed[$type]))pout(array('ok'=>false,'message'=>'暂不支持该文件类型'),422);$max=$type==='image'?10485760:52428800;if((int)$f['size']>$max)pout(array('ok'=>false,'message'=>$type==='image'?'图片不能超过 10MB':'视频不能超过 50MB'),422);$mime=(new finfo(FILEINFO_MIME_TYPE))->file($f['tmp_name']);if(!isset($allowed[$type][$mime]))pout(array('ok'=>false,'message'=>'文件格式不支持'),422);$dir=getenv('KOSHOP_UPLOAD_DIR')?:dirname(__DIR__,3).'/var/koshop_uploads';if(!is_dir($dir)&&!mkdir($dir,0750,true))throw new Exception('无法创建上传目录');$name=bin2hex(random_bytes(20)).'.'.$allowed[$type][$mime];if(!move_uploaded_file($f['tmp_name'],$dir.'/'.$name))throw new Exception('保存文件失败');$base=rtrim(getenv('KOSHOP_UPLOAD_BASE_URL')?:'https://kefu.cn12.vip/var/koshop_uploads','/');$thumbUrl=$type==='image'?$base.'/'.$name:'';if($type==='video'&&isset($_FILES['thumbnail'])&&(int)$_FILES['thumbnail']['error']===UPLOAD_ERR_OK){$tf=$_FILES['thumbnail'];$tm=(new finfo(FILEINFO_MIME_TYPE))->file($tf['tmp_name']);if(in_array($tm,array('image/jpeg','image/webp'),true)&&$tf['size']<=2097152){$tn=bin2hex(random_bytes(20)).($tm==='image/webp'?'.webp':'.jpg');if(move_uploaded_file($tf['tmp_name'],$dir.'/'.$tn))$thumbUrl=$base.'/'.$tn;}}$payload=array('koshopType'=>$type,'url'=>$base.'/'.$name,'thumbnailUrl'=>$thumbUrl,'fileName'=>ptext(basename((string)$f['name']),255),'mimeType'=>$mime,'size'=>(int)$f['size'],'text'=>$type==='image'?'图片':'视频');$now=time();$m=new erLhcoreClassModelmsg();$m->chat_id=$id;$m->user_id=0;$m->time=$now;$m->msg=json_encode($payload,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES);$m->saveThis();$c->last_msg_id=$m->id;$c->time=$now;$c->user_status=0;$c->updateThis();pout(array('ok'=>true,'message'=>messageItem($m,$c)));}
+if($action==='upload'){
+    enforcePublicLimit('upload',30,3600,$sessionRateKey,10,3600);
+    $contentLength=(int)($_SERVER['CONTENT_LENGTH']??0);
+    if($contentLength>54*1024*1024)pout(array('ok'=>false,'message'=>'上传请求不能超过 54MB'),413);
+    if(($_SERVER['REQUEST_METHOD']??'')!=='POST'||!isset($_FILES['file']))pout(array('ok'=>false,'message'=>'请选择文件'),422);
+    $f=$_FILES['file'];
+    if((int)$f['error']!==UPLOAD_ERR_OK)pout(array('ok'=>false,'message'=>'上传失败'),422);
+    $type=(string)($_POST['type']??'file');
+    $allowed=array('image'=>array('image/jpeg'=>'jpg','image/png'=>'png','image/gif'=>'gif','image/webp'=>'webp'),'video'=>array('video/mp4'=>'mp4','video/webm'=>'webm','video/quicktime'=>'mov'));
+    if(!isset($allowed[$type]))pout(array('ok'=>false,'message'=>'暂不支持该文件类型'),422);
+    $max=$type==='image'?10485760:52428800;
+    if((int)$f['size']>$max)pout(array('ok'=>false,'message'=>$type==='image'?'图片不能超过 10MB':'视频不能超过 50MB'),422);
+    $mime=(new finfo(FILEINFO_MIME_TYPE))->file($f['tmp_name']);
+    if(!isset($allowed[$type][$mime]))pout(array('ok'=>false,'message'=>'文件格式不支持'),422);
+
+    $dir=getenv('KOSHOP_UPLOAD_DIR')?:dirname(__DIR__,3).'/var/koshop_uploads';
+    if(!is_dir($dir)&&!mkdir($dir,0750,true)&&!is_dir($dir))throw new Exception('无法创建上传目录');
+    $storedName=bin2hex(random_bytes(20)).'.'.$allowed[$type][$mime];
+    $thumbnailFile=null;
+    $thumbnailName=null;
+    if($type==='video'&&isset($_FILES['thumbnail'])&&(int)$_FILES['thumbnail']['error']===UPLOAD_ERR_OK){
+        $tf=$_FILES['thumbnail'];
+        $tm=(new finfo(FILEINFO_MIME_TYPE))->file($tf['tmp_name']);
+        if(in_array($tm,array('image/jpeg','image/webp'),true)&&$tf['size']<=2097152){
+            $thumbnailFile=$tf;
+            $thumbnailName=bin2hex(random_bytes(20)).($tm==='image/webp'?'.webp':'.jpg');
+        }
+    }
+
+    $db=ezcDbInstance::get();
+    try {
+        $uploadId=koshopRegisterMediaUpload($db,$id,'buyer-'.bin2hex(random_bytes(16)),$storedName,$thumbnailName,null,$dir);
+    } catch(Throwable $e) {
+        throw new Exception('媒体上传回收表不可用，请先将 LHC 数据库升级到 DB_VERSION 357');
+    }
+
+    $filePath=rtrim($dir,'/\\\\').'/'.$storedName;
+    if(!move_uploaded_file($f['tmp_name'],$filePath)){
+        koshopRecoverFailedMediaUpload($db,$dir,$uploadId);
+        throw new Exception('保存文件失败');
+    }
+
+    $base=rtrim(getenv('KOSHOP_UPLOAD_BASE_URL')?:'https://kefu.cn12.vip/var/koshop_uploads','/');
+    $thumbUrl=$type==='image'?$base.'/'.$storedName:'';
+    if($thumbnailFile!==null&&$thumbnailName!==null){
+        $thumbnailPath=rtrim($dir,'/\\\\').'/'.$thumbnailName;
+        if(move_uploaded_file($thumbnailFile['tmp_name'],$thumbnailPath)){
+            $thumbUrl=$base.'/'.$thumbnailName;
+        }
+    }
+    $payload=array('koshopType'=>$type,'url'=>$base.'/'.$storedName,'thumbnailUrl'=>$thumbUrl,'fileName'=>ptext(basename((string)$f['name']),255),'mimeType'=>$mime,'size'=>(int)$f['size'],'text'=>$type==='image'?'图片':'视频');
+    $now=time();
+    try {
+        $m=koshopPersistPublicMediaUpload($db,$dir,$uploadId,function() use ($c,$id,$payload,$now) {
+            $message=new erLhcoreClassModelmsg();
+            $message->chat_id=$id;
+            $message->user_id=0;
+            $message->time=$now;
+            $message->msg=json_encode($payload,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES);
+            $message->saveThis();
+            $c->last_msg_id=$message->id;
+            $c->time=$now;
+            $c->user_status=0;
+            $c->updateThis();
+            return $message;
+        });
+    } catch(Throwable $e) {
+        throw $e;
+    }
+    pout(array('ok'=>true,'message'=>messageItem($m,$c)));
+}
 if($action==='send'){enforcePublicLimit('send',120,60,$sessionRateKey,30,60);$payload=pbody(16384);$rawContent=$payload['content']??'';if(is_scalar($rawContent)&&strlen((string)$rawContent)>12000)pout(array('ok'=>false,'message'=>'消息内容不能超过 12000 字节'),413);$content=ptext($rawContent,12000);if($content==='')pout(array('ok'=>false,'message'=>'消息不能为空'),422);$now=time();$m=new erLhcoreClassModelmsg();$m->chat_id=$id;$m->user_id=0;$m->time=$now;$m->msg=$content;$m->saveThis();$c->last_msg_id=$m->id;$c->time=$now;$c->user_status=0;$c->status=1;foreach(array('has_unread_messages','has_unread_op_messages','last_user_msg_time','pnd_time') as $p)setprop($c,$p,$p==='last_user_msg_time'||$p==='pnd_time'?$now:1);$c->updateThis();pout(array('ok'=>true,'message'=>messageItem($m,$c)));}
 if($action==='messages'){
     enforcePublicLimit('messages',300,60,$sessionRateKey,60,60);
