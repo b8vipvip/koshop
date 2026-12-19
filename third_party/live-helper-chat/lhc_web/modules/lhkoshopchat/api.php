@@ -517,8 +517,8 @@ try {
                 }
 
                 $scanned += count($batch);
-                $batch = koshopFilterChatsForOperator($batch, $operatorId);
                 $batchIds = array_map(function ($chat) { return (int)$chat->id; }, $batch);
+                $batch = koshopFilterChatsForOperator($batch, $operatorId);
                 $cursor = min($batchIds);
                 $batchItems = koshopChatItems($batch);
                 $items = array_merge($items, koshopFilterConversationItems($batchItems, $tab, $filter, $keyword));
@@ -650,7 +650,7 @@ try {
         $fileHash = hash_file('sha256', $f['tmp_name']);
         if (!is_string($fileHash)) throw new Exception('无法校验上传文件');
         $fileName = basename((string)$f['name']);
-        $sellerName = trim((string)($_POST['sellerName'] ?? '')) ?: 'admin';
+        $sellerName = koshopOperatorDisplayName($operatorId);
         $thumbnailFile = null;
         $thumbnailExtension = '';
         if ($type === 'video' && isset($_FILES['thumbnail']) && (int)$_FILES['thumbnail']['error'] === UPLOAD_ERR_OK) {
@@ -731,7 +731,7 @@ try {
         $requestId = koshopRequireIdempotencyKey($b['requestId'] ?? '');
         unset($b['requestId']);
         if (!in_array($b['koshopType'] ?? '', array('product_card', 'order_card'), true)) throw new Exception('卡片类型无效');
-        $sellerName = trim((string)($b['sellerName'] ?? '')) ?: 'admin';
+        $sellerName = koshopOperatorDisplayName($operatorId);
         $hashPayload = $b;
         unset($hashPayload['sellerName'], $hashPayload['sellerAvatar']);
         $payloadHash = koshopSellerReplyPayloadHash('card', $hashPayload);
@@ -854,7 +854,7 @@ try {
     }
 
     if ($action === 'read') {
-        koshopAutoAcceptChat($c, 'admin', $operatorId);
+        koshopAutoAcceptChat($c, koshopOperatorDisplayName($operatorId), $operatorId);
 
         try {
             if (method_exists('erLhcoreClassChat', 'markAsRead')) {
