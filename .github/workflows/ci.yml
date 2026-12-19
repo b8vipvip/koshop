@@ -197,6 +197,10 @@ jobs:
         working-directory: third_party/dujiao-next/user
         run: npm ci
 
+      - name: Audit buyer dependencies
+        working-directory: third_party/dujiao-next/user
+        run: npm audit --audit-level=high
+
       - name: Run buyer storefront tests
         working-directory: third_party/dujiao-next/user
         run: npm test
@@ -266,6 +270,10 @@ jobs:
       - name: Install dependencies
         working-directory: third_party/dujiao-next/admin
         run: npm ci
+
+      - name: Audit admin dependencies
+        working-directory: third_party/dujiao-next/admin
+        run: npm audit --audit-level=high
 
       - name: Build admin console
         working-directory: third_party/dujiao-next/admin
