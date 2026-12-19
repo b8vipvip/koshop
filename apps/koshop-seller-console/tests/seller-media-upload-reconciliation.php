@@ -109,6 +109,7 @@ try {
     $purgedAgain = koshopPurgeAttachedMediaUploadMetadata($db, $dir, 200000, 86400, 500);
     mediaReconcileCheck($purgedAgain['deleted_rows'] === 0, 'No additional old attached metadata should remain in this fixture');
     mediaReconcileCheck(file_exists($dir . '/' . $recentAttachedFile), 'Recent attached media must remain');
+    $db->prepare('DELETE FROM lh_koshop_media_uploads WHERE upload_id = ?')->execute(array($pendingRetainId));
 
     // A response-path error may occur after commit while the DB is temporarily
     // unreachable. The recovery handler must preserve the attached bytes and
