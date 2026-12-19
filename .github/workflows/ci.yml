@@ -145,7 +145,13 @@ jobs:
       - name: Create isolated seller-send MariaDB fixture
         if: matrix.php-version == '8.2'
         run: |
-          php -r '$pdo = new PDO("mysql:host=127.0.0.1;port=3306", "root", "root", [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]); $pdo->exec("CREATE DATABASE koshop_send_ci"); $pdo->exec("CREATE USER \'send_fixture\'@\'%\' IDENTIFIED BY \'send_fixture_password\'"); $pdo->exec("GRANT ALL PRIVILEGES ON koshop_send_ci.* TO \'send_fixture\'@\'%\'");'
+          php <<'PHP'
+          <?php
+          $pdo = new PDO('mysql:host=127.0.0.1;port=3306', 'root', 'root', [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+          $pdo->exec('CREATE DATABASE koshop_send_ci');
+          $pdo->exec("CREATE USER 'send_fixture'@'%' IDENTIFIED BY 'send_fixture_password'");
+          $pdo->exec("GRANT ALL PRIVILEGES ON koshop_send_ci.* TO 'send_fixture'@'%'");
+          PHP
 
       - name: Run MariaDB seller-send concurrency regression (required gate)
         if: matrix.php-version == '8.2'
