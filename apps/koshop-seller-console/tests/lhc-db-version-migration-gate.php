@@ -67,7 +67,7 @@ assertMigrationGate(array_keys($missingMedia) === array('chat_request', 'state_u
     'An existing media manifest table must schedule every missing lookup and cleanup index.');
 assertMigrationGate(count(erLhcoreClassUpdate::getMissingIndexQueries(array(), $requiredMediaIndexes)) === 4,
     'A table with no secondary indexes must schedule the complete required index set.');
-assertMigrationGate(count(erLhcClassUpdate::getMissingIndexQueries(array('PRIMARY', 'upload_id', 'state_created', 'chat_request', 'state_updated'), $requiredMediaIndexes)) === 0,
+assertMigrationGate(count(erLhcoreClassUpdate::getMissingIndexQueries(array('PRIMARY', 'upload_id', 'state_created', 'chat_request', 'state_updated'), $requiredMediaIndexes)) === 0,
     'A fully indexed media manifest table must not schedule duplicate indexes.');
 
 echo "PASS LHC DB version marker only advances after successful migrations." . PHP_EOL;
