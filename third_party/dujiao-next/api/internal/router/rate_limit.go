@@ -2,8 +2,11 @@ package router
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"io"
 	"strings"
 
@@ -16,6 +19,8 @@ import (
 
 // RateLimitKeyFunc 生成限流 key 的函数
 type RateLimitKeyFunc func(*gin.Context) string
+
+const rateLimitIdentityBodyMaxBytes = 64 * 1024
 
 // RateLimitRule 限流规则
 type RateLimitRule struct {
@@ -38,10 +43,22 @@ local ttl = redis.call("TTL", KEYS[1])
 return {current, ttl}
 `)
 
+
+// rateLimitRedisKey hashes potentially sensitive identities before they become
+// Redis key names. Prefix remains visible for operational grouping.
+func rateLimitRedisKey(prefix, identity string) string {
+	sum := sha256.Sum256([]byte(strings.TrimSpace(identity)))
+	hash := hex.EncodeToString(sum[:])
+	if prefix == "" {
+		return hash
+	}
+	return fmt.Sprintf("%s:%s", prefix, hash)
+}
+
 // RateLimitMiddleware Redis 频率限制中间件
 func RateLimitMiddleware(client *redis.Client, rule RateLimitRule, keyFunc RateLimitKeyFunc) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		if client == nil || rule.WindowSeconds <= 0 || rule.MaxRequests <= 0 {
+		if rule.WindowSeconds <= 0 || rule.MaxRequests <= 0 {
 			c.Next()
 			return
 		}
@@ -50,12 +67,17 @@ func RateLimitMiddleware(client *redis.Client, rule RateLimitRule, keyFunc RateL
 		if keyFunc != nil {
 			key = strings.TrimSpace(keyFunc(c))
 		}
+		if c.IsAborted() {
+			return
+		}
+		if client == nil {
+			c.Next()
+			return
+		}
 		if key == "" {
 			key = c.ClientIP()
 		}
-		if rule.Prefix != "" {
-			key = fmt.Sprintf("%s:%s", rule.Prefix, key)
-		}
+		key = rateLimitRedisKey(rule.Prefix, key)
 
 		result, err := rateLimitScript.Run(
 			c.Request.Context(),
@@ -161,11 +183,16 @@ func readJSONField(c *gin.Context, field string) string {
 	if c == nil || c.Request == nil || c.Request.Body == nil {
 		return ""
 	}
-	body, err := io.ReadAll(c.Request.Body)
+	body, err := io.ReadAll(io.LimitReader(c.Request.Body, rateLimitIdentityBodyMaxBytes+1))
 	if err != nil {
+		c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "invalid request body"})
 		return ""
 	}
-	c.Request.Body = io.NopCloser(bytes.NewBuffer(body))
+	if len(body) > rateLimitIdentityBodyMaxBytes {
+		c.AbortWithStatusJSON(http.StatusRequestEntityTooLarge, gin.H{"error": "request body too large"})
+		return ""
+	}
+	c.Request.Body = io.NopCloser(bytes.NewReader(body))
 	if len(body) == 0 {
 		return ""
 	}
