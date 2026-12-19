@@ -81,6 +81,15 @@ if [[ "$seller_deploy_changed" == true ]]; then
   systemctl restart koshop-seller-bff
   health_token=$(sed -n 's/^SELLER_BFF_HEALTH_TOKEN=//p' /etc/koshop/seller-bff.env | tail -n 1)
   if [[ -z "$health_token" ]]; then echo '[koshop] ERROR: SELLER_BFF_HEALTH_TOKEN is empty' >&2; exit 1; fi
-  health_response=$(curl --fail --silent --show-error --max-time 15 -H "X-Koshop-Health-Token: $health_token" 'http://127.0.0.1:18100/api/koshop-seller/health?deep=1')
+  health_header_file=$(mktemp /run/koshop-health-header.XXXXXX)
+  chmod 600 "$health_header_file"
+  printf 'header = "X-Koshop-Health-Token: %s"\\n' "$health_token" > "$health_header_file"
+  unset health_token
+  if ! health_response=$(curl --config "$health_header_file" --fail --silent --show-error --max-time 15 'http://127.0.0.1:18100/api/koshop-seller/health?deep=1'); then
+    rm -f "$health_header_file"
+    echo '[koshop] ERROR: authenticated deep health check failed' >&2
+    exit 1
+  fi
+  rm -f "$health_header_file"
   printf '%s' "$health_response" | node -e 'let raw="";process.stdin.on("data",c=>raw+=c);process.stdin.on("end",()=>{const h=JSON.parse(raw);if(h.ok!==true||h.stateWritable!==true||h.integrations?.dujiao?.reachable!==true||h.integrations?.lhc?.authenticated!==true)process.exit(1)})'
 fi
