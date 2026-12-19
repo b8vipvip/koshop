@@ -688,7 +688,7 @@ try {
         }
         $uploadAttached = false;
         try {
-            $response = koshopExecuteIdempotentSellerReply($id, 'media', $requestId, $payloadHash, function () use ($db, $c, $id, $f, $type, $mime, $fileName, $sellerName, $thumbnailFile, $storedName, $thumbnailName, $dir, &$uploadAttached, $uploadId) {
+            $response = koshopExecuteIdempotentSellerReply($id, 'media', $requestId, $payloadHash, function () use ($db, $c, $id, $f, $type, $mime, $fileName, $sellerName, $thumbnailFile, $storedName, $thumbnailName, $dir, &$uploadAttached, $uploadId, $operatorId) {
                 $filePath = $dir . '/' . $storedName;
                 if (!move_uploaded_file($f['tmp_name'], $filePath)) throw new Exception('保存失败');
                 $base = rtrim(getenv('KOSHOP_UPLOAD_BASE_URL') ?: 'https://kefu.cn12.vip/var/koshop_uploads', '/');
@@ -744,7 +744,7 @@ try {
         $hashPayload = $b;
         unset($hashPayload['sellerName'], $hashPayload['sellerAvatar']);
         $payloadHash = koshopSellerReplyPayloadHash('card', $hashPayload);
-        $response = koshopExecuteIdempotentSellerReply($id, 'card', $requestId, $payloadHash, function () use ($c, $id, $b, $sellerName) {
+        $response = koshopExecuteIdempotentSellerReply($id, 'card', $requestId, $payloadHash, function () use ($c, $id, $b, $sellerName, $operatorId) {
             koshopAutoAcceptChat($c, $sellerName, $operatorId);
             $m = new erLhcoreClassModelmsg();
             $m->chat_id = $id;
@@ -768,11 +768,11 @@ try {
             throw new Exception('消息内容不能为空');
         }
 
-        $sellerName = trim((string)($b['sellerName'] ?? '')) ?: 'admin';
+        $sellerName = koshopOperatorDisplayName($operatorId);
         $sellerAvatar = trim((string)($b['sellerAvatar'] ?? ''));
         $payloadHash = koshopSellerReplyPayloadHash('text', array('content' => $content));
 
-        $response = koshopExecuteIdempotentSellerReply($id, 'text', $requestId, $payloadHash, function () use ($c, $id, $content, $sellerName, $sellerAvatar) {
+        $response = koshopExecuteIdempotentSellerReply($id, 'text', $requestId, $payloadHash, function () use ($c, $id, $content, $sellerName, $sellerAvatar, $operatorId) {
             // Auto-accept, message insertion, read cursor and idempotency result
             // share the same PDO transaction.
             koshopAutoAcceptChat($c, $sellerName, $operatorId);
