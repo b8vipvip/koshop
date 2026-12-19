@@ -58,16 +58,15 @@ func rateLimitRedisKey(prefix, identity string) string {
 // RateLimitMiddleware Redis 频率限制中间件
 func RateLimitMiddleware(client *redis.Client, rule RateLimitRule, keyFunc RateLimitKeyFunc) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		if rule.WindowSeconds <= 0 || rule.MaxRequests <= 0 {
-			c.Next()
-			return
-		}
-
 		key := ""
 		if keyFunc != nil {
 			key = strings.TrimSpace(keyFunc(c))
 		}
 		if c.IsAborted() {
+			return
+		}
+		if rule.WindowSeconds <= 0 || rule.MaxRequests <= 0 {
+			c.Next()
 			return
 		}
 		if client == nil {
