@@ -73,7 +73,7 @@ operatorAccessCheck(count($visible) === 1 && (int)$visible[0]->user_id === 10, '
 
 $apiSource = file_get_contents(dirname(__DIR__, 3) . '/third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/api.php');
 operatorAccessCheck(is_string($apiSource) && strpos($apiSource, "require_once __DIR__ . '/operator-access.php';") !== false, 'The chat API must load the operator policy.');
-operatorAccessCheck(strpos($apiSource, "if (!koshopOperatorCanReadChat($c, $operatorId))") < strpos($apiSource, "if ($action === 'send-status'"), 'The common read authorization guard must run before every conversation action.');
+operatorAccessCheck(strpos($apiSource, "if (!$c || !koshopOperatorCanReadChat($c, $operatorId))") < strpos($apiSource, "if ($action === 'send-status'"), 'Missing and unauthorized conversation IDs must share a fail-closed response before every action.');
 operatorAccessCheck(strpos($apiSource, "koshopOperatorCanWriteChat($c, $operatorId)") !== false, 'Write actions must require write permission.');
 operatorAccessCheck(strpos($apiSource, "koshopFilterChatsForOperator($candidateChats, $operatorId)") !== false, 'Inbox results must be filtered before serialization.');
 operatorAccessCheck(strpos($apiSource, "koshopFilterChatsForOperator($batch, $operatorId)") !== false, 'Unread aggregates must exclude unauthorized conversations.');
