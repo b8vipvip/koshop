@@ -54,6 +54,8 @@ class ezcDbInstance {
 }
 function koshopChatVariables($chat) { return $chat->vars ?? []; }
 function koshopSafeProp($chat, $key, $default) { return $chat->$key ?? $default; }
+function koshopLoadOperatorContext($operatorId) { return array('all_departments'=>0,'allow_open_remote'=>false,'allow_open_closed'=>false); }
+function koshopFilterChatsForOperator($chats, $operatorId) { return $chats; }
 function out($body) { return $body; }
 
 $source = file_get_contents($argv[1] ?? dirname(__DIR__, 3) . '/third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/api.php');
@@ -89,6 +91,7 @@ foreach ([[499,1300,0,123], [501,1300,0,123], [502,1300,1,124],
 checkPlan(koshopUnreadCounts([$afterSend, $legacy, $noMarker]) === [1300 => 1, 1301 => 1],
     'The conversation count must retain cursor-based unread messages after seller sends.');
 $action = 'unread';
+$operatorId = 1;
 erLhcoreClassModelChat::$rows = [$noMarker, $legacy, $afterSend, ...$rows];
 $result = eval($branch);
 checkPlan($result === ['ok' => true, 'count' => 1103],
