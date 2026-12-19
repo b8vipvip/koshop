@@ -13,6 +13,7 @@ grep -Fq 'prepare_seller_bff_state_dir /var/lib/koshop-seller-bff' "$DEPLOY_SCRI
 grep -Fq 'install -m 644 "$REPO/deploy/systemd/koshop-seller-bff.service" /etc/systemd/system/koshop-seller-bff.service' "$DEPLOY_SCRIPT"
 grep -Fq 'systemctl daemon-reload' "$DEPLOY_SCRIPT"
 grep -Fq 'SELLER_BFF_HEALTH_TOKEN' "$DEPLOY_SCRIPT"
+grep -Fq 'KOSHOP_SELLER_OPERATOR_MAP' "$DEPLOY_SCRIPT"
 grep -Fq 'health?deep=1' "$DEPLOY_SCRIPT"
 grep -Fq 'curl --config "$health_header_file" --fail --silent --show-error --max-time 15' "$DEPLOY_SCRIPT"
 grep -Fq 'health_header_file=$(mktemp /run/koshop-health-header.XXXXXX)' "$DEPLOY_SCRIPT"
