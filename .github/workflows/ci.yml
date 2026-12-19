@@ -120,6 +120,14 @@ jobs:
           php apps/koshop-seller-console/tests/conversation-filters.php
           php apps/koshop-seller-console/tests/conversation-flags.php
 
+      - name: Install rsync for deployment regression
+        run: sudo apt-get update && sudo apt-get install -y rsync
+
+      - name: Run deployment safety under required PHP regression gate
+        run: |
+          bash scripts/test-deploy-rsync-preserve-config.sh
+          bash scripts/test-seller-bff-deploy.sh
+
   buyer-storefront-build:
     name: Buyer storefront build
     runs-on: ubuntu-latest
