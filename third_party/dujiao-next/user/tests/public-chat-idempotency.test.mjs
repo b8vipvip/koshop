@@ -24,6 +24,8 @@ test('retries with the same chat, operation and payload reuse the durable reques
   assert.equal(first.requestId, retry.requestId)
   assert.equal(next, 1)
   assert.equal(readPendingPublicChatRequest(storage, 7, 'text').requestId, first.requestId)
+  assert.equal(storage.getItem('koshop_public_chat_pending:7:text').includes('hello'), false,
+    'Pending local storage must not retain buyer message content in plaintext.')
 })
 
 test('different payloads and different chat sessions never share an idempotency key', () => {
