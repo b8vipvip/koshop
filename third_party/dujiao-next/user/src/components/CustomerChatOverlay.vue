@@ -393,15 +393,16 @@ const upload = async (e: Event, type: string) => {
     const thumbnail = type === 'video' ? await getVideoThumbnail(f) : null
     const fileHash = await sha256File(uploadFile)
     const thumbnailHash = thumbnail ? await sha256File(thumbnail) : ''
-    pending = pendingRequest('media', { type, fileHash, thumbnailHash, fileName: f.name, size: uploadFile.size })
+    const currentPending = pendingRequest('media', { type, fileHash, thumbnailHash, fileName: f.name, size: uploadFile.size })
+    pending = currentPending
     const fd = new FormData()
     fd.append('file', uploadFile, f.name)
     if (thumbnail) fd.append('thumbnail', thumbnail, `${f.name}.thumbnail.jpg`)
     fd.append('type', type)
-    fd.append('requestId', pending.requestId)
+    fd.append('requestId', currentPending.requestId)
 
     const data = await request('upload', { method: 'POST', body: fd, headers: {} })
-    clearPendingRequest(pending.key)
+    clearPendingRequest(currentPending.key)
     messages.value = mergePublicChatMessages(messages.value, [data.message])
     more.value = false
     await scroll()
@@ -578,11 +579,12 @@ const send = async (canRebuildSession: boolean | Event = true) => {
   try {
     if (!session.value) await start()
     if (!session.value) throw new Error('客服连接失败，请稍后重试')
-    pending = pendingRequest('text', { content })
+    const currentPending = pendingRequest('text', { content })
+    pending = currentPending
 
     const postMessage = () => request('send', {
       method: 'POST',
-      body: JSON.stringify({ content, requestId: pending!.requestId })
+      body: JSON.stringify({ content, requestId: currentPending.requestId })
     })
     let data: any
     try {
@@ -597,7 +599,7 @@ const send = async (canRebuildSession: boolean | Event = true) => {
         await start()
         if (!session.value) throw error
         data = await postMessage()
-      } else if (await reconcilePendingRequest('text', pending)) {
+      } else if (await reconcilePendingRequest('text', currentPending)) {
         if (draft.value.trim() === content) draft.value = ''
         status.value = '店铺客服在线，您可以直接留言'
         return
@@ -642,10 +644,11 @@ async function sendCard(x:any){
       ?{koshopType:'product_card',productId:x.id,title:x.title,price:x.price,cover:x.cover,url:x.url,text:`[商品] ${x.title}`}
       :{koshopType:'order_card',orderId:x.id,orderNo:x.orderNo,productTitle:x.productTitle,amount:x.amount,statusText:x.statusText,createdAt:x.createdAt,text:`[订单] ${x.orderNo}`}
     const identity=product?{type:'product_card',productId:x.id}:{type:'order_card',orderId:x.id}
-    pending=pendingRequest('card',identity)
-    payload.requestId=pending.requestId
+    const currentPending=pendingRequest('card',identity)
+    pending=currentPending
+    payload.requestId=currentPending.requestId
     const d=await request('send-card',{method:'POST',body:JSON.stringify(payload)})
-    clearPendingRequest(pending.key)
+    clearPendingRequest(currentPending.key)
     messages.value=mergePublicChatMessages(messages.value,[d.message])
     picker.value=''
     await scroll()
