@@ -244,3 +244,58 @@ function koshopCleanupStaleMediaUploads(PDO $db, $uploadDir, $now = null, $grace
         }
     }
 }
+
+/**
+ * Purge only attached manifest metadata after the audit retention period.
+ * Message rows and media files are never modified by this operation.
+ */
+function koshopPurgeAttachedMediaUploadMetadata(PDO $db, $now = null, $retentionSeconds = 2592000, $limit = 500)
+{
+    $now = $now === null ? time() : (int)$now;
+    $retentionSeconds = max(86400, (int)$retentionSeconds);
+    $limit = min(500, max(1, (int)$limit));
+    $cutoff = $now - $retentionSeconds;
+    $driver = $db->getAttribute(PDO::ATTR_DRIVER_NAME);
+    $lockName = 'koshop_media_upload_attached_purge';
+    $locked = false;
+    $result = array('deleted_rows' => 0, 'cutoff' => $cutoff);
+
+    try {
+        if ($driver === 'mysql') {
+            $lock = $db->prepare('SELECT GET_LOCK(?, 0)');
+            $lock->execute(array($lockName));
+            $locked = (int)$lock->fetchColumn() === 1;
+            if (!$locked) return $result;
+        }
+
+        $db->beginTransaction();
+        $sql = 'SELECT id FROM lh_koshop_media_uploads ' .
+            'WHERE state = 1 AND updated_at <= ? ORDER BY updated_at ASC, id ASC LIMIT ' . $limit;
+        if ($driver === 'mysql') $sql .= ' FOR UPDATE';
+        $stmt = $db->prepare($sql);
+        $stmt->execute(array($cutoff));
+        $rows = $stmt->fetchAll(PDO::FETCH_COLUMN);
+
+        if (count($rows) > 0) {
+            $placeholders = implode(',', array_fill(0, count($rows), '?'));
+            $delete = $db->prepare(
+                'DELETE FROM lh_koshop_media_uploads WHERE state = 1 AND updated_at <= ? AND id IN (' . $placeholders . ')'
+            );
+            $delete->execute(array_merge(array($cutoff), $rows));
+            $result['deleted_rows'] = $delete->rowCount();
+        }
+        $db->commit();
+        return $result;
+    } catch (Throwable $e) {
+        if ($db->inTransaction()) $db->rollBack();
+        throw $e;
+    } finally {
+        if ($locked) {
+            try {
+                $release = $db->prepare('SELECT RELEASE_LOCK(?)');
+                $release->execute(array($lockName));
+            } catch (Throwable $ignored) {
+            }
+        }
+    }
+}
