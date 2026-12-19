@@ -28,6 +28,10 @@ class erLhcoreClassUserDep {
     public static function getUserDepartaments($id, $version = 0) { return self::$departments[$id] ?? array(); }
     public static function getUserReadDepartments($id, $version = 0) { return self::$readOnly[$id] ?? array(); }
 }
+class ezcDbInstance {
+    public static $connection;
+    public static function get() { return self::$connection; }
+}
 require_once dirname(__DIR__, 3) . '/third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/operator-access.php';
 
 function operatorAccessCheck(bool $condition, string $message): void {
@@ -66,6 +70,31 @@ operatorFixture(24, 1, array('allowopenclosedchats' => true), array(), array());
 operatorAccessCheck(koshopOperatorCanReadChat(chatFixture(0, 0, 2), 24), 'Closed-chat permission allows reading closed chats.');
 operatorFixture(25, 1, array(), array(), array(), 1);
 operatorAccessCheck(!koshopOperatorCanReadChat(chatFixture(0, 0), 25), 'Disabled LHC operators must fail closed.');
+
+
+$db = new PDO('sqlite::memory:', null, null, array(PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION));
+ezcDbInstance::$connection = $db;
+$db->exec('CREATE TABLE lh_chat (id INTEGER PRIMARY KEY, user_id INTEGER, dep_id INTEGER, status INTEGER, user_status INTEGER, chat_variables TEXT, identifier TEXT)');
+$fixtures = array(
+    array(1,11,0,1), array(2,0,5,1), array(3,11,5,1), array(4,11,7,4),
+    array(5,0,6,1), array(6,10,5,1), array(7,0,5,2), array(8,11,0,2),
+    array(9,11,5,4), array(10,0,6,1), array(11,20,6,1), array(12,21,6,1),
+    array(13,0,6,2)
+);
+$insertChat = $db->prepare('INSERT INTO lh_chat (id,user_id,dep_id,status,user_status,chat_variables,identifier) VALUES (?,?,?,?,0,?,?)');
+foreach ($fixtures as $fixture) $insertChat->execute(array($fixture[0],$fixture[1],$fixture[2],$fixture[3],'{}',''));
+$scoped = koshopGetOperatorChatBatch(10, null, 500);
+$scopedIds = array_map(function ($chat) { return (int)$chat->id; }, $scoped);
+operatorAccessCheck($scopedIds === array(9,6,4,2,1), 'Restricted unread scans must SQL-filter other operators, departments and closed chats.');
+$nextScoped = koshopGetOperatorChatBatch(10, 6, 500);
+$nextIds = array_map(function ($chat) { return (int)$chat->id; }, $nextScoped);
+operatorAccessCheck($nextIds === array(4,2,1), 'Operator-scoped unread batches must preserve descending ID cursors.');
+$allAssigned = koshopGetOperatorChatBatch(20, null, 500);
+$allAssignedIds = array_map(function ($chat) { return (int)$chat->id; }, $allAssigned);
+operatorAccessCheck($allAssignedIds === array(11,10), 'All-department operators without remote permission see only unassigned or own chats.');
+operatorFixture(26, 1, array('allowopenremotechat'=>true,'allowopenclosedchats'=>true), array(), array());
+$allVisible = koshopGetOperatorChatBatch(26, null, 500);
+operatorAccessCheck(count($allVisible) === count($fixtures), 'Full-scope remote and closed permissions may see every chat for the safe aggregate path.');
 
 $visible = koshopFilterChatsForOperator(array(chatFixture(10, 5), chatFixture(11, 5)), 10);
 operatorAccessCheck(count($visible) === 1 && (int)$visible[0]->user_id === 10, 'Conversation lists must filter unauthorized chats before response serialization.');
