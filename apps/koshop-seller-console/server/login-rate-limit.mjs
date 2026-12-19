@@ -41,7 +41,7 @@ export function createLoginRateLimiter({
     }
     const keys = Object.keys(entries)
     if (keys.length > maxEntries) {
-      keys.sort((a, b) => Number(entries[a]?.windowEndsAt || 0) - Number(entries[b]?.windowEndsAt || 0))
+      keys.sort((a, b) => Math.max(Number(entries[a]?.windowEndsAt || 0), Number(entries[a]?.blockedUntil || 0)) - Math.max(Number(entries[b]?.windowEndsAt || 0), Number(entries[b]?.blockedUntil || 0)))
       for (const key of keys.slice(0, keys.length - maxEntries)) delete entries[key]
     }
   }
