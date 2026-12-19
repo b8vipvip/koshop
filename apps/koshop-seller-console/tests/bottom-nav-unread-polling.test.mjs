@@ -93,3 +93,25 @@ test('a hidden mount waits for visibility, and unmount aborts and ignores a late
   view.visibility(false)
   assert.equal(view.requests.length, 1)
 })
+
+test('an invalid successful count preserves the unread badge and the next valid zero clears it', async () => {
+  const view = setup()
+  view.mount()
+  finish(view.requests[0], 7)
+  await settle()
+  assert.equal(view.unread.value, 7)
+
+  for (const payload of [{}, null, { count: null }, { count: '0' }, { count: '' },
+    { count: true }, { count: -1 }, { count: 1.5 }, { count: Number.MAX_SAFE_INTEGER + 1 }]) {
+    view.tick()
+    view.requests.at(-1).resolve({ ok: true, json: async () => payload })
+    await settle()
+    assert.equal(view.unread.value, 7, JSON.stringify(payload))
+  }
+
+  view.tick()
+  finish(view.requests.at(-1), 0)
+  await settle()
+  assert.equal(view.unread.value, 0)
+  view.unmount()
+})
