@@ -59,9 +59,8 @@ systemctl restart php-fpm # 按服务器实际服务名调整
 ## 买家前台与客服增量部署
 
 仓库内 `deploy/deploy_koshop.sh` 会按 Git 差异检测 Dujiao-Next 买家前台、Live Helper Chat 和 Seller Console。每次构建前都会执行 `npm ci`，确保依赖与 lockfile 一致。Seller Console 构建后将 `dist/` 与 BFF `server/` 同步到 `/var/www/koshop`（与 Nginx/systemd 运行路径一致）；BFF 状态目录 `/var/lib/koshop-seller-bff` 由 `www-data` 持有，目录 0700、状态文件 0600。运行根目录固定为 `/var/www/koshop`，并与 systemd `WorkingDirectory`、Nginx `root` 保持一致；如需迁移目录，必须同步修改部署脚本、systemd 与 Nginx 配置，脚本会在重启前校验。Seller Console 部署时会安装 systemd unit 并执行 `daemon-reload`。LHC 同步会保留生产独有的 `settings/settings.ini.php`，同时继续清理过期受版本控制文件。
+媒体上传回收 cron 除了清理 24 小时以上的未完成上传，还会清理 30 天以上的 `state=1` 已附加清单元数据（可通过 `KOSHOP_MEDIA_ATTACHED_RETENTION_SECONDS` 调整，最短 1 天）。该操作只删除 manifest 元数据，不删除聊天消息引用的图片/视频文件；每次最多处理 500 条，并使用独立数据库锁避免并发清理。
 
 ```bash
 REPO=/opt/koshop BASE_REF=HEAD~1 TARGET_REF=HEAD bash /opt/koshop/deploy/deploy_koshop.sh
 ```
-
-媒体上传回收 cron 除了清理 24 小时以上的未完成上传，还会清理 30 天以上的 `state=1` 已附加清单元数据（可通过 `KOSHOP_MEDIA_ATTACHED_RETENTION_SECONDS` 调整，最短 1 天）。该操作只删除 manifest 元数据，不删除聊天消息引用的图片/视频文件；每次最多处理 500 条，并使用独立数据库锁避免并发清理。
