@@ -2219,6 +2219,7 @@ class Install
   PRIMARY KEY (`id`),
   UNIQUE KEY `upload_id` (`upload_id`),
   KEY `state_created` (`state`, `created_at`),
+  KEY `state_updated` (`state`, `updated_at`, `id`),
   KEY `chat_request` (`chat_id`, `request_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;");
 
