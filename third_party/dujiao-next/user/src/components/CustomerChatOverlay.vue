@@ -369,10 +369,15 @@ const tool = (x: string) => {
   } else if (x === '商品' || x === '订单') { void openPicker(x === '商品' ? 'products' : 'orders') } else { soon() }
 }
 
+async function sha256File(file: Blob) {
+  const digest = await crypto.subtle.digest('SHA-256', await file.arrayBuffer())
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
+}
+
 const upload = async (e: Event, type: string) => {
   const el = e.target as HTMLInputElement
   const f = el.files?.[0]
-  if (!f || !session.value) return
+  if (!f || !session.value || sendingUpload.value) return
 
   const max = type === 'image' ? 10 : 50
   if (f.size > max * 1024 * 1024) {
@@ -380,22 +385,33 @@ const upload = async (e: Event, type: string) => {
     return
   }
 
+  let pending: { key: string; requestId: string } | null = null
+  sendingUpload.value = true
   status.value = '正在上传...'
   try {
     const uploadFile = type === 'image' ? await compressImage(f) : f
     const thumbnail = type === 'video' ? await getVideoThumbnail(f) : null
+    const fileHash = await sha256File(uploadFile)
+    const thumbnailHash = thumbnail ? await sha256File(thumbnail) : ''
+    pending = pendingRequest('media', { type, fileHash, thumbnailHash, fileName: f.name, size: uploadFile.size })
     const fd = new FormData()
     fd.append('file', uploadFile, f.name)
     if (thumbnail) fd.append('thumbnail', thumbnail, `${f.name}.thumbnail.jpg`)
     fd.append('type', type)
+    fd.append('requestId', pending.requestId)
 
     const data = await request('upload', { method: 'POST', body: fd, headers: {} })
-    messages.value.push(data.message)
+    clearPendingRequest(pending.key)
+    messages.value = mergePublicChatMessages(messages.value, [data.message])
     more.value = false
     await scroll()
   } catch (err: any) {
-    if (err?.name !== 'AbortError') status.value = err.message || '上传失败，请重试'
+    if (err?.name !== 'AbortError') {
+      const reconciled = pending ? await reconcilePendingRequest('media', pending) : false
+      status.value = reconciled ? '上传成功' : (err.message || '上传失败，请重试')
+    }
   } finally {
+    sendingUpload.value = false
     emoji.value = false
     more.value = false
     el.value = ''
