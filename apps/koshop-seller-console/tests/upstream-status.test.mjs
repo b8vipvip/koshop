@@ -14,7 +14,7 @@ for (const status of [200, 301, 500, 502, 503, 504]) {
 assert.equal(mapDujiaoResponseStatus(401, 0), 401);
 assert.equal(mapDujiaoResponseStatus(200, 403), 403);
 assert.equal(mapDujiaoResponseStatus(200, 409), 409);
-assert.equal(mapDujiaoResponseStatus(200, 0), 422);
+assert.equal(mapDujiaoResponseStatus(200, 1001), 422);
 assert.equal(mapDujiaoResponseStatus(503, 0), 502);
 assert.equal(safeUpstreamErrorMessage(409, { message: '幂等键对应不同请求内容' }), '幂等键对应不同请求内容');
 assert.equal(safeUpstreamErrorMessage(422, { message: '字段校验失败' }), '字段校验失败');
