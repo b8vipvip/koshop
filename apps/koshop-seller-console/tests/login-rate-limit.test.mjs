@@ -79,3 +79,11 @@ test('stored rate-limit keys do not expose usernames or IPs', async () => {
   assert.equal(keys.includes('203.0.113.9'), false)
   assert.equal(keys.includes('private-seller@example.com'), false)
 })
+
+test('uses the original Cloudflare visitor IP behind the local tunnel', async () => {
+  const { resolveLoginClientIp } = await import('../server/login-rate-limit.mjs')
+  assert.equal(resolveLoginClientIp({ 'cf-connecting-ip': '198.51.100.7', 'x-real-ip': '127.0.0.1' }, '127.0.0.1'), '198.51.100.7')
+  assert.equal(resolveLoginClientIp({ 'x-real-ip': '203.0.113.4' }, '127.0.0.1'), '203.0.113.4')
+  assert.equal(resolveLoginClientIp({}, '127.0.0.1'), '127.0.0.1')
+  assert.equal(resolveLoginClientIp({ 'cf-connecting-ip': 'not-an-ip' }, '127.0.0.1'), '127.0.0.1')
+})
