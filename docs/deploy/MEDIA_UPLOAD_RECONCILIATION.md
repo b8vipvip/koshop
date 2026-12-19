@@ -6,7 +6,7 @@ The LHC cron entry point is:
 php cron.php -s site_admin -c cron/koshop_media_uploads
 ```
 
-It reclaims only stale pending manifests (24-hour grace, at most 100 per run). Attached uploads are retained. Cleanup requires the per-upload guard file in the selected storage directory; a CLI process pointed at a different directory must leave the manifest and files untouched.
+It reclaims only stale pending manifests (24-hour grace, at most 100 per run). Attached uploads are retained. Cleanup requires the per-upload guard file in the selected storage directory; a CLI process pointed at a different directory must leave the manifest and files untouched. The cron exits non-zero when any cleanup item fails so systemd reports a failed run instead of silently treating a mismatch as success.
 
 
 ## Apply and verify the media manifest schema (existing installations)
@@ -53,7 +53,7 @@ Before enabling the timer:
    fi
    ```
 
-   If the environment file is a symlink, check its target before editing; do not proceed with a dangling link.
+   If the environment file is a symlink, check its target before editing; do not proceed with a dangling link. The cron now requires this variable to be explicitly set to an absolute path; it no longer silently falls back to a CLI-relative default. Missing, relative, non-existent or non-writable paths fail before claiming any manifest.
 4. Confirm the PHP-FPM pool user/group and adjust `User`, `Group`, and `ReadWritePaths` in the service unit to match the deployed host. The CLI user must be able to read the LHC runtime configuration/database credentials and create/delete files in the same upload directory.
 5. Confirm the CLI PHP version and extensions match the supported LHC runtime, and that the CLI process reads the same LHC database configuration as PHP-FPM.
 6. After installing or editing the unit, run `sudo systemctl daemon-reload` and inspect `sudo systemctl cat koshop-media-reconcile.service`, including drop-ins. Confirm the environment file still supplies the configured directory, the service can write to it, and both PHP-FPM and the service resolve it to the same real directory and mount. Confirm the service and PHP-FPM use the same LHC database. Do not start the service if any of these differ. Run one manual reconciliation only after these checks pass:
@@ -63,7 +63,7 @@ sudo systemctl start koshop-media-reconcile.service
 sudo journalctl -u koshop-media-reconcile.service -n 100 --no-pager
 ```
 
-7. Inspect the log. A directory mismatch is a failed cleanup, not a successful reclaim. Confirm `removed_files`, `removed_rows`, and `failed` are plausible; verify attached media remains accessible and no recent upload is removed.
+7. Inspect the log and service result. A directory mismatch or missing guard is a failed cleanup: the cron exits with status 1 and the manifest remains in state 2 for retry. A missing/invalid configured directory exits with status 2 before claiming rows. Confirm `removed_files`, `removed_rows`, and `failed` are plausible; verify attached media remains accessible and no recent upload is removed.
 8. Only after successful manual verification, enable the hourly timer:
 
 ```sh
