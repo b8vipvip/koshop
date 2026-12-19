@@ -580,8 +580,17 @@ try {
         $items = koshopSortConversationItems($items);
         $items = koshopFilterConversationItems($items, $tab, $filter, $keyword);
         $availableTotal = count($items);
-        // Never expose the global chat count to an operator with restricted access.
-        $total = count($candidateChats);
+        // Exact global totals are safe only when this operator can see every
+        // chat in the requested scope. Restricted users receive only the count
+        // of authorized candidates in the bounded scan, never a global count.
+        $operatorContext = koshopLoadOperatorContext($operatorId);
+        $canSeeWholeScope = $operatorContext !== null
+            && $operatorContext['all_departments'] !== 0
+            && $operatorContext['allow_open_remote']
+            && ($filter !== 'closed' || $operatorContext['allow_open_closed']);
+        $total = $canSeeWholeScope
+            ? (int)erLhcoreClassModelChat::getCount($scope)
+            : count($candidateChats);
         $items = array_slice($items, ($page - 1) * $size, $size);
 
         out(array(
