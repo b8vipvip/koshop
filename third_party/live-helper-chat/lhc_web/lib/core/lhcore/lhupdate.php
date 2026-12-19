@@ -29,7 +29,14 @@ class erLhcoreClassUpdate
         $migrationFailed = false;
 
         foreach ($updateInformation as $table => $tableData) {
-            if (empty($tableData['error']) || empty($tableData['queries'])) {
+            if (empty($tableData['error'])) {
+                continue;
+            }
+            if (empty($tableData['queries'])) {
+                $migrationFailed = true;
+                $errorMessages[] = !empty($tableData['status'])
+                    ? (string)$tableData['status']
+                    : 'A required database schema check failed without a repair query';
                 continue;
             }
 
@@ -55,14 +62,55 @@ class erLhcoreClassUpdate
         return $errorMessages;
     }
 
-	    /** Return required CREATE INDEX statements whose names are absent. */
-    public static function getMissingIndexQueries($existingIndexes, $requiredIndexes) {
-        $existing = array_fill_keys(array_map('strval', (array)$existingIndexes), true);
-        $missing = array();
-        foreach ((array)$requiredIndexes as $name => $sql) {
-            if (!isset($existing[(string)$name])) $missing[(string)$name] = (string)$sql;
+	    /**
+     * Compare SHOW INDEX rows with exact required ordered columns and uniqueness.
+     * Incompatible same-name indexes are reported, never dropped or replaced automatically.
+     */
+    public static function reconcileIndexDefinitions($indexRows, $requiredIndexes) {
+        $grouped = array();
+        foreach ((array)$indexRows as $row) {
+            $name = (string)($row['Key_name'] ?? $row['key_name'] ?? '');
+            if ($name === '') continue;
+            $grouped[$name][] = array(
+                'sequence' => (int)($row['Seq_in_index'] ?? $row['seq_in_index'] ?? 0),
+                'column' => (string)($row['Column_name'] ?? $row['column_name'] ?? ''),
+                'non_unique' => (int)($row['Non_unique'] ?? $row['non_unique'] ?? 1),
+            );
         }
-        return $missing;
+        foreach ($grouped as &$rows) {
+            usort($rows, function ($a, $b) { return $a['sequence'] <=> $b['sequence']; });
+        }
+        unset($rows);
+
+        $missing = array();
+        $conflicts = array();
+        foreach ((array)$requiredIndexes as $name => $expected) {
+            $name = (string)$name;
+            if (!isset($grouped[$name])) {
+                $missing[$name] = (string)$expected['sql'];
+                continue;
+            }
+            $actual = $grouped[$name];
+            $actualColumns = array_column($actual, 'column');
+            $expectedColumns = array_values((array)$expected['columns']);
+            $expectedNonUnique = !empty($expected['unique']) ? 0 : 1;
+            $uniqueMatches = count($actual) > 0;
+            foreach ($actual as $part) {
+                if ($part['non_unique'] !== $expectedNonUnique) {
+                    $uniqueMatches = false;
+                    break;
+                }
+            }
+            if ($actualColumns !== $expectedColumns || !$uniqueMatches) {
+                $actualDescription = implode(', ', $actualColumns)
+                    . '; ' . ($uniqueMatches ? 'uniqueness matches' : 'uniqueness mismatch');
+                $expectedDescription = implode(', ', $expectedColumns)
+                    . '; ' . (!empty($expected['unique']) ? 'UNIQUE' : 'NON-UNIQUE');
+                $conflicts[$name] = $name . ' expected [' . $expectedDescription
+                    . '] but found [' . $actualDescription . ']';
+            }
+        }
+        return array('missing' => $missing, 'conflicts' => $conflicts);
     }
 
     public static function getTablesStatus($definition){
@@ -346,18 +394,23 @@ class erLhcoreClassUpdate
             );
         } else {
             $stmt = $db->query('SHOW INDEX FROM `lh_koshop_message_idempotency`');
-            $existingIndexes = array();
-            foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $indexData) $existingIndexes[] = $indexData['Key_name'] ?? $indexData['key_name'] ?? '';
-            $missingIndexes = self::getMissingIndexQueries($existingIndexes, array(
-                'chat_action_request' => "ALTER TABLE `lh_koshop_message_idempotency` ADD UNIQUE KEY `chat_action_request` (`chat_id`, `action`, `request_id`);",
-                'created_at' => "ALTER TABLE `lh_koshop_message_idempotency` ADD KEY `created_at` (`created_at`);",
-                'message_id' => "ALTER TABLE `lh_koshop_message_idempotency` ADD KEY `message_id` (`message_id`);"
+            $reconciliation = self::reconcileIndexDefinitions($stmt->fetchAll(PDO::FETCH_ASSOC), array(
+                'chat_action_request' => array('columns' => array('chat_id', 'action', 'request_id'), 'unique' => true, 'sql' => "ALTER TABLE `lh_koshop_message_idempotency` ADD UNIQUE KEY `chat_action_request` (`chat_id`, `action`, `request_id`);"),
+                'created_at' => array('columns' => array('created_at'), 'unique' => false, 'sql' => "ALTER TABLE `lh_koshop_message_idempotency` ADD KEY `created_at` (`created_at`);"),
+                'message_id' => array('columns' => array('message_id'), 'unique' => false, 'sql' => "ALTER TABLE `lh_koshop_message_idempotency` ADD KEY `message_id` (`message_id`);")
             ));
-            if ($missingIndexes) {
+            if (!empty($reconciliation['missing'])) {
                 $tablesStatus['lh_koshop_message_idempotency'] = array(
                     'error' => true,
-                    'status' => 'Koshop seller message idempotency indexes missing: ' . implode(', ', array_keys($missingIndexes)),
-                    'queries' => array_values($missingIndexes)
+                    'status' => 'Koshop seller message idempotency indexes missing: ' . implode(', ', array_keys($reconciliation['missing'])),
+                    'queries' => array_values($reconciliation['missing'])
+                );
+            }
+            if (!empty($reconciliation['conflicts'])) {
+                $tablesStatus['koshop_index_definition_conflicts_idempotency'] = array(
+                    'error' => true,
+                    'status' => 'Koshop idempotency index definitions require manual repair: ' . implode('; ', array_values($reconciliation['conflicts'])),
+                    'queries' => array()
                 );
             }
         }
@@ -433,19 +486,24 @@ class erLhcoreClassUpdate
         // index for bounded state=1 purge without scanning the full manifest.
         if ($mediaUploadTableReady) {
             $stmt = $db->query('SHOW INDEX FROM `lh_koshop_media_uploads`');
-            $existingIndexes = array();
-            foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $indexData) $existingIndexes[] = $indexData['Key_name'] ?? $indexData['key_name'] ?? '';
-            $missingIndexes = self::getMissingIndexQueries($existingIndexes, array(
-                'upload_id' => "ALTER TABLE `lh_koshop_media_uploads` ADD UNIQUE KEY `upload_id` (`upload_id`);",
-                'state_created' => "ALTER TABLE `lh_koshop_media_uploads` ADD KEY `state_created` (`state`, `created_at`);",
-                'chat_request' => "ALTER TABLE `lh_koshop_media_uploads` ADD KEY `chat_request` (`chat_id`, `request_id`);",
-                'state_updated' => "ALTER TABLE `lh_koshop_media_uploads` ADD KEY `state_updated` (`state`, `updated_at`, `id`);"
+            $reconciliation = self::reconcileIndexDefinitions($stmt->fetchAll(PDO::FETCH_ASSOC), array(
+                'upload_id' => array('columns' => array('upload_id'), 'unique' => true, 'sql' => "ALTER TABLE `lh_koshop_media_uploads` ADD UNIQUE KEY `upload_id` (`upload_id`);"),
+                'state_created' => array('columns' => array('state', 'created_at'), 'unique' => false, 'sql' => "ALTER TABLE `lh_koshop_media_uploads` ADD KEY `state_created` (`state`, `created_at`);"),
+                'chat_request' => array('columns' => array('chat_id', 'request_id'), 'unique' => false, 'sql' => "ALTER TABLE `lh_koshop_media_uploads` ADD KEY `chat_request` (`chat_id`, `request_id`);"),
+                'state_updated' => array('columns' => array('state', 'updated_at', 'id'), 'unique' => false, 'sql' => "ALTER TABLE `lh_koshop_media_uploads` ADD KEY `state_updated` (`state`, `updated_at`, `id`);")
             ));
-            if ($missingIndexes) {
+            if (!empty($reconciliation['missing'])) {
                 $tablesStatus['lh_koshop_media_uploads_index'] = array(
                     'error' => true,
-                    'status' => 'Koshop media upload indexes missing: ' . implode(', ', array_keys($missingIndexes)),
-                    'queries' => array_values($missingIndexes)
+                    'status' => 'Koshop media upload indexes missing: ' . implode(', ', array_keys($reconciliation['missing'])),
+                    'queries' => array_values($reconciliation['missing'])
+                );
+            }
+            if (!empty($reconciliation['conflicts'])) {
+                $tablesStatus['koshop_index_definition_conflicts_media'] = array(
+                    'error' => true,
+                    'status' => 'Koshop media index definitions require manual repair: ' . implode('; ', array_values($reconciliation['conflicts'])),
+                    'queries' => array()
                 );
             }
         }
