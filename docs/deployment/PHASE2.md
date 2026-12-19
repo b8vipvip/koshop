@@ -64,3 +64,9 @@ systemctl restart php-fpm # 按服务器实际服务名调整
 ```bash
 REPO=/opt/koshop BASE_REF=HEAD~1 TARGET_REF=HEAD bash /opt/koshop/deploy/deploy_koshop.sh
 ```
+
+### Seller Chat operator identity mapping
+
+The seller BFF must map each authenticated Dujiao Admin username to an existing, enabled Live Helper Chat operator ID. Configure `KOSHOP_SELLER_OPERATOR_MAP` in `/etc/koshop/seller-bff.env` as a JSON object, for example `{"seller-a":12,"seller-b":18}`. Obtain the numeric IDs from the LHC operator administration page. Usernames are matched case-insensitively. There is no default operator and no browser-supplied operator ID is trusted; an unmapped account can still access non-chat seller pages but receives HTTP 503 for chat APIs until mapped and re-logged in.
+
+The BFF injects the mapped operator ID in a server-to-server header. LHC re-loads the enabled operator and applies its current department, owner, remote-chat, closed-chat and read-only department permissions to inbox lists, unread totals, conversation detail, messages, context, send-status and all write actions. The LHC API records the mapped operator ID as the author of seller messages; it no longer assumes operator ID `1`. Do not expose `KOSHOP_SELLER_OPERATOR_MAP` or `LHC_API_TOKEN` to browser builds.
