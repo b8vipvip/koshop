@@ -20,6 +20,24 @@ $upgradeSource = file_get_contents($lhcRoot . '/lib/core/lhcore/lhupdate.php');
 $installSchema = mediaReconcileSchema($installSource, 'fresh installer');
 $upgradeSchema = mediaReconcileSchema($upgradeSource, 'database update screen');
 mediaReconcileCheck($installSchema === $upgradeSchema, 'Fresh install and database update media schemas must match');
+$cronSource = file_get_contents($lhcRoot . '/modules/lhcron/koshop_media_uploads.php');
+$serviceSource = file_get_contents(dirname(__DIR__, 3) . '/deploy/systemd/koshop-media-reconcile.service');
+$mediaEnvExample = file_get_contents(dirname(__DIR__, 3) . '/deploy/systemd/koshop-media-reconcile.env.example');
+mediaReconcileCheck(strpos($cronSource, "getenv('KOSHOP_UPLOAD_DIR')") !== false
+    && strpos($cronSource, 'realpath($uploadDirSetting)') !== false,
+    'Media cron must resolve the explicitly configured absolute upload directory.');
+mediaReconcileCheck(strpos($cronSource, "?: dirname(__DIR__, 3)") === false,
+    'Media cron must not silently fall back to a CLI-relative upload directory.');
+mediaReconcileCheck(strpos($cronSource, 'exit(2)') !== false && strpos($cronSource, 'exit(1)') !== false,
+    'Missing storage configuration and failed cleanup items must return non-zero cron status.');
+mediaReconcileCheck(strpos($serviceSource, 'EnvironmentFile=/etc/koshop/media-reconcile.env') !== false,
+    'The systemd media reconciliation service must load its explicit storage configuration.');
+$envMatch = array();
+mediaReconcileCheck(preg_match('/^KOSHOP_UPLOAD_DIR=(.+)$/m', $mediaEnvExample, $envMatch) === 1
+    && $envMatch[1][0] === DIRECTORY_SEPARATOR
+    && strpos($serviceSource, 'ReadWritePaths=' . $envMatch[1]) !== false,
+    'The systemd write allow-list must match the documented absolute media upload directory.');
+
 foreach (array('upload_id', 'chat_id', 'request_id', 'file_name', 'thumbnail_name', 'state', 'created_at', 'updated_at', 'state_created', 'state_updated', 'chat_request') as $required) {
     mediaReconcileCheck(strpos($installSchema, $required) !== false, 'Media upload schema is missing ' . $required);
 }
@@ -174,9 +192,11 @@ try {
     mediaReconcileCheck($unavailable['failed'] === 1, 'An existing but incorrect storage directory must not delete the manifest');
     mediaReconcileCheck(koshopMediaUploadState($db, $retryId) === 2, 'A wrong-directory claim must remain retryable');
     mediaReconcileCheck(file_exists($dir . '/' . $retryFile), 'A wrong-directory sweep must preserve the original media file');
+    mediaReconcileCheck(is_file($dir . '/' . koshopMediaUploadGuardName($retryId)), 'A wrong-directory sweep must preserve the original same-directory guard');
     $retried = koshopCleanupStaleMediaUploads($db, $dir, 200001, 3600, 100);
     mediaReconcileCheck($retried['removed_rows'] === 1, 'Interrupted cleanup claim must be retried');
     mediaReconcileCheck(!file_exists($dir . '/' . $retryFile), 'Retried cleanup must remove the orphan');
+    mediaReconcileCheck(!file_exists($dir . '/' . koshopMediaUploadGuardName($retryId)), 'Successful retry must remove the original guard after deleting the manifest');
 
     $outside = $dir . '-outside';
     file_put_contents($outside, 'must-not-delete');
