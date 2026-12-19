@@ -155,6 +155,7 @@ import { useRouter } from 'vue-router'
 import { useUserAuthStore } from '../stores/userAuth'
 import { compressImage, getVideoThumbnail } from '../utils/chatMedia'
 import { publicChatSessionKey } from '../utils/publicChatSession.mjs'
+import { clearPendingPublicChatRequest, getPendingPublicChatRequest, readPendingPublicChatRequest } from '../utils/publicChatIdempotency.mjs'
 import { mergePublicChatMessages, latestPublicChatMessageId } from '../utils/publicChatMessages.mjs'
 
 type Message = {
@@ -183,6 +184,8 @@ const chatViewportHeight = ref('100dvh')
 const messages = ref<Message[]>([])
 const status = ref('正在连接店铺客服…')
 const sending = ref(false)
+const sendingCard = ref(false)
+const sendingUpload = ref(false)
 const hasOlderMessages = ref(false)
 const loadingOlderMessages = ref(false)
 const list = ref<HTMLElement | null>(null)
@@ -310,6 +313,46 @@ const request = async (action: string, options: RequestInit = {}) => {
   } catch (error: any) {
     if (error?.name !== 'AbortError') console.warn('[KoshopChat]', action, { status: error?.status || 0 })
     throw error
+  }
+}
+
+function pendingStorage() {
+  try { return window.localStorage } catch {
+    return { getItem: () => null, setItem: () => {}, removeItem: () => {} }
+  }
+}
+
+function pendingRequest(kind: 'text' | 'card' | 'media', payload: unknown) {
+  if (!session.value) throw new Error('客服连接失败，请稍后重试')
+  return getPendingPublicChatRequest(pendingStorage(), session.value.id, kind, payload, () => crypto.randomUUID())
+}
+
+function clearPendingRequest(key: string) {
+  clearPendingPublicChatRequest(pendingStorage(), key)
+}
+
+async function reconcilePendingRequest(kind: 'text' | 'card' | 'media', pending: { key: string; requestId: string }) {
+  try {
+    const result = await request(`send-status?kind=${kind}&requestId=${encodeURIComponent(pending.requestId)}`)
+    if (result.status === 'committed' && result.message) {
+      messages.value = mergePublicChatMessages(messages.value, [result.message])
+      messageCursor = Math.max(messageCursor, latestPublicChatMessageId(messages.value))
+      clearPendingRequest(pending.key)
+      await scroll()
+      return true
+    }
+    if (result.status === 'processing') status.value = '正在确认上一条消息是否已发送…'
+  } catch {
+    // A timeout or unavailable status endpoint is not evidence that the send failed.
+  }
+  return false
+}
+
+async function reconcilePendingRequests() {
+  if (!session.value) return
+  for (const kind of ['text', 'card', 'media'] as const) {
+    const pending = readPendingPublicChatRequest(pendingStorage(), session.value.id, kind)
+    if (pending?.requestId) await reconcilePendingRequest(kind, pending)
   }
 }
 
