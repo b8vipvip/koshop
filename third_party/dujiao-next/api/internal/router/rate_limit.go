@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"io"
 	"strings"
 
@@ -16,6 +17,8 @@ import (
 
 // RateLimitKeyFunc 生成限流 key 的函数
 type RateLimitKeyFunc func(*gin.Context) string
+
+const rateLimitIdentityBodyMaxBytes = 64 * 1024
 
 // RateLimitRule 限流规则
 type RateLimitRule struct {
@@ -49,6 +52,9 @@ func RateLimitMiddleware(client *redis.Client, rule RateLimitRule, keyFunc RateL
 		key := ""
 		if keyFunc != nil {
 			key = strings.TrimSpace(keyFunc(c))
+		}
+		if c.IsAborted() {
+			return
 		}
 		if key == "" {
 			key = c.ClientIP()
@@ -161,11 +167,16 @@ func readJSONField(c *gin.Context, field string) string {
 	if c == nil || c.Request == nil || c.Request.Body == nil {
 		return ""
 	}
-	body, err := io.ReadAll(c.Request.Body)
+	body, err := io.ReadAll(io.LimitReader(c.Request.Body, rateLimitIdentityBodyMaxBytes+1))
 	if err != nil {
+		c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "invalid request body"})
 		return ""
 	}
-	c.Request.Body = io.NopCloser(bytes.NewBuffer(body))
+	if len(body) > rateLimitIdentityBodyMaxBytes {
+		c.AbortWithStatusJSON(http.StatusRequestEntityTooLarge, gin.H{"error": "request body too large"})
+		return ""
+	}
+	c.Request.Body = io.NopCloser(bytes.NewReader(body))
 	if len(body) == 0 {
 		return ""
 	}
