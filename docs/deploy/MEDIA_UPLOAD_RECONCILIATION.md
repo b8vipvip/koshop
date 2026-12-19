@@ -27,7 +27,7 @@ FROM lh_koshop_media_uploads
 GROUP BY state;
 ```
 
-Expected indexes are the unique `upload_id`, `state_created` on `(state, created_at)`, and `chat_request` on `(chat_id, request_id)`. The fresh installer and existing-database update definitions are regression-tested for exact DDL parity.
+Expected indexes are the unique `upload_id`, `state_created` on `(state, created_at)`, `chat_request` on `(chat_id, request_id)`, and `state_updated` on `(state, updated_at, id)`. The updater checks the exact ordered columns and uniqueness, not just index names. Truly missing indexes are added by the update page; an existing same-name index with an incompatible definition is reported as a blocking schema conflict for manual repair and is never dropped/rebuilt automatically. The fresh installer and existing-database update definitions are regression-tested for exact DDL parity.
 
 Do not manually change an LHC version marker to make the API appear upgraded. If the database-update page does not offer the media table query, first confirm the deployed `lhupdate.php` and installer files are from the same release; do not enable media uploads or the reconciliation timer until the table and indexes are verified.
 
