@@ -318,13 +318,21 @@ const request = async (action: string, options: RequestInit = {}) => {
 
 function pendingStorage() {
   try { return window.localStorage } catch {
-    return { getItem: () => null, setItem: () => {}, removeItem: () => {} }
+    const unavailable = () => { throw new Error('localStorage is unavailable') }
+    return { get length() { return 0 }, key: unavailable, getItem: unavailable, setItem: unavailable, removeItem: unavailable }
   }
 }
 
 function pendingRequest(kind: 'text' | 'card' | 'media', payload: unknown) {
   if (!session.value) throw new Error('客服连接失败，请稍后重试')
-  return getPendingPublicChatRequest(pendingStorage(), session.value.id, kind, payload, () => crypto.randomUUID())
+  try {
+    return getPendingPublicChatRequest(pendingStorage(), session.value.id, kind, payload, () => crypto.randomUUID())
+  } catch (error: any) {
+    if (error?.code === 'IDEMPOTENCY_STORAGE_UNAVAILABLE') {
+      status.value = error.message
+    }
+    throw error
+  }
 }
 
 function clearPendingRequest(key: string) {
@@ -615,7 +623,9 @@ const send = async (canRebuildSession: boolean | Event = true) => {
     status.value = '店铺客服在线，您可以直接留言'
     await scroll()
   } catch (e: any) {
-    if (e?.name !== 'AbortError') {
+    if (e?.code === 'IDEMPOTENCY_STORAGE_UNAVAILABLE') {
+      status.value = e.message
+    } else if (e?.name !== 'AbortError') {
       const reconciled = pending ? await reconcilePendingRequest('text', pending) : false
       if (!reconciled) {
         console.warn('[KoshopChat]', 'send', { status: e?.status || 0 })
