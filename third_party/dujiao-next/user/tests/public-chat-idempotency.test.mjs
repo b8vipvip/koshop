@@ -26,7 +26,7 @@ test('retries with the same chat, operation and payload reuse the durable reques
   const retry = getPendingPublicChatRequest(storage, 7, 'text', { content: 'hello' }, createId, 2000)
   assert.equal(first.requestId, retry.requestId)
   assert.equal(next, 1)
-  assert.equal(readPendingPublicChatRequest(storage, 7, 'text').requestId, first.requestId)
+  assert.equal(readPendingPublicChatRequest(storage, 7, 'text', undefined, 3000).requestId, first.requestId)
   assert.equal(storage.getItem(first.key).includes('hello'), false,
     'Pending local storage must not retain buyer message content in plaintext.')
 })
