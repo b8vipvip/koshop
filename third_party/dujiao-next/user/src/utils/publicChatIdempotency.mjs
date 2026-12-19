@@ -15,9 +15,19 @@ export function readPendingPublicChatRequest(storage, chatId, kind) {
   }
 }
 
+function payloadFingerprint(payload) {
+  const input = JSON.stringify(payload)
+  let hash = 14695981039346656037n
+  for (let index = 0; index < input.length; index++) {
+    hash ^= BigInt(input.charCodeAt(index))
+    hash = BigInt.asUintN(64, hash * 1099511628211n)
+  }
+  return hash.toString(16).padStart(16, '0')
+}
+
 export function getPendingPublicChatRequest(storage, chatId, kind, payload, createId, now = Date.now()) {
   const key = publicChatPendingKey(chatId, kind)
-  const signature = JSON.stringify(payload)
+  const signature = payloadFingerprint(payload)
   const existing = readPendingPublicChatRequest(storage, chatId, kind)
   if (existing && existing.signature === signature && Number.isFinite(existing.createdAt)
       && now >= existing.createdAt && now - existing.createdAt <= MAX_PENDING_AGE_MS) {
