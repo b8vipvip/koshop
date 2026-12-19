@@ -14,7 +14,9 @@ grep -Fq 'install -m 644 "$REPO/deploy/systemd/koshop-seller-bff.service" /etc/s
 grep -Fq 'systemctl daemon-reload' "$DEPLOY_SCRIPT"
 grep -Fq 'SELLER_BFF_HEALTH_TOKEN' "$DEPLOY_SCRIPT"
 grep -Fq 'health?deep=1' "$DEPLOY_SCRIPT"
-grep -Fq 'curl --fail --silent --show-error --max-time 15' "$DEPLOY_SCRIPT"
+grep -Fq 'curl --config "$health_header_file" --fail --silent --show-error --max-time 15' "$DEPLOY_SCRIPT"
+grep -Fq 'health_header_file=$(mktemp /run/koshop-health-header.XXXXXX)' "$DEPLOY_SCRIPT"
+grep -Fq 'unset health_token' "$DEPLOY_SCRIPT"
 if grep -Fq '[[ -d node_modules ]] || npm ci' "$DEPLOY_SCRIPT"; then
   echo "Production builds must not skip npm ci when node_modules already exists" >&2
   exit 1
