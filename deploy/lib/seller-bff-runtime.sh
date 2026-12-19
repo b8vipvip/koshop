@@ -29,3 +29,19 @@ prepare_seller_bff_state_dir() {
   chmod 700 "$state_dir"
   find "$state_dir" -type f -exec chmod 600 {} +
 }
+
+assert_seller_bff_runtime_paths() {
+  local deploy_root="$1"
+  local systemd_unit="$2"
+  local nginx_config="$3"
+  local app="apps/koshop-seller-console"
+
+  grep -Fqx "WorkingDirectory=$deploy_root/$app/server" "$systemd_unit" || {
+    echo "Seller BFF systemd WorkingDirectory does not match DEPLOY_ROOT=$deploy_root" >&2
+    return 1
+  }
+  grep -Fqx "root $deploy_root/$app/dist;" "$nginx_config" || {
+    echo "Seller Nginx document root does not match DEPLOY_ROOT=$deploy_root" >&2
+    return 1
+  }
+}
