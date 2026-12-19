@@ -2,7 +2,7 @@
 
 class erLhcoreClassUpdate
 {
-    const DB_VERSION = 357;
+    const DB_VERSION = 358;
     const LHC_RELEASE = 486;
 
 	public static function doTablesUpdate($definition){
@@ -395,10 +395,33 @@ class erLhcoreClassUpdate
   PRIMARY KEY (`id`),
   UNIQUE KEY `upload_id` (`upload_id`),
   KEY `state_created` (`state`, `created_at`),
+  KEY `state_updated` (`state`, `updated_at`, `id`),
   KEY `chat_request` (`chat_id`, `request_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;"
                 )
             );
+        }
+
+
+        // Attached upload manifests are metadata-only retention records. Add an
+        // index for bounded state=1 purge without scanning the full manifest.
+        if ($mediaUploadTableReady) {
+            $mediaUploadIndexReady = false;
+            try {
+                $stmt = $db->query("SHOW INDEX FROM `lh_koshop_media_uploads` WHERE Key_name = 'state_updated'");
+                $mediaUploadIndexReady = $stmt && $stmt->fetch(PDO::FETCH_ASSOC) !== false;
+            } catch (Exception $e) {
+                $mediaUploadIndexReady = false;
+            }
+            if (!$mediaUploadIndexReady) {
+                $tablesStatus['lh_koshop_media_uploads_index'] = array(
+                    'error' => true,
+                    'status' => 'Koshop media upload state_updated index was not found',
+                    'queries' => array(
+                        "ALTER TABLE `lh_koshop_media_uploads` ADD KEY `state_updated` (`state`, `updated_at`, `id`);"
+                    )
+                );
+            }
         }
 
 

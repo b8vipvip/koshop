@@ -21,7 +21,7 @@ function assertMigrationGate($condition, $message) {
     }
 }
 
-$marker = "UPDATE `lh_chat_config` SET value = '357' WHERE `identifier` = 'version_updates' LIMIT 1;";
+$marker = "UPDATE `lh_chat_config` SET value = '358' WHERE `identifier` = 'version_updates' LIMIT 1;";
 $migrations = array(
     'lh_koshop_media_uploads' => array('error' => true, 'queries' => array('CREATE TABLE migration_table')),
     'update_queries' => array('error' => true, 'queries' => array('ALTER TABLE migration_table ADD COLUMN x INT', $marker)),
