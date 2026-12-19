@@ -25,6 +25,7 @@ if grep -q '^third_party/live-helper-chat/' <<<"$changed"; then
 fi
 
 if grep -q '^apps/koshop-seller-console/' <<<"$changed"; then
+  assert_seller_bff_runtime_paths "$DEPLOY_ROOT" "$REPO/deploy/systemd/koshop-seller-bff.service" "$REPO/deploy/nginx/sell.cn12.vip.conf"
   echo '[koshop] building seller console and preserving seller BFF configuration'
   cd "$REPO/apps/koshop-seller-console"; npm ci; npm run build
   if [[ "$(realpath -m "$REPO")" != "$(realpath -m "$DEPLOY_ROOT")" ]]; then
