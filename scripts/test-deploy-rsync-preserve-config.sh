@@ -1,19 +1,15 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -euxo pipefail
 
 REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 DEPLOY_SCRIPT="$REPO_ROOT/deploy/deploy_koshop.sh"
 EXPECTED="rsync -a --delete --exclude='/settings/settings.ini.php'"
 
-if ! grep -Fq "$EXPECTED" "$DEPLOY_SCRIPT"; then
-  echo "LHC deployment must preserve the production-only settings.ini.php" >&2
-  exit 1
-fi
+grep -Fq "$EXPECTED" "$DEPLOY_SCRIPT" || { echo "LHC deployment must preserve the production-only settings.ini.php" >&2; exit 1; }
+echo "verified deployment exclude rule"
 
-if ! command -v rsync >/dev/null 2>&1; then
-  echo "rsync is required for the deployment safety regression" >&2
-  exit 1
-fi
+command -v rsync
+echo "verified rsync available"
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
@@ -26,7 +22,9 @@ printf '%s\n' 'old tracked application code' > "$destination_dir/app.php"
 printf '%s\n' 'stale tracked file' > "$destination_dir/stale.php"
 printf '%s\n' '<?php return ["database" => "production-secret"];' > "$destination_dir/settings/settings.ini.php"
 
-rsync -a --delete --exclude='/settings/settings.ini.php' "$source_dir/" "$destination_dir/"
+rsync -av --delete --exclude='/settings/settings.ini.php' "$source_dir/" "$destination_dir/"
+echo "verified rsync command completed"
+find "$destination_dir" -maxdepth 3 -type f -print
 
 grep -Fq 'production-secret' "$destination_dir/settings/settings.ini.php"
 grep -Fq 'new tracked application code' "$destination_dir/app.php"
