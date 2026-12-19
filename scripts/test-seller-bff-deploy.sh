@@ -28,6 +28,16 @@ test ! -e "$deploy_root/$app/dist/assets/stale.js"
 grep -Fq 'new BFF source' "$deploy_root/$app/server/server.mjs"
 test ! -e "$deploy_root/$app/server/stale.mjs"
 
+runtime_systemd="$tmp/koshop-seller-bff.service"
+runtime_nginx="$tmp/sell.cn12.vip.conf"
+printf '%s\\n' "WorkingDirectory=$deploy_root/$app/server" > "$runtime_systemd"
+printf '%s\\n' "root $deploy_root/$app/dist;" > "$runtime_nginx"
+assert_seller_bff_runtime_paths "$deploy_root" "$runtime_systemd" "$runtime_nginx"
+if assert_seller_bff_runtime_paths "$tmp/wrong-root" "$runtime_systemd" "$runtime_nginx"; then
+  echo "Mismatched systemd/Nginx paths must fail preflight" >&2
+  exit 1
+fi
+
 test_user=$(id -un)
 test_group=$(id -gn)
 prepare_seller_bff_state_dir "$state_dir" "$test_user" "$test_group"
