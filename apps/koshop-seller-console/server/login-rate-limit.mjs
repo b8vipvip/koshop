@@ -3,7 +3,7 @@ import { isIP } from 'node:net'
 
 
 export function resolveLoginClientIp(headers = {}, remoteAddress = '') {
-  for (const name of ['cf-connecting-ip', 'x-real-ip']) {
+  for (const name of ['x-real-ip', 'cf-connecting-ip']) {
     const raw = headers[name]
     const candidate = Array.isArray(raw) ? raw[0] : raw
     const value = String(candidate || '').split(',')[0].trim()
