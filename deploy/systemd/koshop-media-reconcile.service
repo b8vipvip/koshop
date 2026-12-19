@@ -15,6 +15,7 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectHome=true
 ProtectSystem=full
+# Keep this path synchronized with KOSHOP_UPLOAD_DIR in /etc/koshop/media-reconcile.env.
 ReadWritePaths=/var/www/live-helper-chat/var/koshop_uploads /var/www/live-helper-chat/lhc_web
 TimeoutStartSec=15min
 
