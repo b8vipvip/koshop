@@ -72,6 +72,30 @@ publicIdempotencyCheck(koshopPublicIdempotencyStatus($db, 7, 'text', 'request-id
     'A rolled-back operation must not leave a durable processing record.');
 
 $db->prepare('INSERT INTO lh_koshop_message_idempotency (chat_id, action, request_id, payload_hash, message_id, response_json, created_at, updated_at) VALUES (?, ?, ?, ?, 0, NULL, ?, ?)')->execute(array(7, 'public_media', 'request-id-00000004', $hash, time(), time()));
+$mediaHash = koshopPublicIdempotencyPayloadHash('media', array('fileHash' => 'abc123'));
+$db->beginTransaction();
+$media = koshopPublicIdempotencyExecuteInTransaction($db, 7, 'media', 'request-id-00000005', $mediaHash, function () {
+    return array('ok' => true, 'message' => array('id' => 105, 'type' => 'image'));
+});
+$db->commit();
+publicIdempotencyCheck($media['message']['id'] === 105
+    && koshopPublicIdempotencyStatus($db, 7, 'media', 'request-id-00000005')['status'] === 'committed',
+    'Media idempotency must work inside the upload manifest transaction.');
+$db->beginTransaction();
+$mediaReplay = koshopPublicIdempotencyExecuteInTransaction($db, 7, 'media', 'request-id-00000005', $mediaHash, function () {
+    throw new RuntimeException('A media replay must never write a second message.');
+});
+$db->rollBack();
+publicIdempotencyCheck(!empty($mediaReplay['idempotentReplay']) && $mediaReplay['message']['id'] === 105,
+    'Media retries inside an active upload transaction must return the original response.');
+$missingDb = new PDO('sqlite::memory:', null, null, array(PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION));
+try {
+    koshopPublicIdempotencyExecute($missingDb, 7, 'text', 'request-id-00000006', $hash, $create);
+    throw new RuntimeException('A missing idempotency table must fail closed.');
+} catch (KoshopPublicIdempotencyException $e) {
+    publicIdempotencyCheck($e->httpStatus === 503, 'Missing idempotency migration must return HTTP 503.');
+}
+
 publicIdempotencyCheck(koshopPublicIdempotencyStatus($db, 7, 'media', 'request-id-00000004')['status'] === 'processing',
     'Status lookup must report an existing in-flight record without guessing success.');
 
