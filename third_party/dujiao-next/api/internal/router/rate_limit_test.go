@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+
+	"github.com/redis/go-redis/v9"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -80,7 +82,9 @@ func TestRateLimitMiddlewareStopsAfterIdentityBodyAbort(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
 	called := false
-	r.Use(RateLimitMiddleware(nil, RateLimitRule{WindowSeconds: 60, MaxRequests: 1}, KeyByIPAndJSONField("email")))
+	client := redis.NewClient(&redis.Options{Addr: "127.0.0.1:1"})
+	defer client.Close()
+	r.Use(RateLimitMiddleware(client, RateLimitRule{WindowSeconds: 60, MaxRequests: 1}, KeyByIPAndJSONField("email")))
 	r.POST("/login", func(c *gin.Context) {
 		called = true
 		c.Status(http.StatusOK)
