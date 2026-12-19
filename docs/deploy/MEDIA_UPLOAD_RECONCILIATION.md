@@ -6,7 +6,7 @@ The LHC cron entry point is:
 php cron.php -s site_admin -c cron/koshop_media_uploads
 ```
 
-It reclaims only stale pending manifests (24-hour grace, at most 100 per run). Attached uploads are retained. Cleanup requires the per-upload guard file in the selected storage directory; a CLI process pointed at a different directory must leave the manifest and files untouched. The cron exits non-zero when any cleanup item fails so systemd reports a failed run instead of silently treating a mismatch as success.
+It reclaims only stale pending manifests (24-hour grace, at most 100 per run). Attached uploads are retained. Cleanup requires the per-upload guard file in the selected storage directory, and the guard is bound to that directory's filesystem device/inode identity. A copied guard on another directory or mount is not valid; a CLI process pointed at different storage must leave the manifest and files untouched. The cron exits non-zero when any cleanup item fails so systemd reports a failed run instead of silently treating a mismatch as success.
 
 
 ## Apply and verify the media manifest schema (existing installations)
@@ -77,5 +77,5 @@ systemctl list-timers koshop-media-reconcile.timer
 - The guard file prevents a CLI job pointed at another directory from consuming a manifest. A mismatch leaves rows retryable; it does not prove the configuration is correct.
 - The service template defaults to `www-data`; change it to the actual PHP-FPM pool account on hosts that use another account.
 - The 24-hour grace period is intentionally conservative. Do not lower it without a crash/retry test.
-- Legacy manifests created before guard files existed are not automatically safe to reclaim. Inventory and reconcile them separately; do not delete them solely because they are old.
+- Legacy manifests created before guard files existed, and older identity-less guards created before the device/inode binding change, are not automatically safe to reclaim. Inventory and reconcile them separately; do not delete them solely because they are old.
 - This timer is intentionally not enabled by the application deploy script. Production operators must verify the host-specific paths, user, database and runtime first.
