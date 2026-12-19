@@ -4,6 +4,19 @@ set -euo pipefail
 REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 source "$REPO_ROOT/deploy/lib/seller-bff-runtime.sh"
 
+DEPLOY_SCRIPT="$REPO_ROOT/deploy/deploy_koshop.sh"
+SERVICE_UNIT="$REPO_ROOT/deploy/systemd/koshop-seller-bff.service"
+grep -Fq 'source "$REPO/deploy/lib/seller-bff-runtime.sh"' "$DEPLOY_SCRIPT"
+grep -Fq 'assert_seller_bff_runtime_paths "$DEPLOY_ROOT"' "$DEPLOY_SCRIPT"
+grep -Fq 'sync_seller_bff_artifacts "$REPO" "$DEPLOY_ROOT"' "$DEPLOY_SCRIPT"
+grep -Fq 'prepare_seller_bff_state_dir /var/lib/koshop-seller-bff' "$DEPLOY_SCRIPT"
+if grep -Fq '[[ -d node_modules ]] || npm ci' "$DEPLOY_SCRIPT"; then
+  echo "Production builds must not skip npm ci when node_modules already exists" >&2
+  exit 1
+fi
+grep -Fq 'User=www-data' "$SERVICE_UNIT"
+grep -Fq 'UMask=0077' "$SERVICE_UNIT"
+
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 source_root="$tmp/source"
