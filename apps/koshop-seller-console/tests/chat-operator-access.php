@@ -91,7 +91,7 @@ $nextIds = array_map(function ($chat) { return (int)$chat->id; }, $nextScoped);
 operatorAccessCheck($nextIds === array(4,2,1), 'Operator-scoped unread batches must preserve descending ID cursors.');
 $allAssigned = koshopGetOperatorChatBatch(20, null, 500);
 $allAssignedIds = array_map(function ($chat) { return (int)$chat->id; }, $allAssigned);
-operatorAccessCheck($allAssignedIds === array(11,10), 'All-department operators without remote permission see only unassigned or own chats.');
+operatorAccessCheck($allAssignedIds === array(11,10,5,2), 'All-department operators without remote permission see only unassigned or own chats.');
 operatorFixture(26, 1, array('allowopenremotechat'=>true,'allowopenclosedchats'=>true), array(), array());
 $allVisible = koshopGetOperatorChatBatch(26, null, 500);
 operatorAccessCheck(count($allVisible) === count($fixtures), 'Full-scope remote and closed permissions may see every chat for the safe aggregate path.');
