@@ -1,5 +1,5 @@
 <?php
-header('Content-Type: application/json; charset=utf-8'); header('Cache-Control: no-store'); require_once __DIR__ . '/identity.php'; require_once __DIR__ . '/rate-limit.php'; require_once __DIR__ . '/order-card.php'; require_once __DIR__ . '/media-upload-reconciliation.php'; require_once __DIR__ . '/public-media-upload.php'; require_once __DIR__ . '/public-request-guard.php'; require_once __DIR__ . '/public-product-policy.php';
+header('Content-Type: application/json; charset=utf-8'); header('Cache-Control: no-store'); require_once __DIR__ . '/identity.php'; require_once __DIR__ . '/rate-limit.php'; require_once __DIR__ . '/order-card.php'; require_once __DIR__ . '/media-upload-reconciliation.php'; require_once __DIR__ . '/public-media-upload.php'; require_once __DIR__ . '/public-request-guard.php'; require_once __DIR__ . '/public-product-policy.php'; require_once __DIR__ . '/public-idempotency.php';
 $origin=$_SERVER['HTTP_ORIGIN']??''; if(in_array($origin,array('https://shop.cn12.vip','https://www.shop.cn12.vip'),true)||preg_match('#^https?://localhost(?::\d+)?$#',$origin)){header('Access-Control-Allow-Origin: '.$origin);header('Vary: Origin');} header('Access-Control-Allow-Methods: GET, POST, OPTIONS');header('Access-Control-Allow-Headers: Content-Type, Authorization');if(($_SERVER['REQUEST_METHOD']??'')==='OPTIONS'){http_response_code(204);exit;}
 function pout($v,$code=200){http_response_code($code);echo json_encode($v,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES);exit;}
 function pbody($maxBytes=16384){$raw=file_get_contents('php://input',false,null,0,(int)$maxBytes+1);if(!is_string($raw))return array();if(strlen($raw)>(int)$maxBytes)pout(array('ok'=>false,'message'=>'请求内容过大'),413);$v=json_decode($raw,true);return is_array($v)?$v:array();}
@@ -23,15 +23,52 @@ function koshopPublicAction($Params) {
 $action=koshopPublicAction($Params);if($action===null)pout(array('ok'=>false,'message'=>'接口不存在'),404);if($action==='start'&&!koshopPublicStartMethodAllowed($_SERVER['REQUEST_METHOD']??''))pout(array('ok'=>false,'message'=>'创建会话仅支持 POST'),405);$id=(int)($_GET['id']??0);$hash=(string)($_GET['hash']??'');
 try{if($action==='start'){enforcePublicLimit('start',20,300);$b=pbody(16384);$name=ptext($b['name']??'','240')?:'访客';$avatar=purl($b['avatar']??'');$browserId=ptext($b['browserId']??'',128);$product=is_array($b['product']??null)?$b['product']:array();$verifiedProductId=ptext($product['id']??'',64);$verifiedProduct=$verifiedProductId!==''?publicProductById($verifiedProductId):null;$identity=koshopVerifyBuyerIdentity();$verifiedUserId=$identity['id']??'';$c=new erLhcoreClassModelChat();$c->nick=$name;$c->hash=bin2hex(random_bytes(20));$c->time=time();$c->status=1;$c->user_id=1;$c->dep_id=1;$c->user_status=1;$identity=array('koshop_buyer_name'=>$name,'koshop_buyer_avatar'=>$avatar,'koshop_user_id'=>$verifiedUserId,'koshop_identity_verified'=>$verifiedUserId!==''?1:0,'koshop_source'=>in_array((string)($b['source']??'storefront'),array('marketing','storefront'),true)?(string)($b['source']??'storefront'):'storefront','koshop_browser_id'=>$browserId,'koshop_last_product_id'=>$verifiedProduct['productId']??'','koshop_last_product_title'=>$verifiedProduct['title']??'','koshop_last_product_price'=>$verifiedProduct['price']??'','koshop_last_product_cover'=>$verifiedProduct['cover']??'','koshop_last_product_url'=>$verifiedProduct['url']??'','koshop_guest_order_ids'=>array());$c->identifier='koshop:'.base64_encode(json_encode($identity));$c->chat_variables=json_encode($identity);$c->saveThis();pout(array('ok'=>true,'session'=>array('id'=>(int)$c->id,'hash'=>$c->hash)));}
 $c=erLhcoreClassModelChat::fetch($id);if(!$c||$hash===''||!hash_equals((string)$c->hash,$hash))pout(array('ok'=>false,'message'=>'会话无效'),403);$sessionRateKey=$id.':'.hash('sha256',$hash);
+if($action==='send-status'){
+    if(($_SERVER['REQUEST_METHOD']??'GET')!=='GET')pout(array('ok'=>false,'message'=>'发送状态查询仅支持 GET'),405);
+    enforcePublicLimit('send_status',120,300,$sessionRateKey,60,300);
+    $kind=ptext($_GET['kind']??'',16);
+    $requestId=koshopPublicRequireIdempotencyKey($_GET['requestId']??'');
+    $status=koshopPublicIdempotencyStatus(ezcDbInstance::get(),$id,$kind,$requestId);
+    pout(array_merge(array('ok'=>true),$status));
+}
 if($action==='context'){enforcePublicLimit('order_lookup',60,300,$sessionRateKey,20,300);$v=vars($c);$identity=koshopVerifyBuyerIdentity();$verifiedUserId=koshopPublicOrderUserId($v,$identity);if($verifiedUserId!==''&&trim((string)($v['koshop_user_id']??''))===''){$v['koshop_user_id']=$verifiedUserId;$v['koshop_identity_verified']=1;savevars($c,$v);}$orders=$verifiedUserId!==''?publicOrders($v,$verifiedUserId):array();if($verifiedUserId!==''){$orderCount=count($orders);if((int)($v['koshop_order_count']??-1)!==$orderCount){$v['koshop_order_count']=$orderCount;savevars($c,$v);}}pout(array('ok'=>true,'buyer'=>array('id'=>$verifiedUserId,'name'=>$v['koshop_buyer_name']??'访客','avatar'=>$v['koshop_buyer_avatar']??''),'product'=>publicProduct($v),'hasOrders'=>count($orders)>0,'orderCount'=>count($orders)));}
 if($action==='products'){enforcePublicLimit('products',120,300,$sessionRateKey,30,300);pout(array('ok'=>true,'items'=>array_values(array_filter(array(publicProduct(vars($c)))))));}
 if($action==='orders'){enforcePublicLimit('order_lookup',60,300,$sessionRateKey,20,300);$v=vars($c);$identity=koshopVerifyBuyerIdentity();$verifiedUserId=koshopPublicOrderUserId($v,$identity);if($verifiedUserId==='')pout(array('ok'=>false,'message'=>'登录后才能查看订单'),401);pout(array('ok'=>true,'items'=>publicOrders($v,$verifiedUserId)));}
-if($action==='send-card'){if(($_SERVER['REQUEST_METHOD']??'')!=='POST')pout(array('ok'=>false,'message'=>'请求方法无效'),405);enforcePublicLimit('send_card',120,60,$sessionRateKey,30,60);$b=pbody(8192);if(($b['koshopType']??'')==='order_card'){enforcePublicLimit('order_lookup',60,300,$sessionRateKey,20,300);$v=vars($c);$identity=koshopVerifyBuyerIdentity();$verifiedUserId=koshopPublicOrderUserId($v,$identity);if($verifiedUserId==='')pout(array('ok'=>false,'message'=>'登录后才能发送订单卡片'),401);$orders=publicOrders($v,$verifiedUserId);$normalized=koshopNormalizePublicOrderCard($b,$orders);if($normalized===null)pout(array('ok'=>false,'message'=>'订单不属于当前买家或订单信息无效'),403);$b=$normalized;}elseif(($b['koshopType']??'')==='product_card'){$productId=ptext($b['productId']??'',64);if($productId==='')pout(array('ok'=>false,'message'=>'商品编号无效'),422);$verifiedProduct=publicProductById($productId);if($verifiedProduct===null)pout(array('ok'=>false,'message'=>'商品不存在、已下架或商品信息无效'),404);$b=$verifiedProduct;}$m=savePublicCard($c,$id,$b);pout(array('ok'=>true,'message'=>messageItem($m,$c)));}
+if($action==='send-card'){
+    if(($_SERVER['REQUEST_METHOD']??'')!=='POST')pout(array('ok'=>false,'message'=>'请求方法无效'),405);
+    enforcePublicLimit('send_card',120,60,$sessionRateKey,30,60);
+    $b=pbody(8192);
+    $requestId=koshopPublicRequireIdempotencyKey($b['requestId']??'');
+    unset($b['requestId']);
+    if(($b['koshopType']??'')==='order_card'){
+        enforcePublicLimit('order_lookup',60,300,$sessionRateKey,20,300);
+        $v=vars($c);$identity=koshopVerifyBuyerIdentity();$verifiedUserId=koshopPublicOrderUserId($v,$identity);
+        if($verifiedUserId==='')pout(array('ok'=>false,'message'=>'登录后才能发送订单卡片'),401);
+        $orders=publicOrders($v,$verifiedUserId);$normalized=koshopNormalizePublicOrderCard($b,$orders);
+        if($normalized===null)pout(array('ok'=>false,'message'=>'订单不属于当前买家或订单信息无效'),403);
+        $b=$normalized;
+    }elseif(($b['koshopType']??'')==='product_card'){
+        $productId=ptext($b['productId']??'',64);
+        if($productId==='')pout(array('ok'=>false,'message'=>'商品编号无效'),422);
+        $verifiedProduct=publicProductById($productId);
+        if($verifiedProduct===null)pout(array('ok'=>false,'message'=>'商品不存在、已下架或商品信息无效'),404);
+        $b=$verifiedProduct;
+    }else{
+        pout(array('ok'=>false,'message'=>'卡片类型无效'),422);
+    }
+    $payloadHash=koshopPublicIdempotencyPayloadHash('card',$b);
+    $response=koshopPublicIdempotencyExecute(ezcDbInstance::get(),$id,'card',$requestId,$payloadHash,function()use($c,$id,$b){
+        $m=savePublicCard($c,$id,$b);
+        return array('ok'=>true,'message'=>messageItem($m,$c));
+    });
+    pout($response);
+}
 if($action==='upload'){
     enforcePublicLimit('upload',30,3600,$sessionRateKey,10,3600);
     $contentLength=(int)($_SERVER['CONTENT_LENGTH']??0);
     if($contentLength>54*1024*1024)pout(array('ok'=>false,'message'=>'上传请求不能超过 54MB'),413);
     if(($_SERVER['REQUEST_METHOD']??'')!=='POST'||!isset($_FILES['file']))pout(array('ok'=>false,'message'=>'请选择文件'),422);
+    $requestId=koshopPublicRequireIdempotencyKey($_POST['requestId']??'');
     $f=$_FILES['file'];
     if((int)$f['error']!==UPLOAD_ERR_OK)pout(array('ok'=>false,'message'=>'上传失败'),422);
     $type=(string)($_POST['type']??'file');
@@ -78,27 +115,51 @@ if($action==='upload'){
         }
     }
     $payload=array('koshopType'=>$type,'url'=>$base.'/'.$storedName,'thumbnailUrl'=>$thumbUrl,'fileName'=>ptext(basename((string)$f['name']),255),'mimeType'=>$mime,'size'=>(int)$f['size'],'text'=>$type==='image'?'图片':'视频');
+    $thumbnailHash=$thumbnailFile!==null?hash_file('sha256',$thumbnailFile['tmp_name']):'';
+    $payloadHash=koshopPublicIdempotencyPayloadHash('media',array('type'=>$type,'fileHash'=>$fileHash,'thumbnailHash'=>$thumbnailHash?:'','fileName'=>$payload['fileName'],'size'=>(int)$f['size']));
     $now=time();
     try {
-        $m=koshopPersistPublicMediaUpload($db,$dir,$uploadId,function() use ($c,$id,$payload,$now) {
-            $message=new erLhcoreClassModelmsg();
-            $message->chat_id=$id;
-            $message->user_id=0;
-            $message->time=$now;
-            $message->msg=json_encode($payload,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES);
-            $message->saveThis();
-            $c->last_msg_id=$message->id;
-            $c->time=$now;
-            $c->user_status=0;
-            $c->updateThis();
-            return $message;
+        $response=koshopPersistPublicMediaUpload($db,$dir,$uploadId,function() use ($db,$dir,$uploadId,$c,$id,$payload,$now,$requestId,$payloadHash) {
+            $response=koshopPublicIdempotencyExecuteInTransaction($db,$id,'media',$requestId,$payloadHash,function() use ($c,$id,$payload,$now) {
+                $message=new erLhcoreClassModelmsg();
+                $message->chat_id=$id;
+                $message->user_id=0;
+                $message->time=$now;
+                $message->msg=json_encode($payload,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES);
+                $message->saveThis();
+                $c->last_msg_id=$message->id;
+                $c->time=$now;
+                $c->user_status=0;
+                $c->updateThis();
+                return array('ok'=>true,'message'=>messageItem($message,$c));
+            });
+            if(!empty($response['idempotentReplay']))throw new KoshopPublicIdempotencyReplay($response);
+            return $response;
         });
-    } catch(Throwable $e) {
-        throw $e;
+    } catch(KoshopPublicIdempotencyReplay $replay) {
+        pout($replay->response);
     }
-    pout(array('ok'=>true,'message'=>messageItem($m,$c)));
+    pout($response);
 }
-if($action==='send'){enforcePublicLimit('send',120,60,$sessionRateKey,30,60);$payload=pbody(16384);$rawContent=$payload['content']??'';if(is_scalar($rawContent)&&strlen((string)$rawContent)>12000)pout(array('ok'=>false,'message'=>'消息内容不能超过 12000 字节'),413);$content=ptext($rawContent,12000);if($content==='')pout(array('ok'=>false,'message'=>'消息不能为空'),422);$now=time();$m=new erLhcoreClassModelmsg();$m->chat_id=$id;$m->user_id=0;$m->time=$now;$m->msg=$content;$m->saveThis();$c->last_msg_id=$m->id;$c->time=$now;$c->user_status=0;$c->status=1;foreach(array('has_unread_messages','has_unread_op_messages','last_user_msg_time','pnd_time') as $p)setprop($c,$p,$p==='last_user_msg_time'||$p==='pnd_time'?$now:1);$c->updateThis();pout(array('ok'=>true,'message'=>messageItem($m,$c)));}
+if($action==='send'){
+    if(($_SERVER['REQUEST_METHOD']??'')!=='POST')pout(array('ok'=>false,'message'=>'请求方法无效'),405);
+    enforcePublicLimit('send',120,60,$sessionRateKey,30,60);
+    $payload=pbody(16384);
+    $requestId=koshopPublicRequireIdempotencyKey($payload['requestId']??'');
+    $rawContent=$payload['content']??'';
+    if(is_scalar($rawContent)&&strlen((string)$rawContent)>12000)pout(array('ok'=>false,'message'=>'消息内容不能超过 12000 字节'),413);
+    $content=ptext($rawContent,12000);
+    if($content==='')pout(array('ok'=>false,'message'=>'消息不能为空'),422);
+    $payloadHash=koshopPublicIdempotencyPayloadHash('text',array('content'=>$content));
+    $response=koshopPublicIdempotencyExecute(ezcDbInstance::get(),$id,'text',$requestId,$payloadHash,function()use($c,$id,$content){
+        $now=time();$m=new erLhcoreClassModelmsg();$m->chat_id=$id;$m->user_id=0;$m->time=$now;$m->msg=$content;$m->saveThis();
+        $c->last_msg_id=$m->id;$c->time=$now;$c->user_status=0;$c->status=1;
+        foreach(array('has_unread_messages','has_unread_op_messages','last_user_msg_time','pnd_time') as $p)setprop($c,$p,$p==='last_user_msg_time'||$p==='pnd_time'?$now:1);
+        $c->updateThis();
+        return array('ok'=>true,'message'=>messageItem($m,$c));
+    });
+    pout($response);
+}
 if($action==='messages'){
     enforcePublicLimit('messages',300,60,$sessionRateKey,60,60);
     if(($_SERVER['REQUEST_METHOD']??'GET')!=='GET')pout(array('ok'=>false,'message'=>'消息历史接口仅支持 GET'),405);
@@ -139,4 +200,4 @@ if($action==='messages'){
         'nextAfterId'=>$lastId
     )));
 }}
-catch(Throwable $e){error_log('koshop public chat: '.$e->getMessage());pout(array('ok'=>false,'message'=>'客服服务暂时不可用'),500);}pout(array('ok'=>false,'message'=>'接口不存在'),404);
+catch(Throwable $e){error_log('koshop public chat: '.$e->getMessage());$status=$e instanceof KoshopPublicIdempotencyException?$e->httpStatus:500;pout(array('ok'=>false,'message'=>$e->getMessage()===''?'客服服务暂时不可用':$e->getMessage()),$status);}pout(array('ok'=>false,'message'=>'接口不存在'),404);
