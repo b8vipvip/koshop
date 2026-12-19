@@ -77,7 +77,7 @@
             </div>
           </div>
 
-          <div v-if="picker" class="mb-2 max-h-72 overflow-y-auto rounded-xl bg-white p-3 shadow"><b>{{picker==='products'?'选择商品':'选择订单'}}</b><button v-for="x in choices" :key="x.id" class="mt-2 block w-full rounded-lg bg-slate-100 p-3 text-left" @click="sendCard(x)"><b>{{picker==='products'?x.title:x.orderNo}}</b><p>{{picker==='products'?'¥'+x.price:(x.productTitle+' · ¥'+x.amount+' · '+x.statusText)}}</p></button></div>
+          <div v-if="picker" class="mb-2 max-h-72 overflow-y-auto rounded-xl bg-white p-3 shadow"><b>{{picker==='products'?'选择商品':'选择订单'}}</b><button v-for="x in choices" :key="x.id" class="mt-2 block w-full rounded-lg bg-slate-100 p-3 text-left" @click="sendCard(x)" :disabled="sendingCard"><b>{{picker==='products'?x.title:x.orderNo}}</b><p>{{picker==='products'?'¥'+x.price:(x.productTitle+' · ¥'+x.amount+' · '+x.statusText)}}</p></button></div>
 
           <div v-if="more" class="mb-2 rounded-xl bg-white p-3 shadow-[0_-2px_12px_rgba(0,0,0,.06)]">
             <div class="grid grid-cols-4 gap-3 text-center">
@@ -155,6 +155,7 @@ import { useRouter } from 'vue-router'
 import { useUserAuthStore } from '../stores/userAuth'
 import { compressImage, getVideoThumbnail } from '../utils/chatMedia'
 import { publicChatSessionKey } from '../utils/publicChatSession.mjs'
+import { clearPendingPublicChatRequest, getPendingPublicChatRequest, readPendingPublicChatRequest } from '../utils/publicChatIdempotency.mjs'
 import { mergePublicChatMessages, latestPublicChatMessageId } from '../utils/publicChatMessages.mjs'
 
 type Message = {
@@ -183,6 +184,8 @@ const chatViewportHeight = ref('100dvh')
 const messages = ref<Message[]>([])
 const status = ref('正在连接店铺客服…')
 const sending = ref(false)
+const sendingCard = ref(false)
+const sendingUpload = ref(false)
 const hasOlderMessages = ref(false)
 const loadingOlderMessages = ref(false)
 const list = ref<HTMLElement | null>(null)
@@ -313,6 +316,46 @@ const request = async (action: string, options: RequestInit = {}) => {
   }
 }
 
+function pendingStorage() {
+  try { return window.localStorage } catch {
+    return { getItem: () => null, setItem: () => {}, removeItem: () => {} }
+  }
+}
+
+function pendingRequest(kind: 'text' | 'card' | 'media', payload: unknown) {
+  if (!session.value) throw new Error('客服连接失败，请稍后重试')
+  return getPendingPublicChatRequest(pendingStorage(), session.value.id, kind, payload, () => crypto.randomUUID())
+}
+
+function clearPendingRequest(key: string) {
+  clearPendingPublicChatRequest(pendingStorage(), key)
+}
+
+async function reconcilePendingRequest(kind: 'text' | 'card' | 'media', pending: { key: string; requestId: string }) {
+  try {
+    const result = await request(`send-status?kind=${kind}&requestId=${encodeURIComponent(pending.requestId)}`)
+    if (result.status === 'committed' && result.message) {
+      messages.value = mergePublicChatMessages(messages.value, [result.message])
+      messageCursor = Math.max(messageCursor, latestPublicChatMessageId(messages.value))
+      clearPendingRequest(pending.key)
+      await scroll()
+      return true
+    }
+    if (result.status === 'processing') status.value = '正在确认上一条消息是否已发送…'
+  } catch {
+    // A timeout or unavailable status endpoint is not evidence that the send failed.
+  }
+  return false
+}
+
+async function reconcilePendingRequests() {
+  if (!session.value) return
+  for (const kind of ['text', 'card', 'media'] as const) {
+    const pending = readPendingPublicChatRequest(pendingStorage(), session.value.id, kind)
+    if (pending?.requestId) await reconcilePendingRequest(kind, pending)
+  }
+}
+
 const tool = (x: string) => {
   more.value = false
   emoji.value = false
@@ -326,10 +369,15 @@ const tool = (x: string) => {
   } else if (x === '商品' || x === '订单') { void openPicker(x === '商品' ? 'products' : 'orders') } else { soon() }
 }
 
+async function sha256File(file: Blob) {
+  const digest = await crypto.subtle.digest('SHA-256', await file.arrayBuffer())
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
+}
+
 const upload = async (e: Event, type: string) => {
   const el = e.target as HTMLInputElement
   const f = el.files?.[0]
-  if (!f || !session.value) return
+  if (!f || !session.value || sendingUpload.value) return
 
   const max = type === 'image' ? 10 : 50
   if (f.size > max * 1024 * 1024) {
@@ -337,22 +385,33 @@ const upload = async (e: Event, type: string) => {
     return
   }
 
+  let pending: { key: string; requestId: string } | null = null
+  sendingUpload.value = true
   status.value = '正在上传...'
   try {
     const uploadFile = type === 'image' ? await compressImage(f) : f
     const thumbnail = type === 'video' ? await getVideoThumbnail(f) : null
+    const sourceFileHash = await sha256File(f)
+    const currentPending = pendingRequest('media', { type, sourceFileHash, fileName: f.name, size: f.size, lastModified: f.lastModified })
+    pending = currentPending
     const fd = new FormData()
     fd.append('file', uploadFile, f.name)
     if (thumbnail) fd.append('thumbnail', thumbnail, `${f.name}.thumbnail.jpg`)
     fd.append('type', type)
+    fd.append('requestId', currentPending.requestId)
 
     const data = await request('upload', { method: 'POST', body: fd, headers: {} })
-    messages.value.push(data.message)
+    clearPendingRequest(currentPending.key)
+    messages.value = mergePublicChatMessages(messages.value, [data.message])
     more.value = false
     await scroll()
   } catch (err: any) {
-    if (err?.name !== 'AbortError') status.value = err.message || '上传失败，请重试'
+    if (err?.name !== 'AbortError') {
+      const reconciled = pending ? await reconcilePendingRequest('media', pending) : false
+      status.value = reconciled ? '上传成功' : (err.message || '上传失败，请重试')
+    }
   } finally {
+    sendingUpload.value = false
     emoji.value = false
     more.value = false
     el.value = ''
@@ -480,6 +539,7 @@ const start = async () => {
     if (startVersion !== identityVersion) return
     await loadContext()
     await load()
+    await reconcilePendingRequests()
 
     if (startVersion !== identityVersion) return
     startPolling()
@@ -513,31 +573,42 @@ const send = async (canRebuildSession: boolean | Event = true) => {
   const content = draft.value.trim()
   if (!content || isComposing.value || sending.value) return
   sending.value = true
+  let pending: { key: string; requestId: string } | null = null
 
   try {
     if (!session.value) await start()
     if (!session.value) throw new Error('客服连接失败，请稍后重试')
+    const currentPending = pendingRequest('text', { content })
+    pending = currentPending
 
     const postMessage = () => request('send', {
       method: 'POST',
-      body: JSON.stringify({ content })
+      body: JSON.stringify({ content, requestId: currentPending.requestId })
     })
     let data: any
     try {
       data = await postMessage()
     } catch (error: any) {
       const invalidSession = error?.status === 403 || String(error?.message).includes('会话无效')
-      if (canRebuildSession === false || !invalidSession) throw error
-      clearSession()
-      session.value = null
-      messagesLoaded = false
-      messageCursor = 0
-      await start()
-      if (!session.value) throw error
-      data = await postMessage()
+      if (canRebuildSession !== false && invalidSession) {
+        clearSession()
+        session.value = null
+        messagesLoaded = false
+        messageCursor = 0
+        await start()
+        if (!session.value) throw error
+        data = await postMessage()
+      } else if (await reconcilePendingRequest('text', currentPending)) {
+        if (draft.value.trim() === content) draft.value = ''
+        status.value = '店铺客服在线，您可以直接留言'
+        return
+      } else {
+        throw error
+      }
     }
 
     if (!data.ok || !data.message) throw new Error(data.message || '消息发送失败，请重试')
+    clearPendingRequest(currentPending.key)
     messages.value = mergePublicChatMessages(messages.value, [data.message])
     messageCursor = Math.max(messageCursor, latestPublicChatMessageId(messages.value))
     if (draft.value.trim() === content) draft.value = ''
@@ -545,8 +616,11 @@ const send = async (canRebuildSession: boolean | Event = true) => {
     await scroll()
   } catch (e: any) {
     if (e?.name !== 'AbortError') {
-      console.warn('[KoshopChat]', 'send', { status: e?.status || 0 })
-      status.value = '消息发送失败，请稍后重试'
+      const reconciled = pending ? await reconcilePendingRequest('text', pending) : false
+      if (!reconciled) {
+        console.warn('[KoshopChat]', 'send', { status: e?.status || 0 })
+        status.value = '消息发送失败，请稍后重试'
+      }
     }
   } finally {
     sending.value = false
@@ -559,7 +633,34 @@ const recentProduct=()=>{try{return JSON.parse(localStorage.getItem('koshop_last
 
 async function loadContext(){try{context.value=await request('context')}catch{context.value={}}}
 async function openPicker(kind:string){try{const d=await request(kind);choices.value=d.items||[];picker.value=kind}catch{picker.value=''}}
-async function sendCard(x:any){try{const product=picker.value==='products';const payload=product?{koshopType:'product_card',productId:x.id,title:x.title,price:x.price,cover:x.cover,url:x.url,text:`[商品] ${x.title}`}:{koshopType:'order_card',orderId:x.id,orderNo:x.orderNo,productTitle:x.productTitle,amount:x.amount,statusText:x.statusText,createdAt:x.createdAt,text:`[订单] ${x.orderNo}`};const d=await request('send-card',{method:'POST',body:JSON.stringify(payload)});messages.value.push(d.message);picker.value='';await scroll()}catch(error:any){if(error?.name!=='AbortError')status.value=error.message||'卡片发送失败，请重试'}}
+async function sendCard(x:any){
+  if(sendingCard.value)return
+  sendingCard.value=true
+  let pending:{key:string;requestId:string}|null=null
+  try{
+    const product=picker.value==='products'
+    const payload:any=product
+      ?{koshopType:'product_card',productId:x.id,title:x.title,price:x.price,cover:x.cover,url:x.url,text:`[商品] ${x.title}`}
+      :{koshopType:'order_card',orderId:x.id,orderNo:x.orderNo,productTitle:x.productTitle,amount:x.amount,statusText:x.statusText,createdAt:x.createdAt,text:`[订单] ${x.orderNo}`}
+    const identity=product?{type:'product_card',productId:x.id}:{type:'order_card',orderId:x.id}
+    const currentPending=pendingRequest('card',identity)
+    pending=currentPending
+    payload.requestId=currentPending.requestId
+    const d=await request('send-card',{method:'POST',body:JSON.stringify(payload)})
+    clearPendingRequest(currentPending.key)
+    messages.value=mergePublicChatMessages(messages.value,[d.message])
+    picker.value=''
+    await scroll()
+  }catch(error:any){
+    if(error?.name!=='AbortError'){
+      const reconciled=pending?await reconcilePendingRequest('card',pending):false
+      if(reconciled)picker.value=''
+      else status.value=error.message||'卡片发送失败，请重试'
+    }
+  }finally{
+    sendingCard.value=false
+  }
+}
 function openCard(url:string){if(url){close();location.href=url}}
 function openOrder(card:any){close();void router.push(auth.isAuthenticated?`/me/orders/${card.id}`:`/guest/orders/${card.orderNo}`)}
 

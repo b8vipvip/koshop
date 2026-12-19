@@ -16,6 +16,8 @@ publicStartGuardCheck(koshopPublicResolveAction(array(), '/index.php/koshopchat/
     'An explicit start route must resolve to start.');
 publicStartGuardCheck(koshopPublicResolveAction(array(), '/index.php/koshopchat/public/(action)/send') === 'send',
     'Legacy action routes must remain supported.');
+publicStartGuardCheck(koshopPublicResolveAction(array(), '/index.php/koshopchat/public/(action)/send-status') === 'send-status',
+    'Public send-status reconciliation must resolve as an explicit action.');
 publicStartGuardCheck(koshopPublicResolveAction(array(), '/index.php/koshopchat/public/not-a-real-action') === null,
     'Unknown routes must not fall back to start.');
 publicStartGuardCheck(koshopPublicResolveAction(array('user_parameters_unordered' => array('action' => 'bogus')), '/index.php/koshopchat/public') === null,

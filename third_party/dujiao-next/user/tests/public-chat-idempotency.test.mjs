@@ -1,0 +1,62 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import {
+  clearPendingPublicChatRequest,
+  getPendingPublicChatRequest,
+  readPendingPublicChatRequest,
+} from '../src/utils/publicChatIdempotency.mjs'
+
+function memoryStorage() {
+  const values = new Map()
+  return {
+    getItem: key => values.get(key) ?? null,
+    setItem: (key, value) => values.set(key, String(value)),
+    removeItem: key => values.delete(key),
+  }
+}
+
+test('retries with the same chat, operation and payload reuse the durable request ID', () => {
+  const storage = memoryStorage()
+  let next = 0
+  const createId = () => `request-${++next}-000000000000`
+  const first = getPendingPublicChatRequest(storage, 7, 'text', { content: 'hello' }, createId, 1000)
+  const retry = getPendingPublicChatRequest(storage, 7, 'text', { content: 'hello' }, createId, 2000)
+  assert.equal(first.requestId, retry.requestId)
+  assert.equal(next, 1)
+  assert.equal(readPendingPublicChatRequest(storage, 7, 'text').requestId, first.requestId)
+  assert.equal(storage.getItem('koshop_public_chat_pending:7:text').includes('hello'), false,
+    'Pending local storage must not retain buyer message content in plaintext.')
+})
+
+test('different payloads and different chat sessions never share an idempotency key', () => {
+  const storage = memoryStorage()
+  let next = 0
+  const createId = () => `request-${++next}-000000000000`
+  const first = getPendingPublicChatRequest(storage, 7, 'text', { content: 'hello' }, createId, 1000)
+  const changed = getPendingPublicChatRequest(storage, 7, 'text', { content: 'world' }, createId, 2000)
+  const otherChat = getPendingPublicChatRequest(storage, 8, 'text', { content: 'hello' }, createId, 2000)
+  assert.notEqual(first.requestId, changed.requestId)
+  assert.notEqual(first.requestId, otherChat.requestId)
+})
+
+test('a successful operation clears its pending key so intentional identical sends get a new ID', () => {
+  const storage = memoryStorage()
+  let next = 0
+  const createId = () => `request-${++next}-000000000000`
+  const first = getPendingPublicChatRequest(storage, 7, 'card', { productId: 'p1' }, createId, 1000)
+  clearPendingPublicChatRequest(storage, first.key)
+  const second = getPendingPublicChatRequest(storage, 7, 'card', { productId: 'p1' }, createId, 2000)
+  assert.notEqual(first.requestId, second.requestId)
+})
+
+test('expired and storage-restricted pending entries fail safely', () => {
+  const storage = memoryStorage()
+  let next = 0
+  const createId = () => `request-${++next}-000000000000`
+  const first = getPendingPublicChatRequest(storage, 7, 'media', { file: 'a' }, createId, 1000)
+  const expired = getPendingPublicChatRequest(storage, 7, 'media', { file: 'a' }, createId, 1000 + 24 * 60 * 60 * 1000 + 1)
+  assert.notEqual(first.requestId, expired.requestId)
+  const unavailable = { getItem() { throw new Error('blocked') }, setItem() { throw new Error('blocked') }, removeItem() { throw new Error('blocked') } }
+  const fallback = getPendingPublicChatRequest(unavailable, 7, 'text', { content: 'x' }, createId, 5000)
+  assert.match(fallback.requestId, /^request-/)
+})
