@@ -24,7 +24,7 @@ if grep -q '^third_party/live-helper-chat/' <<<"$changed"; then
   rm -rf /var/www/live-helper-chat/lhc_web/cache/cacheconfig/* /var/www/live-helper-chat/lhc_web/cache/compiledtemplates/*
 fi
 
-if grep -Eq '^(apps/koshop-seller-console/|deploy/deploy_koshop.sh|deploy/lib/seller-bff-runtime.sh|deploy/systemd/koshop-seller-bff.service|deploy/nginx/sell.cn12.vip.conf)
+if grep -Eq '^(apps/koshop-seller-console/|deploy/deploy_koshop.sh|deploy/lib/seller-bff-runtime.sh|deploy/systemd/koshop-seller-bff.service)
   assert_seller_bff_runtime_paths "$DEPLOY_ROOT" "$REPO/deploy/systemd/koshop-seller-bff.service" "$REPO/deploy/nginx/sell.cn12.vip.conf"
   echo '[koshop] building seller console and preserving seller BFF configuration'
   cd "$REPO/apps/koshop-seller-console"; npm ci; npm run build
