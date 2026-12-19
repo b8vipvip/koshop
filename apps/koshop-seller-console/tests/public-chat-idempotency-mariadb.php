@@ -1,0 +1,126 @@
+<?php
+declare(strict_types=1);
+require_once dirname(__DIR__, 3) . '/third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/public-idempotency.php';
+
+[$script, $folder, $mode, $actor, $case, $kind] = array_pad($argv, 6, '');
+$root = dirname(__DIR__, 3) . '/third_party/live-helper-chat/lhc_web';
+
+function publicMariaSchema(string $root): string {
+    $ddls = array();
+    foreach (array('cli/lib/install.php', 'lib/core/lhcore/lhupdate.php') as $file) {
+        $contents = file_get_contents($root . '/' . $file);
+        $count = preg_match_all('/CREATE TABLE IF NOT EXISTS `lh_koshop_message_idempotency`[^"]+?;/', $contents, $matches);
+        if ($count !== 1) throw new RuntimeException('Expected one public idempotency ledger schema in ' . $file);
+        $ddls[] = str_replace('\\n', "\n", $matches[0][0]);
+    }
+    if ($ddls[0] !== $ddls[1]) throw new RuntimeException('Install and migration public idempotency schemas differ');
+    return $ddls[0];
+}
+function publicMariaDb(): PDO {
+    $db = new PDO('mysql:host=127.0.0.1;port=3306;dbname=koshop_send_ci;charset=utf8mb4',
+        'send_fixture', 'send_fixture_password', array(
+            PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+            PDO::ATTR_EMULATE_PREPARES => false
+        ));
+    if ($db->query('SELECT DATABASE()')->fetchColumn() !== 'koshop_send_ci') throw new RuntimeException('Wrong public idempotency fixture database');
+    $db->exec('SET SESSION innodb_lock_wait_timeout = 8');
+    return $db;
+}
+function publicMariaExecute(PDO $db, int $chatId, string $kind, string $requestId, string $payload, callable $writer): array {
+    $hash = koshopPublicIdempotencyPayloadHash($kind, array('content' => $payload));
+    if ($kind !== 'media') {
+        return koshopPublicIdempotencyExecute($db, $chatId, $kind, $requestId, $hash, $writer);
+    }
+    $db->beginTransaction();
+    try {
+        $response = koshopPublicIdempotencyExecuteInTransaction($db, $chatId, $kind, $requestId, $hash, $writer);
+        $db->commit();
+        return $response;
+    } catch (Throwable $e) {
+        if ($db->inTransaction()) $db->rollBack();
+        throw $e;
+    }
+}
+
+if ($mode === 'schema') {
+    echo publicMariaSchema($root), PHP_EOL;
+    exit;
+}
+$db = publicMariaDb();
+if ($mode === 'init') {
+    $ledgerExists = (bool)$db->query("SHOW TABLES LIKE 'lh_koshop_message_idempotency'")->fetchColumn();
+    $messagesExist = (bool)$db->query("SHOW TABLES LIKE 'lh_msg'")->fetchColumn();
+    if (!$ledgerExists) $db->exec(publicMariaSchema($root));
+    if (!$messagesExist) {
+        $db->exec('CREATE TABLE lh_msg (id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, chat_id BIGINT UNSIGNED NOT NULL, msg TEXT NOT NULL) ENGINE=InnoDB');
+    }
+    exit;
+}
+$chatId = 7000 + (int)$case;
+$requestId = 'public-req-' . (int)$case . '-0000000000';
+if ($mode === 'verify') {
+    $messages = $db->prepare('SELECT id, msg FROM lh_msg WHERE chat_id = ?');
+    $messages->execute(array($chatId));
+    $ledger = $db->prepare('SELECT request_id, action, message_id FROM lh_koshop_message_idempotency WHERE chat_id = ?');
+    $ledger->execute(array($chatId));
+    echo json_encode(array($messages->fetchAll(PDO::FETCH_ASSOC), $ledger->fetchAll(PDO::FETCH_ASSOC)), JSON_THROW_ON_ERROR);
+    exit;
+}
+if ($mode === 'status') {
+    echo json_encode(koshopPublicIdempotencyStatus($db, $chatId, $kind, $requestId), JSON_THROW_ON_ERROR);
+    exit;
+}
+if ($mode === 'check-lock') {
+    $follower = (int)file_get_contents($folder . '/follower-connection');
+    $threads = $db->query('SHOW FULL PROCESSLIST')->fetchAll(PDO::FETCH_ASSOC);
+    foreach ($threads as $thread) {
+        if ((int)$thread['Id'] === $follower && (float)($thread['Time'] ?? 0) >= 1
+            && preg_match('/^(DELETE|INSERT).*lh_koshop_message_idempotency/i', (string)$thread['Info'])) {
+            echo json_encode(true);
+            exit;
+        }
+    }
+    echo json_encode(false);
+    exit;
+}
+if ($actor === 'B') {
+    file_put_contents($folder . '/follower-connection.tmp', (string)$db->query('SELECT CONNECTION_ID()')->fetchColumn());
+    rename($folder . '/follower-connection.tmp', $folder . '/follower-connection');
+}
+$content = $mode === 'conflict' ? 'Different public payload' : 'Synthetic public payload';
+try {
+    $response = publicMariaExecute($db, $chatId, $kind, $requestId, $content,
+        function () use ($db, $mode, $folder, $actor, $content, $chatId): array {
+            touch($folder . '/callback-' . $actor);
+            $insert = $db->prepare('INSERT INTO lh_msg(chat_id,msg) VALUES(?,?)');
+            $insert->execute(array($chatId, $content));
+            $messageId = (int)$db->lastInsertId();
+            if ($actor === 'A' && $mode !== 'lost-response') {
+                $deadline = microtime(true) + 7;
+                do {
+                    clearstatcache();
+                    if (file_exists($folder . '/release')) break;
+                    usleep(1000);
+                } while (microtime(true) < $deadline);
+                if (!file_exists($folder . '/release')) throw new RuntimeException('public fixture timed out');
+                if ($mode === 'rollback') throw new RuntimeException('synthetic public callback failure');
+            }
+            return array('ok' => true, 'message' => array('id' => $messageId, 'content' => $content));
+        });
+    if ($mode === 'lost-response') {
+        file_put_contents($folder . '/committed', '1');
+        $deadline = microtime(true) + 10;
+        do {
+            clearstatcache();
+            if (file_exists($folder . '/release-lost')) break;
+            usleep(1000);
+        } while (microtime(true) < $deadline);
+        if (!file_exists($folder . '/release-lost')) throw new RuntimeException('public lost-response fixture timed out');
+    }
+    echo json_encode($response, JSON_THROW_ON_ERROR);
+} catch (KoshopPublicIdempotencyException $e) {
+    echo json_encode(array('status' => $e->httpStatus), JSON_THROW_ON_ERROR);
+} catch (RuntimeException $e) {
+    if ($e->getMessage() !== 'synthetic public callback failure') throw $e;
+    echo json_encode(array('rolledBack' => true), JSON_THROW_ON_ERROR);
+}
