@@ -99,8 +99,15 @@ export function getPendingPublicChatRequest(storage, chatId, kind, payload, crea
   const requestId = createId()
   try {
     storage.setItem(key, JSON.stringify({ requestId, signature, createdAt: now }))
+    const persisted = readStoredRecord(storage, key, now)
+    if (!persisted || persisted.requestId !== requestId || persisted.signature !== signature) {
+      throw new Error('Pending request storage did not persist the new request ID')
+    }
   } catch {
-    // The request still gets a unique ID; persistence is best-effort on storage-restricted browsers.
+    try { storage.removeItem(key) } catch {}
+    const error = new Error('浏览器无法安全保存发送凭证，请允许本站使用本地存储后重试。')
+    error.code = 'IDEMPOTENCY_STORAGE_UNAVAILABLE'
+    throw error
   }
   return { key, requestId }
 }
