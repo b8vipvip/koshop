@@ -41,15 +41,36 @@ function readStoredRecord(storage, key, now = Date.now()) {
 export function listPendingPublicChatRequests(storage, chatId, now = Date.now()) {
   const prefix = `koshop_public_chat_pending:${Number(chatId)}:`
   const records = []
+  const expiredKeys = []
   try {
+    // Snapshot keys before deleting: Storage indices shift after removeItem().
+    const keys = []
     for (let index = 0; index < storage.length; index++) {
       const key = storage.key(index)
-      if (!key || !key.startsWith(prefix)) continue
+      if (key && key.startsWith(prefix)) keys.push(key)
+    }
+
+    for (const key of keys) {
       const kind = key.slice(prefix.length).split(':', 1)[0]
       if (!['text', 'card', 'media'].includes(kind)) continue
       const record = readStoredRecord(storage, key, now)
-      if (record) records.push({ ...record, kind })
+      if (record) {
+        records.push({ ...record, kind })
+        continue
+      }
+
+      // Prune only clearly expired records. Future timestamps are retained to
+      // tolerate a local clock moving backwards; malformed records are left
+      // untouched rather than risking deletion of an unknown legacy format.
+      try {
+        const raw = JSON.parse(storage.getItem(key) || 'null')
+        const createdAt = Number(raw?.createdAt)
+        if (Number.isFinite(createdAt) && now >= createdAt
+          && now - createdAt > MAX_PENDING_AGE_MS) expiredKeys.push(key)
+      } catch {}
     }
+
+    for (const key of expiredKeys) storage.removeItem(key)
   } catch {}
   return records.sort((a, b) => Number(a.createdAt) - Number(b.createdAt))
 }
