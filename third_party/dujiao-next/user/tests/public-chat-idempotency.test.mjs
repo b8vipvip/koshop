@@ -125,6 +125,22 @@ test('expired and storage-restricted pending entries fail safely', () => {
   const expired = getPendingPublicChatRequest(storage, 7, 'media', { file: 'a' }, createId, 1000 + 30 * 24 * 60 * 60 * 1000 + 1)
   assert.notEqual(first.requestId, expired.requestId)
   const unavailable = { getItem() { throw new Error('blocked') }, setItem() { throw new Error('blocked') }, removeItem() { throw new Error('blocked') } }
-  const fallback = getPendingPublicChatRequest(unavailable, 7, 'text', { content: 'x' }, createId, 5000)
-  assert.match(fallback.requestId, /^request-/)
+  assert.throws(
+    () => getPendingPublicChatRequest(unavailable, 7, 'text', { content: 'x' }, createId, 5000),
+    error => error.code === 'IDEMPOTENCY_STORAGE_UNAVAILABLE'
+  )
+  const noOpStorage = { getItem: () => null, setItem: () => {}, removeItem: () => {} }
+  assert.throws(
+    () => getPendingPublicChatRequest(noOpStorage, 7, 'text', { content: 'x' }, createId, 5000),
+    error => error.code === 'IDEMPOTENCY_STORAGE_UNAVAILABLE'
+  )
+  const mismatchedStorage = {
+    getItem: () => JSON.stringify({ requestId: 'different-request-000000000000', signature: 'wrong', createdAt: 5000 }),
+    setItem: () => {},
+    removeItem: () => {}
+  }
+  assert.throws(
+    () => getPendingPublicChatRequest(mismatchedStorage, 7, 'text', { content: 'x' }, createId, 5000),
+    error => error.code === 'IDEMPOTENCY_STORAGE_UNAVAILABLE'
+  )
 })
