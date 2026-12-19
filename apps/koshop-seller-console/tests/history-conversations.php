@@ -19,6 +19,8 @@ class erLhcoreClassModelChat {
         return array_slice($rows, 0, (int)$params['limit']);
     }
 }
+// This cursor fixture isolates history paging; the operator policy is tested separately.
+function koshopFilterChatsForOperator($chats, $operatorId): array { return $chats; }
 function koshopChatItems($chats): array {
     return array_map(function($chat) {
         return array(
@@ -57,6 +59,7 @@ for ($i = 1; $i <= 131; $i++) {
 function runHistoryPage(string $branch, array $query): array {
     $action = 'conversations';
     $id = 0;
+    $operatorId = 1;
     $_GET = $query;
     erLhcoreClassModelChat::$queries = [];
     try {
