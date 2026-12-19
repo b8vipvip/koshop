@@ -18,8 +18,8 @@ publicStartGuardCheck(koshopPublicResolveAction(array(), '/index.php/koshopchat/
     'Legacy action routes must remain supported.');
 publicStartGuardCheck(koshopPublicResolveAction(array(), '/index.php/koshopchat/public/not-a-real-action') === null,
     'Unknown routes must not fall back to start.');
-publicStartGuardCheck(koshopPublicResolveAction(array('user_parameters_unordered' => array('action' => 'bogus')), '/index.php/koshopchat/public') === 'bogus',
-    'Unknown explicit actions must remain unknown and be rejected by the dispatcher.');
+publicStartGuardCheck(koshopPublicResolveAction(array('user_parameters_unordered' => array('action' => 'bogus')), '/index.php/koshopchat/public') === null,
+    'Unknown explicit actions must be rejected instead of falling back to start.');
 publicStartGuardCheck(koshopPublicStartMethodAllowed('POST'), 'POST must be allowed for start.');
 foreach (array('GET', 'HEAD', 'OPTIONS', 'DELETE', 'PUT') as $method) {
     publicStartGuardCheck(!koshopPublicStartMethodAllowed($method), $method . ' must not create a chat.');
