@@ -3,6 +3,7 @@ header('Content-Type: application/json; charset=utf-8'); require_once __DIR__ . 
 header('Cache-Control: no-store');
 
 require_once __DIR__ . '/auth.php';
+require_once __DIR__ . '/operator-access.php';
 $expected = getenv('KOSHOP_CHAT_API_TOKEN');
 $auth = isset($_SERVER['HTTP_AUTHORIZATION']) && is_string($_SERVER['HTTP_AUTHORIZATION'])
     ? $_SERVER['HTTP_AUTHORIZATION']
@@ -23,9 +24,15 @@ function koshopBeijingDate($timestamp, $format = 'm-d H:i') {
     return $dt->format($format);
 }
 
-function out($v) {
+function out($v, $status = 200) {
+    if ((int)$status !== 200) http_response_code((int)$status);
     echo json_encode($v, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
     exit;
+}
+
+$operatorId = koshopOperatorIdFromRequest();
+if ($action !== 'health' && $operatorId <= 0) {
+    out(array('ok' => false, 'message' => '客服操作员身份未配置或未授权'), 403);
 }
 
 if ($action === 'health') {
@@ -98,7 +105,7 @@ function koshopMessageSender($m) {
  *
  * 卖家后台打开/读取/发送消息时，自动把会话切换为 Active。
  */
-function koshopAutoAcceptChat($c, $sellerName = 'admin') {
+function koshopAutoAcceptChat($c, $sellerName = 'admin', $operatorId = 0) {
     try {
         $changed = false;
 
@@ -107,8 +114,8 @@ function koshopAutoAcceptChat($c, $sellerName = 'admin') {
             $changed = true;
         }
 
-        if ((int)koshopSafeProp($c, 'user_id', 0) === 0) {
-            $c->user_id = 1;
+        if ((int)koshopSafeProp($c, 'user_id', 0) === 0 && (int)$operatorId > 0) {
+            $c->user_id = (int)$operatorId;
             $changed = true;
         }
 
@@ -455,24 +462,26 @@ function chatItem($c,$last=null,$unreadCount=0) { $avatar=koshopBuyerAvatar($c);
 
 try {
     if ($action === 'unread') {
-        $cachedCount = koshopGetCachedUnreadTotal(ezcDbInstance::get());
-        if ($cachedCount !== null) {
-            out(array('ok' => true, 'count' => (int)$cachedCount));
+        $operator = koshopLoadOperatorContext($operatorId);
+        if ($operator === null) out(array('ok' => false, 'message' => '客服操作员不存在或已停用'), 403);
+        // The global aggregate is safe only for an operator whose LHC role
+        // explicitly grants every department, remote chats and closed chats.
+        if ($operator['all_departments'] !== 0 && $operator['allow_open_remote'] && $operator['allow_open_closed']) {
+            $cachedCount = koshopGetCachedUnreadTotal(ezcDbInstance::get());
+            if ($cachedCount !== null) out(array('ok' => true, 'count' => (int)$cachedCount));
         }
-
-        // Older schemas, unavailable named locks, or failed cache refreshes
-        // retain the existing bounded PHP scan as a safe fallback.
         $count = 0;
         $beforeId = null;
         do {
             $params = array('sort' => 'id DESC', 'limit' => 500);
             if ($beforeId !== null) $params['filterlt'] = array('id' => $beforeId);
-            $unreadChats = erLhcoreClassModelChat::getList($params);
-            if (!$unreadChats) break;
-            $count += array_sum(koshopUnreadCounts($unreadChats));
-            $oldestChat = end($unreadChats);
+            $batch = erLhcoreClassModelChat::getList($params);
+            if (!$batch) break;
+            $visibleChats = koshopFilterChatsForOperator($batch, $operatorId);
+            if ($visibleChats) $count += array_sum(koshopUnreadCounts($visibleChats));
+            $oldestChat = end($batch);
             $beforeId = (int)$oldestChat->id;
-        } while (count($unreadChats) === 500);
+        } while (count($batch) === 500);
         out(array('ok' => true, 'count' => (int)$count));
     }
 
@@ -509,6 +518,7 @@ try {
 
                 $scanned += count($batch);
                 $batchIds = array_map(function ($chat) { return (int)$chat->id; }, $batch);
+                $batch = koshopFilterChatsForOperator($batch, $operatorId);
                 $cursor = min($batchIds);
                 $batchItems = koshopChatItems($batch);
                 $items = array_merge($items, koshopFilterConversationItems($batchItems, $tab, $filter, $keyword));
@@ -564,11 +574,23 @@ try {
                 : min(500, max(100, $page * $size)));
         $params = $scope + array('sort' => 'last_msg_id DESC', 'limit' => $candidateLimit);
         $candidateChats = erLhcoreClassModelChat::getList($params);
+        $rawCandidateCount = count($candidateChats);
+        $candidateChats = koshopFilterChatsForOperator($candidateChats, $operatorId);
         $items = koshopChatItems($candidateChats);
         $items = koshopSortConversationItems($items);
         $items = koshopFilterConversationItems($items, $tab, $filter, $keyword);
         $availableTotal = count($items);
-        $total = (int)erLhcoreClassModelChat::getCount($scope);
+        // Exact global totals are safe only when this operator can see every
+        // chat in the requested scope. Restricted users receive only the count
+        // of authorized candidates in the bounded scan, never a global count.
+        $operatorContext = koshopLoadOperatorContext($operatorId);
+        $canSeeWholeScope = $operatorContext !== null
+            && $operatorContext['all_departments'] !== 0
+            && $operatorContext['allow_open_remote']
+            && ($filter !== 'closed' || $operatorContext['allow_open_closed']);
+        $total = $canSeeWholeScope
+            ? (int)erLhcoreClassModelChat::getCount($scope)
+            : count($candidateChats);
         $items = array_slice($items, ($page - 1) * $size, $size);
 
         out(array(
@@ -579,14 +601,23 @@ try {
                 'pageSize' => $size,
                 'total' => $total,
                 'availableTotal' => $availableTotal,
-                'truncated' => $total > count($candidateChats),
+                'truncated' => $rawCandidateCount >= $candidateLimit,
                 'candidateLimit' => $candidateLimit
             )
         ));
     }
 
     $c = erLhcoreClassModelChat::fetch($id);
-    if (!$c) throw new Exception('会话不存在');
+    if (!$c || !koshopOperatorCanReadChat($c, $operatorId)) {
+        // Use the same response for missing and unauthorized IDs to prevent enumeration.
+        out(array('ok' => false, 'message' => '会话不存在'), 404);
+    }
+    if (in_array($action, array('upload', 'cards', 'read', 'star', 'pin'), true)
+        || ($action === 'messages' && ($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST')) {
+        if (!koshopOperatorCanWriteChat($c, $operatorId)) {
+            out(array('ok' => false, 'message' => '当前客服对该会话只有只读权限'), 403);
+        }
+    }
 
 
     if ($action === 'send-status' && $_SERVER['REQUEST_METHOD'] === 'GET') {
@@ -628,7 +659,7 @@ try {
         $fileHash = hash_file('sha256', $f['tmp_name']);
         if (!is_string($fileHash)) throw new Exception('无法校验上传文件');
         $fileName = basename((string)$f['name']);
-        $sellerName = trim((string)($_POST['sellerName'] ?? '')) ?: 'admin';
+        $sellerName = koshopOperatorDisplayName($operatorId);
         $thumbnailFile = null;
         $thumbnailExtension = '';
         if ($type === 'video' && isset($_FILES['thumbnail']) && (int)$_FILES['thumbnail']['error'] === UPLOAD_ERR_OK) {
@@ -657,7 +688,7 @@ try {
         }
         $uploadAttached = false;
         try {
-            $response = koshopExecuteIdempotentSellerReply($id, 'media', $requestId, $payloadHash, function () use ($db, $c, $id, $f, $type, $mime, $fileName, $sellerName, $thumbnailFile, $storedName, $thumbnailName, $dir, &$uploadAttached, $uploadId) {
+            $response = koshopExecuteIdempotentSellerReply($id, 'media', $requestId, $payloadHash, function () use ($db, $c, $id, $f, $type, $mime, $fileName, $sellerName, $thumbnailFile, $storedName, $thumbnailName, $dir, &$uploadAttached, $uploadId, $operatorId) {
                 $filePath = $dir . '/' . $storedName;
                 if (!move_uploaded_file($f['tmp_name'], $filePath)) throw new Exception('保存失败');
                 $base = rtrim(getenv('KOSHOP_UPLOAD_BASE_URL') ?: 'https://kefu.cn12.vip/var/koshop_uploads', '/');
@@ -668,7 +699,7 @@ try {
                         $thumbUrl = $base . '/' . $thumbnailName;
                     }
                 }
-                koshopAutoAcceptChat($c, $sellerName);
+                koshopAutoAcceptChat($c, $sellerName, $operatorId);
                 $payload = array(
                     'koshopType' => $type, 'url' => $base . '/' . $storedName, 'thumbnailUrl' => $thumbUrl,
                     'fileName' => $fileName, 'mimeType' => $mime, 'size' => (int)$f['size'],
@@ -676,7 +707,7 @@ try {
                 );
                 $m = new erLhcoreClassModelmsg();
                 $m->chat_id = $id;
-                $m->user_id = 1;
+                $m->user_id = $operatorId;
                 $m->name_support = $sellerName;
                 $m->time = time();
                 $m->msg = json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
@@ -709,15 +740,15 @@ try {
         $requestId = koshopRequireIdempotencyKey($b['requestId'] ?? '');
         unset($b['requestId']);
         if (!in_array($b['koshopType'] ?? '', array('product_card', 'order_card'), true)) throw new Exception('卡片类型无效');
-        $sellerName = trim((string)($b['sellerName'] ?? '')) ?: 'admin';
+        $sellerName = koshopOperatorDisplayName($operatorId);
         $hashPayload = $b;
         unset($hashPayload['sellerName'], $hashPayload['sellerAvatar']);
         $payloadHash = koshopSellerReplyPayloadHash('card', $hashPayload);
-        $response = koshopExecuteIdempotentSellerReply($id, 'card', $requestId, $payloadHash, function () use ($c, $id, $b, $sellerName) {
-            koshopAutoAcceptChat($c, $sellerName);
+        $response = koshopExecuteIdempotentSellerReply($id, 'card', $requestId, $payloadHash, function () use ($c, $id, $b, $sellerName, $operatorId) {
+            koshopAutoAcceptChat($c, $sellerName, $operatorId);
             $m = new erLhcoreClassModelmsg();
             $m->chat_id = $id;
-            $m->user_id = 1;
+            $m->user_id = $operatorId;
             $m->name_support = $sellerName;
             $m->time = time();
             $m->msg = json_encode($b, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
@@ -737,17 +768,17 @@ try {
             throw new Exception('消息内容不能为空');
         }
 
-        $sellerName = trim((string)($b['sellerName'] ?? '')) ?: 'admin';
+        $sellerName = koshopOperatorDisplayName($operatorId);
         $sellerAvatar = trim((string)($b['sellerAvatar'] ?? ''));
         $payloadHash = koshopSellerReplyPayloadHash('text', array('content' => $content));
 
-        $response = koshopExecuteIdempotentSellerReply($id, 'text', $requestId, $payloadHash, function () use ($c, $id, $content, $sellerName, $sellerAvatar) {
+        $response = koshopExecuteIdempotentSellerReply($id, 'text', $requestId, $payloadHash, function () use ($c, $id, $content, $sellerName, $sellerAvatar, $operatorId) {
             // Auto-accept, message insertion, read cursor and idempotency result
             // share the same PDO transaction.
-            koshopAutoAcceptChat($c, $sellerName);
+            koshopAutoAcceptChat($c, $sellerName, $operatorId);
             $m = new erLhcoreClassModelmsg();
             $m->chat_id = $id;
-            $m->user_id = 1;
+            $m->user_id = $operatorId;
             $m->name_support = $sellerName;
             $m->time = time();
             $m->msg = $content;
@@ -832,7 +863,7 @@ try {
     }
 
     if ($action === 'read') {
-        koshopAutoAcceptChat($c, 'admin');
+        koshopAutoAcceptChat($c, koshopOperatorDisplayName($operatorId), $operatorId);
 
         try {
             if (method_exists('erLhcoreClassChat', 'markAsRead')) {

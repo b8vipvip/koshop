@@ -72,6 +72,8 @@ jobs:
           php -l apps/koshop-seller-console/tests/message-history-pagination.php
           php -l apps/koshop-seller-console/tests/chat-api-auth.php
           php -l third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/auth.php
+          php -l third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/operator-access.php
+          php -l apps/koshop-seller-console/tests/chat-operator-access.php
           php -l third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/dashboard-access.php
           php -l apps/koshop-seller-console/tests/dashboard-access.php
           php -l third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/identity.php
@@ -114,6 +116,7 @@ jobs:
           php apps/koshop-seller-console/tests/conversation-pagination-metadata.php
           php apps/koshop-seller-console/tests/message-history-pagination.php
           php apps/koshop-seller-console/tests/chat-api-auth.php
+          php apps/koshop-seller-console/tests/chat-operator-access.php
           php apps/koshop-seller-console/tests/dashboard-access.php
           php apps/koshop-seller-console/tests/public-chat-order-ownership.php
           php apps/koshop-seller-console/tests/public-chat-rate-limit.php

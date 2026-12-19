@@ -61,6 +61,7 @@ if [[ "$seller_deploy_changed" == true ]]; then
   ensure_env DUJIAO_API_BASE http://127.0.0.1:8080
   ensure_env LHC_API_BASE http://127.0.0.1
   ensure_env LHC_API_TOKEN ''
+  ensure_env KOSHOP_SELLER_OPERATOR_MAP '{}'
   if ! grep -Eq '^SELLER_BFF_HEALTH_TOKEN=.+$' /etc/koshop/seller-bff.env; then
     sed -i '/^SELLER_BFF_HEALTH_TOKEN=/d' /etc/koshop/seller-bff.env
     health_token_value=$(node -e 'process.stdout.write(require("node:crypto").randomBytes(32).toString("hex"))')
