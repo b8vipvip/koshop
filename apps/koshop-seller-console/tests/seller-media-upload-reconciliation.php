@@ -177,9 +177,10 @@ try {
     $legacyInsert = $db->prepare('INSERT INTO lh_koshop_media_uploads (upload_id, chat_id, request_id, file_name, state, created_at, updated_at) VALUES (?, 44, ?, ?, 0, 1000, 1000)');
     $legacyInsert->execute(array($legacyId, 'legacy-no-guard', $legacyFile));
     file_put_contents($dir . '/' . $legacyFile, 'legacy file');
-    mediaReconcileCheck(!koshopRecoverFailedMediaUpload($db, $dir, $legacyId), 'Legacy manifest without guard must not be consumed by request recovery');
+    file_put_contents($dir . '/' . koshopMediaUploadGuardName($legacyId), 'koshop-media-upload:' . $legacyId . "\\n");
+    mediaReconcileCheck(!koshopRecoverFailedMediaUpload($db, $dir, $legacyId), 'Legacy identity-less guard must not be consumed by request recovery');
     $legacySweep = koshopCleanupStaleMediaUploads($db, $dir, 200000, 3600, 100);
-    mediaReconcileCheck($legacySweep['failed'] === 1 && $legacySweep['removed_rows'] === 0, 'Legacy manifest remains available for explicit inventory');
+    mediaReconcileCheck($legacySweep['failed'] === 1 && $legacySweep['removed_rows'] === 0, 'Legacy identity-less guard remains available for explicit inventory');
     mediaReconcileCheck(is_file($dir . '/' . $legacyFile) && koshopMediaUploadState($db, $legacyId) === 2, 'Legacy files and manifest are retained');
     $db->prepare('DELETE FROM lh_koshop_media_uploads WHERE upload_id = ?')->execute(array($legacyId));
 
@@ -188,11 +189,15 @@ try {
     $retryId = koshopRegisterMediaUpload($db, 44, 'request-retry-cleanup', $retryFile, null, 1000, $dir);
     $wrongDir = $dir . '-wrong';
     if (!mkdir($wrongDir, 0700, true)) throw new RuntimeException('Could not create wrong upload directory');
+    // Simulate a stale/partial directory copy that contains the guard but not
+    // the upload file. The copied guard must not authorize this other inode.
+    copy($dir . '/' . koshopMediaUploadGuardName($retryId), $wrongDir . '/' . koshopMediaUploadGuardName($retryId));
     $unavailable = koshopCleanupStaleMediaUploads($db, $wrongDir, 200000, 3600, 100);
     mediaReconcileCheck($unavailable['failed'] === 1, 'An existing but incorrect storage directory must not delete the manifest');
     mediaReconcileCheck(koshopMediaUploadState($db, $retryId) === 2, 'A wrong-directory claim must remain retryable');
     mediaReconcileCheck(file_exists($dir . '/' . $retryFile), 'A wrong-directory sweep must preserve the original media file');
     mediaReconcileCheck(is_file($dir . '/' . koshopMediaUploadGuardName($retryId)), 'A wrong-directory sweep must preserve the original same-directory guard');
+    mediaReconcileCheck(is_file($wrongDir . '/' . koshopMediaUploadGuardName($retryId)), 'A copied guard with the wrong filesystem identity must not authorize cleanup.');
     $retried = koshopCleanupStaleMediaUploads($db, $dir, 200001, 3600, 100);
     mediaReconcileCheck($retried['removed_rows'] === 1, 'Interrupted cleanup claim must be retried');
     mediaReconcileCheck(!file_exists($dir . '/' . $retryFile), 'Retried cleanup must remove the orphan');
@@ -203,7 +208,7 @@ try {
     $unsafeId = bin2hex(random_bytes(16));
     $stmt = $db->prepare('INSERT INTO lh_koshop_media_uploads (upload_id, chat_id, request_id, file_name, state, created_at, updated_at) VALUES (?, 44, ?, ?, 0, 1000, 1000)');
     $stmt->execute(array($unsafeId, 'unsafe-name', '../' . basename($outside)));
-    file_put_contents($dir . '/' . koshopMediaUploadGuardName($unsafeId), 'koshop-media-upload:' . $unsafeId . "\\n");
+    file_put_contents($dir . '/' . koshopMediaUploadGuardName($unsafeId), koshopMediaUploadGuardContent($dir, $unsafeId));
     $unsafe = koshopCleanupStaleMediaUploads($db, $dir, 200000, 3600, 100);
     mediaReconcileCheck($unsafe['failed'] === 1, 'Unsafe file paths must be rejected');
     mediaReconcileCheck(file_exists($outside), 'Cleanup must never unlink a path outside the upload directory');
