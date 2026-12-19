@@ -17,13 +17,18 @@ func TestResolveAllowedOrigin(t *testing.T) {
 	}
 
 	got = resolveAllowedOrigin("https://example.com", []string{"*"}, true)
-	if got != "https://example.com" {
-		t.Fatalf("wildcard with credentials should echo origin, got %s", got)
+	if got != "" {
+		t.Fatalf("wildcard with credentials must reject arbitrary origin, got %s", got)
 	}
 
 	got = resolveAllowedOrigin("https://a.example.com", []string{"https://a.example.com", "https://b.example.com"}, false)
 	if got != "https://a.example.com" {
 		t.Fatalf("allow-list should return matched origin, got %s", got)
+	}
+
+	got = resolveAllowedOrigin("https://a.example.com", []string{"https://a.example.com"}, true)
+	if got != "https://a.example.com" {
+		t.Fatalf("exact allow-list should work with credentials, got %s", got)
 	}
 
 	got = resolveAllowedOrigin("https://x.example.com", []string{"https://a.example.com"}, false)
