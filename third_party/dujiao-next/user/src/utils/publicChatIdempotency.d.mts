@@ -1,3 +1,5 @@
+export type PublicChatStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
+
 export type PendingPublicChatRequest = {
   key: string
   requestId: string
@@ -6,7 +8,7 @@ export type PendingPublicChatRequest = {
 }
 
 export function publicChatPendingKey(chatId: number | string, kind: 'text' | 'card' | 'media'): string
-export function readPendingPublicChatRequest(storage: Storage, chatId: number | string, kind: 'text' | 'card' | 'media'): PendingPublicChatRequest | null
+export function readPendingPublicChatRequest(storage: PublicChatStorage, chatId: number | string, kind: 'text' | 'card' | 'media'): PendingPublicChatRequest | null
 export function getPendingPublicChatRequest(
   storage: Storage,
   chatId: number | string,
