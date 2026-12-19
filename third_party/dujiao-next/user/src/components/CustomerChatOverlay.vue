@@ -77,7 +77,7 @@
             </div>
           </div>
 
-          <div v-if="picker" class="mb-2 max-h-72 overflow-y-auto rounded-xl bg-white p-3 shadow"><b>{{picker==='products'?'选择商品':'选择订单'}}</b><button v-for="x in choices" :key="x.id" class="mt-2 block w-full rounded-lg bg-slate-100 p-3 text-left" @click="sendCard(x)"><b>{{picker==='products'?x.title:x.orderNo}}</b><p>{{picker==='products'?'¥'+x.price:(x.productTitle+' · ¥'+x.amount+' · '+x.statusText)}}</p></button></div>
+          <div v-if="picker" class="mb-2 max-h-72 overflow-y-auto rounded-xl bg-white p-3 shadow"><b>{{picker==='products'?'选择商品':'选择订单'}}</b><button v-for="x in choices" :key="x.id" class="mt-2 block w-full rounded-lg bg-slate-100 p-3 text-left" @click="sendCard(x)" :disabled="sendingCard"><b>{{picker==='products'?x.title:x.orderNo}}</b><p>{{picker==='products'?'¥'+x.price:(x.productTitle+' · ¥'+x.amount+' · '+x.statusText)}}</p></button></div>
 
           <div v-if="more" class="mb-2 rounded-xl bg-white p-3 shadow-[0_-2px_12px_rgba(0,0,0,.06)]">
             <div class="grid grid-cols-4 gap-3 text-center">
@@ -632,7 +632,33 @@ const recentProduct=()=>{try{return JSON.parse(localStorage.getItem('koshop_last
 
 async function loadContext(){try{context.value=await request('context')}catch{context.value={}}}
 async function openPicker(kind:string){try{const d=await request(kind);choices.value=d.items||[];picker.value=kind}catch{picker.value=''}}
-async function sendCard(x:any){try{const product=picker.value==='products';const payload=product?{koshopType:'product_card',productId:x.id,title:x.title,price:x.price,cover:x.cover,url:x.url,text:`[商品] ${x.title}`}:{koshopType:'order_card',orderId:x.id,orderNo:x.orderNo,productTitle:x.productTitle,amount:x.amount,statusText:x.statusText,createdAt:x.createdAt,text:`[订单] ${x.orderNo}`};const d=await request('send-card',{method:'POST',body:JSON.stringify(payload)});messages.value.push(d.message);picker.value='';await scroll()}catch(error:any){if(error?.name!=='AbortError')status.value=error.message||'卡片发送失败，请重试'}}
+async function sendCard(x:any){
+  if(sendingCard.value)return
+  sendingCard.value=true
+  let pending:{key:string;requestId:string}|null=null
+  try{
+    const product=picker.value==='products'
+    const payload=product
+      ?{koshopType:'product_card',productId:x.id,title:x.title,price:x.price,cover:x.cover,url:x.url,text:`[商品] ${x.title}`}
+      :{koshopType:'order_card',orderId:x.id,orderNo:x.orderNo,productTitle:x.productTitle,amount:x.amount,statusText:x.statusText,createdAt:x.createdAt,text:`[订单] ${x.orderNo}`}
+    const identity=product?{type:'product_card',productId:x.id}:{type:'order_card',orderId:x.id}
+    pending=pendingRequest('card',identity)
+    payload.requestId=pending.requestId
+    const d=await request('send-card',{method:'POST',body:JSON.stringify(payload)})
+    clearPendingRequest(pending.key)
+    messages.value=mergePublicChatMessages(messages.value,[d.message])
+    picker.value=''
+    await scroll()
+  }catch(error:any){
+    if(error?.name!=='AbortError'){
+      const reconciled=pending?await reconcilePendingRequest('card',pending):false
+      if(reconciled)picker.value=''
+      else status.value=error.message||'卡片发送失败，请重试'
+    }
+  }finally{
+    sendingCard.value=false
+  }
+}
 function openCard(url:string){if(url){close();location.href=url}}
 function openOrder(card:any){close();void router.push(auth.isAuthenticated?`/me/orders/${card.id}`:`/guest/orders/${card.orderNo}`)}
 
