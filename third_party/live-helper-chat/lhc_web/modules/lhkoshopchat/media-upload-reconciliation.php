@@ -244,3 +244,81 @@ function koshopCleanupStaleMediaUploads(PDO $db, $uploadDir, $now = null, $grace
         }
     }
 }
+
+
+function koshopRemoveAttachedMediaUploadGuard($uploadDir, $uploadId)
+{
+    if (!is_string($uploadDir) || !is_dir($uploadDir)
+        || preg_match('/\\A[a-f0-9]{32}\\z/D', (string)$uploadId) !== 1) return false;
+    $directory = realpath($uploadDir);
+    if ($directory === false) return false;
+    $guardPath = $directory . DIRECTORY_SEPARATOR . koshopMediaUploadGuardName($uploadId);
+    clearstatcache(true, $guardPath);
+    if (!file_exists($guardPath)) return true;
+    if (is_link($guardPath) || !is_file($guardPath)
+        || @file_get_contents($guardPath) !== 'koshop-media-upload:' . $uploadId . "\\n") return false;
+    return @unlink($guardPath);
+}
+
+/**
+ * Purge only attached manifest metadata after the audit retention period.
+ * Message rows and media files are never modified by this operation.
+ */
+function koshopPurgeAttachedMediaUploadMetadata(PDO $db, $uploadDir, $now = null, $retentionSeconds = 2592000, $limit = 500)
+{
+    $now = $now === null ? time() : (int)$now;
+    $retentionSeconds = max(86400, (int)$retentionSeconds);
+    $limit = min(500, max(1, (int)$limit));
+    $cutoff = $now - $retentionSeconds;
+    $driver = $db->getAttribute(PDO::ATTR_DRIVER_NAME);
+    $lockName = 'koshop_media_upload_attached_purge';
+    $locked = false;
+    $result = array('deleted_rows' => 0, 'failed' => 0, 'cutoff' => $cutoff);
+
+    try {
+        if ($driver === 'mysql') {
+            $lock = $db->prepare('SELECT GET_LOCK(?, 0)');
+            $lock->execute(array($lockName));
+            $locked = (int)$lock->fetchColumn() === 1;
+            if (!$locked) return $result;
+        }
+
+        $db->beginTransaction();
+        $sql = 'SELECT id, upload_id FROM lh_koshop_media_uploads ' .
+            'WHERE state = 1 AND updated_at <= ? ORDER BY updated_at ASC, id ASC LIMIT ' . $limit;
+        if ($driver === 'mysql') $sql .= ' FOR UPDATE';
+        $stmt = $db->prepare($sql);
+        $stmt->execute(array($cutoff));
+        $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+        $eligibleIDs = array();
+        foreach ($rows as $row) {
+            if (!koshopRemoveAttachedMediaUploadGuard($uploadDir, $row['upload_id'])) {
+                $result['failed']++;
+                continue;
+            }
+            $eligibleIDs[] = (int)$row['id'];
+        }
+
+        if (count($eligibleIDs) > 0) {
+            $placeholders = implode(',', array_fill(0, count($eligibleIDs), '?'));
+            $delete = $db->prepare(
+                'DELETE FROM lh_koshop_media_uploads WHERE state = 1 AND updated_at <= ? AND id IN (' . $placeholders . ')'
+            );
+            $delete->execute(array_merge(array($cutoff), $eligibleIDs));
+            $result['deleted_rows'] = $delete->rowCount();
+        }
+        $db->commit();
+        return $result;
+    } catch (Throwable $e) {
+        if ($db->inTransaction()) $db->rollBack();
+        throw $e;
+    } finally {
+        if ($locked) {
+            try {
+                $release = $db->prepare('SELECT RELEASE_LOCK(?)');
+                $release->execute(array($lockName));
+            } catch (Throwable $ignored) {
+            }
+        }
+    }
+}
