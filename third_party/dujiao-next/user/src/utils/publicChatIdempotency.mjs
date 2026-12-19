@@ -1,19 +1,8 @@
-// Match the server's 30-day idempotency ledger retention window.
 const MAX_PENDING_AGE_MS = 30 * 24 * 60 * 60 * 1000
 
-export function publicChatPendingKey(chatId, kind) {
-  return `koshop_public_chat_pending:${Number(chatId)}:${String(kind)}`
-}
-
-export function readPendingPublicChatRequest(storage, chatId, kind) {
-  const key = publicChatPendingKey(chatId, kind)
-  try {
-    const value = JSON.parse(storage.getItem(key) || 'null')
-    if (!value || typeof value !== 'object' || typeof value.requestId !== 'string') return null
-    return { key, ...value }
-  } catch {
-    return null
-  }
+export function publicChatPendingKey(chatId, kind, signature = '') {
+  const base = `koshop_public_chat_pending:${Number(chatId)}:${String(kind)}`
+  return signature ? `${base}:${String(signature)}` : base
 }
 
 function payloadFingerprint(payload) {
@@ -26,14 +15,66 @@ function payloadFingerprint(payload) {
   return hash.toString(16).padStart(16, '0')
 }
 
-export function getPendingPublicChatRequest(storage, chatId, kind, payload, createId, now = Date.now()) {
-  const key = publicChatPendingKey(chatId, kind)
-  const signature = payloadFingerprint(payload)
-  const existing = readPendingPublicChatRequest(storage, chatId, kind)
-  if (existing && existing.signature === signature && Number.isFinite(existing.createdAt)
-      && now >= existing.createdAt && now - existing.createdAt <= MAX_PENDING_AGE_MS) {
-    return { key, requestId: existing.requestId }
+function validPendingRecord(record, now = Date.now()) {
+  return Boolean(record && typeof record === 'object'
+    && typeof record.requestId === 'string' && record.requestId
+    && typeof record.signature === 'string' && record.signature
+    && Number.isFinite(Number(record.createdAt))
+    && now >= Number(record.createdAt)
+    && now - Number(record.createdAt) <= MAX_PENDING_AGE_MS)
+}
+
+function readStoredRecord(storage, key, now = Date.now()) {
+  try {
+    const value = JSON.parse(storage.getItem(key) || 'null')
+    if (!validPendingRecord(value, now)) return null
+    return { key, ...value }
+  } catch {
+    return null
   }
+}
+
+/**
+ * List every unresolved buyer send for this chat. The old single-key format
+ * (chatId/kind) is still recognized so upgrades do not lose pending retries.
+ */
+export function listPendingPublicChatRequests(storage, chatId, now = Date.now()) {
+  const prefix = `koshop_public_chat_pending:${Number(chatId)}:`
+  const records = []
+  try {
+    for (let index = 0; index < storage.length; index++) {
+      const key = storage.key(index)
+      if (!key || !key.startsWith(prefix)) continue
+      const kind = key.slice(prefix.length).split(':', 1)[0]
+      if (!['text', 'card', 'media'].includes(kind)) continue
+      const record = readStoredRecord(storage, key, now)
+      if (record) records.push({ ...record, kind })
+    }
+  } catch {}
+  return records.sort((a, b) => Number(a.createdAt) - Number(b.createdAt))
+}
+
+export function readPendingPublicChatRequest(storage, chatId, kind, payload, now = Date.now()) {
+  if (payload !== undefined) {
+    const signature = payloadFingerprint(payload)
+    const keyed = readStoredRecord(storage, publicChatPendingKey(chatId, kind, signature), now)
+    if (keyed && keyed.signature === signature) return keyed
+    // Compatibility with the legacy one-record-per-kind key.
+    const legacy = readStoredRecord(storage, publicChatPendingKey(chatId, kind), now)
+    if (legacy && legacy.signature === signature) return legacy
+    return null
+  }
+  return listPendingPublicChatRequests(storage, chatId, now)
+    .filter(record => record.kind === String(kind))
+    .at(-1) || null
+}
+
+export function getPendingPublicChatRequest(storage, chatId, kind, payload, createId, now = Date.now()) {
+  const signature = payloadFingerprint(payload)
+  const existing = readPendingPublicChatRequest(storage, chatId, kind, payload, now)
+  if (existing) return { key: existing.key, requestId: existing.requestId }
+
+  const key = publicChatPendingKey(chatId, kind, signature)
   const requestId = createId()
   try {
     storage.setItem(key, JSON.stringify({ requestId, signature, createdAt: now }))
