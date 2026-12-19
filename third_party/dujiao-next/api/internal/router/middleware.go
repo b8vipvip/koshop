@@ -78,8 +78,10 @@ func resolveAllowedOrigin(origin string, allowedOrigins []string, allowCredentia
 	}
 	for _, allowed := range allowedOrigins {
 		if allowed == "*" {
-			if allowCredentials && origin != "" {
-				return origin
+			// A wildcard must never be reflected into a credentialed CORS response.
+			// Browsers cannot safely scope credentialed access to an arbitrary origin.
+			if allowCredentials {
+				return ""
 			}
 			return "*"
 		}

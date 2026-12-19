@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+
+	"github.com/redis/go-redis/v9"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -51,6 +53,117 @@ func TestRateLimitMiddlewareWithoutClient(t *testing.T) {
 	}
 	if !strings.Contains(w.Body.String(), `"ok":true`) {
 		t.Fatalf("expected handler response body, got %s", w.Body.String())
+	}
+}
+
+func TestKeyByIPAndJSONFieldRejectsOversizedBody(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	payload := strings.Repeat("x", rateLimitIdentityBodyMaxBytes+1)
+	c.Request = httptest.NewRequest(http.MethodPost, "/auth", strings.NewReader(payload))
+	c.Request.Header.Set("Content-Type", "application/json")
+	c.Request.RemoteAddr = "1.2.3.4:5678"
+
+	key := KeyByIPAndJSONField("email")(c)
+	if key != "" {
+		t.Fatalf("oversized request must not produce an identity key, got %q", key)
+	}
+	if !c.IsAborted() {
+		t.Fatal("oversized login body must abort the request")
+	}
+	if w.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("status want 413 got %d", w.Code)
+	}
+}
+
+func TestRateLimitMiddlewareStopsAfterIdentityBodyAbort(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	called := false
+	client := redis.NewClient(&redis.Options{Addr: "127.0.0.1:1"})
+	defer client.Close()
+	r.Use(RateLimitMiddleware(client, RateLimitRule{WindowSeconds: 60, MaxRequests: 1}, KeyByIPAndJSONField("email")))
+	r.POST("/login", func(c *gin.Context) {
+		called = true
+		c.Status(http.StatusOK)
+	})
+
+	w := httptest.NewRecorder()
+	payload := strings.Repeat("x", rateLimitIdentityBodyMaxBytes+1)
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(payload)))
+	if called {
+		t.Fatal("oversized request must not reach downstream login handler")
+	}
+	if w.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("status want 413 got %d", w.Code)
+	}
+}
+
+func TestRateLimitMiddlewareWithoutRedisStillBoundsLoginBody(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	called := false
+	r.Use(RateLimitMiddleware(nil, RateLimitRule{WindowSeconds: 60, MaxRequests: 1}, KeyByIPAndJSONField("email")))
+	r.POST("/login", func(c *gin.Context) {
+		called = true
+		c.Status(http.StatusOK)
+	})
+
+	w := httptest.NewRecorder()
+	payload := strings.Repeat("x", rateLimitIdentityBodyMaxBytes+1)
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(payload)))
+	if called {
+		t.Fatal("oversized request must not reach login handler when Redis is unavailable")
+	}
+	if w.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("status want 413 got %d", w.Code)
+	}
+}
+
+func TestRateLimitRedisKeyHashesSensitiveIdentity(t *testing.T) {
+	secret := "sk_live_sensitive_api_key_123456"
+	identity := "seller@example.com|203.0.113.9"
+	first := rateLimitRedisKey("upstream", secret)
+	second := rateLimitRedisKey("upstream", secret)
+	other := rateLimitRedisKey("upstream", "different-secret")
+	field := rateLimitRedisKey("login", identity)
+
+	if first != second {
+		t.Fatal("same rate-limit identity must produce a stable Redis key")
+	}
+	if first == other {
+		t.Fatal("different rate-limit identities must produce different Redis keys")
+	}
+	for _, raw := range []string{secret, "seller@example.com", "203.0.113.9"} {
+		if strings.Contains(first, raw) || strings.Contains(field, raw) {
+			t.Fatalf("Redis key must not expose raw identity %q", raw)
+		}
+	}
+	if first == field {
+		t.Fatal("different rate-limit prefixes must remain isolated")
+	}
+}
+
+func TestRateLimitMiddlewareDisabledStillBoundsLoginBody(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	called := false
+	r.Use(RateLimitMiddleware(nil, RateLimitRule{}, KeyByIPAndJSONField("email")))
+	r.POST("/login", func(c *gin.Context) {
+		called = true
+		c.Status(http.StatusOK)
+	})
+
+	w := httptest.NewRecorder()
+	payload := strings.Repeat("x", rateLimitIdentityBodyMaxBytes+1)
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(payload)))
+	if called {
+		t.Fatal("oversized request must not reach login handler when rate limiting is disabled")
+	}
+	if w.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("status want 413 got %d", w.Code)
 	}
 }
 
