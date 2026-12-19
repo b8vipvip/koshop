@@ -54,7 +54,7 @@ $upload = substr($source, $uploadStart, $cardsStart - $uploadStart);
 $cards = substr($source, $cardsStart, $textStart - $cardsStart);
 $textSend = substr($source, $textStart, $getStart - $textStart);
 foreach (array('upload' => $upload, 'card' => $cards, 'text' => $textSend) as $kind => $branch) {
-    sellerReplyCheck(strpos($branch, 'koshopAutoAcceptChat($c, $sellerName)') !== false,
+    sellerReplyCheck(strpos($branch, 'koshopAutoAcceptChat($c, $sellerName, $operatorId)') !== false,
         $kind . ' send must auto-accept a queued conversation consistently.');
     sellerReplyCheck(strpos($branch, 'koshopPersistSellerReply($c, $m') !== false,
         $kind . ' send must persist last-message and unread state through the shared helper.');
