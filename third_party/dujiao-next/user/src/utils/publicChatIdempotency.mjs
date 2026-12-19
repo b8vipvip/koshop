@@ -64,8 +64,10 @@ export function listPendingPublicChatRequests(storage, chatId, now = Date.now())
       // untouched rather than risking deletion of an unknown legacy format.
       try {
         const raw = JSON.parse(storage.getItem(key) || 'null')
-        const createdAt = Number(raw?.createdAt)
-        if (Number.isFinite(createdAt) && now >= createdAt
+        const createdAt = raw?.createdAt
+        if (typeof raw?.requestId === 'string' && raw.requestId
+          && typeof raw.signature === 'string' && raw.signature
+          && Number.isSafeInteger(createdAt) && createdAt > 0 && now >= createdAt
           && now - createdAt > MAX_PENDING_AGE_MS) expiredKeys.push(key)
       } catch {}
     }
