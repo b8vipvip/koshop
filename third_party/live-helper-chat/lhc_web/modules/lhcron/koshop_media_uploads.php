@@ -7,12 +7,12 @@ require_once dirname(__DIR__) . '/lhkoshopchat/media-upload-reconciliation.php';
 $uploadDirSetting = getenv('KOSHOP_UPLOAD_DIR');
 if (!is_string($uploadDirSetting) || trim($uploadDirSetting) === ''
     || $uploadDirSetting[0] !== DIRECTORY_SEPARATOR) {
-    fwrite(STDERR, "ERROR: KOSHOP_UPLOAD_DIR must be set to the same absolute upload directory used by PHP-FPM; no cleanup was attempted.\\n");
+    fwrite(STDERR, "ERROR: KOSHOP_UPLOAD_DIR must be set to the same absolute upload directory used by PHP-FPM; no cleanup was attempted.\n");
     exit(2);
 }
 $uploadDir = realpath($uploadDirSetting);
 if ($uploadDir === false || !is_dir($uploadDir) || !is_writable($uploadDir)) {
-    fwrite(STDERR, "ERROR: KOSHOP_UPLOAD_DIR does not resolve to a writable directory; no cleanup was attempted.\\n");
+    fwrite(STDERR, "ERROR: KOSHOP_UPLOAD_DIR does not resolve to a writable directory; no cleanup was attempted.\n");
     exit(2);
 }
 
