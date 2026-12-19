@@ -31,7 +31,7 @@ export function safeUpstreamErrorMessage(status, payload, fallback = '上游服�
   if (SAFE_DETAIL_STATUSES.has(code)) {
     const raw = payload && (payload.message || payload.msg);
     if (typeof raw === 'string' && raw.trim()) {
-      return raw.replace(/[\\u0000-\\u001f\\u007f]/g, ' ').slice(0, 240);
+      return raw.replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 240);
     }
   }
   return CLIENT_ERROR_MESSAGES.get(code) || fallback;
