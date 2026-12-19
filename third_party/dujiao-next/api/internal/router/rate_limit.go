@@ -2,6 +2,8 @@ package router
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -38,6 +40,18 @@ local ttl = redis.call("TTL", KEYS[1])
 return {current, ttl}
 `)
 
+
+// rateLimitRedisKey hashes potentially sensitive identities before they become
+// Redis key names. Prefix remains visible for operational grouping.
+func rateLimitRedisKey(prefix, identity string) string {
+	sum := sha256.Sum256([]byte(strings.TrimSpace(identity)))
+	hash := hex.EncodeToString(sum[:])
+	if prefix == "" {
+		return hash
+	}
+	return fmt.Sprintf("%s:%s", prefix, hash)
+}
+
 // RateLimitMiddleware Redis 频率限制中间件
 func RateLimitMiddleware(client *redis.Client, rule RateLimitRule, keyFunc RateLimitKeyFunc) gin.HandlerFunc {
 	return func(c *gin.Context) {
@@ -53,9 +67,7 @@ func RateLimitMiddleware(client *redis.Client, rule RateLimitRule, keyFunc RateL
 		if key == "" {
 			key = c.ClientIP()
 		}
-		if rule.Prefix != "" {
-			key = fmt.Sprintf("%s:%s", rule.Prefix, key)
-		}
+		key = rateLimitRedisKey(rule.Prefix, key)
 
 		result, err := rateLimitScript.Run(
 			c.Request.Context(),
