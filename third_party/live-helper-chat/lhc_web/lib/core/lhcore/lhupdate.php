@@ -9,9 +9,7 @@ class erLhcoreClassUpdate
 		$updateInformation = self::getTablesStatus($definition);
 		$db = ezcDbInstance::get();
 
-        $errorMessages = array();
-
-		try {
+        try {
             $db->query('SET GLOBAL innodb_strict_mode=0;');
             $db->query('SET GLOBAL innodb_file_per_table=1;');
             $db->query('SET GLOBAL innodb_large_prefix=1;');
@@ -19,21 +17,44 @@ class erLhcoreClassUpdate
             //$errorMessages[] = $e->getMessage();
         }
 
-		foreach ($updateInformation as $table => $tableData) {
-			if ($tableData['error'] == true) {
-				foreach ($tableData['queries'] as $query) {
-					try {
-						$db->query($query);
-					} catch (Exception $e) {
-						$errorMessages[] = $e->getMessage();
-					}
-				}
-			}
-		}
-		
-		return $errorMessages;
-	}
-	
+        return self::executeUpdateQueries($updateInformation, $db);
+    }
+
+    /**
+     * Do not advance the stored DB version if any required migration failed.
+     * The old version remains available so the update can be retried safely.
+     */
+    public static function executeUpdateQueries($updateInformation, $db) {
+        $errorMessages = array();
+        $migrationFailed = false;
+
+        foreach ($updateInformation as $table => $tableData) {
+            if (empty($tableData['error']) || empty($tableData['queries'])) {
+                continue;
+            }
+
+            foreach ($tableData['queries'] as $query) {
+                $normalizedQuery = strtolower(preg_replace('/\\s+/', ' ', trim((string)$query)));
+                $isVersionMarker = strpos($normalizedQuery, 'update `lh_chat_config` set value') === 0
+                    && strpos($normalizedQuery, "where `identifier` = 'version_updates'") !== false;
+
+                if ($isVersionMarker && $migrationFailed) {
+                    $errorMessages[] = 'DB version marker skipped because one or more migration queries failed';
+                    continue;
+                }
+
+                try {
+                    $db->query($query);
+                } catch (Throwable $e) {
+                    $migrationFailed = true;
+                    $errorMessages[] = $e->getMessage();
+                }
+            }
+        }
+
+        return $errorMessages;
+    }
+
 	public static function getTablesStatus($definition){
 		$db = ezcDbInstance::get();
 		
