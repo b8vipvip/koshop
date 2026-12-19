@@ -1,4 +1,5 @@
-const MAX_PENDING_AGE_MS = 24 * 60 * 60 * 1000
+// Match the server's 30-day idempotency ledger retention window.
+const MAX_PENDING_AGE_MS = 30 * 24 * 60 * 60 * 1000
 
 export function publicChatPendingKey(chatId, kind) {
   return `koshop_public_chat_pending:${Number(chatId)}:${String(kind)}`
