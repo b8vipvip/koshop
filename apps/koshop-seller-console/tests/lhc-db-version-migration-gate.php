@@ -45,4 +45,29 @@ $markerErrors = erLhcoreClassUpdate::executeUpdateQueries($migrations, $markerFa
 assertMigrationGate(count($markerErrors) === 1, 'A failed version marker must be reported.');
 assertMigrationGate(in_array($marker, $markerFailDb->queries, true), 'The marker must be attempted after successful migration queries.');
 
+$requiredIdempotencyIndexes = array(
+    'chat_action_request' => 'ALTER TABLE idempotency ADD UNIQUE KEY chat_action_request (chat_id, action, request_id)',
+    'created_at' => 'ALTER TABLE idempotency ADD KEY created_at (created_at)',
+    'message_id' => 'ALTER TABLE idempotency ADD KEY message_id (message_id)',
+);
+$missingIdempotency = erLhcoreClassUpdate::getMissingIndexQueries(array('PRIMARY', 'created_at'), $requiredIdempotencyIndexes);
+assertMigrationGate(array_keys($missingIdempotency) === array('chat_action_request', 'message_id'),
+    'An existing idempotency table must schedule its missing unique request key and message lookup index.');
+assertMigrationGate(erLhcoreClassUpdate::getMissingIndexQueries(array('PRIMARY', 'chat_action_request', 'created_at', 'message_id'), $requiredIdempotencyIndexes) === array(),
+    'A fully indexed idempotency table must not schedule duplicate indexes.');
+
+$requiredMediaIndexes = array(
+    'upload_id' => 'ALTER TABLE media ADD UNIQUE KEY upload_id (upload_id)',
+    'state_created' => 'ALTER TABLE media ADD KEY state_created (state, created_at)',
+    'chat_request' => 'ALTER TABLE media ADD KEY chat_request (chat_id, request_id)',
+    'state_updated' => 'ALTER TABLE media ADD KEY state_updated (state, updated_at, id)',
+);
+$missingMedia = erLhcoreClassUpdate::getMissingIndexQueries(array('PRIMARY', 'upload_id', 'state_created'), $requiredMediaIndexes);
+assertMigrationGate(array_keys($missingMedia) === array('chat_request', 'state_updated'),
+    'An existing media manifest table must schedule every missing lookup and cleanup index.');
+assertMigrationGate(count(erLhcoreClassUpdate::getMissingIndexQueries(array(), $requiredMediaIndexes)) === 4,
+    'A table with no secondary indexes must schedule the complete required index set.');
+assertMigrationGate(count(erLhcoreClassUpdate::getMissingIndexQueries(array('PRIMARY', 'upload_id', 'state_created', 'chat_request', 'state_updated'), $requiredMediaIndexes)) === 0,
+    'A fully indexed media manifest table must not schedule duplicate indexes.');
+
 echo "PASS LHC DB version marker only advances after successful migrations." . PHP_EOL;
