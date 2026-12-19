@@ -44,8 +44,6 @@ sudo nginx -t && sudo systemctl reload nginx
 卖家后台消息请求全部经过 `koshop-seller-bff`，浏览器不持有 LHC 密钥。部署时在 `/etc/koshop/seller-bff.env` 设置 `LHC_API_BASE` 与 `LHC_API_TOKEN`，并在 Live Helper Chat PHP-FPM 环境中设置同值的 `KOSHOP_CHAT_API_TOKEN`，随后重启 PHP-FPM 与 `koshop-seller-bff`。
 
 现有 `/root/deploy_koshop_phase2.sh` 无需改变部署结构；它需继续复制卖家前端构建产物、BFF `server.mjs` 和 `lhkoshopchat` 模块。首次启用消息 API 时必须补充上述环境变量。
-卖家后台登录还会执行持久化 IP + 账号双维度限流：默认 8 次/15 分钟，触发后阻断 15 分钟；可通过 `SELLER_LOGIN_MAX_ATTEMPTS`、`SELLER_LOGIN_WINDOW_SECONDS`、`SELLER_LOGIN_BLOCK_SECONDS` 调整。状态保存在 `/var/lib/koshop-seller-bff/login-attempts.json`，不依赖 Redis。Cloudflare Tunnel 部署时，Nginx 仅在请求来自本机 tunnel 时使用 `CF-Connecting-IP`，否则使用真实连接来源 IP；请勿绕过 Nginx 直接暴露 BFF 监听端口。
-
 
 ```bash
 cd /root/koshop
@@ -59,6 +57,8 @@ systemctl restart php-fpm # 按服务器实际服务名调整
 ## 买家前台与客服增量部署
 
 仓库内 `deploy/deploy_koshop.sh` 会按 Git 差异检测 Dujiao-Next 买家前台、Live Helper Chat 和 Seller Console。每次构建前都会执行 `npm ci`，确保依赖与 lockfile 一致。Seller Console 构建后将 `dist/` 与 BFF `server/` 同步到 `/var/www/koshop`（与 Nginx/systemd 运行路径一致）；BFF 状态目录 `/var/lib/koshop-seller-bff` 由 `www-data` 持有，目录 0700、状态文件 0600。运行根目录固定为 `/var/www/koshop`，并与 systemd `WorkingDirectory`、Nginx `root` 保持一致；如需迁移目录，必须同步修改部署脚本、systemd 与 Nginx 配置，脚本会在重启前校验。Seller Console 部署时会安装 systemd unit 并执行 `daemon-reload`。LHC 同步会保留生产独有的 `settings/settings.ini.php`，同时继续清理过期受版本控制文件。
+媒体上传回收 cron 除了清理 24 小时以上的未完成上传，还会清理 30 天以上的 `state=1` 已附加清单元数据（可通过 `KOSHOP_MEDIA_ATTACHED_RETENTION_SECONDS` 调整，最短 1 天）。该操作只删除 manifest 元数据，不删除聊天消息引用的图片/视频文件；每次最多处理 500 条，并使用独立数据库锁避免并发清理。
+
 
 ```bash
 REPO=/opt/koshop BASE_REF=HEAD~1 TARGET_REF=HEAD bash /opt/koshop/deploy/deploy_koshop.sh
