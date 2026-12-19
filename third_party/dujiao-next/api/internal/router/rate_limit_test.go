@@ -54,6 +54,49 @@ func TestRateLimitMiddlewareWithoutClient(t *testing.T) {
 	}
 }
 
+func TestKeyByIPAndJSONFieldRejectsOversizedBody(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	payload := strings.Repeat("x", rateLimitIdentityBodyMaxBytes+1)
+	c.Request = httptest.NewRequest(http.MethodPost, "/auth", strings.NewReader(payload))
+	c.Request.Header.Set("Content-Type", "application/json")
+	c.Request.RemoteAddr = "1.2.3.4:5678"
+
+	key := KeyByIPAndJSONField("email")(c)
+	if key != "" {
+		t.Fatalf("oversized request must not produce an identity key, got %q", key)
+	}
+	if !c.IsAborted() {
+		t.Fatal("oversized login body must abort the request")
+	}
+	if w.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("status want 413 got %d", w.Code)
+	}
+}
+
+func TestRateLimitMiddlewareStopsAfterIdentityBodyAbort(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	called := false
+	r.Use(RateLimitMiddleware(nil, RateLimitRule{WindowSeconds: 60, MaxRequests: 1}, KeyByIPAndJSONField("email")))
+	r.POST("/login", func(c *gin.Context) {
+		called = true
+		c.Status(http.StatusOK)
+	})
+
+	w := httptest.NewRecorder()
+	payload := strings.Repeat("x", rateLimitIdentityBodyMaxBytes+1)
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(payload)))
+	if called {
+		t.Fatal("oversized request must not reach downstream login handler")
+	}
+	if w.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("status want 413 got %d", w.Code)
+	}
+}
+
 func TestToInt64(t *testing.T) {
 	cases := []struct {
 		name  string
