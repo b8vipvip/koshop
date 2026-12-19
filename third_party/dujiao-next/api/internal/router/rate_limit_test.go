@@ -101,6 +101,27 @@ func TestRateLimitMiddlewareStopsAfterIdentityBodyAbort(t *testing.T) {
 	}
 }
 
+func TestRateLimitMiddlewareWithoutRedisStillBoundsLoginBody(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	called := false
+	r.Use(RateLimitMiddleware(nil, RateLimitRule{WindowSeconds: 60, MaxRequests: 1}, KeyByIPAndJSONField("email")))
+	r.POST("/login", func(c *gin.Context) {
+		called = true
+		c.Status(http.StatusOK)
+	})
+
+	w := httptest.NewRecorder()
+	payload := strings.Repeat("x", rateLimitIdentityBodyMaxBytes+1)
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(payload)))
+	if called {
+		t.Fatal("oversized request must not reach login handler when Redis is unavailable")
+	}
+	if w.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("status want 413 got %d", w.Code)
+	}
+}
+
 func TestToInt64(t *testing.T) {
 	cases := []struct {
 		name  string
