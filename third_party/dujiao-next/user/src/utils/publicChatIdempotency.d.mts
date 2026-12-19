@@ -10,11 +10,11 @@ export type PendingPublicChatRequest = {
 export function publicChatPendingKey(chatId: number | string, kind: 'text' | 'card' | 'media'): string
 export function readPendingPublicChatRequest(storage: PublicChatStorage, chatId: number | string, kind: 'text' | 'card' | 'media'): PendingPublicChatRequest | null
 export function getPendingPublicChatRequest(
-  storage: Storage,
+  storage: PublicChatStorage,
   chatId: number | string,
   kind: 'text' | 'card' | 'media',
   payload: unknown,
   createId: () => string,
   now?: number
 ): PendingPublicChatRequest
-export function clearPendingPublicChatRequest(storage: Storage, key: string): void
+export function clearPendingPublicChatRequest(storage: PublicChatStorage, key: string): void
