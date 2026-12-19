@@ -144,3 +144,22 @@ test('expired and storage-restricted pending entries fail safely', () => {
     error => error.code === 'IDEMPOTENCY_STORAGE_UNAVAILABLE'
   )
 })
+
+test('startup cleanup preserves unknown pending records even when their timestamp looks expired', () => {
+  const storage = memoryStorage()
+  const prefix = 'koshop_public_chat_pending:7:text:'
+  const known = { requestId: 'request-000000000000', signature: 'known', createdAt: 1000 }
+  const unknown = [
+    { ...known, createdAt: null },
+    { ...known, createdAt: '1000' },
+    { ...known, createdAt: false },
+    { unknownLegacyField: 'keep', createdAt: 1000 },
+    { ...known, signature: '' }
+  ].map(record => JSON.stringify(record))
+  unknown.forEach((raw, index) => storage.setItem(prefix + index, raw))
+  storage.setItem(prefix + 'recognized', JSON.stringify(known))
+  const now = 1000 + 30 * 24 * 60 * 60 * 1000 + 1
+  listPendingPublicChatRequests(storage, 7, now)
+  assert.deepEqual(unknown.map((_, index) => storage.getItem(prefix + index)), unknown)
+  assert.equal(storage.getItem(prefix + 'recognized'), null)
+})
