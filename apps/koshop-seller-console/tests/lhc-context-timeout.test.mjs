@@ -44,6 +44,7 @@ test('context distinguishes stalled body from invalid JSON', { timeout: 12000 },
       HOST:'127.0.0.1', PORT:String(bffPort),
       LHC_API_BASE:'http://127.0.0.1:'+port, LHC_REQUEST_TIMEOUT_MS:'1000',
       SELLER_SESSION_FILE:sessionFile,
+      KOSHOP_SELLER_OPERATOR_MAP:'{"fixture":1}',
       QUICK_REPLIES_FILE:path.join(dir, 'replies.json'),
       DUJIAO_ADMIN_TOKEN:'fixture-only', NO_PROXY:'127.0.0.1'
     },
