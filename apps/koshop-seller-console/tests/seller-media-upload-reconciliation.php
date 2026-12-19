@@ -205,6 +205,10 @@ try {
     mediaReconcileCheck((int)$db->query('SELECT COUNT(*) FROM lh_koshop_media_uploads WHERE state = 2')->fetchColumn() === 100, 'Failed cleanup claims remain retryable');
     mediaReconcileCheck(file_exists($dir . '/' . $attachedFile), 'Attached media must remain untouched across sweeps');
 
+    mediaReconcileCheck(!koshopMediaReconciliationHasFailures(array('failed' => 0), array('failed' => 0)), 'A clean run or a run skipped because another worker owns the lock must exit successfully.');
+    mediaReconcileCheck(koshopMediaReconciliationHasFailures(array('failed' => 1), array('failed' => 0)), 'A blocked stale-upload cleanup must make the cron report failure.');
+    mediaReconcileCheck(koshopMediaReconciliationHasFailures(array('failed' => 0), array('failed' => 1)), 'A blocked attached-manifest purge must make the cron report failure.');
+    mediaReconcileCheck(koshopMediaReconciliationHasFailures(array('failed' => 2), array('failed' => 3)), 'Failures from both cron phases must remain visible.');
     echo "Seller media upload reconciliation checks passed.\n";
 } finally {
     foreach (glob($dir . '/{,.}*', GLOB_BRACE) ?: array() as $path) {
