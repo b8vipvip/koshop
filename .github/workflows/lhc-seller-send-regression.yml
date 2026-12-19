@@ -5,7 +5,10 @@ on:
     paths:
       - '.github/workflows/lhc-seller-send-regression.yml'
       - 'apps/koshop-seller-console/tests/seller-message-idempotency-mariadb.*'
+      - 'apps/koshop-seller-console/tests/public-chat-idempotency-mariadb.*'
       - 'third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/api.php'
+      - 'third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/public.php'
+      - 'third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/public-idempotency.php'
       - 'third_party/live-helper-chat/lhc_web/cli/lib/install.php'
       - 'third_party/live-helper-chat/lhc_web/lib/core/lhcore/lhupdate.php'
 
@@ -41,3 +44,5 @@ jobs:
           coverage: none
       - name: Verify concurrent retries using a fresh fixture database
         run: python3 apps/koshop-seller-console/tests/seller-message-idempotency-mariadb.py
+      - name: Verify concurrent public buyer retries on MariaDB
+        run: python3 apps/koshop-seller-console/tests/public-chat-idempotency-mariadb.py
