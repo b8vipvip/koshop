@@ -83,7 +83,7 @@ if [[ "$seller_deploy_changed" == true ]]; then
   if [[ -z "$health_token" ]]; then echo '[koshop] ERROR: SELLER_BFF_HEALTH_TOKEN is empty' >&2; exit 1; fi
   health_header_file=$(mktemp /run/koshop-health-header.XXXXXX)
   chmod 600 "$health_header_file"
-  printf 'header = "X-Koshop-Health-Token: %s"\\n' "$health_token" > "$health_header_file"
+  printf 'header = "X-Koshop-Health-Token: %s"\n' "$health_token" > "$health_header_file"
   unset health_token
   if ! health_response=$(curl --config "$health_header_file" --fail --silent --show-error --max-time 15 'http://127.0.0.1:18100/api/koshop-seller/health?deep=1'); then
     rm -f "$health_header_file"
