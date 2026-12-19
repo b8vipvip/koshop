@@ -54,6 +54,30 @@ func TestRateLimitMiddlewareWithoutClient(t *testing.T) {
 	}
 }
 
+func TestRateLimitRedisKeyHashesSensitiveIdentity(t *testing.T) {
+	secret := "sk_live_sensitive_api_key_123456"
+	identity := "seller@example.com|203.0.113.9"
+	first := rateLimitRedisKey("upstream", secret)
+	second := rateLimitRedisKey("upstream", secret)
+	other := rateLimitRedisKey("upstream", "different-secret")
+	field := rateLimitRedisKey("login", identity)
+
+	if first != second {
+		t.Fatal("same rate-limit identity must produce a stable Redis key")
+	}
+	if first == other {
+		t.Fatal("different rate-limit identities must produce different Redis keys")
+	}
+	for _, raw := range []string{secret, "seller@example.com", "203.0.113.9"} {
+		if strings.Contains(first, raw) || strings.Contains(field, raw) {
+			t.Fatalf("Redis key must not expose raw identity %q", raw)
+		}
+	}
+	if first == field {
+		t.Fatal("different rate-limit prefixes must remain isolated")
+	}
+}
+
 func TestToInt64(t *testing.T) {
 	cases := []struct {
 		name  string
