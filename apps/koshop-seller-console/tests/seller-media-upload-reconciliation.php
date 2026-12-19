@@ -20,7 +20,7 @@ $upgradeSource = file_get_contents($lhcRoot . '/lib/core/lhcore/lhupdate.php');
 $installSchema = mediaReconcileSchema($installSource, 'fresh installer');
 $upgradeSchema = mediaReconcileSchema($upgradeSource, 'database update screen');
 mediaReconcileCheck($installSchema === $upgradeSchema, 'Fresh install and database update media schemas must match');
-foreach (array('upload_id', 'chat_id', 'request_id', 'file_name', 'thumbnail_name', 'state', 'created_at', 'updated_at', 'state_created', 'chat_request') as $required) {
+foreach (array('upload_id', 'chat_id', 'request_id', 'file_name', 'thumbnail_name', 'state', 'created_at', 'updated_at', 'state_created', 'state_updated', 'chat_request') as $required) {
     mediaReconcileCheck(strpos($installSchema, $required) !== false, 'Media upload schema is missing ' . $required);
 }
 
@@ -74,6 +74,35 @@ try {
     mediaReconcileCheck($result['removed_rows'] === 0, 'Attached media must never be reclaimed');
     mediaReconcileCheck(file_exists($dir . '/' . $attachedFile), 'Attached media file must remain');
 
+
+
+    // Old attached manifest metadata is purged in bounded batches only; its
+    // message media file and any recent/pending manifests must remain intact.
+    $oldAttachedFile = str_repeat('5', 40) . '.jpg';
+    file_put_contents($dir . '/' . $oldAttachedFile, 'still-attached-media');
+    $oldAttachedId = koshopRegisterMediaUpload($db, 44, 'attached-old-metadata', $oldAttachedFile, null, 1000, $dir);
+    koshopMarkMediaUploadAttached($db, $oldAttachedId, 1001);
+    koshopRemoveMediaUploadGuard($dir, $oldAttachedId);
+
+    $recentAttachedFile = str_repeat('6', 40) . '.jpg';
+    file_put_contents($dir . '/' . $recentAttachedFile, 'recent-attached-media');
+    $recentAttachedId = koshopRegisterMediaUpload($db, 44, 'attached-recent-metadata', $recentAttachedFile, null, 199000, $dir);
+    koshopMarkMediaUploadAttached($db, $recentAttachedId, 199000);
+    koshopRemoveMediaUploadGuard($dir, $recentAttachedId);
+
+    $pendingRetainId = koshopRegisterMediaUpload($db, 44, 'pending-retain', str_repeat('7', 40) . '.jpg', null, 1000, $dir);
+    $db->prepare('UPDATE lh_koshop_media_uploads SET state = 2 WHERE upload_id = ?')->execute(array($pendingRetainId));
+
+    $purged = koshopPurgeAttachedMediaUploadMetadata($db, 200000, 86400, 1);
+    mediaReconcileCheck($purged['deleted_rows'] === 1, 'Attached metadata purge must respect its batch limit');
+    mediaReconcileCheck(koshopMediaUploadState($db, $oldAttachedId) === null, 'Old attached metadata must be purged');
+    mediaReconcileCheck(file_get_contents($dir . '/' . $oldAttachedFile) === 'still-attached-media', 'Purging metadata must never delete attached media files');
+    mediaReconcileCheck(koshopMediaUploadState($db, $recentAttachedId) === 1, 'Recent attached metadata must be retained');
+    mediaReconcileCheck(koshopMediaUploadState($db, $pendingRetainId) === 2, 'Pending/claimed manifests must never be purged by attached retention');
+
+    $purgedAgain = koshopPurgeAttachedMediaUploadMetadata($db, 200000, 86400, 500);
+    mediaReconcileCheck($purgedAgain['deleted_rows'] === 0, 'No additional old attached metadata should remain in this fixture');
+    mediaReconcileCheck(file_exists($dir . '/' . $recentAttachedFile), 'Recent attached media must remain');
 
     // A response-path error may occur after commit while the DB is temporarily
     // unreachable. The recovery handler must preserve the attached bytes and
