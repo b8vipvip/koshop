@@ -18,7 +18,7 @@ destination_dir="$tmp/destination"
 mkdir -p "$source_dir/settings" "$destination_dir/settings"
 printf '%s\n' '<?php return ["source" => true];' > "$source_dir/index.php"
 printf '%s\n' 'new tracked application code' > "$source_dir/app.php"
-printf '%s\n' 'old tracked application code' > "$destination_dir/app.php"
+printf '%s\n' 'stale old tracked application code from a previous deployment' > "$destination_dir/app.php"
 printf '%s\n' 'stale tracked file' > "$destination_dir/stale.php"
 printf '%s\n' '<?php return ["database" => "production-secret"];' > "$destination_dir/settings/settings.ini.php"
 
