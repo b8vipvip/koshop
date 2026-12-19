@@ -10,5 +10,10 @@ ExecStart=/usr/bin/node server.mjs
 Restart=always
 RestartSec=3
 NoNewPrivileges=true
+UMask=0077
+ProtectSystem=full
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/koshop-seller-bff
 [Install]
 WantedBy=multi-user.target

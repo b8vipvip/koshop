@@ -29,6 +29,8 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y rsync
       - name: Verify production-only LHC configuration survives rsync --delete
         run: bash scripts/test-deploy-rsync-preserve-config.sh
+      - name: Verify seller BFF runtime artifacts and state ownership
+        run: bash scripts/test-seller-bff-deploy.sh
 
   php-regression:
     name: PHP regression (PHP ${{ matrix.php-version }})

@@ -56,7 +56,7 @@ systemctl restart php-fpm # 按服务器实际服务名调整
 
 ## 买家前台与客服增量部署
 
-仓库内 `deploy/deploy_koshop.sh` 会按 Git 差异检测 Dujiao-Next 买家前台和 Live Helper Chat。买家前台仅在缺少 `node_modules` 时执行 `npm ci`，随后构建并只同步 `dist` 静态产物（无需 rebuild 镜像或重启容器）；LHC 仅同步源码并清理模板缓存。
+仓库内 `deploy/deploy_koshop.sh` 会按 Git 差异检测 Dujiao-Next 买家前台、Live Helper Chat 和 Seller Console。每次构建前都会执行 `npm ci`，确保依赖与 lockfile 一致。Seller Console 构建后将 `dist/` 与 BFF `server/` 同步到 `/var/www/koshop`（与 Nginx/systemd 运行路径一致）；BFF 状态目录 `/var/lib/koshop-seller-bff` 由 `www-data` 持有，目录 0700、状态文件 0600。运行根目录固定为 `/var/www/koshop`，并与 systemd `WorkingDirectory`、Nginx `root` 保持一致；如需迁移目录，必须同步修改部署脚本、systemd 与 Nginx 配置，脚本会在重启前校验。Seller Console 部署时会安装 systemd unit 并执行 `daemon-reload`。LHC 同步会保留生产独有的 `settings/settings.ini.php`，同时继续清理过期受版本控制文件。
 
 ```bash
 REPO=/opt/koshop BASE_REF=HEAD~1 TARGET_REF=HEAD bash /opt/koshop/deploy/deploy_koshop.sh
