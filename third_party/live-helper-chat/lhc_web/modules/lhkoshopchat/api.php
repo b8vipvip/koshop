@@ -318,14 +318,6 @@ function koshopExecuteIdempotentSellerReply($chatId, $kind, $requestId, $payload
     }
 }
 
-function koshopCleanupStoredFiles($storedFiles) {
-    foreach ((array)$storedFiles as $storedFile) {
-        if (is_string($storedFile) && $storedFile !== '' && is_file($storedFile)) {
-            @unlink($storedFile);
-        }
-    }
-}
-
 function koshopUnreadCounts($chats) {
     $markers = array();
     foreach ((array)$chats as $chat) {
@@ -663,19 +655,16 @@ try {
         } catch (Throwable $e) {
             throw new Exception('媒体上传回收表不可用，请先将 LHC 数据库升级到 DB_VERSION 357');
         }
-        $storedFiles = array();
         $uploadAttached = false;
         try {
-            $response = koshopExecuteIdempotentSellerReply($id, 'media', $requestId, $payloadHash, function () use ($db, $c, $id, $f, $type, $mime, $fileName, $sellerName, $thumbnailFile, $storedName, $thumbnailName, $dir, &$storedFiles, &$uploadAttached, $uploadId) {
+            $response = koshopExecuteIdempotentSellerReply($id, 'media', $requestId, $payloadHash, function () use ($db, $c, $id, $f, $type, $mime, $fileName, $sellerName, $thumbnailFile, $storedName, $thumbnailName, $dir, &$uploadAttached, $uploadId) {
                 $filePath = $dir . '/' . $storedName;
                 if (!move_uploaded_file($f['tmp_name'], $filePath)) throw new Exception('保存失败');
-                $storedFiles[] = $filePath;
                 $base = rtrim(getenv('KOSHOP_UPLOAD_BASE_URL') ?: 'https://kefu.cn12.vip/var/koshop_uploads', '/');
                 $thumbUrl = $type === 'image' ? $base . '/' . $storedName : '';
                 if ($thumbnailFile !== null && $thumbnailName !== null) {
                     $thumbnailPath = $dir . '/' . $thumbnailName;
                     if (move_uploaded_file($thumbnailFile['tmp_name'], $thumbnailPath)) {
-                        $storedFiles[] = $thumbnailPath;
                         $thumbUrl = $base . '/' . $thumbnailName;
                     }
                 }
@@ -707,16 +696,8 @@ try {
                 koshopRemoveMediaUploadGuard($dir, $uploadId);
             }
         } catch (Throwable $e) {
-            $state = null;
-            try { $state = koshopMediaUploadState($db, $uploadId); } catch (Throwable $ignored) {}
-            // If commit succeeded but the response path failed, preserve files
-            // referenced by the committed message.
-            if ($state !== 1) {
-                koshopCleanupStoredFiles($storedFiles);
-                koshopDeleteMediaUploadManifest($db, $uploadId, $dir);
-            } else {
-                // The transaction committed despite the response-path failure.
-                koshopRemoveMediaUploadGuard($dir, $uploadId);
+            if (!koshopRecoverFailedMediaUpload($db, $dir, $uploadId)) {
+                error_log('[koshopchat] Media upload recovery deferred for manifest ' . $uploadId);
             }
             throw $e;
         }
