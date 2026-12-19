@@ -8,7 +8,7 @@ function koshopPublicResolveAction($params, $uri) {
     foreach (array('user_parameters', 'user_parameters_unordered') as $key) {
         if (isset($params[$key]['action']) && is_scalar($params[$key]['action'])) {
             $action = trim((string)$params[$key]['action']);
-            if ($action !== '') return $action;
+            if ($action !== '') return in_array($action, array('start', 'send', 'messages', 'upload', 'context', 'products', 'orders', 'send-card'), true) ? $action : null;
         }
     }
 
