@@ -155,7 +155,7 @@ import { useRouter } from 'vue-router'
 import { useUserAuthStore } from '../stores/userAuth'
 import { compressImage, getVideoThumbnail } from '../utils/chatMedia'
 import { publicChatSessionKey } from '../utils/publicChatSession.mjs'
-import { clearPendingPublicChatRequest, getPendingPublicChatRequest, readPendingPublicChatRequest } from '../utils/publicChatIdempotency.mjs'
+import { clearPendingPublicChatRequest, getPendingPublicChatRequest, listPendingPublicChatRequests } from '../utils/publicChatIdempotency.mjs'
 import { mergePublicChatMessages, latestPublicChatMessageId } from '../utils/publicChatMessages.mjs'
 
 type Message = {
@@ -350,9 +350,9 @@ async function reconcilePendingRequest(kind: 'text' | 'card' | 'media', pending:
 
 async function reconcilePendingRequests() {
   if (!session.value) return
-  for (const kind of ['text', 'card', 'media'] as const) {
-    const pending = readPendingPublicChatRequest(pendingStorage(), session.value.id, kind)
-    if (pending?.requestId) await reconcilePendingRequest(kind, pending)
+  const pendingRequests = listPendingPublicChatRequests(pendingStorage(), session.value.id)
+  for (const pending of pendingRequests) {
+    if (pending.requestId) await reconcilePendingRequest(pending.kind, pending)
   }
 }
 

@@ -3,12 +3,15 @@ import test from 'node:test'
 import {
   clearPendingPublicChatRequest,
   getPendingPublicChatRequest,
+  listPendingPublicChatRequests,
   readPendingPublicChatRequest,
 } from '../src/utils/publicChatIdempotency.mjs'
 
 function memoryStorage() {
   const values = new Map()
   return {
+    get length() { return values.size },
+    key: index => Array.from(values.keys())[index] ?? null,
     getItem: key => values.get(key) ?? null,
     setItem: (key, value) => values.set(key, String(value)),
     removeItem: key => values.delete(key),
@@ -23,9 +26,35 @@ test('retries with the same chat, operation and payload reuse the durable reques
   const retry = getPendingPublicChatRequest(storage, 7, 'text', { content: 'hello' }, createId, 2000)
   assert.equal(first.requestId, retry.requestId)
   assert.equal(next, 1)
-  assert.equal(readPendingPublicChatRequest(storage, 7, 'text').requestId, first.requestId)
-  assert.equal(storage.getItem('koshop_public_chat_pending:7:text').includes('hello'), false,
+  assert.equal(readPendingPublicChatRequest(storage, 7, 'text', undefined, 3000).requestId, first.requestId)
+  assert.equal(storage.getItem(first.key).includes('hello'), false,
     'Pending local storage must not retain buyer message content in plaintext.')
+})
+
+test('different unresolved payloads in the same chat and action keep independent request IDs', () => {
+  const storage = memoryStorage()
+  let next = 0
+  const createId = () => `request-${++next}-000000000000`
+  const first = getPendingPublicChatRequest(storage, 7, 'text', { content: 'first' }, createId, 1000)
+  const second = getPendingPublicChatRequest(storage, 7, 'text', { content: 'second' }, createId, 2000)
+  assert.notEqual(first.requestId, second.requestId)
+  const pending = listPendingPublicChatRequests(storage, 7, 3000)
+  assert.deepEqual(pending.map(item => item.requestId), [first.requestId, second.requestId])
+  assert.ok(pending.every(item => item.kind === 'text'))
+  clearPendingPublicChatRequest(storage, first.key)
+  assert.deepEqual(listPendingPublicChatRequests(storage, 7, 3000).map(item => item.requestId), [second.requestId])
+})
+
+test('legacy single-key pending records remain readable and do not get overwritten by another payload', () => {
+  const storage = memoryStorage()
+  let next = 0
+  const createId = () => `request-${++next}-000000000000`
+  const legacyKey = 'koshop_public_chat_pending:7:text'
+  storage.setItem(legacyKey, JSON.stringify({ requestId: 'legacy-request-00000000', signature: 'legacy-signature', createdAt: 1000 }))
+  const first = getPendingPublicChatRequest(storage, 7, 'text', { content: 'different' }, createId, 2000)
+  assert.equal(storage.getItem(legacyKey).includes('legacy-request-00000000'), true)
+  assert.notEqual(first.key, legacyKey)
+  assert.equal(listPendingPublicChatRequests(storage, 7, 3000).length, 2)
 })
 
 test('different payloads and different chat sessions never share an idempotency key', () => {
