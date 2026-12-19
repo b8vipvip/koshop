@@ -51,7 +51,7 @@ test('rate limits survive process restart and expire after the window', async ()
   const restarted = createLoginRateLimiter({ store, maxAttempts: 1, windowSeconds: 60, blockSeconds: 90, now: () => current })
   await restarted.load()
   assert.equal((await restarted.consume('203.0.113.1', 'seller')).allowed, false)
-  current += 61_000
+  current += 91_000
   assert.equal((await restarted.consume('203.0.113.1', 'seller')).allowed, true)
 })
 
