@@ -79,7 +79,7 @@ try {
 
     // Remove earlier attached test manifests while retaining their files; the
     // following retention assertions use an isolated fixture set.
-    $db->prepare('DELETE FROM lh_koshop_media_uploads WHERE upload_id IN (?, ?)')->execute(array($attachedId, $ambiguousId));
+    $db->prepare('DELETE FROM lh_koshop_media_uploads WHERE upload_id IN (?, ?)')->execute(array($attachedId));
 
     // Old attached manifest metadata is purged in bounded batches only; its
     // message media file and any recent/pending manifests must remain intact.
