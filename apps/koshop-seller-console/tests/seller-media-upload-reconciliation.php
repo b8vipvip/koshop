@@ -36,6 +36,7 @@ $db->exec('CREATE TABLE lh_koshop_media_uploads (
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
 )');
+$db->exec('CREATE INDEX state_updated ON lh_koshop_media_uploads (state, updated_at, id)');
 
 $dir = sys_get_temp_dir() . '/koshop-media-reconcile-' . bin2hex(random_bytes(6));
 if (!mkdir($dir, 0700, true)) throw new RuntimeException('Could not create test upload directory');
