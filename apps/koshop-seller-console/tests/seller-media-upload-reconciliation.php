@@ -98,14 +98,15 @@ try {
     $pendingRetainId = koshopRegisterMediaUpload($db, 44, 'pending-retain', str_repeat('7', 40) . '.jpg', null, 1000, $dir);
     $db->prepare('UPDATE lh_koshop_media_uploads SET state = 2 WHERE upload_id = ?')->execute(array($pendingRetainId));
 
-    $purged = koshopPurgeAttachedMediaUploadMetadata($db, 200000, 86400, 1);
+    $purged = koshopPurgeAttachedMediaUploadMetadata($db, $dir, 200000, 86400, 1);
     mediaReconcileCheck($purged['deleted_rows'] === 1, 'Attached metadata purge must respect its batch limit');
     mediaReconcileCheck(koshopMediaUploadState($db, $oldAttachedId) === null, 'Old attached metadata must be purged');
+    mediaReconcileCheck(!file_exists($dir . '/' . koshopMediaUploadGuardName($oldAttachedId)), 'Old attached guard must be removed after metadata retention');
     mediaReconcileCheck(file_get_contents($dir . '/' . $oldAttachedFile) === 'still-attached-media', 'Purging metadata must never delete attached media files');
     mediaReconcileCheck(koshopMediaUploadState($db, $recentAttachedId) === 1, 'Recent attached metadata must be retained');
     mediaReconcileCheck(koshopMediaUploadState($db, $pendingRetainId) === 2, 'Pending/claimed manifests must never be purged by attached retention');
 
-    $purgedAgain = koshopPurgeAttachedMediaUploadMetadata($db, 200000, 86400, 500);
+    $purgedAgain = koshopPurgeAttachedMediaUploadMetadata($db, $dir, 200000, 86400, 500);
     mediaReconcileCheck($purgedAgain['deleted_rows'] === 0, 'No additional old attached metadata should remain in this fixture');
     mediaReconcileCheck(file_exists($dir . '/' . $recentAttachedFile), 'Recent attached media must remain');
 
