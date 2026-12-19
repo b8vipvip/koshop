@@ -79,5 +79,10 @@ operatorAccessCheck(strpos($apiSource, 'koshopFilterChatsForOperator($candidateC
 operatorAccessCheck(strpos($apiSource, 'koshopFilterChatsForOperator($batch, $operatorId)') !== false, 'Unread aggregates must exclude unauthorized conversations.');
 operatorAccessCheck(strpos($apiSource, '$m->user_id = $operatorId;') !== false && strpos($apiSource, '$m->user_id = 1;') === false, 'Seller messages must use the authenticated mapped operator, never a hard-coded ID.');
 operatorAccessCheck(strpos($apiSource, 'koshopAutoAcceptChat($c, $sellerName, $operatorId)') !== false, 'Chat auto-accept must use the mapped operator.');
+operatorAccessCheck(strpos($apiSource, 'function () use ($db, $c, $id, $f, $type, $mime, $fileName, $sellerName, $thumbnailFile, $storedName, $thumbnailName, $dir, &$uploadAttached, $uploadId, $operatorId)') !== false, 'Media callback must capture the mapped operator ID.'); 
+operatorAccessCheck(strpos($apiSource, 'function () use ($c, $id, $b, $sellerName, $operatorId)') !== false, 'Card callback must capture the mapped operator ID.');
+operatorAccessCheck(strpos($apiSource, 'function () use ($c, $id, $content, $sellerName, $sellerAvatar, $operatorId)') !== false, 'Text callback must capture the mapped operator ID.');
+operatorAccessCheck(strpos($apiSource, "$sellerName = koshopOperatorDisplayName($operatorId);") !== false, 'Seller display name must come from the mapped LHC operator, not the browser payload.');
+
 
 echo "PASS seller operator authorization: mapped identity, department/owner scope, read-only writes, remote/closed permissions and fail-closed cases.\\n";
