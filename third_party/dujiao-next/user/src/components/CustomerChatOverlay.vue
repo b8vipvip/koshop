@@ -638,7 +638,7 @@ async function sendCard(x:any){
   let pending:{key:string;requestId:string}|null=null
   try{
     const product=picker.value==='products'
-    const payload=product
+    const payload:any=product
       ?{koshopType:'product_card',productId:x.id,title:x.title,price:x.price,cover:x.cover,url:x.url,text:`[商品] ${x.title}`}
       :{koshopType:'order_card',orderId:x.id,orderNo:x.orderNo,productTitle:x.productTitle,amount:x.amount,statusText:x.statusText,createdAt:x.createdAt,text:`[订单] ${x.orderNo}`}
     const identity=product?{type:'product_card',productId:x.id}:{type:'order_card',orderId:x.id}
