@@ -183,6 +183,10 @@ jobs:
         working-directory: apps/koshop-seller-console
         run: npm run test:upstream-status
 
+      - name: Test seller BFF login rate limiting
+        working-directory: apps/koshop-seller-console
+        run: npm run test:login-rate-limit
+
   dujiao-admin-build:
     name: Dujiao-Next admin build
     runs-on: ubuntu-latest
