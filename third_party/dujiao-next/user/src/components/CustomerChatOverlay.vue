@@ -391,9 +391,8 @@ const upload = async (e: Event, type: string) => {
   try {
     const uploadFile = type === 'image' ? await compressImage(f) : f
     const thumbnail = type === 'video' ? await getVideoThumbnail(f) : null
-    const fileHash = await sha256File(uploadFile)
-    const thumbnailHash = thumbnail ? await sha256File(thumbnail) : ''
-    const currentPending = pendingRequest('media', { type, fileHash, thumbnailHash, fileName: f.name, size: uploadFile.size })
+    const sourceFileHash = await sha256File(f)
+    const currentPending = pendingRequest('media', { type, sourceFileHash, fileName: f.name, size: f.size, lastModified: f.lastModified })
     pending = currentPending
     const fd = new FormData()
     fd.append('file', uploadFile, f.name)
