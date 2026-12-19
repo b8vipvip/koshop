@@ -609,7 +609,7 @@ const send = async (canRebuildSession: boolean | Event = true) => {
     }
 
     if (!data.ok || !data.message) throw new Error(data.message || '消息发送失败，请重试')
-    clearPendingRequest(pending.key)
+    clearPendingRequest(currentPending.key)
     messages.value = mergePublicChatMessages(messages.value, [data.message])
     messageCursor = Math.max(messageCursor, latestPublicChatMessageId(messages.value))
     if (draft.value.trim() === content) draft.value = ''
