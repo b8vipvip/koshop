@@ -22,7 +22,7 @@ export function createLoginRateLimiter({
 
   function prune(nowSeconds) {
     for (const [key, entry] of Object.entries(entries)) {
-      if (!entry || !Number.isFinite(Number(entry.windowEndsAt)) || Number(entry.windowEndsAt) <= nowSeconds) {
+      if (!entry || !Number.isFinite(Number(entry.windowEndsAt)) || (Number(entry.windowEndsAt) <= nowSeconds && Number(entry.blockedUntil || 0) <= nowSeconds)) {
         delete entries[key]
       }
     }
