@@ -90,6 +90,33 @@ test('pending request IDs survive the full 30-day server ledger window', () => {
   assert.equal(next, 1)
 })
 
+test('startup reconciliation prunes only expired pending keys without skipping adjacent entries', () => {
+  const storage = memoryStorage()
+  const prefix = 'koshop_public_chat_pending:7:text:'
+  const stale = timestamp => JSON.stringify({
+    requestId: `request-${timestamp}-000000000000`,
+    signature: `signature-${timestamp}`,
+    createdAt: timestamp
+  })
+  storage.setItem(prefix + 'expired-a', stale(1000))
+  storage.setItem(prefix + 'expired-b', stale(2000))
+  storage.setItem('koshop_public_chat_pending:8:text:expired-other-chat', stale(1000))
+  const active = getPendingPublicChatRequest(storage, 7, 'text', { content: 'active' }, () => 'active-request-000000000000', 1000 + 31 * 24 * 60 * 60 * 1000)
+  const futureKey = prefix + 'future'
+  storage.setItem(futureKey, JSON.stringify({
+    requestId: 'future-request-000000000000',
+    signature: 'future-signature',
+    createdAt: 1000 + 40 * 24 * 60 * 60 * 1000
+  }))
+
+  const pending = listPendingPublicChatRequests(storage, 7, 1000 + 31 * 24 * 60 * 60 * 1000)
+  assert.deepEqual(pending.map(item => item.requestId), [active.requestId])
+  assert.equal(storage.getItem(prefix + 'expired-a'), null)
+  assert.equal(storage.getItem(prefix + 'expired-b'), null)
+  assert.ok(storage.getItem('koshop_public_chat_pending:8:text:expired-other-chat'))
+  assert.ok(storage.getItem(futureKey))
+})
+
 test('expired and storage-restricted pending entries fail safely', () => {
   const storage = memoryStorage()
   let next = 0
