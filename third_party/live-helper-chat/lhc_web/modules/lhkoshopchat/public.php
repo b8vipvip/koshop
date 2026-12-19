@@ -78,6 +78,8 @@ if($action==='upload'){
     if((int)$f['size']>$max)pout(array('ok'=>false,'message'=>$type==='image'?'图片不能超过 10MB':'视频不能超过 50MB'),422);
     $mime=(new finfo(FILEINFO_MIME_TYPE))->file($f['tmp_name']);
     if(!isset($allowed[$type][$mime]))pout(array('ok'=>false,'message'=>'文件格式不支持'),422);
+    $fileHash=hash_file('sha256',$f['tmp_name']);
+    if(!is_string($fileHash)||$fileHash==='')throw new Exception('无法校验上传文件内容');
 
     $dir=getenv('KOSHOP_UPLOAD_DIR')?:dirname(__DIR__,3).'/var/koshop_uploads';
     if(!is_dir($dir)&&!mkdir($dir,0750,true)&&!is_dir($dir))throw new Exception('无法创建上传目录');
@@ -89,6 +91,8 @@ if($action==='upload'){
         $tm=(new finfo(FILEINFO_MIME_TYPE))->file($tf['tmp_name']);
         if(in_array($tm,array('image/jpeg','image/webp'),true)&&$tf['size']<=2097152){
             $thumbnailFile=$tf;
+            $thumbnailHash=hash_file('sha256',$tf['tmp_name']);
+            if(!is_string($thumbnailHash))$thumbnailHash='';
             $thumbnailName=bin2hex(random_bytes(20)).($tm==='image/webp'?'.webp':'.jpg');
         }
     }
@@ -115,7 +119,7 @@ if($action==='upload'){
         }
     }
     $payload=array('koshopType'=>$type,'url'=>$base.'/'.$storedName,'thumbnailUrl'=>$thumbUrl,'fileName'=>ptext(basename((string)$f['name']),255),'mimeType'=>$mime,'size'=>(int)$f['size'],'text'=>$type==='image'?'图片':'视频');
-    $thumbnailHash=$thumbnailFile!==null?hash_file('sha256',$thumbnailFile['tmp_name']):'';
+    $thumbnailHash=$thumbnailHash??'';
     $payloadHash=koshopPublicIdempotencyPayloadHash('media',array('type'=>$type,'fileHash'=>$fileHash,'thumbnailHash'=>$thumbnailHash?:'','fileName'=>$payload['fileName'],'size'=>(int)$f['size']));
     $now=time();
     try {
