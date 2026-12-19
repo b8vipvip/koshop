@@ -35,6 +35,20 @@ jobs:
   php-regression:
     name: PHP regression (PHP ${{ matrix.php-version }})
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      mariadb:
+        image: mariadb:11.4
+        env:
+          MARIADB_ROOT_PASSWORD: root
+          MARIADB_DATABASE: koshop_bench
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
 
     strategy:
       fail-fast: false
@@ -50,7 +64,7 @@ jobs:
         with:
           php-version: ${{ matrix.php-version }}
           coverage: none
-          extensions: pdo_sqlite
+          extensions: pdo_sqlite,pdo_mysql
 
       - name: PHP syntax check
         run: |
@@ -127,6 +141,36 @@ jobs:
         run: |
           bash scripts/test-deploy-rsync-preserve-config.sh
           bash scripts/test-seller-bff-deploy.sh
+
+      - name: Create isolated seller-send MariaDB fixture
+        if: matrix.php-version == '8.2'
+        run: |
+          php -r '$pdo = new PDO("mysql:host=127.0.0.1;port=3306", "root", "root", [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]); $pdo->exec("CREATE DATABASE koshop_send_ci"); $pdo->exec("CREATE USER \'send_fixture\'@\'%\' IDENTIFIED BY \'send_fixture_password\'"); $pdo->exec("GRANT ALL PRIVILEGES ON koshop_send_ci.* TO \'send_fixture\'@\'%\'");'
+
+      - name: Run MariaDB seller-send concurrency regression (required gate)
+        if: matrix.php-version == '8.2'
+        run: python3 apps/koshop-seller-console/tests/seller-message-idempotency-mariadb.py
+
+      - name: Setup Node.js for unread smoke benchmark
+        if: matrix.php-version == '8.4'
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+
+      - name: Run bounded MariaDB unread concurrency smoke (required gate)
+        if: matrix.php-version == '8.4'
+        env:
+          KOSHOP_BENCH_DSN: mysql:host=127.0.0.1;port=3306;dbname=koshop_bench;charset=utf8mb4
+          KOSHOP_BENCH_USER: root
+          KOSHOP_BENCH_PASSWORD: root
+          BENCH_DATASET_CHATS: '10000'
+          BENCH_CHATS: '10000'
+          BENCH_ITERATIONS: '2'
+        run: |
+          php scripts/benchmark-chat-unread.php seed 10000
+          php scripts/benchmark-chat-unread.php verify-cursors
+          node scripts/run-chat-unread-full-benchmark.mjs --single --clients=4 --iterations=2 --dataset-chats=10000 --chats=10000
+          php scripts/benchmark-chat-unread.php verify-cache
 
   buyer-storefront-build:
     name: Buyer storefront build
