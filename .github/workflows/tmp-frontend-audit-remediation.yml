@@ -1,0 +1,49 @@
+name: Temporary frontend lockfile remediation
+
+on:
+  push:
+    branches:
+      - security/tmp-audit-fix-lockfiles
+
+permissions:
+  contents: write
+
+jobs:
+  fix-lockfiles:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+
+      - name: Update buyer dependency lockfile
+        working-directory: third_party/dujiao-next/user
+        run: |
+          npm ci
+          npm audit fix || true
+          npm audit --audit-level=high || true
+
+      - name: Update admin dependency lockfile
+        working-directory: third_party/dujiao-next/admin
+        run: |
+          npm ci
+          npm audit fix || true
+          npm audit --audit-level=high || true
+
+      - name: Commit lockfile remediation
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add third_party/dujiao-next/user/package.json third_party/dujiao-next/user/package-lock.json third_party/dujiao-next/admin/package.json third_party/dujiao-next/admin/package-lock.json
+          if git diff --cached --quiet; then
+            echo "No lockfile changes required."
+            exit 0
+          fi
+          git commit -m "security(deps): apply compatible frontend audit fixes"
+          git push origin HEAD
