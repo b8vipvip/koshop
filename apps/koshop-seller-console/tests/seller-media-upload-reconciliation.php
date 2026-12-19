@@ -191,7 +191,7 @@ try {
     if (!mkdir($wrongDir, 0700, true)) throw new RuntimeException('Could not create wrong upload directory');
     // Simulate a stale/partial directory copy that contains the guard but not
     // the upload file. The copied guard must not authorize this other inode.
-    copy($dir . '/' . koshopMediaUploadGuardName($retryId), $wrongDir . '/' . koshopMediaUploadGuardName($retryId));
+    if (!copy($dir . '/' . koshopMediaUploadGuardName($retryId), $wrongDir . '/' . koshopMediaUploadGuardName($retryId))) throw new RuntimeException('Could not copy media guard into wrong directory fixture');
     $unavailable = koshopCleanupStaleMediaUploads($db, $wrongDir, 200000, 3600, 100);
     mediaReconcileCheck($unavailable['failed'] === 1, 'An existing but incorrect storage directory must not delete the manifest');
     mediaReconcileCheck(koshopMediaUploadState($db, $retryId) === 2, 'A wrong-directory claim must remain retryable');
@@ -202,6 +202,7 @@ try {
     mediaReconcileCheck($retried['removed_rows'] === 1, 'Interrupted cleanup claim must be retried');
     mediaReconcileCheck(!file_exists($dir . '/' . $retryFile), 'Retried cleanup must remove the orphan');
     mediaReconcileCheck(!file_exists($dir . '/' . koshopMediaUploadGuardName($retryId)), 'Successful retry must remove the original guard after deleting the manifest');
+    @unlink($wrongDir . '/' . koshopMediaUploadGuardName($retryId));
 
     $outside = $dir . '-outside';
     file_put_contents($outside, 'must-not-delete');
