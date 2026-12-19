@@ -20,6 +20,7 @@ export function mapDujiaoResponseStatus(httpStatus, businessStatus) {
   const http = Number(httpStatus);
   const business = Number(businessStatus);
   if (http === 401 || business === 401) return 401;
+  if (Number.isInteger(http) && http >= 500) return 502;
   if (Number.isInteger(http) && http >= 400 && http < 500) return http;
   if (Number.isInteger(business) && business >= 400 && business < 500) return business;
   return 422;
