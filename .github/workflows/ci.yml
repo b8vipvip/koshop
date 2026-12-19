@@ -17,6 +17,19 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  deployment-safety:
+    name: Deployment safety regression
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: Check deployment shell syntax
+        run: bash -n deploy/deploy_koshop.sh scripts/test-deploy-rsync-preserve-config.sh
+      - name: Install rsync for deployment regression
+        run: sudo apt-get update && sudo apt-get install -y rsync
+      - name: Verify production-only LHC configuration survives rsync --delete
+        run: bash scripts/test-deploy-rsync-preserve-config.sh
+
   php-regression:
     name: PHP regression (PHP ${{ matrix.php-version }})
     runs-on: ubuntu-latest
