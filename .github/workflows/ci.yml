@@ -199,7 +199,7 @@ jobs:
 
       - name: Audit buyer dependencies
         working-directory: third_party/dujiao-next/user
-        run: npm audit --audit-level=high
+        run: npm audit --audit-level=moderate
 
       - name: Run buyer storefront tests
         working-directory: third_party/dujiao-next/user
