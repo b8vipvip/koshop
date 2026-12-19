@@ -599,9 +599,9 @@ try {
     }
 
     $c = erLhcoreClassModelChat::fetch($id);
-    if (!$c) throw new Exception('会话不存在');
-    if (!koshopOperatorCanReadChat($c, $operatorId)) {
-        out(array('ok' => false, 'message' => '无权访问该会话'), 403);
+    if (!$c || !koshopOperatorCanReadChat($c, $operatorId)) {
+        // Use the same response for missing and unauthorized IDs to prevent enumeration.
+        out(array('ok' => false, 'message' => '会话不存在'), 404);
     }
     if (in_array($action, array('upload', 'cards', 'read', 'star', 'pin'), true)
         || ($action === 'messages' && ($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST')) {
