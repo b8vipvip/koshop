@@ -11,3 +11,8 @@ $retentionSeconds = max(86400, (int)(getenv('KOSHOP_MEDIA_ATTACHED_RETENTION_SEC
 $purged = koshopPurgeAttachedMediaUploadMetadata($db, $uploadDir, time(), $retentionSeconds, 500);
 echo 'Seller media reconciliation: ' . json_encode($result, JSON_UNESCAPED_SLASHES) . PHP_EOL;
 echo 'Attached media manifest metadata purge: ' . json_encode($purged, JSON_UNESCAPED_SLASHES) . PHP_EOL;
+
+if (koshopMediaReconciliationHasFailures($result, $purged)) {
+    fwrite(STDERR, "Media reconciliation blocked or incomplete; inspect the summaries above and retain unresolved manifests for manual review.\n");
+    exit(1);
+}
