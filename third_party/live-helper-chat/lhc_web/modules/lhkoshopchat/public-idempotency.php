@@ -1,0 +1,163 @@
+<?php
+
+class KoshopPublicIdempotencyException extends RuntimeException {
+    public int $httpStatus;
+    public function __construct(int $httpStatus, string $message) {
+        parent::__construct($message);
+        $this->httpStatus = $httpStatus;
+    }
+}
+
+class KoshopPublicIdempotencyReplay extends RuntimeException {
+    public array $response;
+    public function __construct(array $response) {
+        parent::__construct('Public chat request already committed');
+        $this->response = $response;
+    }
+}
+
+function koshopPublicRequireIdempotencyKey($value) {
+    $key = trim((string)$value);
+    if (!preg_match('/^[A-Za-z0-9][A-Za-z0-9._:-]{15,127}$/', $key)) {
+        throw new KoshopPublicIdempotencyException(400, '发送请求缺少有效的请求 ID，请刷新页面后重试。');
+    }
+    return $key;
+}
+
+function koshopPublicIdempotencyAction($kind) {
+    $actions = array('text' => 'public_text', 'card' => 'public_card', 'media' => 'public_media');
+    $kind = (string)$kind;
+    if (!isset($actions[$kind])) throw new KoshopPublicIdempotencyException(400, '发送类型无效。');
+    return $actions[$kind];
+}
+
+function koshopPublicCanonicalPayload($value) {
+    if (!is_array($value)) return $value;
+    if (array_is_list($value)) return array_map('koshopPublicCanonicalPayload', $value);
+    ksort($value, SORT_STRING);
+    foreach ($value as $key => $item) $value[$key] = koshopPublicCanonicalPayload($item);
+    return $value;
+}
+
+function koshopPublicIdempotencyPayloadHash($kind, $payload) {
+    $canonical = koshopPublicCanonicalPayload(array('kind' => (string)$kind, 'payload' => $payload));
+    return hash('sha256', json_encode($canonical, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR));
+}
+
+function koshopPublicIdempotencyMissingTable(Throwable $e) {
+    $errorInfo = $e instanceof PDOException ? ($e->errorInfo ?? array()) : array();
+    return (string)($errorInfo[0] ?? '') === '42S02'
+        || (int)($errorInfo[1] ?? 0) === 1146
+        || stripos($e->getMessage(), 'no such table') !== false;
+}
+
+function koshopPublicIdempotencyStatus(PDO $db, $chatId, $kind, $requestId) {
+    $action = koshopPublicIdempotencyAction($kind);
+    $requestId = koshopPublicRequireIdempotencyKey($requestId);
+    try {
+        $stmt = $db->prepare(
+            'SELECT message_id, response_json FROM lh_koshop_message_idempotency ' .
+            'WHERE chat_id = ? AND action = ? AND request_id = ? LIMIT 1'
+        );
+        $stmt->execute(array((int)$chatId, $action, $requestId));
+        $record = $stmt->fetch(PDO::FETCH_ASSOC);
+    } catch (Throwable $e) {
+        if (koshopPublicIdempotencyMissingTable($e)) {
+            throw new KoshopPublicIdempotencyException(503, '消息发送保护尚未初始化，请先完成客服数据库升级。');
+        }
+        throw $e;
+    }
+    if (!is_array($record)) return array('status' => 'not_found');
+    if (!is_string($record['response_json']) || $record['response_json'] === '') {
+        return array('status' => 'processing');
+    }
+    $response = json_decode($record['response_json'], true);
+    if (!is_array($response) || empty($response['ok']) || empty($response['message']['id'])) {
+        throw new RuntimeException('Stored public message idempotency response is invalid');
+    }
+    return array('status' => 'committed', 'message' => $response['message']);
+}
+
+/**
+ * Execute inside an existing transaction. The message row, conversation
+ * activity, idempotency response and (for media) attached manifest commit
+ * together. A replay returns the original response without calling the writer.
+ */
+function koshopPublicIdempotencyExecuteInTransaction(PDO $db, $chatId, $kind, $requestId, $payloadHash, callable $createResponse) {
+    if (!$db->inTransaction()) throw new KoshopPublicIdempotencyException(503, '消息发送事务状态异常，请稍后重试。');
+    $action = koshopPublicIdempotencyAction($kind);
+    $requestId = koshopPublicRequireIdempotencyKey($requestId);
+    $driver = $db->getAttribute(PDO::ATTR_DRIVER_NAME);
+    try {
+        $insertSql = $driver === 'sqlite'
+            ? 'INSERT OR IGNORE INTO lh_koshop_message_idempotency (chat_id, action, request_id, payload_hash, message_id, response_json, created_at, updated_at) VALUES (?, ?, ?, ?, 0, NULL, ?, ?)'
+            : 'INSERT IGNORE INTO lh_koshop_message_idempotency (chat_id, action, request_id, payload_hash, message_id, response_json, created_at, updated_at) VALUES (?, ?, ?, ?, 0, NULL, ?, ?)';
+        $now = time();
+        $insert = $db->prepare($insertSql);
+        $insert->execute(array((int)$chatId, $action, $requestId, (string)$payloadHash, $now, $now));
+        $inserted = $insert->rowCount() === 1;
+
+        $lock = $driver === 'mysql' ? ' FOR UPDATE' : '';
+        $select = $db->prepare(
+            'SELECT payload_hash, message_id, response_json FROM lh_koshop_message_idempotency ' .
+            'WHERE chat_id = ? AND action = ? AND request_id = ?' . $lock
+        );
+        $select->execute(array((int)$chatId, $action, $requestId));
+        $existing = $select->fetch(PDO::FETCH_ASSOC);
+        if (!is_array($existing)) throw new RuntimeException('Could not read public message idempotency record');
+        if (!hash_equals((string)$existing['payload_hash'], (string)$payloadHash)) {
+            throw new KoshopPublicIdempotencyException(409, '该请求 ID 已用于不同内容，请重新发送当前内容。');
+        }
+        if (!$inserted) {
+            if (!is_string($existing['response_json']) || $existing['response_json'] === '') {
+                throw new KoshopPublicIdempotencyException(409, '相同发送请求仍在处理中，请稍后查询发送结果。');
+            }
+            $cached = json_decode($existing['response_json'], true);
+            if (!is_array($cached) || empty($cached['ok']) || empty($cached['message']['id'])) {
+                throw new RuntimeException('Stored public message idempotency response is invalid');
+            }
+            $cached['idempotentReplay'] = true;
+            return $cached;
+        }
+
+        $response = $createResponse();
+        if (!is_array($response) || empty($response['ok']) || empty($response['message']['id'])) {
+            throw new RuntimeException('Public message creation did not return a persisted message');
+        }
+        $responseJson = json_encode($response, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+        $update = $db->prepare(
+            'UPDATE lh_koshop_message_idempotency SET message_id = ?, response_json = ?, updated_at = ? ' .
+            'WHERE chat_id = ? AND action = ? AND request_id = ?'
+        );
+        $update->execute(array((int)$response['message']['id'], $responseJson, time(), (int)$chatId, $action, $requestId));
+        if ($update->rowCount() !== 1) throw new RuntimeException('Could not persist public message idempotency response');
+        return $response;
+    } catch (Throwable $e) {
+        if ($e instanceof KoshopPublicIdempotencyException) throw $e;
+        if (koshopPublicIdempotencyMissingTable($e)) {
+            throw new KoshopPublicIdempotencyException(503, '消息发送保护尚未初始化，请先将 Live Helper Chat 数据库升级到 DB_VERSION 356。');
+        }
+        throw $e;
+    }
+}
+
+function koshopPublicIdempotencyExecute(PDO $db, $chatId, $kind, $requestId, $payloadHash, callable $createResponse) {
+    if ($db->inTransaction()) throw new KoshopPublicIdempotencyException(503, '消息发送事务状态异常，请稍后重试。');
+    if ($db->getAttribute(PDO::ATTR_DRIVER_NAME) === 'mysql') {
+        try {
+            $cleanup = $db->prepare('DELETE FROM lh_koshop_message_idempotency WHERE created_at < ? ORDER BY created_at ASC LIMIT 100');
+            $cleanup->execute(array(time() - 2592000));
+        } catch (Throwable $e) {
+            // The indexed insert below reports a missing migration as a controlled 503.
+        }
+    }
+    $db->beginTransaction();
+    try {
+        $response = koshopPublicIdempotencyExecuteInTransaction($db, $chatId, $kind, $requestId, $payloadHash, $createResponse);
+        $db->commit();
+        return $response;
+    } catch (Throwable $e) {
+        if ($db->inTransaction()) $db->rollBack();
+        throw $e;
+    }
+}
