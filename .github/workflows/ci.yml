@@ -83,6 +83,7 @@ jobs:
           php -l apps/koshop-seller-console/tests/seller-read-logging.php
           php -l apps/koshop-seller-console/tests/seller-message-idempotency.php
           php -l third_party/live-helper-chat/lhc_web/lib/core/lhcore/lhupdate.php
+          php -l apps/koshop-seller-console/tests/lhc-db-version-migration-gate.php
           php -l third_party/live-helper-chat/lhc_web/cli/lib/install.php
           php -l apps/koshop-seller-console/tests/public-chat-order-ownership.php
           php -l third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/api.php
@@ -107,6 +108,7 @@ jobs:
           php apps/koshop-seller-console/tests/seller-read-logging.php
           php apps/koshop-seller-console/tests/seller-message-idempotency.php
           php apps/koshop-seller-console/tests/seller-media-upload-reconciliation.php
+          php apps/koshop-seller-console/tests/lhc-db-version-migration-gate.php
           php apps/koshop-seller-console/tests/legacy-last-messages.php
           php apps/koshop-seller-console/tests/history-conversations.php
           php apps/koshop-seller-console/tests/conversation-filters.php
