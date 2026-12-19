@@ -55,7 +55,17 @@ class erLhcoreClassUpdate
         return $errorMessages;
     }
 
-	public static function getTablesStatus($definition){
+	    /** Return required CREATE INDEX statements whose names are absent. */
+    public static function getMissingIndexQueries($existingIndexes, $requiredIndexes) {
+        $existing = array_fill_keys(array_map('strval', (array)$existingIndexes), true);
+        $missing = array();
+        foreach ((array)$requiredIndexes as $name => $sql) {
+            if (!isset($existing[(string)$name])) $missing[(string)$name] = (string)$sql;
+        }
+        return $missing;
+    }
+
+    public static function getTablesStatus($definition){
 		$db = ezcDbInstance::get();
 		
 		$tablesStatus = array();
@@ -334,6 +344,22 @@ class erLhcoreClassUpdate
                     "CREATE TABLE IF NOT EXISTS `lh_koshop_message_idempotency` (\n  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,\n  `chat_id` bigint(20) unsigned NOT NULL,\n  `action` varchar(16) NOT NULL,\n  `request_id` varchar(128) NOT NULL,\n  `payload_hash` char(64) NOT NULL,\n  `message_id` bigint(20) unsigned NOT NULL DEFAULT 0,\n  `response_json` longtext DEFAULT NULL,\n  `created_at` bigint(20) unsigned NOT NULL,\n  `updated_at` bigint(20) unsigned NOT NULL,\n  PRIMARY KEY (`id`),\n  UNIQUE KEY `chat_action_request` (`chat_id`, `action`, `request_id`),\n  KEY `created_at` (`created_at`),\n  KEY `message_id` (`message_id`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;"
                 )
             );
+        } else {
+            $stmt = $db->query('SHOW INDEX FROM `lh_koshop_message_idempotency`');
+            $existingIndexes = array();
+            foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $indexData) $existingIndexes[] = $indexData['Key_name'] ?? $indexData['key_name'] ?? '';
+            $missingIndexes = self::getMissingIndexQueries($existingIndexes, array(
+                'chat_action_request' => "ALTER TABLE `lh_koshop_message_idempotency` ADD UNIQUE KEY `chat_action_request` (`chat_id`, `action`, `request_id`);",
+                'created_at' => "ALTER TABLE `lh_koshop_message_idempotency` ADD KEY `created_at` (`created_at`);",
+                'message_id' => "ALTER TABLE `lh_koshop_message_idempotency` ADD KEY `message_id` (`message_id`);"
+            ));
+            if ($missingIndexes) {
+                $tablesStatus['lh_koshop_message_idempotency'] = array(
+                    'error' => true,
+                    'status' => 'Koshop seller message idempotency indexes missing: ' . implode(', ', array_keys($missingIndexes)),
+                    'queries' => array_values($missingIndexes)
+                );
+            }
         }
 
         // The unread cache is optional until DB_VERSION 356 completes; the API
@@ -406,20 +432,20 @@ class erLhcoreClassUpdate
         // Attached upload manifests are metadata-only retention records. Add an
         // index for bounded state=1 purge without scanning the full manifest.
         if ($mediaUploadTableReady) {
-            $mediaUploadIndexReady = false;
-            try {
-                $stmt = $db->query("SHOW INDEX FROM `lh_koshop_media_uploads` WHERE Key_name = 'state_updated'");
-                $mediaUploadIndexReady = $stmt && $stmt->fetch(PDO::FETCH_ASSOC) !== false;
-            } catch (Exception $e) {
-                $mediaUploadIndexReady = false;
-            }
-            if (!$mediaUploadIndexReady) {
+            $stmt = $db->query('SHOW INDEX FROM `lh_koshop_media_uploads`');
+            $existingIndexes = array();
+            foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $indexData) $existingIndexes[] = $indexData['Key_name'] ?? $indexData['key_name'] ?? '';
+            $missingIndexes = self::getMissingIndexQueries($existingIndexes, array(
+                'upload_id' => "ALTER TABLE `lh_koshop_media_uploads` ADD UNIQUE KEY `upload_id` (`upload_id`);",
+                'state_created' => "ALTER TABLE `lh_koshop_media_uploads` ADD KEY `state_created` (`state`, `created_at`);",
+                'chat_request' => "ALTER TABLE `lh_koshop_media_uploads` ADD KEY `chat_request` (`chat_id`, `request_id`);",
+                'state_updated' => "ALTER TABLE `lh_koshop_media_uploads` ADD KEY `state_updated` (`state`, `updated_at`, `id`);"
+            ));
+            if ($missingIndexes) {
                 $tablesStatus['lh_koshop_media_uploads_index'] = array(
                     'error' => true,
-                    'status' => 'Koshop media upload state_updated index was not found',
-                    'queries' => array(
-                        "ALTER TABLE `lh_koshop_media_uploads` ADD KEY `state_updated` (`state`, `updated_at`, `id`);"
-                    )
+                    'status' => 'Koshop media upload indexes missing: ' . implode(', ', array_keys($missingIndexes)),
+                    'queries' => array_values($missingIndexes)
                 );
             }
         }
