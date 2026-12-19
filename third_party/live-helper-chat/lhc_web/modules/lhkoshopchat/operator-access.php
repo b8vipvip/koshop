@@ -96,6 +96,71 @@ function koshopOperatorCanWriteChat($chat, $operatorId) {
 }
 
 /** Filter a conversation batch before deriving any response data or counts. */
+
+function koshopBuildOperatorChatScope($operatorContext, $operatorId) {
+    $operatorId = (int)$operatorId;
+    $parts = array();
+    $params = array();
+    $allDepartments = !empty($operatorContext['all_departments']);
+    $allowRemote = !empty($operatorContext['allow_open_remote']);
+    $allowClosed = !empty($operatorContext['allow_open_closed']);
+
+    if ($allDepartments) {
+        if (!$allowRemote) {
+            $parts[] = '(user_id = 0 OR user_id = ?)';
+            $params[] = $operatorId;
+        } else {
+            $parts[] = '1 = 1';
+        }
+    } else {
+        // LHC grants access to department-less chats, the current operator's
+        // own assignments, and chats in assigned departments according to the
+        // remote-chat / operator-chat permission bits.
+        $scopeParts = array('dep_id = 0', 'user_id = ?');
+        $params[] = $operatorId;
+        $departments = array_values(array_unique(array_filter(array_map('intval', (array)($operatorContext['departments'] ?? array())), function ($id) { return $id > 0; })));
+        if (count($departments) > 0) {
+            $placeholders = implode(',', array_fill(0, count($departments), '?'));
+            if ($allowRemote) {
+                $scopeParts[] = 'dep_id IN (' . $placeholders . ')';
+                $params = array_merge($params, $departments);
+            } else {
+                $scopeParts[] = '(dep_id IN (' . $placeholders . ') AND (user_id = 0 OR user_id = ? OR status = ?))';
+                $params = array_merge($params, $departments, array($operatorId, defined('erLhcoreClassModelChat::STATUS_OPERATORS_CHAT') ? (int)constant('erLhcoreClassModelChat::STATUS_OPERATORS_CHAT') : 4));
+            }
+        }
+        $parts[] = '(' . implode(' OR ', $scopeParts) . ')';
+    }
+
+    if (!$allowClosed) {
+        $parts[] = 'status <> ?';
+        $params[] = defined('erLhcoreClassModelChat::STATUS_CLOSED_CHAT') ? (int)constant('erLhcoreClassModelChat::STATUS_CLOSED_CHAT') : 2;
+    }
+    return array('where' => implode(' AND ', $parts), 'params' => $params);
+}
+
+function koshopGetOperatorChatBatch($operatorId, $beforeId = null, $limit = 500) {
+    $operatorContext = koshopLoadOperatorContext($operatorId);
+    if ($operatorContext === null) return array();
+    $scope = koshopBuildOperatorChatScope($operatorContext, $operatorId);
+    $where = $scope['where'];
+    $params = $scope['params'];
+    if ($beforeId !== null && (int)$beforeId > 0) {
+        $where = '(' . $where . ') AND id < ?';
+        $params[] = (int)$beforeId;
+    }
+    $limit = min(500, max(1, (int)$limit));
+    $sql = 'SELECT id, user_id, dep_id, status, user_status, chat_variables, identifier FROM lh_chat WHERE ' . $where . ' ORDER BY id DESC LIMIT ' . $limit;
+    $stmt = ezcDbInstance::get()->prepare($sql);
+    if ($stmt === false || !$stmt->execute($params)) {
+        throw new RuntimeException('Could not load operator-scoped unread chat batch');
+    }
+    $chats = array_map(function ($row) { return (object)$row; }, $stmt->fetchAll(PDO::FETCH_ASSOC));
+    // Keep the canonical policy as a second, fail-closed check if LHC semantics
+    // evolve independently from the SQL scope builder.
+    return koshopFilterChatsForOperator($chats, $operatorId);
+}
+
 function koshopFilterChatsForOperator($chats, $operatorId) {
     $visible = array();
     foreach ((array)$chats as $chat) {
