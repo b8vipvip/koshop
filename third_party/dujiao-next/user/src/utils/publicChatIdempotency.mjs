@@ -63,13 +63,14 @@ export function listPendingPublicChatRequests(storage, chatId, now = Date.now())
       // tolerate a local clock moving backwards; malformed records are left
       // untouched rather than risking deletion of an unknown legacy format.
       try {
-        const raw = JSON.parse(storage.getItem(key) || 'null')
+        const storedValue = storage.getItem(key)
+        const raw = JSON.parse(storedValue || 'null')
         const createdAt = raw?.createdAt
         if (typeof raw?.requestId === 'string' && raw.requestId
           && typeof raw.signature === 'string' && raw.signature
           && Number.isSafeInteger(createdAt) && createdAt > 0 && now >= createdAt
           && now - createdAt > MAX_PENDING_AGE_MS) {
-          expiredKeys.push({ key, raw: storage.getItem(key) })
+          expiredKeys.push({ key, raw: storedValue })
         }
       } catch {}
     }
