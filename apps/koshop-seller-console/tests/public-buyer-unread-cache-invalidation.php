@@ -24,6 +24,6 @@ $text = buyerUnreadSection($source, "if(\$action==='send')", "if(\$action==='mes
 buyerUnreadCheck($card !== '' && strpos($card, 'invalidatePublicBuyerUnreadCache($response);') !== false, 'card send invalidates cache');
 buyerUnreadCheck($media !== '' && strpos($media, 'invalidatePublicBuyerUnreadCache($response);') !== false, 'media send invalidates cache');
 buyerUnreadCheck($text !== '' && strpos($text, 'invalidatePublicBuyerUnreadCache($response);') !== false, 'text send invalidates cache');
-buyerUnreadCheck(strpos($source, "if(!is_array($response)||!empty(\$response['idempotentReplay']))return;") !== false, 'idempotent replay does not invalidate cache');
+buyerUnreadCheck(strpos($source, "if(!is_array(\$response)||!empty(\$response['idempotentReplay']))return;") !== false, 'idempotent replay does not invalidate cache');
 
 echo "PASS buyer unread cache invalidation: text, media, card and replay guard.\n";
