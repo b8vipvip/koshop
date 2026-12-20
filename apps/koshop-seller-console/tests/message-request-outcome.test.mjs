@@ -119,6 +119,34 @@ test('a status lookup in one tab cannot clear another tab operation with identic
   assert.equal(getOrCreateIdempotencyKey('chat-stale-tab', 'text', payload, storage, 3000, () => 'unexpected', 'tab-b'), tabB)
 })
 
+test('browser sessionStorage scopes identical sends independently while surviving reload in each tab', async () => {
+  const sharedLocal = new MemoryStorage()
+  const sessionA = new MemoryStorage()
+  const sessionB = new MemoryStorage()
+  const previousWindow = globalThis.window
+  try {
+    globalThis.window = { localStorage: sharedLocal, sessionStorage: sessionA }
+    const tabA = await import('../src/utils/message-request-outcome.mjs?real-tab-a')
+    const payload = { content: '跨标签页的相同回复' }
+    const idA = tabA.getOrCreateIdempotencyKey('chat-real-tabs', 'text', payload, undefined, 1000, () => 'real-tab-a-id')
+    globalThis.window = { localStorage: sharedLocal, sessionStorage: sessionB }
+    const tabB = await import('../src/utils/message-request-outcome.mjs?real-tab-b')
+    const idB = tabB.getOrCreateIdempotencyKey('chat-real-tabs', 'text', payload, undefined, 1000, () => 'real-tab-b-id')
+    assert.notEqual(idA, idB)
+    globalThis.window = { localStorage: sharedLocal, sessionStorage: sessionA }
+    const tabAReload = await import('../src/utils/message-request-outcome.mjs?real-tab-a-reload')
+    assert.equal(tabAReload.getOrCreateIdempotencyKey('chat-real-tabs', 'text', payload, undefined, 2000, () => 'unexpected'), idA)
+    assert.deepEqual(tabAReload.listPendingIdempotencyKeys('chat-real-tabs').map(item => item.requestId), [idA])
+    globalThis.window = { localStorage: sharedLocal, sessionStorage: sessionB }
+    const tabBReload = await import('../src/utils/message-request-outcome.mjs?real-tab-b-reload')
+    assert.equal(tabBReload.getOrCreateIdempotencyKey('chat-real-tabs', 'text', payload, undefined, 2000, () => 'unexpected'), idB)
+    assert.deepEqual(tabBReload.listPendingIdempotencyKeys('chat-real-tabs').map(item => item.requestId), [idB])
+  } finally {
+    if (previousWindow === undefined) delete globalThis.window
+    else globalThis.window = previousWindow
+  }
+})
+
 test('legacy pending request IDs migrate into a tab scope without changing the request ID', () => {
   const storage = new MemoryStorage()
   const payload = { content: '升级前尚未确认的消息' }
