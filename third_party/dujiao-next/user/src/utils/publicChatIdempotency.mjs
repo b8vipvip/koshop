@@ -68,11 +68,17 @@ export function listPendingPublicChatRequests(storage, chatId, now = Date.now())
         if (typeof raw?.requestId === 'string' && raw.requestId
           && typeof raw.signature === 'string' && raw.signature
           && Number.isSafeInteger(createdAt) && createdAt > 0 && now >= createdAt
-          && now - createdAt > MAX_PENDING_AGE_MS) expiredKeys.push(key)
+          && now - createdAt > MAX_PENDING_AGE_MS) {
+          expiredKeys.push({ key, raw: storage.getItem(key) })
+        }
       } catch {}
     }
 
-    for (const key of expiredKeys) storage.removeItem(key)
+    // Re-read before deletion: another tab may have refreshed the same key
+    // after the initial scan. Never delete a record that changed meanwhile.
+    for (const { key, raw } of expiredKeys) {
+      if (storage.getItem(key) === raw) storage.removeItem(key)
+    }
   } catch {}
   return records.sort((a, b) => Number(a.createdAt) - Number(b.createdAt))
 }
@@ -99,14 +105,19 @@ export function getPendingPublicChatRequest(storage, chatId, kind, payload, crea
 
   const key = publicChatPendingKey(chatId, kind, signature)
   const requestId = createId()
+  const serialized = JSON.stringify({ requestId, signature, createdAt: now })
   try {
-    storage.setItem(key, JSON.stringify({ requestId, signature, createdAt: now }))
+    storage.setItem(key, serialized)
     const persisted = readStoredRecord(storage, key, now)
     if (!persisted || persisted.requestId !== requestId || persisted.signature !== signature) {
       throw new Error('Pending request storage did not persist the new request ID')
     }
   } catch {
-    try { storage.removeItem(key) } catch {}
+    // setItem may fail before writing. Remove only our own partial write;
+    // an older or concurrently refreshed record at this key must survive.
+    try {
+      if (storage.getItem(key) === serialized) storage.removeItem(key)
+    } catch {}
     const error = new Error('浏览器无法安全保存发送凭证，请允许本站使用本地存储后重试。')
     error.code = 'IDEMPOTENCY_STORAGE_UNAVAILABLE'
     throw error
