@@ -17,7 +17,7 @@ function buyerUnreadSection(string $source, string $start, string $end): string 
 buyerUnreadCheck(strpos($source, "require_once __DIR__ . '/unread-cache.php';") !== false, 'shared unread cache helper is loaded');
 buyerUnreadCheck(strpos($source, 'function invalidatePublicBuyerUnreadCache(') !== false, 'buyer invalidation helper exists');
 
-$card = buyerUnreadSection($source, "if(\$action==='card')", "if(\$action==='upload')");
+$card = buyerUnreadSection($source, "if(\$action==='send-card')", "if(\$action==='upload')");
 $media = buyerUnreadSection($source, "if(\$action==='upload')", "if(\$action==='send')");
 $text = buyerUnreadSection($source, "if(\$action==='send')", "if(\$action==='messages')");
 
