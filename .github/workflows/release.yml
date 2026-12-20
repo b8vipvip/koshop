@@ -57,7 +57,11 @@ jobs:
         run: |
           npm ci
           npm run build
+          mkdir -p "${RUNNER_TEMP}/admin-normal"
+          cp -a dist/. "${RUNNER_TEMP}/admin-normal/"
           npm run build:fullstack
+          mkdir -p "${RUNNER_TEMP}/admin-fullstack"
+          cp -a dist/. "${RUNNER_TEMP}/admin-fullstack/"
 
       - name: Build seller console
         working-directory: apps/koshop-seller-console
@@ -92,8 +96,8 @@ jobs:
           mkdir -p "$root/source" "$root/assets/buyer" "$root/assets/admin" "$root/assets/admin-fullstack" "$root/assets/seller"
           git archive "$GITHUB_SHA" | tar -x -C "$root/source"
           cp -a third_party/dujiao-next/user/dist/. "$root/assets/buyer/"
-          cp -a third_party/dujiao-next/admin/dist/. "$root/assets/admin/"
-          cp -a third_party/dujiao-next/admin/dist-fullstack/. "$root/assets/admin-fullstack/" 2>/dev/null || true
+          cp -a "${RUNNER_TEMP}/admin-normal/." "$root/assets/admin/"
+          cp -a "${RUNNER_TEMP}/admin-fullstack/." "$root/assets/admin-fullstack/"
           cp -a apps/koshop-seller-console/dist/. "$root/assets/seller/"
           cp -a "$root/bin" "$root/"
           node --input-type=module <<'NODE'
@@ -111,8 +115,12 @@ jobs:
               sellerBff: readJson('apps/koshop-seller-console/server/package.json').version,
               buyer: readJson('third_party/dujiao-next/user/package.json').version,
               admin: readJson('third_party/dujiao-next/admin/package.json').version,
-              dujiaoApi: readJson('third_party/dujiao-next/api/package.json').version ?? 'version injected at build time',
-              liveHelperChat: 'DB_VERSION 358 / LHC_RELEASE 486'
+              dujiaoApi: fs.readFileSync('third_party/dujiao-next/api/go.mod', 'utf8').split(/\\r?\\n/, 1)[0].replace(/^module\\s+/, ''),
+              dujiaoApiVersionDefault: (fs.readFileSync('third_party/dujiao-next/api/internal/version/version.go', 'utf8').match(/var Version = "([^"]+)"/) || [])[1] ?? 'unknown',
+              liveHelperChat: {
+                dbVersion: Number((fs.readFileSync('third_party/live-helper-chat/lhc_web/lib/core/lhcore/lhupdate.php', 'utf8').match(/const DB_VERSION = (\\d+)/) || [])[1]),
+                release: Number((fs.readFileSync('third_party/live-helper-chat/lhc_web/lib/core/lhcore/lhupdate.php', 'utf8').match(/const LHC_RELEASE = (\\d+)/) || [])[1])
+              }
             }
           };
           fs.writeFileSync(process.env.RUNNER_TEMP + '/koshop-release/RELEASE-MANIFEST.json', JSON.stringify(manifest, null, 2) + '\n');
