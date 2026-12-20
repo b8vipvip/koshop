@@ -15,13 +15,15 @@ function fixture(fetchImpl, timedOut = false) {
   const route = { value: { chatId: 'chat-a' } }
   const error = { value: '' }
   const operation = { controller: new AbortController(), timedOut: () => timedOut, finish() {} }
+  const storage = { values: new Map(), get length() { return this.values.size }, key(i) { return [...this.values.keys()][i] ?? null }, getItem(k) { return this.values.get(k) ?? null }, setItem(k, v) { this.values.set(k, v) }, removeItem(k) { this.values.delete(k) } }
+  const durableKey = (chatId, action, payload) => getOrCreateIdempotencyKey(chatId, action, payload, storage)
   const beginOperation = () => operation
   const appendMessages = () => {}
   const upload = new Function('route', 'error', 'beginOperation', 'appendMessages', 'fetch',
     'isUncertainMessageRequest', 'uncertainMessageRequestText', 'getOrCreateIdempotencyKey', 'clearIdempotencyKey', 'isImage', 'isVideo',
     'compressImage', 'getVideoThumbnail', 'FormData', 'reconcilePendingSends', outputText + '; return upload')(
     route, error, beginOperation, appendMessages, fetchImpl,
-    isUncertainMessageRequest, uncertainMessageRequestText, getOrCreateIdempotencyKey, clearIdempotencyKey,
+    isUncertainMessageRequest, uncertainMessageRequestText, durableKey, clearIdempotencyKey,
     file => file.name.endsWith('.png'), () => false,
     async file => file, async () => null, class FormDataFixture { constructor() { this.values = new Map() } append(key, value) { this.values.set(key, value) } get(key) { return this.values.get(key) } }, () => {},
   )
