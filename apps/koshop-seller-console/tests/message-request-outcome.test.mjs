@@ -136,11 +136,11 @@ test('browser sessionStorage scopes identical sends independently while survivin
     globalThis.window = { localStorage: sharedLocal, sessionStorage: sessionA }
     const tabAReload = await import('../src/utils/message-request-outcome.mjs?real-tab-a-reload')
     assert.equal(tabAReload.getOrCreateIdempotencyKey('chat-real-tabs', 'text', payload, undefined, 2000, () => 'unexpected'), idA)
-    assert.deepEqual(tabAReload.listPendingIdempotencyKeys('chat-real-tabs').map(item => item.requestId), [idA])
+    assert.deepEqual(tabAReload.listPendingIdempotencyKeys('chat-real-tabs', undefined, 2000).map(item => item.requestId), [idA])
     globalThis.window = { localStorage: sharedLocal, sessionStorage: sessionB }
     const tabBReload = await import('../src/utils/message-request-outcome.mjs?real-tab-b-reload')
     assert.equal(tabBReload.getOrCreateIdempotencyKey('chat-real-tabs', 'text', payload, undefined, 2000, () => 'unexpected'), idB)
-    assert.deepEqual(tabBReload.listPendingIdempotencyKeys('chat-real-tabs').map(item => item.requestId), [idB])
+    assert.deepEqual(tabBReload.listPendingIdempotencyKeys('chat-real-tabs', undefined, 2000).map(item => item.requestId), [idB])
   } finally {
     if (previousWindow === undefined) delete globalThis.window
     else globalThis.window = previousWindow
