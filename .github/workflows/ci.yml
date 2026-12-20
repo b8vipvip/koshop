@@ -25,6 +25,9 @@ jobs:
         uses: actions/checkout@v7
       - name: Check deployment shell syntax
         run: bash -n deploy/deploy_koshop.sh scripts/test-deploy-rsync-preserve-config.sh
+
+      - name: Validate coordinated release workflow contract
+        run: node scripts/test-release-workflow-contract.mjs
       - name: Install rsync for deployment regression
         run: |
           # GitHub-hosted images may include a third-party Microsoft apt feed
