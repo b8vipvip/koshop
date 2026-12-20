@@ -1,0 +1,147 @@
+name: KoShop release
+
+on:
+  push:
+    tags:
+      - 'koshop-v*'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: koshop-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-release:
+    name: Build coordinated release assets
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout exact release tag
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Verify unified version and successful CI on this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version="$(tr -d '\r\n' < VERSION)"
+          expected_tag="koshop-v${version}"
+          [[ "$GITHUB_REF_NAME" == "$expected_tag" ]] || {
+            echo "Tag $GITHUB_REF_NAME does not match VERSION ($expected_tag)" >&2
+            exit 1
+          }
+          conclusion="$(gh run list --workflow ci.yml --commit "$GITHUB_SHA" --json conclusion,status --jq '[.[] | select(.status == "completed") | .conclusion] | first // ""')"
+          [[ "$conclusion" == "success" ]] || {
+            echo "No successful koshop CI run found for tagged commit $GITHUB_SHA" >&2
+            exit 1
+          }
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+
+      - name: Build buyer storefront
+        working-directory: third_party/dujiao-next/user
+        run: |
+          npm ci
+          npm test --if-present
+          npm run build
+
+      - name: Build admin frontend
+        working-directory: third_party/dujiao-next/admin
+        run: |
+          npm ci
+          npm run build
+          mkdir -p "${RUNNER_TEMP}/admin-normal"
+          cp -a dist/. "${RUNNER_TEMP}/admin-normal/"
+          npm run build:fullstack
+          mkdir -p "${RUNNER_TEMP}/admin-fullstack"
+          cp -a dist/. "${RUNNER_TEMP}/admin-fullstack/"
+
+      - name: Build seller console
+        working-directory: apps/koshop-seller-console
+        run: |
+          npm ci
+          npm test --if-present
+          npm run check:server
+          npm run build
+
+      - name: Set up Go
+        uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: third_party/dujiao-next/api/go.mod
+          cache: true
+          cache-dependency-path: third_party/dujiao-next/api/go.sum
+
+      - name: Test and build Dujiao-Next API
+        working-directory: third_party/dujiao-next/api
+        run: |
+          go test ./...
+          mkdir -p "${RUNNER_TEMP}/koshop-release/bin"
+          for arch in amd64 arm64; do
+            CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -o "${RUNNER_TEMP}/koshop-release/bin/dujiao-api-linux-$arch" ./cmd/server
+          done
+
+      - name: Assemble source and frontend assets
+        run: |
+          set -euo pipefail
+          root="${RUNNER_TEMP}/koshop-release"
+          mkdir -p "$root/source" "$root/assets/buyer" "$root/assets/admin" "$root/assets/admin-fullstack" "$root/assets/seller"
+          git archive "$GITHUB_SHA" | tar -x -C "$root/source"
+          cp -a third_party/dujiao-next/user/dist/. "$root/assets/buyer/"
+          cp -a "${RUNNER_TEMP}/admin-normal/." "$root/assets/admin/"
+          cp -a "${RUNNER_TEMP}/admin-fullstack/." "$root/assets/admin-fullstack/"
+          cp -a apps/koshop-seller-console/dist/. "$root/assets/seller/"
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs';
+          const version = fs.readFileSync('VERSION', 'utf8').trim();
+          const readJson = (path) => JSON.parse(fs.readFileSync(path, 'utf8'));
+          const manifest = {
+            product: 'KoShop',
+            version,
+            sourceCommit: process.env.GITHUB_SHA,
+            sourceTag: process.env.GITHUB_REF_NAME,
+            components: {
+              sellerConsole: readJson('apps/koshop-seller-console/package.json').version,
+              sellerBff: readJson('apps/koshop-seller-console/server/package.json').version,
+              buyer: readJson('third_party/dujiao-next/user/package.json').version,
+              admin: readJson('third_party/dujiao-next/admin/package.json').version,
+              dujiaoApi: fs.readFileSync('third_party/dujiao-next/api/go.mod', 'utf8').split(/\\r?\\n/, 1)[0].replace(/^module\\s+/, ''),
+              dujiaoApiVersionDefault: (fs.readFileSync('third_party/dujiao-next/api/internal/version/version.go', 'utf8').match(/var Version = "([^"]+)"/) || [])[1] ?? 'unknown',
+              liveHelperChat: {
+                dbVersion: Number((fs.readFileSync('third_party/live-helper-chat/lhc_web/lib/core/lhcore/lhupdate.php', 'utf8').match(/const DB_VERSION = (\\d+)/) || [])[1]),
+                release: Number((fs.readFileSync('third_party/live-helper-chat/lhc_web/lib/core/lhcore/lhupdate.php', 'utf8').match(/const LHC_RELEASE = (\\d+)/) || [])[1])
+              }
+            }
+          };
+          fs.writeFileSync(process.env.RUNNER_TEMP + '/koshop-release/RELEASE-MANIFEST.json', JSON.stringify(manifest, null, 2) + '\n');
+          NODE
+          cp docs/RELEASE.md "$root/RELEASE-INSTRUCTIONS.md"
+          cd "${RUNNER_TEMP}"
+          tar -czf "koshop-${GITHUB_REF_NAME}.tar.gz" koshop-release
+          sha256sum "koshop-${GITHUB_REF_NAME}.tar.gz" > "koshop-${GITHUB_REF_NAME}.tar.gz.sha256"
+
+      - name: Upload release bundle
+        uses: actions/upload-artifact@v7
+        with:
+          name: koshop-${{ github.ref_name }}
+          path: |
+            ${{ runner.temp }}/koshop-${{ github.ref_name }}.tar.gz
+            ${{ runner.temp }}/koshop-${{ github.ref_name }}.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: KoShop ${{ github.ref_name }}
+          generate_release_notes: true
+          files: |
+            ${{ runner.temp }}/koshop-${{ github.ref_name }}.tar.gz
+            ${{ runner.temp }}/koshop-${{ github.ref_name }}.tar.gz.sha256
+          fail_on_unmatched_files: true

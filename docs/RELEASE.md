@@ -1,0 +1,40 @@
+# KoShop release process
+
+## Unified version
+
+The repository-level `VERSION` file is the KoShop product version. The first coordinated release candidate is `0.1.0`; component versions remain independently versioned and are recorded in the release manifest. Do not rewrite upstream component version files merely to make their numbers match the KoShop product version.
+
+A release tag must be named `koshop-v<VERSION>`, for example `koshop-v0.1.0`. Pushing that tag runs the release workflow, which verifies the exact version and requires a successful `koshop CI` run for the tagged commit before publishing assets.
+
+## Mandatory go/no-go checklist
+
+Do not create a release tag until every production gate below has evidence attached to the release issue / deployment record:
+
+- [ ] All required GitHub CI checks pass on the exact tagged commit.
+- [ ] Production database backup is complete and restore has been rehearsed.
+- [ ] LHC database updater reports no pending required migrations or blocking index conflicts; stored DB_VERSION is 358.
+- [ ] Idempotency ledger has the exact unique key `(chat_id, action, request_id)`; media manifest and unread cache tables/indexes match the deployment guide.
+- [ ] PHP-FPM and CLI use the intended same LHC database; PHP-FPM and media reconciliation CLI resolve the upload directory to the same real path and mount.
+- [ ] Real shop text, card, image and video sends pass; a committed send with a lost HTTP response retries using the same request ID and produces exactly one message.
+- [ ] Media reconciliation has been manually exercised with a controlled stale fixture; attached and recent media remain intact. The timer stays disabled until manual verification passes.
+- [ ] 8- and 16-session seller polling has been measured through the real BFF/PHP-FPM/LHC ORM path. Record end-to-end P50/P95/P99, errors/timeouts, SQL count, cache refreshes and lock waits.
+- [ ] Upload proxy size limits and timeouts have been verified on the production route.
+- [ ] Upgrade and rollback have been rehearsed from a production-like backup, including code, database and uploaded media.
+
+Synthetic MariaDB benchmarks and GitHub CI are necessary but do not replace the production checks above.
+
+## Release assets
+
+The automated workflow publishes:
+
+- A source archive for the exact tagged commit.
+- A Linux amd64 and arm64 Dujiao-Next API binary.
+- Built buyer, admin and seller frontend assets.
+- A manifest containing the KoShop version, source commit and component version metadata.
+- SHA-256 checksums for every release asset.
+
+The archive is a deployment input, not an automatic production deployment. Operators must follow the host-specific deployment and database migration instructions. Never package secrets, production environment files, database dumps, customer uploads or runtime state.
+
+## Rollback
+
+Before upgrading, snapshot the deployed source/release directory, database and upload storage. Roll back code and frontend assets as a matched release set. Database rollback must use a verified database restore; do not lower the LHC version marker or reverse schema changes manually. Preserve uploaded media and restore it only from the matching backup if the upgrade altered it. Validate BFF health, LHC authentication, storefront, admin and seller send/read paths after either upgrade or rollback.
