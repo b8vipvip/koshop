@@ -177,3 +177,73 @@ test('a delayed receipt cannot clear the pending record for another request at t
   clearPendingPublicChatRequest(storage, second)
   assert.equal(readPendingPublicChatRequest(storage, 7, 'text', payload, now), null)
 })
+
+
+test('expiry cleanup does not delete a record refreshed after the scan', () => {
+  const storage = memoryStorage()
+  const key = 'koshop_public_chat_pending:7:text:stale'
+  const expired = JSON.stringify({ requestId: 'expired-request', signature: 'old', createdAt: 1000 })
+  const refreshed = JSON.stringify({ requestId: 'fresh-request', signature: 'new', createdAt: 1000 + 31 * 24 * 60 * 60 * 1000 })
+  storage.setItem(key, expired)
+  const secondKey = 'koshop_public_chat_pending:7:text:second'
+  storage.setItem(secondKey, refreshed)
+  const originalGetItem = storage.getItem
+  storage.getItem = name => {
+    // Refresh the first key while traversing another key, before pruning.
+    if (name === secondKey) storage.setItem(key, refreshed)
+    return originalGetItem(name)
+  }
+  listPendingPublicChatRequests(storage, 7, 1000 + 31 * 24 * 60 * 60 * 1000)
+  assert.equal(originalGetItem(key), refreshed)
+})
+
+test('failed storage write does not remove a pre-existing expired record', () => {
+  const backing = memoryStorage()
+  const payload = { content: 'same payload' }
+  const first = getPendingPublicChatRequest(backing, 7, 'text', payload, () => 'old-request', 1000)
+  const expired = JSON.stringify({
+    requestId: first.requestId,
+    signature: JSON.parse(backing.getItem(first.key)).signature,
+    createdAt: 1000
+  })
+  backing.setItem(first.key, expired)
+  const storage = {
+    get length() { return backing.length },
+    key: index => backing.key(index),
+    getItem: key => backing.getItem(key),
+    setItem: () => { throw new Error('quota exceeded') },
+    removeItem: key => backing.removeItem(key)
+  }
+  assert.throws(
+    () => getPendingPublicChatRequest(storage, 7, 'text', payload, () => 'new-request', 1000 + 31 * 24 * 60 * 60 * 1000),
+    error => error.code === 'IDEMPOTENCY_STORAGE_UNAVAILABLE'
+  )
+  assert.equal(backing.getItem(first.key), expired)
+})
+
+test('expiry cleanup pairs the expiration decision with the exact bytes observed by the scan', () => {
+  const backing = memoryStorage()
+  const payload = { content: 'retry after tab refresh' }
+  const first = getPendingPublicChatRequest(backing, 7, 'text', payload, () => 'older-request', 1000)
+  const oldValue = backing.getItem(first.key)
+  const now = 1000 + 30 * 24 * 60 * 60 * 1000 + 1
+  const freshValue = JSON.stringify({ ...JSON.parse(oldValue), requestId: 'newer-request', createdAt: now })
+  let reads = 0
+  let refreshed = false
+  const storage = {
+    get length() { return backing.length },
+    key: index => backing.key(index),
+    getItem(key) {
+      const value = backing.getItem(key)
+      if (key === first.key && ++reads === 2) {
+        backing.setItem(key, freshValue)
+        refreshed = true
+      }
+      return value
+    },
+    removeItem: key => backing.removeItem(key)
+  }
+  listPendingPublicChatRequests(storage, 7, now)
+  assert.equal(refreshed, true)
+  assert.equal(backing.getItem(first.key), freshValue)
+})
