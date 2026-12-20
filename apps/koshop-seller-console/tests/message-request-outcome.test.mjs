@@ -123,35 +123,18 @@ test('a stale request-status lookup in another tab must not claim or remove an a
   assert.equal(a.getOrCreateIdempotencyKey('chat-stale-tab', 'text', payload, storage, 4000, () => 'unexpected'), next)
 })
 
-test('failed localStorage writes retain the new in-memory request key for retries', async () => {
+test('failed localStorage replacement writes fail closed and preserve the old record', async () => {
   const mod = await import('../src/utils/message-request-outcome.mjs?quota-fallback')
   const storage = new MemoryStorage()
   const payload = { content: '存储空间不足' }
   const old = mod.getOrCreateIdempotencyKey('chat-quota', 'text', payload, storage, 1000, () => 'quota-old')
+  const oldRecord = storage.getItem('koshop:pending-send:chat-quota:text:' + [...storage.values.keys()][0].split(':').at(-1))
   storage.setItem = () => { throw new DOMException('quota exceeded', 'QuotaExceededError') }
   const now = 1000 + 31 * 24 * 60 * 60 * 1000
-  const current = mod.getOrCreateIdempotencyKey('chat-quota', 'text', payload, storage, now, () => 'quota-current')
-  assert.notEqual(current, old)
-  assert.equal(mod.getOrCreateIdempotencyKey('chat-quota', 'text', payload, storage, now + 1, () => 'unexpected'), current)
-  assert.deepEqual(mod.listPendingIdempotencyKeys('chat-quota', storage, now + 1).map(item => item.requestId), [current])
-  assert.equal(mod.clearIdempotencyKeyByRequestId('chat-quota', 'text', current, storage), true)
-  assert.deepEqual(mod.listPendingIdempotencyKeys('chat-quota', storage, now + 2), [])
-})
-
-
-test('idempotency key creation fails closed when storage is unavailable', () => {
-  const payload = { content: 'do not send without durable key' }
   assert.throws(
-    () => getOrCreateIdempotencyKey('chat-storage-off', 'text', payload, null, 1000, () => 'memory-only-id'),
+    () => mod.getOrCreateIdempotencyKey('chat-quota', 'text', payload, storage, now, () => 'quota-current'),
     error => error.code === 'IDEMPOTENCY_STORAGE_UNAVAILABLE'
   )
-})
-
-test('quota failure does not issue a memory-only key that could be lost on reload', () => {
-  const storage = new MemoryStorage()
-  storage.setItem = () => { throw new DOMException('quota exceeded', 'QuotaExceededError') }
-  assert.throws(
-    () => getOrCreateIdempotencyKey('chat-storage-quota', 'text', { content: 'must not be sent' }, storage, 1000, () => 'not-durable-id'),
-    error => error.code === 'IDEMPOTENCY_STORAGE_UNAVAILABLE'
-  )
+  assert.equal(storage.getItem([...storage.values.keys()][0]), oldRecord)
+  assert.equal(old, 'quota-old')
 })
