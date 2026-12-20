@@ -26,11 +26,15 @@ function fixture(fetchImpl, timedOut = false) {
   const appended = []
   const beginOperation = () => ({ controller: new AbortController(), timedOut: () => timedOut, finish() {} })
   const appendMessages = messages => appended.push(...messages)
+  const values = new Map()
+  const storage = { getItem: k => values.get(k) ?? null, setItem: (k, v) => values.set(k, v), removeItem: k => values.delete(k) }
+  const durableKey = (chatId, action, payload) => getOrCreateIdempotencyKey(chatId, action, payload, storage)
+  const clearKey = (chatId, action, payload, requestId) => clearIdempotencyKey(chatId, action, payload, requestId, storage)
   const sendCard = new Function('route', 'sendingCard', 'picker', 'choices', 'error',
     'beginOperation', 'appendMessages', 'fetch', 'reconcilePendingSends', 'isUncertainMessageRequest', 'uncertainMessageRequestText', 'getOrCreateIdempotencyKey', 'clearIdempotencyKey',
     outputText + '; return sendCard')(
     route, sendingCard, picker, choices, error, beginOperation, appendMessages, fetchImpl, () => {},
-    isUncertainMessageRequest, uncertainMessageRequestText, getOrCreateIdempotencyKey, clearIdempotencyKey,
+    isUncertainMessageRequest, uncertainMessageRequestText, durableKey, clearKey,
   )
   return { sendCard, sendingCard, picker, error, appended }
 }

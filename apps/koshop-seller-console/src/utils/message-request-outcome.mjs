@@ -75,27 +75,56 @@ function forgetRequest(key, storage) {
 }
 
 export function getOrCreateIdempotencyKey(chatId, action, payload, storage = getPersistentStorage(), now = Date.now(), makeId = createRequestId) {
+  if (!storage || typeof storage.getItem !== 'function' || typeof storage.setItem !== 'function') {
+    const error = new Error('浏览器无法持久保存发送请求编号。请启用本地存储后重试；为避免重复发送，当前未提交消息。')
+    error.code = 'IDEMPOTENCY_STORAGE_UNAVAILABLE'
+    throw error
+  }
+
   const fingerprint = payloadFingerprint(payload)
   const key = requestStorageKey(chatId, action, fingerprint)
-  const record = readRequest(key, storage)
+  let record
+  try {
+    const stored = storage.getItem(key)
+    if (stored !== null) {
+      record = JSON.parse(stored)
+      if (!record || typeof record !== 'object' || typeof record.requestId !== 'string'
+        || !Number.isFinite(Number(record.createdAt))) {
+        throw new Error('Pending request record is invalid')
+      }
+    }
+  } catch (cause) {
+    const error = new Error('无法读取已保存的发送请求编号。为避免重复发送，请恢复浏览器本地存储后重试。')
+    error.code = 'IDEMPOTENCY_STORAGE_UNAVAILABLE'
+    error.cause = cause
+    throw error
+  }
 
   if (record && record.fingerprint === fingerprint
-    && typeof record.requestId === 'string'
     && now - Number(record.createdAt) <= REQUEST_TTL_MS
     && now >= Number(record.createdAt)) {
     memoryRequests.set(key, record)
+    memoryOnlyRequests.delete(key)
     return record.requestId
   }
 
   const next = { fingerprint, requestId: makeId(), createdAt: now }
-  memoryRequests.set(key, next)
-  memoryOnlyRequests.add(key)
   try {
-    if (storage) {
-      storage.setItem(key, JSON.stringify(next))
-      memoryOnlyRequests.delete(key)
+    // Persist before allowing the network request to start. A memory-only key
+    // would be lost on reload and could turn an uncertain retry into a duplicate.
+    storage.setItem(key, JSON.stringify(next))
+    const persisted = JSON.parse(storage.getItem(key) || 'null')
+    if (!persisted || persisted.requestId !== next.requestId || persisted.fingerprint !== fingerprint) {
+      throw new Error('Pending request ID was not durably persisted')
     }
-  } catch {}
+  } catch (cause) {
+    const error = new Error('无法持久保存发送请求编号，消息尚未发送。请检查浏览器存储空间后重试。')
+    error.code = 'IDEMPOTENCY_STORAGE_UNAVAILABLE'
+    error.cause = cause
+    throw error
+  }
+  memoryRequests.set(key, next)
+  memoryOnlyRequests.delete(key)
   return next.requestId
 }
 
