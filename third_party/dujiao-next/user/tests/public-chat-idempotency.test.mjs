@@ -200,22 +200,25 @@ test('expiry cleanup does not delete a record refreshed after the scan', () => {
 })
 
 test('failed storage write does not remove a pre-existing expired record', () => {
-  const values = new Map()
-  const storage = {
-    get length() { return values.size },
-    key: index => Array.from(values.keys())[index] ?? null,
-    getItem: name => values.get(name) ?? null,
-    setItem: () => { throw new Error('quota exceeded') },
-    removeItem: name => values.delete(name),
-  }
-  let next = 0
+  const backing = memoryStorage()
   const payload = { content: 'same payload' }
-  const first = getPendingPublicChatRequest(storage, 7, 'text', payload, () => `request-${++next}`, 1000)
-  const expired = JSON.stringify({ requestId: first.requestId, signature: JSON.parse(values.get(first.key)).signature, createdAt: 1000 })
-  values.set(first.key, expired)
+  const first = getPendingPublicChatRequest(backing, 7, 'text', payload, () => 'old-request', 1000)
+  const expired = JSON.stringify({
+    requestId: first.requestId,
+    signature: JSON.parse(backing.getItem(first.key)).signature,
+    createdAt: 1000
+  })
+  backing.setItem(first.key, expired)
+  const storage = {
+    get length() { return backing.length },
+    key: index => backing.key(index),
+    getItem: key => backing.getItem(key),
+    setItem: () => { throw new Error('quota exceeded') },
+    removeItem: key => backing.removeItem(key)
+  }
   assert.throws(
     () => getPendingPublicChatRequest(storage, 7, 'text', payload, () => 'new-request', 1000 + 31 * 24 * 60 * 60 * 1000),
     error => error.code === 'IDEMPOTENCY_STORAGE_UNAVAILABLE'
   )
-  assert.equal(values.get(first.key), expired)
+  assert.equal(backing.getItem(first.key), expired)
 })
