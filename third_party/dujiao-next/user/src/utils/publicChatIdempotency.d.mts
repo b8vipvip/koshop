@@ -32,4 +32,4 @@ export function getPendingPublicChatRequest(
   createId: () => string,
   now?: number
 ): PendingPublicChatRequest
-export function clearPendingPublicChatRequest(storage: PublicChatStorage, key: string): void
+export function clearPendingPublicChatRequest(storage: PublicChatStorage, pending: Pick<PendingPublicChatRequest, 'key' | 'requestId'>): void
