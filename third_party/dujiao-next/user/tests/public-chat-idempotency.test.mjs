@@ -189,7 +189,7 @@ test('expiry cleanup does not delete a record refreshed after the scan', () => {
   let reads = 0
   storage.getItem = name => {
     reads += name === key ? 1 : 0
-    if (name === key && reads === 3) {
+    if (name === key && reads === 4) {
       storage.setItem(key, refreshed)
       return refreshed
     }
@@ -201,8 +201,6 @@ test('expiry cleanup does not delete a record refreshed after the scan', () => {
 
 test('failed storage write does not remove a pre-existing expired record', () => {
   const values = new Map()
-  const key = 'koshop_public_chat_pending:7:text:' 
-  const expired = JSON.stringify({ requestId: 'old-request', signature: 'old', createdAt: 1000 })
   const storage = {
     get length() { return values.size },
     key: index => Array.from(values.keys())[index] ?? null,
@@ -210,11 +208,14 @@ test('failed storage write does not remove a pre-existing expired record', () =>
     setItem: () => { throw new Error('quota exceeded') },
     removeItem: name => values.delete(name),
   }
-  const actualKey = key + 'unused'
-  values.set(actualKey, expired)
+  let next = 0
+  const payload = { content: 'same payload' }
+  const first = getPendingPublicChatRequest(storage, 7, 'text', payload, () => `request-${++next}`, 1000)
+  const expired = JSON.stringify({ requestId: first.requestId, signature: JSON.parse(values.get(first.key)).signature, createdAt: 1000 })
+  values.set(first.key, expired)
   assert.throws(
-    () => getPendingPublicChatRequest(storage, 7, 'text', { content: 'new' }, () => 'new-request', 1000 + 31 * 24 * 60 * 60 * 1000),
+    () => getPendingPublicChatRequest(storage, 7, 'text', payload, () => 'new-request', 1000 + 31 * 24 * 60 * 60 * 1000),
     error => error.code === 'IDEMPOTENCY_STORAGE_UNAVAILABLE'
   )
-  assert.equal(values.get(actualKey), expired)
+  assert.equal(values.get(first.key), expired)
 })
