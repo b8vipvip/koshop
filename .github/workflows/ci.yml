@@ -26,7 +26,12 @@ jobs:
       - name: Check deployment shell syntax
         run: bash -n deploy/deploy_koshop.sh scripts/test-deploy-rsync-preserve-config.sh
       - name: Install rsync for deployment regression
-        run: sudo apt-get update && sudo apt-get install -y rsync
+        run: |
+          # GitHub-hosted images may include a third-party Microsoft apt feed
+          # that returns 403. Refresh package indexes best-effort, then let the
+          # required Ubuntu rsync install determine whether the runner is usable.
+          sudo apt-get update || true
+          sudo apt-get install -y rsync
       - name: Verify production-only LHC configuration survives rsync --delete
         run: bash scripts/test-deploy-rsync-preserve-config.sh
       - name: Verify seller BFF runtime artifacts and state ownership
@@ -143,7 +148,12 @@ jobs:
           php apps/koshop-seller-console/tests/conversation-flags.php
 
       - name: Install rsync for deployment regression
-        run: sudo apt-get update && sudo apt-get install -y rsync
+        run: |
+          # GitHub-hosted images may include a third-party Microsoft apt feed
+          # that returns 403. Refresh package indexes best-effort, then let the
+          # required Ubuntu rsync install determine whether the runner is usable.
+          sudo apt-get update || true
+          sudo apt-get install -y rsync
 
       - name: Run deployment safety under required PHP regression gate
         run: |
