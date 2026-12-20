@@ -41,7 +41,7 @@ test('different unresolved payloads in the same chat and action keep independent
   const pending = listPendingPublicChatRequests(storage, 7, 3000)
   assert.deepEqual(pending.map(item => item.requestId), [first.requestId, second.requestId])
   assert.ok(pending.every(item => item.kind === 'text'))
-  clearPendingPublicChatRequest(storage, first.key)
+  clearPendingPublicChatRequest(storage, first)
   assert.deepEqual(listPendingPublicChatRequests(storage, 7, 3000).map(item => item.requestId), [second.requestId])
 })
 
@@ -73,7 +73,7 @@ test('a successful operation clears its pending key so intentional identical sen
   let next = 0
   const createId = () => `request-${++next}-000000000000`
   const first = getPendingPublicChatRequest(storage, 7, 'card', { productId: 'p1' }, createId, 1000)
-  clearPendingPublicChatRequest(storage, first.key)
+  clearPendingPublicChatRequest(storage, first)
   const second = getPendingPublicChatRequest(storage, 7, 'card', { productId: 'p1' }, createId, 2000)
   assert.notEqual(first.requestId, second.requestId)
 })
@@ -162,4 +162,18 @@ test('startup cleanup preserves unknown pending records even when their timestam
   listPendingPublicChatRequests(storage, 7, now)
   assert.deepEqual(unknown.map((_, index) => storage.getItem(prefix + index)), unknown)
   assert.equal(storage.getItem(prefix + 'recognized'), null)
+})
+
+
+test('a delayed receipt cannot clear the pending record for another request at the same key', () => {
+  const storage = memoryStorage()
+  const payload = { content: 'same retry content' }
+  const first = getPendingPublicChatRequest(storage, 7, 'text', payload, () => 'first-request', 1000)
+  const now = 1000 + 30 * 24 * 60 * 60 * 1000 + 1
+  const second = getPendingPublicChatRequest(storage, 7, 'text', payload, () => 'second-request', now)
+  assert.equal(first.key, second.key)
+  clearPendingPublicChatRequest(storage, first)
+  assert.equal(readPendingPublicChatRequest(storage, 7, 'text', payload, now)?.requestId, second.requestId)
+  clearPendingPublicChatRequest(storage, second)
+  assert.equal(readPendingPublicChatRequest(storage, 7, 'text', payload, now), null)
 })
