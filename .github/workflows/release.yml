@@ -113,11 +113,11 @@ jobs:
               sellerBff: readJson('apps/koshop-seller-console/server/package.json').version,
               buyer: readJson('third_party/dujiao-next/user/package.json').version,
               admin: readJson('third_party/dujiao-next/admin/package.json').version,
-              dujiaoApiModule: fs.readFileSync('third_party/dujiao-next/api/go.mod', 'utf8').split(/\\r?\\n/, 1)[0].replace(/^module\\s+/, ''),
+              dujiaoApiModule: fs.readFileSync('third_party/dujiao-next/api/go.mod', 'utf8').split(/\r?\n/, 1)[0].replace(/^module\s+/, ''),
               dujiaoApiVersion: 'v' + version,
               liveHelperChat: {
-                dbVersion: Number((fs.readFileSync('third_party/live-helper-chat/lhc_web/lib/core/lhcore/lhupdate.php', 'utf8').match(/const DB_VERSION = (\\d+)/) || [])[1]),
-                release: Number((fs.readFileSync('third_party/live-helper-chat/lhc_web/lib/core/lhcore/lhupdate.php', 'utf8').match(/const LHC_RELEASE = (\\d+)/) || [])[1])
+                dbVersion: Number((fs.readFileSync('third_party/live-helper-chat/lhc_web/lib/core/lhcore/lhupdate.php', 'utf8').match(/const DB_VERSION = (\d+)/) || [])[1]),
+                release: Number((fs.readFileSync('third_party/live-helper-chat/lhc_web/lib/core/lhcore/lhupdate.php', 'utf8').match(/const LHC_RELEASE = (\d+)/) || [])[1])
               }
             }
           };
