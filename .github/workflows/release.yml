@@ -88,8 +88,6 @@ jobs:
           done
 
       - name: Assemble source and frontend assets
-        env:
-          VERSION: ${{ github.ref_name }}
         run: |
           set -euo pipefail
           root="${RUNNER_TEMP}/koshop-release"
@@ -99,10 +97,8 @@ jobs:
           cp -a "${RUNNER_TEMP}/admin-normal/." "$root/assets/admin/"
           cp -a "${RUNNER_TEMP}/admin-fullstack/." "$root/assets/admin-fullstack/"
           cp -a apps/koshop-seller-console/dist/. "$root/assets/seller/"
-          cp -a "$root/bin" "$root/"
           node --input-type=module <<'NODE'
           import fs from 'node:fs';
-          import cp from 'node:child_process';
           const version = fs.readFileSync('VERSION', 'utf8').trim();
           const readJson = (path) => JSON.parse(fs.readFileSync(path, 'utf8'));
           const manifest = {
