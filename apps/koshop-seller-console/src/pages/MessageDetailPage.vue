@@ -239,7 +239,8 @@ async function sendCard(item: any) {
       if (data.message) appendMessages([data.message], true, false)
     }
   } catch (e: any) {
-    const uncertain = isUncertainMessageRequest({ timedOut: operation.timedOut(), status: responseStatus, responseParsed, errorName: e?.name })
+    const blockedBeforeSend = !requestId && e?.code === 'IDEMPOTENCY_STORAGE_UNAVAILABLE'
+    const uncertain = !blockedBeforeSend && isUncertainMessageRequest({ timedOut: operation.timedOut(), status: responseStatus, responseParsed, errorName: e?.name })
     if (!uncertain && e?.name !== 'AbortError') {
       if (requestId) clearIdempotencyKey(id, 'card', requestPayload, requestId)
     }
@@ -392,7 +393,8 @@ async function send(content: string, complete: (success: boolean) => void = () =
     } else complete(false)
   } catch (e: any) {
     complete(false)
-    const uncertain = isUncertainMessageRequest({ timedOut: operation.timedOut(), status: responseStatus, responseParsed, errorName: e?.name })
+    const blockedBeforeSend = !requestId && e?.code === 'IDEMPOTENCY_STORAGE_UNAVAILABLE'
+    const uncertain = !blockedBeforeSend && isUncertainMessageRequest({ timedOut: operation.timedOut(), status: responseStatus, responseParsed, errorName: e?.name })
     if (!uncertain && e?.name !== 'AbortError' && requestId) clearIdempotencyKey(id, 'text', requestPayload, requestId)
     if (route.value.chatId === id) {
       if (uncertain) {
@@ -455,7 +457,8 @@ async function upload(file: File, done: () => void) {
     clearIdempotencyKey(id, 'media', { type, name: file.name, size: file.size, lastModified: file.lastModified }, requestId)
     if (route.value.chatId === id && data.message) appendMessages([data.message], true, false)
   } catch (e: any) {
-    const uncertain = isUncertainMessageRequest({ timedOut: operation.timedOut(), status: responseStatus, responseParsed, errorName: e?.name })
+    const blockedBeforeSend = !requestId && e?.code === 'IDEMPOTENCY_STORAGE_UNAVAILABLE'
+    const uncertain = !blockedBeforeSend && isUncertainMessageRequest({ timedOut: operation.timedOut(), status: responseStatus, responseParsed, errorName: e?.name })
     if (!uncertain && e?.name !== 'AbortError' && requestId) {
       clearIdempotencyKey(id, 'media', {
         type: isVideo(file) ? 'video' : 'image', name: file.name, size: file.size, lastModified: file.lastModified
