@@ -218,10 +218,11 @@ async function sendCard(item: any) {
         text: `[订单] ${item.orderNo}`,
       }
   const requestPayload = payload
-  const requestId = getOrCreateIdempotencyKey(id, 'card', requestPayload)
-  const requestBody = { ...requestPayload, requestId }
+  let requestId = ''
 
   try {
+    requestId = getOrCreateIdempotencyKey(id, 'card', requestPayload)
+    const requestBody = { ...requestPayload, requestId }
     const response = await fetch(`/api/koshop-seller/messages/conversations/${id}/cards`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -238,9 +239,10 @@ async function sendCard(item: any) {
       if (data.message) appendMessages([data.message], true, false)
     }
   } catch (e: any) {
-    const uncertain = isUncertainMessageRequest({ timedOut: operation.timedOut(), status: responseStatus, responseParsed, errorName: e?.name })
+    const blockedBeforeSend = !requestId && e?.code === 'IDEMPOTENCY_STORAGE_UNAVAILABLE'
+    const uncertain = !blockedBeforeSend && isUncertainMessageRequest({ timedOut: operation.timedOut(), status: responseStatus, responseParsed, errorName: e?.name })
     if (!uncertain && e?.name !== 'AbortError') {
-      clearIdempotencyKey(id, 'card', requestPayload, requestId)
+      if (requestId) clearIdempotencyKey(id, 'card', requestPayload, requestId)
     }
     if (route.value.chatId === id) {
       if (uncertain) {
@@ -372,8 +374,9 @@ async function send(content: string, complete: (success: boolean) => void = () =
   let responseStatus: number | undefined
   let responseParsed = true
   const requestPayload = { content }
-  const requestId = getOrCreateIdempotencyKey(id, 'text', requestPayload)
+  let requestId = ''
   try {
+    requestId = getOrCreateIdempotencyKey(id, 'text', requestPayload)
     const response = await fetch(`/api/koshop-seller/messages/conversations/${id}/messages`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -390,8 +393,9 @@ async function send(content: string, complete: (success: boolean) => void = () =
     } else complete(false)
   } catch (e: any) {
     complete(false)
-    const uncertain = isUncertainMessageRequest({ timedOut: operation.timedOut(), status: responseStatus, responseParsed, errorName: e?.name })
-    if (!uncertain && e?.name !== 'AbortError') clearIdempotencyKey(id, 'text', requestPayload, requestId)
+    const blockedBeforeSend = !requestId && e?.code === 'IDEMPOTENCY_STORAGE_UNAVAILABLE'
+    const uncertain = !blockedBeforeSend && isUncertainMessageRequest({ timedOut: operation.timedOut(), status: responseStatus, responseParsed, errorName: e?.name })
+    if (!uncertain && e?.name !== 'AbortError' && requestId) clearIdempotencyKey(id, 'text', requestPayload, requestId)
     if (route.value.chatId === id) {
       if (uncertain) {
         error.value = uncertainMessageRequestText('发送')
@@ -453,7 +457,8 @@ async function upload(file: File, done: () => void) {
     clearIdempotencyKey(id, 'media', { type, name: file.name, size: file.size, lastModified: file.lastModified }, requestId)
     if (route.value.chatId === id && data.message) appendMessages([data.message], true, false)
   } catch (e: any) {
-    const uncertain = isUncertainMessageRequest({ timedOut: operation.timedOut(), status: responseStatus, responseParsed, errorName: e?.name })
+    const blockedBeforeSend = !requestId && e?.code === 'IDEMPOTENCY_STORAGE_UNAVAILABLE'
+    const uncertain = !blockedBeforeSend && isUncertainMessageRequest({ timedOut: operation.timedOut(), status: responseStatus, responseParsed, errorName: e?.name })
     if (!uncertain && e?.name !== 'AbortError' && requestId) {
       clearIdempotencyKey(id, 'media', {
         type: isVideo(file) ? 'video' : 'image', name: file.name, size: file.size, lastModified: file.lastModified
