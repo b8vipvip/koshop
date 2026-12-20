@@ -4,15 +4,26 @@ $publicPath = dirname(__DIR__, 3) . '/third_party/live-helper-chat/lhc_web/modul
 $source = file_get_contents($publicPath);
 if (!is_string($source)) throw new RuntimeException('Could not read public buyer chat endpoint');
 
-$checks = array(
-    'load shared unread cache helper' => strpos($source, "require_once __DIR__ . '/unread-cache.php';") !== false,
-    'define buyer cache invalidation helper' => strpos($source, 'function invalidatePublicBuyerUnreadCache(') !== false,
-    'invalidate after card send' => preg_match("/\$response=koshopPublicIdempotencyExecute\\([^;]*'card'[^;]*\\);\\s*invalidatePublicBuyerUnreadCache\\(\$response\\);/s", $source) === 1,
-    'invalidate after media send' => preg_match("/koshopPersistPublicMediaUpload\\([^;]*;[\\s\\S]*?invalidatePublicBuyerUnreadCache\\(\$response\\);\\s*pout\\(\$response\\);/", $source) === 1,
-    'invalidate after text send' => preg_match("/\$response=koshopPublicIdempotencyExecute\\([^;]*'text'[^;]*\\);[\\s\\S]*?invalidatePublicBuyerUnreadCache\\(\$response\\);\\s*pout\\(\$response\\);/", $source) === 1,
-        'skip cache invalidation for idempotent replays' => strpos($source, "!empty(\$response['idempotentReplay'])") !== false,
-);
-foreach ($checks as $label => $passed) {
-    if (!$passed) throw new RuntimeException('Buyer unread cache invalidation regression: ' . $label);
+function buyerUnreadCheck(bool $condition, string $message): void {
+    if (!$condition) throw new RuntimeException('Buyer unread cache invalidation regression: ' . $message);
 }
+function buyerUnreadSection(string $source, string $start, string $end): string {
+    $from = strpos($source, $start);
+    if ($from === false) return '';
+    $to = strpos($source, $end, $from + strlen($start));
+    return $to === false ? '' : substr($source, $from, $to - $from);
+}
+
+buyerUnreadCheck(strpos($source, "require_once __DIR__ . '/unread-cache.php';") !== false, 'shared unread cache helper is loaded');
+buyerUnreadCheck(strpos($source, 'function invalidatePublicBuyerUnreadCache(') !== false, 'buyer invalidation helper exists');
+
+$card = buyerUnreadSection($source, "if($action==='card')", "if($action==='upload')");
+$media = buyerUnreadSection($source, "if($action==='upload')", "if($action==='send')");
+$text = buyerUnreadSection($source, "if($action==='send')", "if($action==='messages')");
+
+buyerUnreadCheck($card !== '' && strpos($card, 'invalidatePublicBuyerUnreadCache($response);') !== false, 'card send invalidates cache');
+buyerUnreadCheck($media !== '' && strpos($media, 'invalidatePublicBuyerUnreadCache($response);') !== false, 'media send invalidates cache');
+buyerUnreadCheck($text !== '' && strpos($text, 'invalidatePublicBuyerUnreadCache($response);') !== false, 'text send invalidates cache');
+buyerUnreadCheck(strpos($source, "if(!is_array($response)||!empty(\$response['idempotentReplay']))return;") !== false, 'idempotent replay does not invalidate cache');
+
 echo "PASS buyer unread cache invalidation: text, media, card and replay guard.\n";
