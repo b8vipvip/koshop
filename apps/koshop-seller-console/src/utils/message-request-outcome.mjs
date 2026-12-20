@@ -137,9 +137,16 @@ export function getOrCreateIdempotencyKey(chatId, action, payload, storage = get
     // Keep the legacy entry until committed status clears it so another already
     // open tab can also recover the pre-upgrade request.
     if (storage.getItem(key) === null) {
-      storage.setItem(key, JSON.stringify(record))
-      const migrated = JSON.parse(storage.getItem(key) || 'null')
-      if (!migrated || migrated.requestId !== record.requestId) throw new Error('Legacy request ID migration failed')
+      try {
+        storage.setItem(key, JSON.stringify(record))
+        const migrated = JSON.parse(storage.getItem(key) || 'null')
+        if (!migrated || migrated.requestId !== record.requestId) throw new Error('Legacy request ID migration failed')
+      } catch (cause) {
+        const error = new Error('无法恢复已保存的发送请求编号。为避免重复发送，请检查浏览器存储空间后重试。')
+        error.code = 'IDEMPOTENCY_STORAGE_UNAVAILABLE'
+        error.cause = cause
+        throw error
+      }
     }
     memoryRequests.set(key, record)
     memoryOnlyRequests.delete(key)
@@ -208,8 +215,10 @@ export function listPendingIdempotencyKeys(chatId, storage = getPersistentStorag
   const legacyPrefix = `koshop:pending-send:${String(chatId)}:`
   const records = new Map()
   const add = (key, record) => {
-    if (!key.startsWith(prefix) || !record || typeof record !== 'object') return
-    const rest = key.slice(key.startsWith(prefix) ? prefix.length : legacyPrefix.length)
+    const scoped = key.startsWith(prefix)
+    const legacy = key.startsWith(legacyPrefix) && !scoped
+    if ((!scoped && !legacy) || !record || typeof record !== 'object') return
+    const rest = key.slice(scoped ? prefix.length : legacyPrefix.length)
     const action = rest.split(':')[0]
     if (!['text', 'media', 'card'].includes(action)) return
     if (typeof record.requestId !== 'string' || !record.requestId
