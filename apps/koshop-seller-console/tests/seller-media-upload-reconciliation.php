@@ -2,6 +2,24 @@
 
 require_once dirname(__DIR__, 3) . '/third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/media-upload-reconciliation.php';
 
+// Cron must fail closed instead of silently using a default path when its
+// service environment is missing or points at a nonexistent mount.
+try {
+    koshopResolveConfiguredMediaUploadDirectory('');
+    throw new RuntimeException('Missing cron upload directory must fail closed');
+} catch (RuntimeException $e) {
+    mediaReconcileCheck(strpos($e->getMessage(), 'KOSHOP_UPLOAD_DIR') !== false,
+        'Missing cron upload directory must report an explicit configuration error');
+}
+$configuredDir = sys_get_temp_dir() . '/koshop-media-config-' . bin2hex(random_bytes(5));
+if (!mkdir($configuredDir, 0700, true)) throw new RuntimeException('Could not create configured directory fixture');
+mediaReconcileCheck(koshopResolveConfiguredMediaUploadDirectory($configuredDir) === realpath($configuredDir),
+    'Configured media directory must resolve to its canonical path');
+mediaReconcileCheck(strpos(file_get_contents(dirname(__DIR__, 3) . '/third_party/live-helper-chat/lhc_web/modules/lhcron/koshop_media_uploads.php'), 'koshopResolveConfiguredMediaUploadDirectory()') !== false,
+    'Cron must use the explicit configured media directory resolver');
+@rmdir($configuredDir);
+
+
 function mediaReconcileCheck(bool $condition, string $message): void {
     if (!$condition) throw new RuntimeException($message);
 }
