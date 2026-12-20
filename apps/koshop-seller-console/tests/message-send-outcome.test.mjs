@@ -4,7 +4,7 @@ import test from 'node:test'
 import ts from 'typescript'
 import { clearIdempotencyKey, getOrCreateIdempotencyKey, isUncertainMessageRequest, uncertainMessageRequestText } from '../src/utils/message-request-outcome.mjs'
 
-function fixture(fetchImpl, timedOut = false) {
+function fixture(fetchImpl, timedOut = false, keyFactory = null) {
   const source = readFileSync(new URL('../src/pages/MessageDetailPage.vue', import.meta.url), 'utf8')
   const start = source.indexOf('async function send(')
   const end = source.indexOf('async function upload(', start)
@@ -17,7 +17,7 @@ function fixture(fetchImpl, timedOut = false) {
   const outcomes = []
   const operation = { controller: new AbortController(), timedOut: () => timedOut, finish() {} }
   const storage = { values: new Map(), get length() { return this.values.size }, key(i) { return [...this.values.keys()][i] ?? null }, getItem(k) { return this.values.get(k) ?? null }, setItem(k, v) { this.values.set(k, v) }, removeItem(k) { this.values.delete(k) } }
-  const durableKey = (chatId, action, payload) => getOrCreateIdempotencyKey(chatId, action, payload, storage)
+  const durableKey = keyFactory || ((chatId, action, payload) => getOrCreateIdempotencyKey(chatId, action, payload, storage))
   const beginOperation = () => operation
   const appendMessages = () => {}
   const send = new Function('route', 'error', 'beginOperation', 'appendMessages', 'fetch',
@@ -93,4 +93,18 @@ test('retrying the same timed-out text send reuses its idempotency key', async (
   await view.send('同一条回复', () => {})
   assert.equal(requestIds.length, 2)
   assert.equal(requestIds[0], requestIds[1])
+})
+
+
+test('send is not submitted when a durable request ID cannot be persisted', async () => {
+  let networkCalls = 0
+  const view = fixture(async () => { networkCalls++; throw new Error('network must not be called') }, false, () => {
+    const error = new Error('无法持久保存发送请求编号，消息尚未发送。')
+    error.code = 'IDEMPOTENCY_STORAGE_UNAVAILABLE'
+    throw error
+  })
+  await view.send('必须保留的消息', success => view.outcomes.push(success))
+  assert.equal(networkCalls, 0)
+  assert.deepEqual(view.outcomes, [false])
+  assert.match(view.error.value, /消息尚未发送/)
 })
