@@ -22,8 +22,8 @@ assert.ok(moduleName, 'Go module name must be discoverable for the release manif
 assert.ok(Number.isInteger(dbVersion) && dbVersion >= 358, 'LHC DB_VERSION must be present and current');
 assert.ok(Number.isInteger(lhcRelease) && lhcRelease > 0, 'LHC_RELEASE must be present and numeric');
 
-assert.ok(releaseWorkflow.includes('match(/const DB_VERSION = (\\\\d+)/)'), 'manifest DB_VERSION parser must use the correct regex escape');
-assert.ok(releaseWorkflow.includes('match(/const LHC_RELEASE = (\\\\d+)/)'), 'manifest LHC_RELEASE parser must use the correct regex escape');
+assert.ok(releaseWorkflow.includes('match(/const DB_VERSION = (\\d+)/)'), 'manifest DB_VERSION parser must use the correct regex escape');
+assert.ok(releaseWorkflow.includes('match(/const LHC_RELEASE = (\\d+)/)'), 'manifest LHC_RELEASE parser must use the correct regex escape');
 for (const asset of ['assets/buyer', 'assets/admin', 'assets/admin-fullstack', 'assets/seller', 'dujiao-api-linux-$arch', 'RELEASE-MANIFEST.json']) {
   assert.ok(releaseWorkflow.includes(asset), 'release bundle is missing expected asset: ' + asset);
 }
