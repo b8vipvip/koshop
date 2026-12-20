@@ -335,8 +335,8 @@ function pendingRequest(kind: 'text' | 'card' | 'media', payload: unknown) {
   }
 }
 
-function clearPendingRequest(key: string) {
-  clearPendingPublicChatRequest(pendingStorage(), key)
+function clearPendingRequest(pending: { key: string; requestId: string }) {
+  clearPendingPublicChatRequest(pendingStorage(), pending)
 }
 
 async function reconcilePendingRequest(kind: 'text' | 'card' | 'media', pending: { key: string; requestId: string }) {
@@ -345,7 +345,7 @@ async function reconcilePendingRequest(kind: 'text' | 'card' | 'media', pending:
     if (result.status === 'committed' && result.message) {
       messages.value = mergePublicChatMessages(messages.value, [result.message])
       messageCursor = Math.max(messageCursor, latestPublicChatMessageId(messages.value))
-      clearPendingRequest(pending.key)
+      clearPendingRequest(pending)
       await scroll()
       return true
     }
@@ -409,7 +409,7 @@ const upload = async (e: Event, type: string) => {
     fd.append('requestId', currentPending.requestId)
 
     const data = await request('upload', { method: 'POST', body: fd, headers: {} })
-    clearPendingRequest(currentPending.key)
+    clearPendingRequest(currentPending)
     messages.value = mergePublicChatMessages(messages.value, [data.message])
     more.value = false
     await scroll()
@@ -616,7 +616,7 @@ const send = async (canRebuildSession: boolean | Event = true) => {
     }
 
     if (!data.ok || !data.message) throw new Error(data.message || '消息发送失败，请重试')
-    clearPendingRequest(currentPending.key)
+    clearPendingRequest(currentPending)
     messages.value = mergePublicChatMessages(messages.value, [data.message])
     messageCursor = Math.max(messageCursor, latestPublicChatMessageId(messages.value))
     if (draft.value.trim() === content) draft.value = ''
@@ -657,7 +657,7 @@ async function sendCard(x:any){
     pending=currentPending
     payload.requestId=currentPending.requestId
     const d=await request('send-card',{method:'POST',body:JSON.stringify(payload)})
-    clearPendingRequest(currentPending.key)
+    clearPendingRequest(currentPending)
     messages.value=mergePublicChatMessages(messages.value,[d.message])
     picker.value=''
     await scroll()
