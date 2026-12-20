@@ -114,6 +114,10 @@ export function getPendingPublicChatRequest(storage, chatId, kind, payload, crea
   return { key, requestId }
 }
 
-export function clearPendingPublicChatRequest(storage, key) {
-  try { storage.removeItem(key) } catch {}
+export function clearPendingPublicChatRequest(storage, { key, requestId }) {
+  if (typeof requestId !== 'string' || !requestId) return
+  try {
+    const stored = JSON.parse(storage.getItem(key) || 'null')
+    if (stored?.requestId === requestId) storage.removeItem(key)
+  } catch {}
 }
