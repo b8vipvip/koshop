@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: write
+  actions: read
 
 concurrency:
   group: koshop-release-${{ github.ref }}
@@ -83,8 +84,9 @@ jobs:
         run: |
           go test ./...
           mkdir -p "${RUNNER_TEMP}/koshop-release/bin"
+          product_version="$(tr -d '\r\n' < ../../VERSION)"
           for arch in amd64 arm64; do
-            CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -o "${RUNNER_TEMP}/koshop-release/bin/dujiao-api-linux-$arch" ./cmd/server
+            CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -ldflags "-X github.com/dujiao-next/internal/version.Version=v${product_version}" -o "${RUNNER_TEMP}/koshop-release/bin/dujiao-api-linux-$arch" ./cmd/server
           done
 
       - name: Assemble source and frontend assets
@@ -111,8 +113,8 @@ jobs:
               sellerBff: readJson('apps/koshop-seller-console/server/package.json').version,
               buyer: readJson('third_party/dujiao-next/user/package.json').version,
               admin: readJson('third_party/dujiao-next/admin/package.json').version,
-              dujiaoApi: fs.readFileSync('third_party/dujiao-next/api/go.mod', 'utf8').split(/\\r?\\n/, 1)[0].replace(/^module\\s+/, ''),
-              dujiaoApiVersionDefault: (fs.readFileSync('third_party/dujiao-next/api/internal/version/version.go', 'utf8').match(/var Version = "([^"]+)"/) || [])[1] ?? 'unknown',
+              dujiaoApiModule: fs.readFileSync('third_party/dujiao-next/api/go.mod', 'utf8').split(/\\r?\\n/, 1)[0].replace(/^module\\s+/, ''),
+              dujiaoApiVersion: 'v' + version,
               liveHelperChat: {
                 dbVersion: Number((fs.readFileSync('third_party/live-helper-chat/lhc_web/lib/core/lhcore/lhupdate.php', 'utf8').match(/const DB_VERSION = (\\d+)/) || [])[1]),
                 release: Number((fs.readFileSync('third_party/live-helper-chat/lhc_web/lib/core/lhcore/lhupdate.php', 'utf8').match(/const LHC_RELEASE = (\\d+)/) || [])[1])
