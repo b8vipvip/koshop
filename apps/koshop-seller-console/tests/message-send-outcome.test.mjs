@@ -16,13 +16,15 @@ function fixture(fetchImpl, timedOut = false) {
   const error = { value: '' }
   const outcomes = []
   const operation = { controller: new AbortController(), timedOut: () => timedOut, finish() {} }
+  const storage = { values: new Map(), get length() { return this.values.size }, key(i) { return [...this.values.keys()][i] ?? null }, getItem(k) { return this.values.get(k) ?? null }, setItem(k, v) { this.values.set(k, v) }, removeItem(k) { this.values.delete(k) } }
+  const durableKey = (chatId, action, payload) => getOrCreateIdempotencyKey(chatId, action, payload, storage)
   const beginOperation = () => operation
   const appendMessages = () => {}
   const send = new Function('route', 'error', 'beginOperation', 'appendMessages', 'fetch',
     'isUncertainMessageRequest', 'uncertainMessageRequestText', 'getOrCreateIdempotencyKey', 'reconcilePendingSends', 'clearIdempotencyKey',
     outputText + '; return send')(
     route, error, beginOperation, appendMessages, fetchImpl,
-    isUncertainMessageRequest, uncertainMessageRequestText, getOrCreateIdempotencyKey, () => {}, clearIdempotencyKey,
+    isUncertainMessageRequest, uncertainMessageRequestText, durableKey, () => {}, clearIdempotencyKey,
   )
   return { send, route, error, outcomes }
 }
