@@ -10,9 +10,9 @@ $checks = array(
     'invalidate after card send' => preg_match("/\$response=koshopPublicIdempotencyExecute\\([^;]*'card'[^;]*\\);\\s*invalidatePublicBuyerUnreadCache\\(\$response\\);/s", $source) === 1,
     'invalidate after media send' => preg_match("/koshopPersistPublicMediaUpload\\([^;]*;[\\s\\S]*?invalidatePublicBuyerUnreadCache\\(\$response\\);\\s*pout\\(\$response\\);/", $source) === 1,
     'invalidate after text send' => preg_match("/\$response=koshopPublicIdempotencyExecute\\([^;]*'text'[^;]*\\);[\\s\\S]*?invalidatePublicBuyerUnreadCache\\(\$response\\);\\s*pout\\(\$response\\);/", $source) === 1,
-    'skip cache invalidation for idempotent replays' => strpos($source, "!empty($response['idempotentReplay'])") !== false,
+        'skip cache invalidation for idempotent replays' => strpos($source, "!empty(\$response['idempotentReplay'])") !== false,
 );
 foreach ($checks as $label => $passed) {
     if (!$passed) throw new RuntimeException('Buyer unread cache invalidation regression: ' . $label);
 }
-echo "PASS buyer unread cache invalidation: text, media, card and replay guard.\\n";
+echo "PASS buyer unread cache invalidation: text, media, card and replay guard.\n";
