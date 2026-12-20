@@ -84,7 +84,7 @@ jobs:
         run: |
           go test ./...
           mkdir -p "${RUNNER_TEMP}/koshop-release/bin"
-          product_version="$(tr -d '\r\n' < ../../VERSION)"
+          product_version="$(tr -d '\r\n' < ../../../VERSION)"
           for arch in amd64 arm64; do
             CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -ldflags "-X github.com/dujiao-next/internal/version.Version=v${product_version}" -o "${RUNNER_TEMP}/koshop-release/bin/dujiao-api-linux-$arch" ./cmd/server
           done
