@@ -1,9 +1,10 @@
 <?php
-header('Content-Type: application/json; charset=utf-8'); header('Cache-Control: no-store'); require_once __DIR__ . '/identity.php'; require_once __DIR__ . '/rate-limit.php'; require_once __DIR__ . '/order-card.php'; require_once __DIR__ . '/media-upload-reconciliation.php'; require_once __DIR__ . '/public-media-upload.php'; require_once __DIR__ . '/public-request-guard.php'; require_once __DIR__ . '/public-product-policy.php'; require_once __DIR__ . '/public-idempotency.php';
+header('Content-Type: application/json; charset=utf-8'); header('Cache-Control: no-store'); require_once __DIR__ . '/identity.php'; require_once __DIR__ . '/rate-limit.php'; require_once __DIR__ . '/order-card.php'; require_once __DIR__ . '/media-upload-reconciliation.php'; require_once __DIR__ . '/public-media-upload.php'; require_once __DIR__ . '/public-request-guard.php'; require_once __DIR__ . '/public-product-policy.php'; require_once __DIR__ . '/public-idempotency.php'; require_once __DIR__ . '/unread-cache.php';
 $origin=$_SERVER['HTTP_ORIGIN']??''; if(in_array($origin,array('https://shop.cn12.vip','https://www.shop.cn12.vip'),true)||preg_match('#^https?://localhost(?::\d+)?$#',$origin)){header('Access-Control-Allow-Origin: '.$origin);header('Vary: Origin');} header('Access-Control-Allow-Methods: GET, POST, OPTIONS');header('Access-Control-Allow-Headers: Content-Type, Authorization');if(($_SERVER['REQUEST_METHOD']??'')==='OPTIONS'){http_response_code(204);exit;}
 function pout($v,$code=200){http_response_code($code);echo json_encode($v,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES);exit;}
 function pbody($maxBytes=16384){$raw=file_get_contents('php://input',false,null,0,(int)$maxBytes+1);if(!is_string($raw))return array();if(strlen($raw)>(int)$maxBytes)pout(array('ok'=>false,'message'=>'请求内容过大'),413);$v=json_decode($raw,true);return is_array($v)?$v:array();}
 function ptext($value,$maxBytes,$fallback=''){if(!is_scalar($value))return $fallback;return koshopSafeUtf8Cut(trim((string)$value),(int)$maxBytes);}
+function invalidatePublicBuyerUnreadCache($response){if(!is_array($response)||!empty($response['idempotentReplay']))return;try{koshopInvalidateUnreadTotalCache(ezcDbInstance::get());}catch(Throwable $e){error_log('[koshopchat] Failed to invalidate unread total cache after buyer message: '.$e->getMessage());}}
 function purl($value,$allowRelative=true){$value=ptext($value,2048);if($value==='')return '';if($allowRelative&&$value[0]==='/'&&substr($value,0,2)!=='//')return $value;$parts=parse_url($value);if(!is_array($parts)||empty($parts['host']))return '';$scheme=strtolower((string)($parts['scheme']??''));return in_array($scheme,array('http','https'),true)?$value:'';}
 function enforcePublicLimit($action,$ipLimit,$ipWindow,$sessionKey='',$sessionLimit=null,$sessionWindow=null){$directory=getenv('KOSHOP_RATE_LIMIT_DIR')?:dirname(__DIR__,3).'/var/koshop_rate_limits';$ip=koshopPublicClientIp();$result=koshopPublicRateLimit($directory,$action,$ip,$ipLimit,$ipWindow,$sessionKey,$sessionLimit,$sessionWindow);if(!$result['allowed']){if((int)$result['status']===429)header('Retry-After: '.max(1,(int)$result['retry_after']));pout(array('ok'=>false,'message'=>$result['message']),$result['status']);}}
 function safe($o,$n,$d=''){try{return isset($o->$n)?$o->$n:$d;}catch(Throwable $e){return $d;}}
@@ -61,6 +62,7 @@ if($action==='send-card'){
         $m=savePublicCard($c,$id,$b);
         return array('ok'=>true,'message'=>messageItem($m,$c));
     });
+    invalidatePublicBuyerUnreadCache($response);
     pout($response);
 }
 if($action==='upload'){
@@ -143,6 +145,7 @@ if($action==='upload'){
     } catch(KoshopPublicIdempotencyReplay $replay) {
         pout($replay->response);
     }
+    invalidatePublicBuyerUnreadCache($response);
     pout($response);
 }
 if($action==='send'){
@@ -162,6 +165,7 @@ if($action==='send'){
         $c->updateThis();
         return array('ok'=>true,'message'=>messageItem($m,$c));
     });
+    invalidatePublicBuyerUnreadCache($response);
     pout($response);
 }
 if($action==='messages'){
