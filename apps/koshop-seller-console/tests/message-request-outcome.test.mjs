@@ -122,8 +122,6 @@ test('a status lookup in one tab cannot clear another tab operation with identic
 test('legacy pending request IDs migrate into a tab scope without changing the request ID', () => {
   const storage = new MemoryStorage()
   const payload = { content: '升级前尚未确认的消息' }
-  const legacyKey = 'koshop:pending-send:chat-legacy:text:' + 'legacy-fingerprint'
-  const record = { fingerprint: 'legacy-fingerprint', requestId: 'legacy-request-id-0001', createdAt: 1000 }
   // Seed a legacy key using the current canonical payload fingerprint.
   const legacy = getOrCreateIdempotencyKey('chat-legacy', 'text', payload, storage, 1000, () => 'legacy-request-id-0001', 'non-browser')
   const legacyStorageKey = [...storage.values.keys()][0]
@@ -141,7 +139,7 @@ test('failed localStorage replacement writes fail closed and preserve the old re
   const storage = new MemoryStorage()
   const payload = { content: '存储空间不足' }
   const old = mod.getOrCreateIdempotencyKey('chat-quota', 'text', payload, storage, 1000, () => 'quota-old')
-  const oldRecord = storage.getItem('koshop:pending-send:chat-quota:text:' + [...storage.values.keys()][0].split(':').at(-1))
+  const oldRecord = storage.getItem([...storage.values.keys()][0])
   storage.setItem = () => { throw new DOMException('quota exceeded', 'QuotaExceededError') }
   const now = 1000 + 31 * 24 * 60 * 60 * 1000
   assert.throws(
