@@ -5,7 +5,7 @@
  */
 require_once dirname(__DIR__) . '/lhkoshopchat/media-upload-reconciliation.php';
 $db = ezcDbInstance::get();
-$uploadDir = getenv('KOSHOP_UPLOAD_DIR') ?: dirname(__DIR__, 3) . '/var/koshop_uploads';
+$uploadDir = koshopResolveConfiguredMediaUploadDirectory();
 $result = koshopCleanupStaleMediaUploads($db, $uploadDir, time(), 86400, 100);
 $retentionSeconds = max(86400, (int)(getenv('KOSHOP_MEDIA_ATTACHED_RETENTION_SECONDS') ?: 2592000));
 $purged = koshopPurgeAttachedMediaUploadMetadata($db, $uploadDir, time(), $retentionSeconds, 500);

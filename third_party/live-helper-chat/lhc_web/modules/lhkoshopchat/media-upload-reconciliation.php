@@ -9,6 +9,24 @@
  * an untracked file. State=2 is a resumable cleanup claim.
  */
 
+/**
+ * Cron must receive an explicit upload path from its service environment.
+ * Unlike request workers, it must never silently use an application fallback:
+ * that can point at a different mount from PHP-FPM and strand manifests.
+ */
+function koshopResolveConfiguredMediaUploadDirectory($configuredDirectory = null)
+{
+    if ($configuredDirectory === null) $configuredDirectory = getenv('KOSHOP_UPLOAD_DIR');
+    if (!is_string($configuredDirectory) || trim($configuredDirectory) === '') {
+        throw new RuntimeException('KOSHOP_UPLOAD_DIR must be explicitly configured for media reconciliation');
+    }
+    $directory = realpath(trim($configuredDirectory));
+    if ($directory === false || !is_dir($directory)) {
+        throw new RuntimeException('Configured KOSHOP_UPLOAD_DIR is unavailable');
+    }
+    return $directory;
+}
+
 function koshopMediaUploadGuardName($uploadId)
 {
     return '.koshop-media-' . (string)$uploadId . '.guard';
