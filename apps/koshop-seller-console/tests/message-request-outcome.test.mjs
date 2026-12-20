@@ -137,3 +137,21 @@ test('failed localStorage writes retain the new in-memory request key for retrie
   assert.equal(mod.clearIdempotencyKeyByRequestId('chat-quota', 'text', current, storage), true)
   assert.deepEqual(mod.listPendingIdempotencyKeys('chat-quota', storage, now + 2), [])
 })
+
+
+test('idempotency key creation fails closed when storage is unavailable', () => {
+  const payload = { content: 'do not send without durable key' }
+  assert.throws(
+    () => getOrCreateIdempotencyKey('chat-storage-off', 'text', payload, null, 1000, () => 'memory-only-id'),
+    error => error.code === 'IDEMPOTENCY_STORAGE_UNAVAILABLE'
+  )
+})
+
+test('quota failure does not issue a memory-only key that could be lost on reload', () => {
+  const storage = new MemoryStorage()
+  storage.setItem = () => { throw new DOMException('quota exceeded', 'QuotaExceededError') }
+  assert.throws(
+    () => getOrCreateIdempotencyKey('chat-storage-quota', 'text', { content: 'must not be sent' }, storage, 1000, () => 'not-durable-id'),
+    error => error.code === 'IDEMPOTENCY_STORAGE_UNAVAILABLE'
+  )
+})
