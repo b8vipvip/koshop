@@ -100,7 +100,7 @@ type SetupResult struct {
 }
 
 // Setup 生成 pending secret + otpauth URL
-func (s *TOTPService) Setup(adminID uint) (*SetupResult, error) {
+func (s *TOTPService) Setup(adminID uint, version uint64) (*SetupResult, error) {
 	admin, err := s.adminRepo.GetByID(adminID)
 	if err != nil {
 		return nil, err
@@ -108,6 +108,7 @@ func (s *TOTPService) Setup(adminID uint) (*SetupResult, error) {
 	if admin == nil {
 		return nil, ErrNotFound
 	}
+	if admin.TokenVersion != version { return nil, ErrInvalidCredentials }
 	if admin.TOTPEnabledAt != nil {
 		return nil, ErrTOTPAlreadyEnabled
 	}
@@ -129,12 +130,9 @@ func (s *TOTPService) Setup(adminID uint) (*SetupResult, error) {
 		return nil, fmt.Errorf("encrypt secret: %w", err)
 	}
 	expiresAt := s.now().Add(totpPendingTTL)
-	if err := s.adminRepo.UpdateTOTPPending(adminID, encSecret, expiresAt); err != nil {
-		return nil, err
-	}
-	if s.redis != nil {
-		_ = s.redis.Del(context.Background(), enableFailKey(adminID)).Err()
-	}
+	changed,err:=s.adminRepo.UpdateTOTPPendingIfCurrent(adminID,version,admin.TOTPPendingSecret,admin.TOTPPendingExpiresAt,encSecret,&expiresAt)
+	if err!=nil { return nil,err }
+	if !changed { return nil,ErrInvalidCredentials }
 	return &SetupResult{
 		Secret:     key.Secret(),
 		OtpauthURL: key.URL(),
@@ -367,41 +365,17 @@ func (s *TOTPService) updateTOTPEnabledFromPrepared(adminID uint, result *totpEn
 	return nil
 }
 
-func (s *TOTPService) clearTOTPEnableFailures(adminID uint) {
-	if s.redis != nil {
-		_ = s.redis.Del(context.Background(), enableFailKey(adminID)).Err()
-	}
+func (s *TOTPService) clearTOTPEnableFailures(adminID uint, subject totpEnableSubject) {
+    if s.redis!=nil { _=s.redis.Del(context.Background(), enrollmentAttemptKey("admin",adminID,subject)).Err() }
 }
 
-func enableFailKey(adminID uint) string {
-	return fmt.Sprintf("2fa:enable:%d:fails", adminID)
-}
-
-func (s *TOTPService) checkEnableFailures(adminID uint) error {
-	if s.redis == nil {
-		return nil
-	}
-	v, err := s.redis.Get(context.Background(), enableFailKey(adminID)).Int()
-	if err != nil && !errors.Is(err, redis.Nil) {
-		return nil
-	}
-	if v >= totpEnableMaxFailures {
-		_ = s.adminRepo.UpdateTOTPPending(adminID, "", time.Time{})
-		_ = s.redis.Del(context.Background(), enableFailKey(adminID)).Err()
-		return ErrTOTPTooManyAttempts
-	}
-	return nil
-}
-
-func (s *TOTPService) bumpEnableFailures(adminID uint) {
-	if s.redis == nil {
-		return
-	}
-	ctx := context.Background()
-	cnt, err := s.redis.Incr(ctx, enableFailKey(adminID)).Result()
-	if err == nil && cnt == 1 {
-		_ = s.redis.Expire(ctx, enableFailKey(adminID), totpPendingTTL).Err()
-	}
+func (s *TOTPService) checkEnableFailures(adminID uint, subject totpEnableSubject) error {
+    allowed,err:=reserveEnrollmentAttempt(s.redis,enrollmentAttemptKey("admin",adminID,subject),totpEnableMaxFailures,totpPendingTTL)
+    if err!=nil { return err }
+    if allowed { return nil }
+    // A late exhausted request cannot erase a newer setup or enabled secret.
+    if _,err:=s.adminRepo.UpdateTOTPPendingIfCurrent(adminID,subject.tokenVersion,subject.pendingSecret,subject.pendingExpiresAt,"",nil);err!=nil{return err}
+    return ErrTOTPTooManyAttempts
 }
 
 // 辅助：在 ChallengeToken jti 维度记录失败 / 检查 / revoke
