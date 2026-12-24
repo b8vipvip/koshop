@@ -17,6 +17,29 @@ if (PHP_SAPI==='cli'&&isset($argv[1])&&$argv[1]==='--koshop-json-fixture'){
     eval(substr($source,$start,$end-$start));
     http_response_code(200);
     register_shutdown_function(static function(){fwrite(STDERR,"\nKOSHOP_HTTP_STATUS=".http_response_code()."\n");});
+    // Run the actual seller exception boundary with the actual terminating
+    // JSON wrapper. Earlier route fixtures captured thrown exceptions or
+    // mocked out(), so could miss an HTTP status being overwritten.
+    if($route==='seller'&&str_starts_with($scenario,'route-')){
+        $classStart=strpos($source,'class KoshopIdempotencyException');
+        $classEnd=strpos($source,'function koshopRequireIdempotencyKey(',$classStart);
+        $catchStart=strrpos($source,'} catch (Throwable $e) {');
+        $catchEnd=strpos($source,"\n\nout(array('ok' => false, 'message' => '接口不存在')",$catchStart);
+        if($classStart===false||$classEnd===false||$catchStart===false||$catchEnd===false)throw new RuntimeException('Actual exception response boundary unavailable');
+        eval(substr($source,$classStart,$classEnd-$classStart));
+        $failure=$scenario==='route-unexpected'?new RuntimeException('SENSITIVE_FIXTURE unexpected database detail'):new KoshopIdempotencyException((int)substr($scenario,6),'controlled fixture failure');
+        eval('try { throw $failure; '.substr($source,$catchStart,$catchEnd-$catchStart));
+        throw new RuntimeException('Actual exception boundary did not terminate');
+    }
+    if($route==='seller'&&in_array($scenario,['history-method','flag-method'],true)){
+        $action=$scenario==='history-method'?'messages':'star';
+        $routeStart=strpos($source,"    if (\$action === '".$action."'".($action==='star'?" || \$action === 'pin')":")"));
+        $routeEnd=$scenario==='history-method'?strpos($source,"    if (\$action === 'read') {",$routeStart):strrpos($source,'} catch (Throwable $e) {');
+        if($routeStart===false||$routeEnd===false)throw new RuntimeException('Actual method guard unavailable');
+        $_SERVER['REQUEST_METHOD']=$action==='messages'?'PUT':'GET';
+        eval(substr($source,$routeStart,$routeEnd-$routeStart));
+        throw new RuntimeException('Actual method guard did not terminate');
+    }
     switch($scenario){
         case 'ok':$payload=['ok'=>true,'message'=>'正常/fixture'];$status=200;break;
         case 'forbidden':$payload=['ok'=>false,'message'=>'fixture denied'];$status=403;break;
@@ -30,7 +53,9 @@ if (PHP_SAPI==='cli'&&isset($argv[1])&&$argv[1]==='--koshop-json-fixture'){
 }
 function verifyKoshopJsonResponseBoundary(){
     foreach(['seller','buyer'] as $route){
-        foreach(['ok'=>200,'forbidden'=>403,'utf8'=>503,'infinite'=>503,'recursive'=>503] as $scenario=>$expected){
+        $scenarios=['ok'=>200,'forbidden'=>403,'utf8'=>503,'infinite'=>503,'recursive'=>503];
+        if($route==='seller')$scenarios+=['route-400'=>400,'route-403'=>403,'route-404'=>404,'route-409'=>409,'route-503'=>503,'route-unexpected'=>500,'history-method'=>405,'flag-method'=>405];
+        foreach($scenarios as $scenario=>$expected){
             $child=proc_open([PHP_BINARY,'-n',__FILE__,'--koshop-json-fixture',$route,$scenario],
                 [0=>['pipe','r'],1=>['pipe','w'],2=>['pipe','w']],$pipes);
             if(!is_resource($child))throw new RuntimeException('Cannot start JSON response fixture');
@@ -46,6 +71,6 @@ function verifyKoshopJsonResponseBoundary(){
             if($scenario==='ok'&&$data['message']!=='正常/fixture')throw new RuntimeException('Valid Unicode response changed');
         }
     }
-    echo "PASS actual buyer/seller JSON response wrappers: valid status/body and malformed payload controlled 503.\n";
+    echo "PASS actual buyer/seller JSON response wrappers: valid status/body, actual seller route errors and malformed payload controlled 503.\n";
 }
 verifyKoshopJsonResponseBoundary();

@@ -1231,8 +1231,8 @@ try {
 
     if ($action === 'messages') {
         if (($_SERVER['REQUEST_METHOD'] ?? 'GET') !== 'GET') {
-            http_response_code(405);
-            out(array('ok' => false, 'message' => '消息历史接口仅支持 GET'));
+            header('Allow: GET');
+            out(array('ok' => false, 'message' => '消息历史接口仅支持 GET'), 405);
         }
         // GET is deliberately read-only: it must not auto-accept a queued chat or change unread state.
         $page=koshopParseMessagePageRequest($_GET);
@@ -1379,8 +1379,8 @@ try {
 
     if ($action === 'star' || $action === 'pin') {
         if (($_SERVER['REQUEST_METHOD'] ?? 'GET') !== 'POST') {
-            http_response_code(405);
-            out(array('ok' => false, 'message' => '请求方法不支持'));
+            header('Allow: POST');
+            out(array('ok' => false, 'message' => '请求方法不支持'), 405);
         }
         $raw = file_get_contents('php://input', false, null, 0, 4097);
         if (is_string($raw) && strlen($raw) > 4096) out(array('ok' => false, 'message' => '请求内容过大'), 413);
@@ -1399,11 +1399,16 @@ try {
     }
 
 } catch (Throwable $e) {
-    http_response_code($e instanceof KoshopIdempotencyException ? $e->httpStatus : 500);
-    out(array(
-        'ok' => false,
-        'message' => $e->getMessage()
-    ));
+    // out() owns the final status. Setting it separately first would be
+    // overwritten by its default 200, even for definitive authorization
+    // denial and unconfirmed transactions.
+    if ($e instanceof KoshopIdempotencyException) {
+        out(array('ok' => false, 'message' => $e->getMessage()), $e->httpStatus);
+    }
+    // Unexpected storage/runtime exceptions can contain SQL or customer
+    // data. Keep the diagnostic generic at the JSON/HTTP boundary.
+    error_log('[koshopchat] Unexpected seller API failure');
+    out(array('ok' => false, 'message' => '客服服务暂不可用，请稍后重试。'), 500);
 }
 
-out(array('ok' => false, 'message' => '接口不存在'));
+out(array('ok' => false, 'message' => '接口不存在'), 404);
