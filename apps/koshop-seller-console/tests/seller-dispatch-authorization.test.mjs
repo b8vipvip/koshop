@@ -13,6 +13,7 @@ function fixture(){
  const readTextWithTimeout=()=>new Promise(resolve=>{respondRead=resolve})
  const body=()=>new Promise(resolve=>{respondBody=resolve})
  const quickReplies={
+  revision:()=>'"qr-'+'a'.repeat(64)+'"',
   list:()=>new Promise(resolve=>{respondList=resolve}),
   create:async()=>{mutations++;return {id:1}},update:async()=>{mutations++;return {id:1}},
   replace:async()=>{mutations++;return []},remove:async()=>{mutations++}
@@ -63,6 +64,8 @@ test('logout during quick reply body read or list wait prevents stale mutation o
  }
  const f=fixture();f.req.method='POST'
  const ok=f.quickRepliesApi(f.req,{},new URL(root));f.body()
- assert.equal((await ok).status,201);assert.equal(f.mutations(),1)
+ const response=await ok
+ assert.equal(response.status,201);assert.equal(f.mutations(),1)
+ assert.match(response.data.item.revision,/^"qr-[a-f0-9]{64}"$/)
  assert.ok(source.includes('req.koshopSellerSession=sellerSession'))
 })

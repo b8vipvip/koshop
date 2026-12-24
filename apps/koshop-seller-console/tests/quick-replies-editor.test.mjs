@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
+import { createHash } from 'node:crypto'
 import ts from 'typescript'
 import * as quickContract from '../server/quick-replies-contract.mjs'
+
+const revisionFor=(id,content)=>'"qr-'+createHash('sha256').update(JSON.stringify([id,content])).digest('hex')+'"'
 
 function fixture(readResponse = { ok:true, items: [] }, allowImport=true, readHandler) {
   const src = readFileSync(new URL('../src/components/QuickRepliesPage.vue', import.meta.url), 'utf8')
@@ -19,7 +22,7 @@ function fixture(readResponse = { ok:true, items: [] }, allowImport=true, readHa
           const items=input?.map((q,i)=>({id:typeof q?.id==='string'&&q.id.trim()?q.id.trim():'fixture-generated-'+i,content:(typeof q==='string'?q:q.content).trim()}))
           const payload=options.body?JSON.parse(options.body):{}
           const item=typeof payload.content==='string'?{id:options.method==='PUT'?decodeURIComponent(url.split('/').at(-1)):(payload.requestId??'fixture-created'),content:payload.content.trim()}:undefined
-          return resolve({ok,status:ok?200:422,json:async()=>override??({ok:bodyOk,message:'旧请求失败',...(items?{items}:{}),...(item?{item}:{}),...(options.method==='DELETE'?{deletedId:decodeURIComponent(url.split('/').at(-1))}:{})})})
+          return resolve({ok,status:ok?200:422,json:async()=>override??({ok:bodyOk,message:'旧请求失败',...(items?{items}:{}),...(item?{item:{...item,revision:revisionFor(item.id,item.content)}}:{}),...(options.method==='DELETE'?{deletedId:decodeURIComponent(url.split('/').at(-1))}:{})})})
         },
       }))
     : readHandler ? readHandler(url,options) : Promise.resolve({ ok: true, status:200, json: async () => readResponse })
@@ -31,7 +34,10 @@ function fixture(readResponse = { ok:true, items: [] }, allowImport=true, readHa
     {createObjectURL:blob=>{blobs.push(blob);return "blob:fixture-"+blobs.length},revokeObjectURL:url=>revoked.push(url)},
     (fn,ms)=>{deadlines.set(++seq,{fn,ms});return seq},
   )
-  return { ...state, writes,confirmations,deadlines,downloads,blobs,revoked,unmount:()=>unmount?.() }
+  return { ...state, rawBegin:state.begin,rawRemove:state.remove,
+    begin:q=>state.begin(q?.id&&!Object.hasOwn(q,'revision')?{...q,revision:revisionFor(q.id,q.content)}:q),
+    remove:(id,revision=revisionFor(id,'fixture'))=>state.remove(id,revision),
+    writes,confirmations,deadlines,downloads,blobs,revoked,unmount:()=>unmount?.() }
 }
 
 test('an old save does not close the replacement editor or apply a stale error', async () => {
@@ -43,7 +49,8 @@ test('an old save does not close the replacement editor or apply a stale error',
     view.begin({ id: 'b', content: 'unsaved phrase B' })
     view.writes[0].resolve(success)
     await save
-    assert.deepEqual(view.editing.value, { id: 'b', content: 'unsaved phrase B' })
+    assert.equal(view.editing.value.id,'b')
+    assert.equal(view.editing.value.content,'unsaved phrase B')
     assert.equal(view.editError.value, '')
   }
 })
@@ -582,4 +589,77 @@ test('a save and delete of the same phrase cannot overlap, while other IDs remai
  view.writes[2].resolve()
  await deleting
  assert.equal(view.editing.value.content,'new draft')
+})
+
+
+test('existing update and delete send the exact observed phrase revision and reject old-server rows without one',async()=>{
+ const view=fixture()
+ const revision=revisionFor('a/b','old')
+ view.rawBegin({id:'a/b',content:'old',revision})
+ view.editing.value.content='new draft'
+ const pending=view.save()
+ assert.equal(view.writes[0].options.headers['if-match'],revision)
+ view.writes[0].resolve();await pending
+ const del=view.rawRemove('a/b',revision)
+ assert.equal(view.writes[1].options.headers['if-match'],revision)
+ view.writes[1].resolve();await del
+ view.rawBegin({id:'legacy',content:'old server row'})
+ await Promise.race([view.save(),new Promise(resolve=>setImmediate(resolve))])
+ assert.equal(view.writes.length,2)
+ assert.match(view.editError.value,/版本/)
+ await Promise.race([view.rawRemove('legacy'),new Promise(resolve=>setImmediate(resolve))])
+ assert.equal(view.writes.length,2)
+ assert.match(view.notice.value,/版本/)
+})
+
+test('a conditional save conflict keeps the original draft and revision rather than silently rebasing',async()=>{
+ const revision=revisionFor('a','old')
+ const view=fixture({ok:true,items:[{id:'a',content:'newer server text',revision:revisionFor('a','newer server text')}]})
+ view.rawBegin({id:'a',content:'old',revision})
+ view.editing.value.content='my unsaved draft'
+ const pending=view.save()
+ view.writes[0].resolveRaw(new Response(null,{status:412}))
+ await pending
+ assert.equal(view.editing.value.content,'my unsaved draft')
+ assert.equal(view.editing.value.revision,revision)
+ assert.match(view.editError.value,/变更/)
+ assert.equal(view.writes.length,1)
+})
+
+test('new create acknowledgement supplies the exact revision for further edits in the same editor',async()=>{
+ const view=fixture();view.begin();view.editing.value.content='created'
+ const first=view.save(),id=JSON.parse(view.writes[0].options.body).requestId
+ view.editing.value.content='unsaved edit'
+ view.writes[0].resolve();await first
+ assert.equal(view.editing.value.revision,revisionFor(id,'created'))
+ const second=view.save()
+ assert.equal(view.writes[1].options.headers['if-match'],revisionFor(id,'created'))
+ view.writes[1].resolve();await second
+ assert.equal(view.editing.value,null)
+})
+
+test('delete conflict refreshes the actual newer row and never retries automatically',async()=>{
+ const current={id:'a',content:'new content',revision:revisionFor('a','new content')}
+ const view=fixture({ok:true,items:[current]})
+ const pending=view.rawRemove('a',revisionFor('a','old content'))
+ view.writes[0].resolveRaw(new Response(null,{status:412}))
+ await pending
+ assert.equal(view.writes.length,1)
+ assert.deepEqual(view.replies.value,[current])
+ assert.match(view.notice.value,/变更/)
+})
+
+test('definitive save rejection clears stale list immediately and keeps the unsaved editor draft',async()=>{
+ let cancelled=false
+ const view=fixture()
+ view.replies.value=[{id:'a',content:'old'}]
+ view.begin({id:'a',content:'old'})
+ view.editing.value.content='unsaved draft'
+ const pending=view.save()
+ view.writes[0].resolveRaw(new Response(new ReadableStream({cancel(){cancelled=true}}),{status:403}))
+ await pending
+ assert.equal(cancelled,true)
+ assert.deepEqual(view.replies.value,[])
+ assert.equal(view.editing.value.content,'unsaved draft')
+ assert.match(view.editError.value,/权限/)
 })

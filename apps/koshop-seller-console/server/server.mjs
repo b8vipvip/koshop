@@ -282,10 +282,11 @@ async function quickRepliesApi(req,res,u){
  if(p!==root&&!p.startsWith(root+'/'))return false;
  if(!sellerDispatchAllowed(req))return revokedSellerResponse(res);
  const requireCurrentSession=()=>{if(!sellerDispatchAllowed(req))throw Object.assign(Error('登录已过期，请重新登录'),{status:401})};
+ const withRevision=item=>({...item,revision:quickReplies.revision(item)});
  try{
   if(p===root){
-   if(req.method==='GET'){const items=await quickReplies.list(u.searchParams.get('keyword')||'');if(!sellerDispatchAllowed(req))return revokedSellerResponse(res);return json(res,200,{ok:true,items})}
-   if(req.method==='POST'){const b=await body(req);if(!sellerDispatchAllowed(req))return revokedSellerResponse(res);const item=await quickReplies.create(b?.content,requireCurrentSession,b?.requestId);return json(res,201,{ok:true,item})}
+   if(req.method==='GET'){const items=await quickReplies.list(u.searchParams.get('keyword')||'');if(!sellerDispatchAllowed(req))return revokedSellerResponse(res);return json(res,200,{ok:true,items:items.map(withRevision)})}
+   if(req.method==='POST'){const b=await body(req);if(!sellerDispatchAllowed(req))return revokedSellerResponse(res);const item=await quickReplies.create(b?.content,requireCurrentSession,b?.requestId);return json(res,201,{ok:true,item:withRevision(item)})}
    return json(res,405,{ok:false,message:'请求方法不支持'});
   }
   if(p===root+'/export'&&req.method==='GET'){
@@ -295,14 +296,14 @@ async function quickRepliesApi(req,res,u){
   }
   if(p===root+'/import'&&req.method==='POST'){
    const b=await body(req,quickRepliesImportMaxBytes);if(!sellerDispatchAllowed(req))return revokedSellerResponse(res);if(b&&Object.hasOwn(b,'version')&&b.version!==1)return json(res,422,{ok:false,message:'快捷短语导入版本无效'});const items=await quickReplies.replace(Array.isArray(b)?b:b?.items,requireCurrentSession);
-   return json(res,200,{ok:true,items});
+   return json(res,200,{ok:true,items:items.map(withRevision)});
   }
   const m=p.match(/^\/api\/koshop-seller\/quick-replies\/([^/]+)$/);
   if(m){
    let id;try{id=decodeURIComponent(m[1])}catch{return json(res,400,{ok:false,message:'快捷短语 ID 编码无效'})}
    if(!id||id.length>128||id==='.'||id==='..')return json(res,400,{ok:false,message:'快捷短语 ID 无效'});
-   if(req.method==='PUT'){const b=await body(req);if(!sellerDispatchAllowed(req))return revokedSellerResponse(res);const item=await quickReplies.update(id,b?.content,requireCurrentSession);return json(res,200,{ok:true,item})}
-   if(req.method==='DELETE'){await quickReplies.remove(id,requireCurrentSession);return json(res,200,{ok:true,deletedId:id})}
+   if(req.method==='PUT'){const b=await body(req);if(!sellerDispatchAllowed(req))return revokedSellerResponse(res);const item=await quickReplies.update(id,b?.content,requireCurrentSession,req.headers?.['if-match']);return json(res,200,{ok:true,item:withRevision(item)})}
+   if(req.method==='DELETE'){await quickReplies.remove(id,requireCurrentSession,req.headers?.['if-match']);return json(res,200,{ok:true,deletedId:id})}
    return json(res,405,{ok:false,message:'请求方法不支持'});
   }
   return false;
