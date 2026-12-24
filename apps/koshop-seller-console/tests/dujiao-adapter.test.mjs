@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { normalizeDashboard, normalizePagination, normalizeProduct, safeSettings, listOf } from '../server/dujiao-adapter.mjs'
+import { normalizeDashboard, normalizePagination, normalizeProduct, safeSettings, listOf, normalizeVerifiedSellerPage } from '../server/dujiao-adapter.mjs'
 
 test('dashboard adapter preserves real zero and marks absent metrics unavailable', () => {
   const data = normalizeDashboard({ today_revenue: 0, today_orders: '0', low_stock_products: 0 })
@@ -89,4 +89,24 @@ test('dashboard adapter does not convert malformed metrics into valid zero count
   assert.equal(data.lowStock,null)
   assert.deepEqual(data.recentOrders,[])
   for(const bad of [[],true,{recent_orders:{}},{recent_orders:[null]}])assert.throws(()=>normalizeDashboard(bad),e=>e.status===502)
+})
+
+test('real Go PageResponse outer pagination is authoritative, including deep pages and true zero',()=>{
+ const native={status_code:0,msg:'success',data:[{id:21}],pagination:{page:2,page_size:20,total:45,total_page:3}}
+ assert.deepEqual(normalizeVerifiedSellerPage(native,listOf(native).length),{page:2,pageSize:20,total:45})
+ const empty={status_code:0,data:[],pagination:{page:1,page_size:20,total:0,total_page:0}}
+ assert.deepEqual(normalizeVerifiedSellerPage(empty,0),{page:1,pageSize:20,total:0})
+ const legacy={data:{items:[{id:21}],pagination:{current_page:'2',per_page:'20',total_count:'25'}}}
+ assert.deepEqual(normalizeVerifiedSellerPage(legacy,1),{page:2,pageSize:20,total:25})
+ assert.deepEqual(normalizeVerifiedSellerPage({data:[],pagination:{page:5,page_size:20,total:5}},0),{page:5,pageSize:20,total:5})
+})
+test('malformed native pagination cannot fall back to false zero or unrelated nested metadata',()=>{
+ for(const raw of [
+  {data:[{id:1}]},
+  {data:{items:[],pagination:{page:1,page_size:20,total:1}},pagination:null},
+  {data:[{id:1}],pagination:{page:1,page_size:20,total:false}},
+  {data:[{id:1}],pagination:{page:1,page_size:20,total:null,total_count:10}},
+  {data:[{id:1}],pagination:{page:2,page_size:20,total:0}},
+  {data:[{id:1}],pagination:{page:2,page_size:20,total:20}}
+ ])assert.throws(()=>normalizeVerifiedSellerPage(raw,listOf(raw).length),e=>e.status===502)
 })
