@@ -28,6 +28,8 @@ jobs:
 
       - name: Validate coordinated release workflow contract
         run: node scripts/test-release-workflow-contract.mjs
+      - name: Validate bounded seller HTTP benchmark using isolated loopback fixtures
+        run: node --test scripts/test-seller-http-benchmark.mjs
       - name: Install rsync for deployment regression
         run: |
           # GitHub-hosted images may include a third-party Microsoft apt feed
