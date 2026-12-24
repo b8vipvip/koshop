@@ -92,6 +92,31 @@ if ($mode === 'locked-session') {
         try{koshopPublicIdempotencyExecute($db,9000,'text','buyer-locked-auth-0001',koshopPublicIdempotencyPayloadHash('text',['content'=>'fixture']),function(){throw new LogicException('Corrupt buyer replay must never write');},koshopPublicReplyAuthorizer($chat,'new-hash'));throw new LogicException('Wrong buyer message replayed');}
         catch(RuntimeException $e){if($e->getMessage()!=='Stored public message idempotency response is invalid')throw $e;}
     }
+    // Actual InnoDB legacy card replay: metadata may change after commit.
+    $db->exec("INSERT INTO lh_chat VALUES (9002,'fixture-card-hash','{}')");
+    $cardChat=new class {
+        public int $id=9002;
+        public function setState(array $row): void {}
+    };
+    $cardAuth=koshopPublicReplyAuthorizer($cardChat,'fixture-card-hash');
+    $payload=['koshopType'=>'product_card','productId'=>'42','title'=>'Original','price'=>'1.00'];
+    $changed=['koshopType'=>'product_card','productId'=>'42','title'=>'Changed','price'=>'2.00'];
+    $intent=['type'=>'product_card','id'=>'42'];$request='mariadb-card-replay-0001';
+    $original=koshopPublicIdempotencyExecute($db,9002,'card',$request,koshopPublicIdempotencyPayloadHash('card',$payload),function()use($db,$payload){
+        $insert=$db->prepare('INSERT INTO lh_msg(chat_id,msg,user_id) VALUES(?,?,0)');
+        $insert->execute([9002,json_encode($payload)]);
+        return ['ok'=>true,'message'=>['id'=>(int)$db->lastInsertId(),'sender'=>'buyer','type'=>'product_card','card'=>$payload]];
+    },$cardAuth);
+    $cached=koshopPublicReplayCommittedCard($db,9002,$request,$intent,$cardAuth);
+    if(empty($cached['idempotentReplay'])||$cached['message']!==$original['message'])throw new RuntimeException('Existing card metadata replay failed');
+    $replayed=koshopPublicIdempotencyExecute($db,9002,'card',$request,koshopPublicIdempotencyPayloadHash('card',$changed),
+        function(){throw new LogicException('Changed metadata must not create a second card');},$cardAuth,$intent);
+    if(empty($replayed['idempotentReplay'])||$replayed['message']!==$original['message']||(int)$db->query('SELECT COUNT(*) FROM lh_msg WHERE chat_id=9002')->fetchColumn()!==1)throw new RuntimeException('Changed card retry was not exactly once');
+    try{koshopPublicReplayCommittedCard($db,9002,$request,['type'=>'product_card','id'=>'43'],$cardAuth);throw new LogicException('Different card received stored result');}
+    catch(KoshopPublicIdempotencyException $e){if($e->httpStatus!==409)throw $e;}
+    $db->exec("UPDATE lh_chat SET hash='rotated' WHERE id=9002");
+    try{koshopPublicReplayCommittedCard($db,9002,$request,$intent,$cardAuth);throw new LogicException('Revoked card replay');}
+    catch(KoshopPublicIdempotencyException $e){if($e->httpStatus!==403)throw $e;}
     echo json_encode(['authorized'=>true]);
     exit;
 }
