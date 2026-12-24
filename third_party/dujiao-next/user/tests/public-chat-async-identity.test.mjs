@@ -89,7 +89,7 @@ function fixture({ firstSession = true, secondSession = true, compress = async f
     },
   }
   const component = new Function(...Object.keys(deps), stripTypeScriptTypes(script) +
-    '\nreturn { tools, context, loadContext, session, draft, isComposing, sendingUpload, sending, messages, status, upload, send, sendCard, picker, choices, openPicker, loadMoreOrderChoices, nextOrderPickerPage, loadingOrderPickerPage, load, loadOlderMessages, hasOlderMessages, getCursor:()=>messageCursor, reconcilePendingRequests, more, emoji, close, start, uncertainTextSessionNotice, confirmUncertainTextRetry }')(...Object.values(deps))
+    '\nreturn { tools, context, loadContext, session, draft, isComposing, sendingUpload, sendingCard, sending, messages, status, upload, send, sendCard, picker, choices, openPicker, loadMoreOrderChoices, nextOrderPickerPage, loadingOrderPickerPage, load, loadOlderMessages, hasOlderMessages, getCursor:()=>messageCursor, reconcilePendingRequests, more, emoji, close, start, uncertainTextSessionNotice, confirmUncertainTextRetry }')(...Object.values(deps))
   function switchAccount(id = 202) {
     auth.user = { id }
     auth.token = 'fixture-token-b'
@@ -847,4 +847,66 @@ test('buyer order entry is not hidden by sparse legacy summary or unavailable co
  const calls=f.calls.length
  await f.openPicker('orders')
  assert.equal(f.calls.length,calls,'Guest cannot issue a picker request')
+})
+
+test('new buyer upload is not held by old account compression or cleared by its finally',async()=>{
+ const oldPrep=deferred(),newPrep=deferred()
+ const f=fixture({compress:file=>file.name==='old.png'?oldPrep.promise:newPrep.promise})
+ const oldFile=new File(['old'],'old.png',{type:'image/png'})
+ const newFile=new File(['new'],'new.png',{type:'image/png'})
+ const el={files:[oldFile],value:'old'}
+ const old=f.upload({target:el},'image')
+ assert.equal(f.sendingUpload.value,true)
+ f.switchAccount()
+ assert.equal(f.sendingUpload.value,false,'New account cannot be held by old compression')
+ el.files=[newFile];el.value='new'
+ const fresh=f.upload({target:el},'image')
+ assert.equal(f.sendingUpload.value,true)
+ oldPrep.resolve(oldFile);await old
+ assert.equal(f.sendingUpload.value,true,'Old finally cannot release newer upload')
+ assert.equal(f.calls.filter(c=>c.action==='upload').length,0)
+ newPrep.resolve(newFile);await fresh
+ assert.equal(f.sendingUpload.value,false)
+ assert.deepEqual(f.calls.filter(c=>c.action==='upload').map(c=>c.chat),['2'])
+})
+
+test('new buyer text send owns its pending state after account transition',async()=>{
+ const oldReply=deferred(),newReply=deferred(),oldStarted=deferred(),newStarted=deferred()
+ const f=fixture({reply:call=>{
+   if(call.action!=='send')return {ok:true,items:[]}
+   if(call.chat==='1'){oldStarted.resolve();return oldReply.promise}
+   newStarted.resolve();return newReply.promise
+ }})
+ f.draft.value='old account';const old=f.send();await oldStarted.promise
+ f.switchAccount()
+ assert.equal(f.sending.value,false,'Account switch releases old send UI ownership')
+ f.draft.value='new account';const fresh=f.send();await newStarted.promise
+ assert.equal(f.sending.value,true)
+ oldReply.resolve({ok:true,message:{id:101,sender:'buyer',type:'text',content:'old account'}});await old
+ assert.equal(f.sending.value,true,'Old finally cannot release newly dispatched text')
+ assert.equal(f.draft.value,'new account')
+ newReply.resolve({ok:true,message:{id:102,sender:'buyer',type:'text',content:'new account'}});await fresh
+ assert.equal(f.sending.value,false)
+ assert.equal(f.draft.value,'')
+})
+
+test('new buyer card send owns its busy state when old reply settles late',async()=>{
+ const oldReply=deferred(),newReply=deferred(),oldStarted=deferred(),newStarted=deferred()
+ const f=fixture({reply:call=>{
+   if(call.action==='products')return {ok:true,items:[{id:7,title:'fixture',price:'1.00'}]}
+   if(call.action!=='send-card')return {ok:true,items:[]}
+   if(call.chat==='1'){oldStarted.resolve();return oldReply.promise}
+   newStarted.resolve();return newReply.promise
+ }})
+ await f.openPicker('products')
+ const old=f.sendCard(f.choices.value[0]);await oldStarted.promise
+ f.switchAccount()
+ assert.equal(f.sendingCard.value,false)
+ await f.openPicker('products')
+ const fresh=f.sendCard(f.choices.value[0]);await newStarted.promise
+ oldReply.resolve({ok:true,message:{id:102,sender:'buyer',type:'product_card',content:'fixture',card:{koshopType:'product_card',productId:7}}});await old
+ assert.equal(f.sendingCard.value,true,'Old card finally cannot release new operation')
+ assert.equal(f.picker.value,'products')
+ newReply.resolve({ok:true,message:{id:103,sender:'buyer',type:'product_card',content:'fixture',card:{koshopType:'product_card',productId:7}}});await fresh
+ assert.equal(f.sendingCard.value,false)
 })
