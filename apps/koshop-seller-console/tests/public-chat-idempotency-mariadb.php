@@ -70,6 +70,12 @@ if ($mode === 'locked-session') {
     if (empty($run()['ok'])) throw new RuntimeException('Authorized buyer could not send');
     $db->exec("UPDATE lh_chat SET hash='new-hash' WHERE id=9000");
     if (($run()['status']??null)!==403 || (int)$db->query('SELECT COUNT(*) FROM lh_msg WHERE chat_id=9000')->fetchColumn()!==1) throw new RuntimeException('Revoked buyer received replay');
+    foreach(['buyer-locked-auth-0001','buyer-locked-auth-missing'] as $lookup){
+        try{ koshopPublicIdempotencyStatus($db,9000,'text',$lookup,'old-hash'); throw new RuntimeException('Revoked status query unexpectedly returned'); }
+        catch(KoshopPublicIdempotencyException $e){if($e->httpStatus!==403)throw $e;}
+    }
+    $current=koshopPublicIdempotencyStatus($db,9000,'text','buyer-locked-auth-0001','new-hash');
+    if (($current['status']??null)!=='committed' || koshopPublicIdempotencyStatus($db,9000,'text','buyer-locked-auth-missing','new-hash')['status']!=='not_found') throw new RuntimeException('Current authorization status lookup failed');
     echo json_encode(['authorized'=>true]);
     exit;
 }
