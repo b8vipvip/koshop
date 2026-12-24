@@ -718,3 +718,21 @@ test('initial history snapshot cannot erase a concurrent committed local acknowl
  assert.deepEqual(f.messages.value.map(x=>x.id),[10,13])
  assert.equal(f.getCursor(),10)
 })
+
+
+test('reconciled old committed message cannot jump backward pagination past unseen history',async()=>{
+ const f=fixture({pendingRows:[{kind:'text',key:'old',requestId:'old-request'}],reply:call=>{
+  if(call.action==='send-status')return {ok:true,status:'committed',message:{id:20,sender:'buyer',type:'text',content:'older confirmed'}}
+  if(call.beforeId===null)return historyPage(Array.from({length:50},(_,i)=>100+i),true)
+  if(call.beforeId==='100')return historyPage(Array.from({length:50},(_,i)=>50+i),true)
+  if(call.beforeId==='50')return historyPage([21,22,23,24,25],false)
+  return historyPage([])
+ }})
+ await f.load();await f.reconcilePendingRequests()
+ assert.equal(f.messages.value[0].id,20)
+ await f.loadOlderMessages();await f.loadOlderMessages()
+ assert.deepEqual(f.calls.filter(x=>x.action==='messages').map(x=>x.beforeId),[null,'100','50'])
+ assert.ok(f.messages.value.some(x=>x.id===99))
+ assert.ok(f.messages.value.some(x=>x.id===21))
+ assert.equal(f.hasOlderMessages.value,false)
+})

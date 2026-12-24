@@ -298,6 +298,8 @@ const session = ref<{ id: number; hash: string } | null>(readSession())
 refreshUncertainTextNotice()
 const timer = ref<number>()
 let messageCursor = 0
+// Only a fetched latest/older page owns the backward pagination boundary.
+let olderMessageCursor: number | null = null
 let messagesLoaded = false
 let messageLoadOwner: symbol | null = null
 let olderLoadOwner: symbol | null = null
@@ -607,7 +609,10 @@ const load = async () => {
     messages.value=mergePublicChatMessages(messages.value,incoming)
     messageCursor=page.nextCursor
     messagesLoaded = true
-    if (initial) hasOlderMessages.value=page.hasOlder
+    if (initial) {
+      hasOlderMessages.value=page.hasOlder
+      olderMessageCursor=page.nextOlderCursor
+    }
     catchUp=page.hasMore
     status.value = '店铺客服在线，您可以直接留言'
     if (initial || (incoming.length && keepBottom)) await scroll()
@@ -624,6 +629,7 @@ const load = async () => {
       resetHistoryRequests()
       messages.value = []
       messageCursor = 0
+      olderMessageCursor=null
       messagesLoaded = false
       hasOlderMessages.value = false
       rebuildSession = true
@@ -648,8 +654,8 @@ const isNearBottom = () => {
 
 const loadOlderMessages = async () => {
   if (!session.value || !hasOlderMessages.value || loadingOlderMessages.value || !messages.value.length) return
-  const beforeId = Number(messages.value[0]?.id)
-  if (!Number.isSafeInteger(beforeId) || beforeId <= 0) return
+  const beforeId=olderMessageCursor
+  if (beforeId===null || !Number.isSafeInteger(beforeId) || beforeId<=0) return
   const owner=Symbol('older-history')
   const sameSession=captureChatOperation(true)
   const isCurrent=()=>olderLoadOwner===owner&&sameSession()
@@ -663,6 +669,7 @@ const loadOlderMessages = async () => {
     const page=validatePublicChatPage(data,{mode:'older',limit:50,cursor:beforeId})
     messages.value=mergePublicChatMessages(page.items,messages.value)
     hasOlderMessages.value=page.hasOlder
+    olderMessageCursor=page.nextOlderCursor
     await nextTick()
     if (isCurrent() && list.value) list.value.scrollTop = previousTop + (list.value.scrollHeight - previousHeight)
   } catch (error: any) {
@@ -829,6 +836,7 @@ const send = async (canRebuildSession: boolean | Event = true) => {
         messagesLoaded = false
         hasOlderMessages.value = false
         messageCursor = 0
+        olderMessageCursor=null
         await start()
         if (isCurrent()) status.value = uncertainTextSessionNotice.value
         return
@@ -958,6 +966,7 @@ watch(identityKey, () => {
   more.value = false
   messages.value = []
   messageCursor = 0
+  olderMessageCursor=null
   messagesLoaded = false
   hasOlderMessages.value = false
   context.value = {}
