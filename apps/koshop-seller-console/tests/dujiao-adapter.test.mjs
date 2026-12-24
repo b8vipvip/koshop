@@ -73,3 +73,20 @@ test('Dujiao list contract distinguishes verified empty arrays from malformed/mi
     assert.throws(()=>listOf(invalid), error=>error.status===502&&/列表响应格式异常/.test(error.message))
   }
 })
+
+test('dashboard adapter does not convert malformed metrics into valid zero counts',()=>{
+  for(const bad of [false,true,[],[0],{},' ','0x10','NaN',Infinity]){
+    const data=normalizeDashboard({today_revenue:bad,today_orders:bad,low_stock_products:bad})
+    assert.equal(data.todayPaidAmount,null)
+    assert.equal(data.todayOrders,null)
+    assert.equal(data.lowStock,null)
+  }
+  const data=normalizeDashboard({today_revenue:'12.50',today_orders:'0',pending_orders:'-1',processing_orders:'1.5',low_stock_products:9007199254740992,recent_orders:null})
+  assert.equal(data.todayPaidAmount,12.5)
+  assert.equal(data.todayOrders,0)
+  assert.equal(data.pendingPayment,null)
+  assert.equal(data.pendingDelivery,null)
+  assert.equal(data.lowStock,null)
+  assert.deepEqual(data.recentOrders,[])
+  for(const bad of [[],true,{recent_orders:{}},{recent_orders:[null]}])assert.throws(()=>normalizeDashboard(bad),e=>e.status===502)
+})
