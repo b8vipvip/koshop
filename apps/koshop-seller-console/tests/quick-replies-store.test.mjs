@@ -136,3 +136,38 @@ test('all actual BFF quick reply mutation routes pass a live authorization check
  }
  assert.deepEqual(calls,['create','replace','update','remove'])
 })
+
+test('imports reject IDs that cannot round-trip through browser URL encoding without replacing saved data',async()=>{
+ const f=await fixture()
+ try{
+  const before=await f.store.list()
+  for(const id of ['\ud800','\udfff','fixture\ud800x']){
+   assert.throws(()=>encodeURIComponent(id),URIError)
+   await assert.rejects(async()=>f.store.replace([{id,content:'fixture'}]),/ID 无效/)
+   assert.deepEqual(await f.store.list(),before)
+  }
+  const values=await f.store.replace([{id:'有效😀/x',content:'valid'}])
+  const id=decodeURIComponent(encodeURIComponent(values[0].id))
+  assert.equal((await f.store.update(id,'edited')).content,'edited')
+  // Old readable stores may contain such IDs. Never silently reset or
+  // manufacture a replacement identity; explicit import can fix the ID.
+  await fs.writeFile(f.file,JSON.stringify({items:[{id:'\ud800',content:'legacy readable'}]}))
+  assert.deepEqual(await f.store.list(),[{id:'\ud800',content:'legacy readable'}])
+ }finally{await fs.rm(f.root,{recursive:true,force:true})}
+})
+test('actual quick reply route rejects malformed percent/oversized IDs before mutation',async()=>{
+ const source=readFileSync(new URL('../server/server.mjs',import.meta.url),'utf8')
+ const start=source.indexOf('async function quickRepliesApi('),end=source.indexOf('await loadSessions();',start)
+ let writes=0
+ const store={update:async()=>{writes++},remove:async()=>{writes++}}
+ const impl=new Function('quickReplies','sellerDispatchAllowed','revokedSellerResponse','body','json','fail',
+  source.slice(start,end)+';return quickRepliesApi')(store,()=>true,()=>({status:401}),async()=>({content:'fixture'}),(_r,status)=>({status}),(_r,e)=>({status:e.status||502}))
+ const root='http://fixture/api/koshop-seller/quick-replies/'
+ for(const suffix of ['%ZZ','%ED%A0%80','a'.repeat(129)]){
+  for(const method of ['PUT','DELETE']){
+   const response=await impl({method},{},new URL(root+suffix))
+   assert.equal(response.status,400)
+  }
+ }
+ assert.equal(writes,0)
+})

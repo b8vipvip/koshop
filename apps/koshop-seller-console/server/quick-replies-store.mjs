@@ -28,6 +28,12 @@ function normalizeImportedItems(input, { importing = false } = {}) {
     // Dot segments are normalized away by URLs even when percent encoded.
     // Preserve readable old stores; do not introduce new unaddressable IDs.
     if ((importing && (id === '.' || id === '..')) || id.length > 128 || ids.has(id)) throw invalid('快捷短语 ID 无效或重复')
+    if (importing) {
+      // JSON can legally contain a lone UTF-16 surrogate, but the browser's
+      // encodeURIComponent cannot address such an ID. Retain readable legacy
+      // stores without silently reassigning IDs; reject new invalid imports.
+      try { encodeURIComponent(id) } catch { throw invalid('快捷短语 ID 无效或重复') }
+    }
     ids.add(id)
     return { id, content }
   })
