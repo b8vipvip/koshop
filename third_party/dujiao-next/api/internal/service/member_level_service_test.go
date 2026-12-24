@@ -283,3 +283,7 @@ func TestMemberLevelServiceUpdateLevelRejectsActiveSortOrderConflict(t *testing.
 		t.Fatalf("expected active sort_order conflict to be rejected")
 	}
 }
+
+func (r *concurrentUserRepository) RecordLoginIfCurrent(id uint, tokenVersion uint64, totpEnabled bool, at time.Time) (bool, error) {
+	return r.base.RecordLoginIfCurrent(id, tokenVersion, totpEnabled, at)
+}

@@ -1,7 +1,6 @@
 package service
 
 import (
-	"context"
 	"crypto/rand"
 	"errors"
 	"fmt"
@@ -10,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dujiao-next/internal/cache"
 	"github.com/dujiao-next/internal/config"
 	"github.com/dujiao-next/internal/constants"
 	"github.com/dujiao-next/internal/models"
@@ -269,13 +267,11 @@ func (s *UserAuthService) Register(email, password, code string, agreementAccept
 		return nil, "", time.Time{}, err
 	}
 
-	user.LastLoginAt = &now
-	if err := s.userRepo.Update(user); err != nil {
+	if err := s.recordUserLogin(user, now); err != nil {
 		return nil, "", time.Time{}, err
 	}
-	_ = cache.SetUserAuthState(context.Background(), cache.BuildUserAuthState(user))
 
-	// 分配默认会员等级（必须在最后一次 Update 之后，避免被覆盖）
+	// 分配默认会员等级
 	if s.memberLevelSvc != nil {
 		_ = s.memberLevelSvc.AssignDefaultLevel(user.ID)
 	}
@@ -330,11 +326,9 @@ func (s *UserAuthService) LoginStep1(email, password string, rememberMe bool) (*
 		return nil, err
 	}
 	now := time.Now()
-	user.LastLoginAt = &now
-	if err := s.userRepo.Update(user); err != nil {
+	if err := s.recordUserLogin(user, now); err != nil {
 		return nil, err
 	}
-	_ = cache.SetUserAuthState(context.Background(), cache.BuildUserAuthState(user))
 
 	return &UserLoginResult{
 		RequiresTOTP: false,
@@ -397,6 +391,9 @@ func (s *UserAuthService) CompleteLoginAfter2FA(userID uint, rememberMe bool) (*
 	if user == nil {
 		return nil, ErrNotFound
 	}
+	if strings.ToLower(user.Status) != constants.UserStatusActive || user.TOTPEnabledAt == nil {
+		return nil, ErrInvalidCredentials
+	}
 	expireHours := resolveUserJWTExpireHours(s.cfg.UserJWT)
 	if rememberMe {
 		expireHours = resolveRememberMeExpireHours(s.cfg.UserJWT)
@@ -406,11 +403,9 @@ func (s *UserAuthService) CompleteLoginAfter2FA(userID uint, rememberMe bool) (*
 		return nil, err
 	}
 	now := time.Now()
-	user.LastLoginAt = &now
-	if err := s.userRepo.Update(user); err != nil {
+	if err := s.recordUserLogin(user, now); err != nil {
 		return nil, err
 	}
-	_ = cache.SetUserAuthState(context.Background(), cache.BuildUserAuthState(user))
 	return &UserLoginResult{RequiresTOTP: false, User: user, Token: token, ExpiresAt: expiresAt}, nil
 }
 
@@ -575,4 +570,19 @@ func randomNumericCode(length int) (string, error) {
 		b.WriteString(fmt.Sprintf("%d", n.Int64()))
 	}
 	return b.String(), nil
+}
+
+// recordUserLogin never persists a stale full user snapshot.
+func (s *UserAuthService) recordUserLogin(user *models.User, now time.Time) error {
+	ok, err := s.userRepo.RecordLoginIfCurrent(user.ID, user.TokenVersion, user.TOTPEnabledAt != nil, now)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return ErrInvalidCredentials
+	}
+	if user.LastLoginAt == nil || user.LastLoginAt.Before(now) {
+		user.LastLoginAt = &now
+	}
+	return nil
 }
