@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { createJsonFileStore } from './json-file-store.mjs'
 import { QUICK_REPLIES_MAX_ITEMS as MAX_ITEMS, QUICK_REPLIES_MAX_CONTENT_LENGTH as MAX_CONTENT_LENGTH, QUICK_REPLIES_MAX_ID_LENGTH } from './quick-replies-contract.mjs'
 
@@ -36,6 +36,21 @@ function normalizeImportedItems(input, { importing = false } = {}) {
     ids.add(id)
     return { id, content }
   })
+}
+
+// A strong content validator is scoped to the exact phrase ID and text.
+// It does not require a storage migration. Identical content restored under
+// the same ID intentionally has the same validator (not a generation token).
+function revision(item) {
+  return '"qr-'+createHash('sha256').update(JSON.stringify([item.id,item.content])).digest('hex')+'"'
+}
+function verifyExpectedRevision(item, expected) {
+  if(expected!==undefined&&revision(item)!==expected)
+    throw Object.assign(Error('快捷短语已变更，请刷新后核对再操作'),{status:412})
+}
+function validateExpectedRevision(expected) {
+  if(expected!==undefined&&(typeof expected!=='string'||!/^"qr-[a-f0-9]{64}"$/.test(expected)))
+    throw Object.assign(Error('快捷短语版本标识无效'),{status:400})
 }
 
 export function createQuickRepliesStore(file, { io } = {}) {
@@ -113,20 +128,24 @@ export function createQuickRepliesStore(file, { io } = {}) {
     }, authorize)
   }
 
-  function update(id, content, authorize) {
+  function update(id, content, authorize, expectedRevision) {
+    validateExpectedRevision(expectedRevision)
     const normalized = normalizeContent(content)
     return mutate(items => {
       const index = items.findIndex(item => item.id === id)
       if (index < 0) throw Object.assign(new Error('快捷短语不存在'), { status: 404 })
+      verifyExpectedRevision(items[index],expectedRevision)
       items[index] = { id, content: normalized }
       return items[index]
     }, authorize)
   }
 
-  function remove(id, authorize) {
+  function remove(id, authorize, expectedRevision) {
+    validateExpectedRevision(expectedRevision)
     return mutate(items => {
       const index = items.findIndex(item => item.id === id)
       if (index < 0) throw Object.assign(new Error('快捷短语不存在'), { status: 404 })
+      verifyExpectedRevision(items[index],expectedRevision)
       items.splice(index, 1)
       return true
     }, authorize)
@@ -140,5 +159,5 @@ export function createQuickRepliesStore(file, { io } = {}) {
     }, authorize)
   }
 
-  return { list, create, update, remove, replace }
+  return { list, create, update, remove, replace, revision }
 }

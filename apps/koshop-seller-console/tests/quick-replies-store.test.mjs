@@ -124,7 +124,7 @@ test('all actual BFF quick reply mutation routes pass a live authorization check
  assert.ok(start>=0&&end>start)
  let allowed=true
  const calls=[]
- const mutation=name=>async(...args)=>{calls.push(name);allowed=false;const authorize=name==='create'?args[1]:args.at(-1);assert.equal(typeof authorize,'function');authorize();throw Error('revoked write reached commit')}
+ const mutation=name=>async(...args)=>{calls.push(name);allowed=false;const authorize=name==='update'?args[2]:args[1];assert.equal(typeof authorize,'function');authorize();throw Error('revoked write reached commit')}
  const store={create:mutation('create'),replace:mutation('replace'),update:mutation('update'),remove:mutation('remove')}
  const impl=new Function('quickReplies','sellerDispatchAllowed','revokedSellerResponse','body','json','fail','quickRepliesImportMaxBytes',
   source.slice(start,end)+';return quickRepliesApi')(store,()=>allowed,()=>({status:401}),async()=>({content:'fixture',items:['fixture']}),(_r,status)=>({status}),(_r,e)=>({status:e.status}),7*1024*1024)
@@ -239,7 +239,7 @@ test('actual BFF create route returns the same explicit phrase ID on retry',asyn
   const impl=new Function('quickReplies','sellerDispatchAllowed','revokedSellerResponse','body','json','fail','quickRepliesImportMaxBytes',
     source.slice(start,end)+';return quickRepliesApi')(f.store,()=>true,()=>({status:401}),async()=>payload,(_r,status,data)=>({status,data}),(_r,e)=>({status:e.status||502}),7*1024*1024)
   const first=await impl({method:'POST'},{},root),retry=await impl({method:'POST'},{},root)
-  assert.equal(first.status,201);assert.deepEqual(first.data.item,{id:requestId,content:'first'})
+  assert.equal(first.status,201);assert.deepEqual(first.data.item,{id:requestId,content:'first',revision:f.store.revision({id:requestId,content:'first'})})
   assert.deepEqual(retry,first)
   payload={requestId,content:'different'}
   assert.equal((await impl({method:'POST'},{},root)).status,409)
@@ -260,5 +260,63 @@ test('actual BFF delete confirms exactly the removed phrase ID and preserves oth
   assert.deepEqual(result,{status:200,data:{ok:true,deletedId:'a/b'}})
   assert.deepEqual(await f.store.list(),[{id:'preserve',content:'keep me'}])
   assert.equal((await impl({method:'DELETE'},{},target)).status,404)
+ }finally{await fs.rm(f.root,{recursive:true,force:true})}
+})
+
+test('conditional quick reply mutations reject stale content under the same queued storage lock',async()=>{
+ const f=await fixture()
+ try{
+  const [a]=await f.store.replace([{id:'fixture',content:'version A'}])
+  const revision=f.store.revision?.(a)
+  assert.match(revision,/^"qr-[a-f0-9]{64}"$/)
+  const newer=await f.store.update(a.id,'version B',undefined,revision)
+  await assert.rejects(f.store.update(a.id,'stale replacement',undefined,revision),e=>e.status===412)
+  await assert.rejects(f.store.remove(a.id,undefined,revision),e=>e.status===412)
+  assert.deepEqual(await f.store.list(),[newer])
+  const nextRevision=f.store.revision(newer)
+  assert.notEqual(nextRevision,revision)
+  // Both contenders use the same verified snapshot; only the first queued write wins.
+  const contenders=await Promise.allSettled([
+   f.store.update(a.id,'version C',undefined,nextRevision),
+   f.store.update(a.id,'version D',undefined,nextRevision),
+  ])
+  assert.equal(contenders[0].status,'fulfilled')
+  assert.equal(contenders[1].status,'rejected')
+  assert.equal(contenders[1].reason.status,412)
+  assert.equal((await f.store.list())[0].content,'version C')
+  // Legacy clients keep the established optional-precondition contract.
+  await f.store.update(a.id,'legacy update')
+  assert.equal((await f.store.list())[0].content,'legacy update')
+ }finally{await fs.rm(f.root,{recursive:true,force:true})}
+})
+
+test('actual quick reply BFF exposes per-row revisions, checks If-Match, and keeps export v1 unchanged',async()=>{
+ const f=await fixture()
+ try{
+  const source=readFileSync(new URL('../server/server.mjs',import.meta.url),'utf8')
+  const start=source.indexOf('async function quickRepliesApi('),end=source.indexOf('await loadSessions();',start)
+  await f.store.replace([{id:'a/b',content:'version A'}])
+  let payload={content:'version B'}
+  const root='http://fixture/api/koshop-seller/quick-replies'
+  const impl=new Function('quickReplies','sellerDispatchAllowed','revokedSellerResponse','body','json','fail','quickRepliesImportMaxBytes',
+   source.slice(start,end)+';return quickRepliesApi')(f.store,()=>true,()=>({status:401}),async()=>payload,(_r,status,data)=>({status,data}),(_r,e)=>({status:e.status||502}),7*1024*1024)
+  const invoke=(method,suffix='',condition)=>impl({method,headers:condition===undefined?{}:{'if-match':condition}},{},new URL(root+suffix))
+  const list=await invoke('GET')
+  const original=list.data.items[0]
+  assert.match(original.revision,/^"qr-[a-f0-9]{64}"$/)
+  const first=await invoke('PUT','/a%2Fb',original.revision)
+  assert.equal(first.status,200)
+  assert.equal(first.data.item.content,'version B')
+  assert.notEqual(first.data.item.revision,original.revision)
+  payload={content:'stale update'}
+  assert.equal((await invoke('PUT','/a%2Fb',original.revision)).status,412)
+  assert.equal((await invoke('DELETE','/a%2Fb',original.revision)).status,412)
+  for(const bad of ['*','W/'+first.data.item.revision,first.data.item.revision+', '+original.revision,'invalid']){
+   assert.equal((await invoke('DELETE','/a%2Fb',bad)).status,400)
+  }
+  const exported=await invoke('GET','/export')
+  assert.deepEqual(exported.data,{version:1,items:[{id:'a/b',content:'version B'}]})
+  const removed=await invoke('DELETE','/a%2Fb',first.data.item.revision)
+  assert.deepEqual(removed,{status:200,data:{ok:true,deletedId:'a/b'}})
  }finally{await fs.rm(f.root,{recursive:true,force:true})}
 })
