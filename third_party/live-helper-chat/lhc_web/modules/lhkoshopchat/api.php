@@ -864,6 +864,9 @@ try {
             if (strlen($keyword) > 400) $keyword = function_exists('mb_substr') ? mb_substr($keyword, 0, 200, 'UTF-8') : substr($keyword, 0, 400);
             $beforeId = !array_key_exists('before_id',$_GET)||$_GET['before_id']===''?0:koshopMessagePageInteger($_GET['before_id'],true);
             if ($beforeId===null) out(array('ok' => false, 'message' => '历史会话游标无效'), 400);
+            try{$historyAuthority=koshopLoadOperatorContext($operatorId,true,true);}
+            catch(KoshopOperatorAuthorityUnavailable $e){out(array('ok'=>false,'message'=>'历史会话授权暂不可用，请稍后重试。'),503);}
+            if($historyAuthority===null)out(array('ok'=>false,'message'=>'客服操作员不存在或已停用'),403);
 
             $scanBudget = 500;
             $batchSize = 100;
@@ -876,21 +879,28 @@ try {
             // the 2.5s live inbox poll and never auto-accepts or marks chats read.
             while ($scanned < $scanBudget && count($items) <= $size) {
                 $batchLimit = min($batchSize, $scanBudget - $scanned);
-                $params = array('sort' => 'id DESC', 'limit' => $batchLimit);
-                if ($filter === 'closed') $params['filter'] = array('status' => 2);
-                if ($cursor > 0) $params['filterlt'] = array('id' => $cursor);
-
-                $batch = erLhcoreClassModelChat::getList($params);
-                if (!$batch) {
+                try{$batchIds=koshopGetOperatorHistoryChatIds($historyAuthority,$operatorId,$filter==='closed',$cursor,$batchLimit);}
+                catch(Throwable $e){out(array('ok'=>false,'message'=>'历史会话查询暂不可用，请稍后重试。'),503);}
+                if (!$batchIds) {
                     $hasMore = false;
                     break;
                 }
-
-                $rawBatchCount = count($batch);
-                $scanned += $rawBatchCount;
-                $batchIds = array_map(function ($chat) { return (int)$chat->id; }, $batch);
+                $rawBatchCount=count($batchIds);
+                $scanned+=$rawBatchCount;
+                $cursor=min($batchIds);
+                // Never hydrate unrelated or empty IDs. Recheck the native
+                // row against the initial scope after hydration.
+                $selected=array_fill_keys($batchIds,true);
+                $params=array('filterin'=>array('id'=>$batchIds),'sort'=>'id DESC','limit'=>$rawBatchCount);
+                if($filter==='closed')$params['filter']=array('status'=>2);
+                try{
+                    $nativeRows=erLhcoreClassModelChat::getList($params);
+                    if(!is_array($nativeRows))throw new RuntimeException('Invalid history hydration response');
+                    $batch=array_values(array_filter($nativeRows,
+                        static fn($chat)=>isset($selected[koshopOperatorNonNegativeId($chat->id??null)])));
+                }catch(Throwable $e){out(array('ok'=>false,'message'=>'历史会话查询暂不可用，请稍后重试。'),503);}
                 $batch = koshopFilterChatsForOperator($batch, $operatorId);
-                $cursor = min($batchIds);
+                usort($batch,static fn($a,$b)=>(int)$b->id<=>(int)$a->id);
                 $batchItems = koshopChatItems($batch);
                 $items = array_merge($items, koshopFilterConversationItems($batchItems, $tab, $filter, $keyword));
 
@@ -912,6 +922,12 @@ try {
                 $hasMore = true;
             }
             $truncated = $hasMore && $scanned >= $scanBudget;
+            try{
+                $currentAuthority=koshopLoadOperatorContext($operatorId,true,true);
+                $sameScope=koshopOperatorReadScopeMatches($historyAuthority,$currentAuthority);
+                $stillVisible=$sameScope&&koshopOperatorHistoryIdsStillVisible($currentAuthority,$operatorId,$filter==='closed',array_column($items,'id'));
+            }catch(Throwable $e){out(array('ok'=>false,'message'=>'历史会话授权暂不可用，请稍后重试。'),503);}
+            if(!$stillVisible)out(array('ok'=>false,'message'=>'历史会话授权已变更，请重新加载。'),403);
             out(array(
                 'ok' => true,
                 'items' => koshopBoundConversationPreviews($items),

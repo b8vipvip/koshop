@@ -13,6 +13,9 @@ class erLhcoreClassModelChat {
         if (isset($params['filter']['status'])) {
             $rows = array_values(array_filter($rows, fn($chat) => (int)$chat->status === (int)$params['filter']['status']));
         }
+        if (isset($params['filterin']['id'])) {
+            $rows=array_values(array_filter($rows,fn($chat)=>in_array((int)$chat->id,$params['filterin']['id'],true)));
+        }
         if (isset($params['filterlt']['id'])) {
             $rows = array_values(array_filter($rows, fn($chat) => (int)$chat->id < (int)$params['filterlt']['id']));
         }
@@ -21,6 +24,20 @@ class erLhcoreClassModelChat {
     }
 }
 // This cursor fixture isolates history paging; the operator policy is tested separately.
+// The actual scoped SQL and final DB authority are exercised by
+// conversation-pagination-metadata.php; these isolated fixtures stress
+// sparse/stale hydration and the route's keyset/search semantics.
+function koshopLoadOperatorContext($id,$refresh=false,$strict=false){return ['id'=>$id];}
+function koshopOperatorReadScopeMatches($before,$after){return $before===$after;}
+function koshopOperatorNonNegativeId($id){return is_int($id)&&$id>=0?$id:null;}
+function koshopGetOperatorHistoryChatIds($context,$id,$closed,$before,$limit){
+    $rows=array_filter(erLhcoreClassModelChat::$rows,fn($chat)=>($chat->selected??$chat->allowed??true)&&
+        (!$closed||(int)$chat->status===2)&&(!$before||(int)$chat->id<$before));
+    $ids=array_map(fn($chat)=>(int)$chat->id,$rows);
+    rsort($ids,SORT_NUMERIC);
+    return array_slice($ids,0,$limit);
+}
+function koshopOperatorHistoryIdsStillVisible($context,$id,$closed,$ids){return true;}
 function koshopFilterChatsForOperator($chats, $operatorId): array {
     return array_values(array_filter($chats, fn($chat) => $chat->allowed ?? true));
 }
@@ -121,13 +138,23 @@ for ($i = 1; $i <= 620; $i++) {
     erLhcoreClassModelChat::$rows[] = (object) ['id' => $i, 'status' => 1, 'allowed' => $i <= 120];
 }
 $budget = runHistoryPage($branch, ['history' => '1', 'pageSize' => 50, 'filter' => 'all']);
-historyCheck($budget['payload']['items'] === [] && $budget['payload']['pagination']['scanned'] === 500 &&
-    $budget['payload']['pagination']['hasMore'] === true && $budget['payload']['pagination']['truncated'] === true &&
-    $budget['payload']['pagination']['nextBeforeId'] === 121,
-    'Empty authorized results must retain the bounded raw scan and resumable cursor.');
-$resumed = runHistoryPage($branch, ['history' => '1', 'pageSize' => 50, 'filter' => 'all', 'before_id' => 121]);
-historyCheck(array_column($resumed['payload']['items'], 'id') === range(120, 71),
-    'The scan-budget cursor must allow the next request to reach older authorized history.');
+historyCheck(array_column($budget['payload']['items'],'id')===range(120,71) && $budget['payload']['pagination']['scanned']===100 &&
+    $budget['payload']['pagination']['hasMore']===true && !$budget['payload']['pagination']['truncated'] &&
+    $budget['payload']['pagination']['nextBeforeId']===71,
+    'Scoped history must reach older authorized rows directly without spending budget on unrelated chats.');
+$resumed = runHistoryPage($branch, ['history' => '1', 'pageSize' => 50, 'filter' => 'all', 'before_id' => 71]);
+historyCheck(array_column($resumed['payload']['items'], 'id') === range(70,21),
+    'Scoped scan cursor must allow the next request to reach older authorized history.');
+// Simulate genuine scope change between selection and hydration: the initial
+// scoped IDs are selected but no longer readable in the hydrated model.
+foreach(erLhcoreClassModelChat::$rows as $row)$row->selected=true;
+$stale = runHistoryPage($branch, ['history'=>'1','pageSize'=>50,'filter'=>'all']);
+historyCheck($stale['payload']['items']===[] && $stale['payload']['pagination']['scanned']===500 &&
+    $stale['payload']['pagination']['hasMore']===true && $stale['payload']['pagination']['truncated']===true &&
+    $stale['payload']['pagination']['nextBeforeId']===121,
+    'Fully filtered authorized-at-selection batches still preserve the raw scoped scan boundary.');
+$recovered = runHistoryPage($branch, ['history'=>'1','pageSize'=>50,'filter'=>'all','before_id'=>121]);
+historyCheck(array_column($recovered['payload']['items'],'id')===range(120,71),'Sparse hydration cursor must not skip remaining authorized messages.');
 
 echo "PASS read-only conversation history: cursor paging, no overlap, filters, search and bounded scan.\\n";
 
