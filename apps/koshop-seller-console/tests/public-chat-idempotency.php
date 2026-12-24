@@ -347,3 +347,52 @@ foreach ([true,null,0,-1,1.0,' 42','042','+42','1e2','sku-42',"42\n",'1844674407
 foreach (['product_card'=>'productId','order_card'=>'orderId'] as $type=>$field)
     publicIdempotencyCheck(koshopPublicCardIntent(['koshopType'=>$type,$field=>'18446744073709551615'])===['type'=>$type,'id'=>'18446744073709551615'],'Exact native uint64 intent remains valid');
 echo "PASS strict native card intent.\n";
+
+
+class BuyerTxnFaultPDO extends PDO {
+    public string $fault='';
+    public function beginTransaction(): bool {
+        if($this->fault==='begin-false')return false;
+        return parent::beginTransaction();
+    }
+    public function commit(): bool {
+        if($this->fault==='commit-false')return false;
+        if($this->fault==='committed-false'){parent::commit();return false;}
+        return parent::commit();
+    }
+    public function rollBack(): bool {
+        if($this->fault==='rollback-throw')throw new RuntimeException('fixture rollback failed');
+        if($this->fault==='rollback-false')return false;
+        return parent::rollBack();
+    }
+    public function fixtureRollback(): bool{return parent::rollBack();}
+}
+
+foreach(['begin-false','commit-false','committed-false','rollback-throw','rollback-false'] as $fault){
+    $tx=new BuyerTxnFaultPDO('sqlite::memory:',null,null,[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]);
+    publicIdempotencyFixture($tx);
+    $writes=0;$key='buyer-transaction-fixture-123';$hash=koshopPublicIdempotencyPayloadHash('text',['content'=>'fixture']);
+    $create=function()use($tx,&$writes,$fault){
+        $writes++;
+        $tx->exec("INSERT INTO lh_msg VALUES(101,7,0,'fixture')");
+        if(str_starts_with($fault,'rollback')&&$tx->fault!=='')throw new RuntimeException('original buyer persistence error');
+        return ['ok'=>true,'message'=>['id'=>101,'content'=>'fixture']];
+    };
+    $tx->fault=$fault;
+    try{koshopPublicIdempotencyExecute($tx,7,'text',$key,$hash,$create);throw new RuntimeException('False transaction result accepted as success');}
+    catch(KoshopPublicIdempotencyException $e){publicIdempotencyCheck($e->httpStatus===503&&!str_starts_with($fault,'rollback'),'Unconfirmed buyer transaction must be retryable error');}
+    catch(RuntimeException $e){publicIdempotencyCheck(str_starts_with($fault,'rollback')&&$e->getMessage()==='original buyer persistence error','Rollback failure preserves original error');}
+    if(str_starts_with($fault,'rollback')){
+        publicIdempotencyCheck($tx->inTransaction(),'Unconfirmed rollback remains observable');
+        $tx->fixtureRollback();
+    }else publicIdempotencyCheck(!$tx->inTransaction(),'No transaction remains after failed begin/commit');
+    $expected=$fault==='committed-false'?1:0;
+    publicIdempotencyCheck((int)$tx->query('SELECT COUNT(*) FROM lh_msg')->fetchColumn()===$expected,'Only a real commit persists buyer message');
+    publicIdempotencyCheck((int)$tx->query('SELECT COUNT(*) FROM lh_koshop_message_idempotency')->fetchColumn()===$expected,'Ledger tracks actual commit result');
+    if($fault==='begin-false')publicIdempotencyCheck($writes===0,'Failed begin does not invoke buyer mutation');
+    $tx->fault='';
+    $retry=koshopPublicIdempotencyExecute($tx,7,'text',$key,$hash,$create);
+    publicIdempotencyCheck((int)$tx->query('SELECT COUNT(*) FROM lh_msg')->fetchColumn()===1,'Exact buyer retry leaves one durable message');
+    if($fault==='committed-false')publicIdempotencyCheck(!empty($retry['idempotentReplay'])&&$writes===1,'Ambiguous buyer commit replays existing message');
+}
+echo "PASS buyer false begin/commit, ambiguous commit replay, rollback failure and exact retry.\n";
