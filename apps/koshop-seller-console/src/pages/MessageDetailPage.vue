@@ -28,6 +28,7 @@
           <b>{{ picker==='products' ? x.title : x.orderNo }}</b>
           <span>{{ picker==='products' ? (x.price==null?'价格未确认':'¥'+x.price) : x.productTitle+' · ¥'+x.amount+' · '+x.statusText }}</span>
         </button>
+        <button v-if="picker==='orders' && nextOrderChoicePage!==null" type="button" :disabled="choicesLoading || sendingCard" @click="loadMoreOrderChoices">加载更多订单</button>
         <p v-if="choicesLoading" class="empty">正在加载…</p>
         <p v-else-if="!choices.length && !error" class="empty">暂无可发送内容</p>
       </div>
@@ -78,6 +79,7 @@ const conversationLoader = createConversationLoader()
 const picker = ref('')
 const choices = ref<any[]>([])
 const choicesLoading = ref(false)
+const nextOrderChoicePage = ref<number|null>(null)
 const sendingCard = ref(false)
 const draftScope = String(currentUser.value?.username || 'unknown')
 const draftsByConversation = ref(loadConversationDrafts(undefined, draftScope))
@@ -154,7 +156,7 @@ async function openPicker(kind: 'products' | 'orders') {
   await loadChoices()
 }
 
-async function loadChoices() {
+async function loadChoices(page=1,append=false) {
   clearChoicesDebounce()
   const id = route.value.chatId
   const kind = picker.value
@@ -163,13 +165,11 @@ async function loadChoices() {
   const controller = new AbortController()
   choicesController = controller
   const sequence = ++choicesSequence
-  choices.value = []
+  if(!append){choices.value=[];nextOrderChoicePage.value=null}
   choicesLoading.value = true
   let timedOut=false
   const timeout = window.setTimeout(() => {timedOut=true;controller.abort()}, 10000)
-  const query = kind === 'products' && keyword.value.trim()
-    ? '?keyword=' + encodeURIComponent(keyword.value.trim())
-    : ''
+  const query = kind==='orders'?'?page='+page:keyword.value.trim()?'?keyword='+encodeURIComponent(keyword.value.trim()):''
   try {
     const response = await fetch(`/api/koshop-seller/messages/conversations/${id}/${kind}${query}`, {
       signal: controller.signal,
@@ -179,7 +179,14 @@ async function loadChoices() {
     if (controller.signal.aborted) { if(timedOut)error.value='列表加载超时，请重试';return }
     if (!response.ok || data.ok!==true) throw new Error(data.message || '列表加载失败')
     if (!Array.isArray(data.items) || data.items.some((item:any)=>!item || typeof item!=='object' || Array.isArray(item) || !(typeof item.id==='string' && item.id.trim()!=='' || Number.isSafeInteger(item.id) && item.id>0))) throw new Error('卡片列表返回异常，请重试')
-    choices.value = data.items
+    if(kind==='orders'){
+      if(data.page!==page||!(data.nextPage===null||Number.isSafeInteger(data.nextPage)&&data.nextPage===page+1)||data.items.length>30||data.items.some((item:any)=>typeof item.id==='string'?!(/^[1-9]/.test(item.id)&&!/[^0-9]/.test(item.id)&&item.id.length<=20&&(item.id.length<20||item.id<='18446744073709551615')):!Number.isSafeInteger(item.id)||item.id<=0))throw new Error('订单列表分页响应异常，请重试')
+      const known=new Set(append?choices.value.map(item=>String(item.id)):[])
+      const additions:any[]=[]
+      for(const item of data.items){const id=String(item.id);if(!known.has(id)){known.add(id);additions.push(item)}}
+      choices.value=append?[...choices.value,...additions]:additions
+      nextOrderChoicePage.value=data.nextPage
+    }else choices.value=data.items
     error.value = ''
   } catch (e: any) {
     if (sequence === choicesSequence && route.value.chatId === id && picker.value===kind && !readOnly.value && !document.hidden && (timedOut || e?.name !== 'AbortError')) {
@@ -189,6 +196,12 @@ async function loadChoices() {
     clearTimeout(timeout)
     if (choicesController === controller) {choicesController=undefined;choicesLoading.value=false}
   }
+}
+
+async function loadMoreOrderChoices(){
+  const page=nextOrderChoicePage.value
+  if(picker.value!=='orders'||page===null||choicesLoading.value||sendingCard.value)return
+  await loadChoices(page,true)
 }
 
 function clearChoicesDebounce() {
@@ -291,6 +304,7 @@ async function sendCard(item: any) {
         cancelChoiceLoad()
         picker.value = ''
         choices.value = []
+        nextOrderChoicePage.value=null
       }
       if (data.message) {
         const newerPickerError=newerPicker?error.value:undefined
@@ -696,6 +710,7 @@ function open() {
   conversationLoader.cancel()
   picker.value = ''
   choices.value = []
+  nextOrderChoicePage.value=null
   keyword.value = ''
   more.value = false
   error.value = ''
