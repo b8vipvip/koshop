@@ -1,6 +1,7 @@
 package service
 
 import (
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -79,10 +80,18 @@ func (s *PaymentService) applyProviderPayment(input CreatePaymentInput, order *m
 		// NotifyURL / ReturnURL 留空，由各 adapter 从 cfg 读取，再 append ReturnURLQuery
 	}
 
+    // Reserve the exact outbound identifier before the external call.
+    claimed,err:=s.paymentRepo.PrepareProviderAttempt(payment,providerOrderNo)
+    if err!=nil{return ErrPaymentUpdateFailed}
+    if !claimed{return ErrPaymentInProgress}
 	result, err := p.CreatePayment(gatewayCtx, channel.ConfigJSON, createInput)
 	if err != nil {
-		return mapProviderErrorToService(err)
+        // Explicit configuration rejection is local; all other gateway
+        // errors may hide an accepted request. Preserve the reservation.
+        if errors.Is(err,provider.ErrConfigInvalid)||errors.Is(err,provider.ErrUnsupportedChannel){return mapProviderErrorToService(err)}
+        return ErrPaymentInProgress
 	}
+    if result==nil{return ErrPaymentInProgress}
 
 	// 把 result 写回 payment 字段
 	payment.PayURL = strings.TrimSpace(result.RedirectURL)
@@ -111,9 +120,12 @@ func (s *PaymentService) applyProviderPayment(input CreatePaymentInput, order *m
 	payment.Status = constants.PaymentStatusPending
 	payment.UpdatedAt = time.Now()
 
-	if err := s.paymentRepo.Update(payment); err != nil {
-		return ErrPaymentUpdateFailed
-	}
+    committed,err:=s.paymentRepo.CommitProviderReceipt(payment,providerOrderNo)
+    if err!=nil{return ErrPaymentInProgress}
+    current,err:=s.paymentRepo.GetByID(payment.ID)
+    if err!=nil||current==nil{return ErrPaymentInProgress}
+    *payment=*current
+    if !committed&&current.Status!=constants.PaymentStatusSuccess{return ErrPaymentInProgress}
 	return nil
 }
 
