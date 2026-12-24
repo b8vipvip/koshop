@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
+import { readJsonWithTimeout } from '../server/upstream-request.mjs'
 import { mapUpstreamHttpStatus, safeUpstreamErrorMessage } from '../server/upstream-status.mjs'
 
 const source=readFileSync(new URL('../server/server.mjs',import.meta.url),'utf8')
@@ -12,8 +13,8 @@ const component=source.slice(start,end)
 function getContext(response){
   const lhc={base:'https://example.invalid',token:'fixture-only'}
   const fetchWithTimeout=async()=>response
-  const get=new Function('lhc','fetchWithTimeout','fetch','lhcRequestTimeoutMs','mapUpstreamHttpStatus','safeUpstreamErrorMessage',component+'\nreturn getChatContext')(
-    lhc,fetchWithTimeout,()=>{throw new Error('No real network')},1000,mapUpstreamHttpStatus,safeUpstreamErrorMessage)
+  const get=new Function('lhc','fetchWithTimeout','fetch','lhcRequestTimeoutMs','mapUpstreamHttpStatus','safeUpstreamErrorMessage','readJsonWithTimeout','upstreamResponseMaxBytes',component+'\nreturn getChatContext')(
+    lhc,fetchWithTimeout,()=>{throw new Error('No real network')},1000,mapUpstreamHttpStatus,safeUpstreamErrorMessage,readJsonWithTimeout,1024)
   return get({koshopLhcOperatorId:1},'fixture')
 }
 const response=(status,data)=>({ok:status>=200&&status<300,status,json:async()=>data})
@@ -33,5 +34,5 @@ test('normal context including legitimate empty context remains readable',async(
 })
 test('a stalled response body is not misclassified as malformed JSON',async()=>{
   const err=Object.assign(new Error('fixture timeout'),{name:'TimeoutError'})
-  await assert.rejects(getContext({ok:true,status:200,json:async()=>{throw err}}),e=>e===err)
+  await assert.rejects(getContext({ok:true,status:200,json:async()=>{throw err}}),e=>e.status===504&&e.code==='UPSTREAM_TIMEOUT')
 })
