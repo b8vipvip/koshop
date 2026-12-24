@@ -1,5 +1,5 @@
-<template><section class="quick-replies-page"><header><button @click="$emit('close')"><ArrowLeft/></button><strong>快捷短语</strong><span/><button :disabled="importing || activeWrites>0" :aria-busy="importing" @click="picker?.click()">{{importing?'导入中…':'导入'}}</button><button :disabled="exporting" :aria-busy="exporting" @click="exportReplies">{{exporting?'导出中…':'导出'}}</button></header><div class="quick-search"><Search/><input v-model="keyword" placeholder="搜索快捷短语" @input="scheduleLoad"></div><div class="quick-toolbar"><button class="primary" @click="begin()"><Plus/>新增短语</button><span>{{replies.length}} 条</span></div><p v-if="notice" class="quick-notice">{{notice}}</p><div class="quick-list"><article v-for="q in replies" :key="q.id" @click="$emit('select',q.content)"><p>{{q.content}}</p><div><button @click.stop="begin(q)"><Pencil/></button><button class="danger" :disabled="importing" @click.stop="remove(q.id)"><Trash2/></button></div></article><p v-if="!replies.length" class="empty">没有匹配的快捷短语</p></div><div v-if="editing" class="quick-editor-mask"><form class="quick-editor" @submit.prevent="save"><h3>{{editing.id?'编辑短语':'新增短语'}}</h3><textarea v-model="editing.content" rows="6" placeholder="短语内容" autofocus/><p v-if="editError" class="error">{{editError}}</p><footer><button type="button" @click="editing=null">取消</button><button class="primary" :disabled="importing">保存</button></footer></form></div><input ref="picker" :disabled="importing" hidden type="file" accept="application/json,.json" @change="importReplies"></section></template>
-<script setup lang="ts">import{onBeforeUnmount,onMounted,ref}from'vue';import{ArrowLeft,Search,Plus,Pencil,Trash2}from'lucide-vue-next';import{QUICK_REPLIES_IMPORT_MAX_BYTES,QUICK_REPLIES_MAX_ITEMS,QUICK_REPLIES_MAX_CONTENT_LENGTH,QUICK_REPLIES_MAX_ID_LENGTH}from'../../server/quick-replies-contract.mjs';defineEmits(['close','select']);const replies=ref<any[]>([]),keyword=ref(''),editing=ref<any>(null),editError=ref(''),notice=ref(''),picker=ref<HTMLInputElement>(),importing=ref(false),activeWrites=ref(0);let disposed=false;async function api(url:string,options?:RequestInit){const r=await fetch(url,options),j=await r.json().catch(()=>({}));if(!r.ok||j?.ok!==true)throw Object.assign(Error(typeof j?.message==='string'&&j.message?j.message:'操作失败'),{status:r.status});return j}let searchTimer:number|undefined,searchSequence=0
+<template><section class="quick-replies-page"><header><button @click="$emit('close')"><ArrowLeft/></button><strong>快捷短语</strong><span/><button :disabled="importing || activeWrites>0" :aria-busy="importing" @click="picker?.click()">{{importing?'导入中…':'导入'}}</button><button :disabled="exporting" :aria-busy="exporting" @click="exportReplies">{{exporting?'导出中…':'导出'}}</button></header><div class="quick-search"><Search/><input v-model="keyword" placeholder="搜索快捷短语" @input="scheduleLoad"></div><div class="quick-toolbar"><button class="primary" @click="begin()"><Plus/>新增短语</button><span>{{replies.length}} 条</span></div><p v-if="notice" class="quick-notice">{{notice}}</p><div class="quick-list"><article v-for="q in replies" :key="q.id" @click="$emit('select',q.content)"><p>{{q.content}}</p><div><button @click.stop="begin(q)"><Pencil/></button><button class="danger" :disabled="importing || deleting.has(q.id)" :aria-busy="deleting.has(q.id)" @click.stop="remove(q.id)"><Trash2/></button></div></article><p v-if="!replies.length" class="empty">没有匹配的快捷短语</p></div><div v-if="editing" class="quick-editor-mask"><form class="quick-editor" @submit.prevent="save"><h3>{{editing.id?'编辑短语':'新增短语'}}</h3><textarea v-model="editing.content" rows="6" placeholder="短语内容" autofocus/><p v-if="editError" class="error">{{editError}}</p><footer><button type="button" @click="editing=null">取消</button><button class="primary" :disabled="importing">保存</button></footer></form></div><input ref="picker" :disabled="importing" hidden type="file" accept="application/json,.json" @change="importReplies"></section></template>
+<script setup lang="ts">import{onBeforeUnmount,onMounted,ref}from'vue';import{ArrowLeft,Search,Plus,Pencil,Trash2}from'lucide-vue-next';import{QUICK_REPLIES_IMPORT_MAX_BYTES,QUICK_REPLIES_MAX_ITEMS,QUICK_REPLIES_MAX_CONTENT_LENGTH,QUICK_REPLIES_MAX_ID_LENGTH}from'../../server/quick-replies-contract.mjs';defineEmits(['close','select']);const replies=ref<any[]>([]),keyword=ref(''),editing=ref<any>(null),editError=ref(''),notice=ref(''),picker=ref<HTMLInputElement>(),importing=ref(false),activeWrites=ref(0);let disposed=false;async function api(url:string,options?:RequestInit){const r=await fetch(url,options);if(options?.method==='DELETE'&&(r.status===401||r.status===403)){discardResponse(r);throw Object.assign(Error(r.status===401?'登录已过期，请重新登录':'没有删除快捷短语的权限'),{status:r.status})}const j=await r.json().catch(()=>({}));if(!r.ok||j?.ok!==true)throw Object.assign(Error(typeof j?.message==='string'&&j.message?j.message:'操作失败'),{status:r.status});return j}let searchTimer:number|undefined,searchSequence=0
 let listController:AbortController|undefined,exportController:AbortController|undefined
 const exporting=ref(false)
 function cancelList(){
@@ -113,7 +113,44 @@ async function save() {
     activeWrites.value--
   }
 }
-async function remove(id:string){if(importing.value||!confirm('确定删除这条快捷短语吗？'))return;activeWrites.value++;try{await api('/api/koshop-seller/quick-replies/'+encodedReplyId(id),{method:'DELETE'});await load()}catch(e:any){notice.value=e.message}finally{activeWrites.value--}}async function importReplies(e:Event) {
+const deleting=ref(new Set<string>())
+async function remove(id:string){
+  if(disposed||importing.value||deleting.value.has(id))return
+  let url
+  try{url='/api/koshop-seller/quick-replies/'+encodedReplyId(id)}catch(e:any){notice.value=e.message;return}
+  if(!confirm('确定删除这条快捷短语吗？'))return
+  deleting.value.add(id)
+  activeWrites.value++
+  const controller=new AbortController()
+  let timedOut=false,onAbort:()=>void
+  const interrupted=new Promise<never>((_,reject)=>{
+    onAbort=()=>reject(new DOMException('快捷短语删除已取消','AbortError'))
+    controller.signal.addEventListener('abort',onAbort,{once:true})
+  })
+  const deadline=window.setTimeout(()=>{timedOut=true;controller.abort()},15000)
+  try{
+    const result=await Promise.race([api(url,{method:'DELETE',signal:controller.signal}),interrupted])
+    clearTimeout(deadline)
+    if(result.deletedId!==id)throw Error('删除结果未确认，请重新加载后核对。')
+    if(!disposed){
+      // The request is confirmed; reload authoritative data instead of
+      // modifying a potentially newly filtered list based on an old row.
+      await load()
+    }
+  }catch(e:any){
+    if(!disposed){
+      const definite=Number.isInteger(e?.status)&&e.status>=400&&e.status<500
+      if(e.status===401||e.status===403){searchSequence++;cancelList();exportController?.abort();replies.value=[]}
+      notice.value=timedOut||!definite?'删除结果未确认，请重新加载后核对。':e.message
+    }
+  }finally{
+    clearTimeout(deadline)
+    controller.signal.removeEventListener('abort',onAbort!)
+    deleting.value.delete(id)
+    activeWrites.value--
+  }
+}
+async function importReplies(e:Event) {
   const el=e.target as HTMLInputElement,file=el.files?.[0]
   if(!file)return
   if(importing.value||disposed){el.value='';return}

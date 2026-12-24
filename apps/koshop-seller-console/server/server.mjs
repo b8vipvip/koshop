@@ -302,7 +302,7 @@ async function quickRepliesApi(req,res,u){
    let id;try{id=decodeURIComponent(m[1])}catch{return json(res,400,{ok:false,message:'快捷短语 ID 编码无效'})}
    if(!id||id.length>128||id==='.'||id==='..')return json(res,400,{ok:false,message:'快捷短语 ID 无效'});
    if(req.method==='PUT'){const b=await body(req);if(!sellerDispatchAllowed(req))return revokedSellerResponse(res);const item=await quickReplies.update(id,b?.content,requireCurrentSession);return json(res,200,{ok:true,item})}
-   if(req.method==='DELETE'){await quickReplies.remove(id,requireCurrentSession);return json(res,200,{ok:true})}
+   if(req.method==='DELETE'){await quickReplies.remove(id,requireCurrentSession);return json(res,200,{ok:true,deletedId:id})}
    return json(res,405,{ok:false,message:'请求方法不支持'});
   }
   return false;
