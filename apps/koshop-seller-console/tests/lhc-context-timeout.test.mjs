@@ -27,11 +27,17 @@ test('context distinguishes stalled body from invalid JSON', { timeout: 12000 },
     },
   }))
   const upstream = http.createServer((req, res) => {
-    res.writeHead(200, {'content-type':'application/json'})
+    res.writeHead(req.url.endsWith('/4') ? 403 : 200, {'content-type':'application/json'})
     if (req.url.endsWith('/1')) {
       res.write('{"conversation":')
     } else if (req.url.endsWith('/2')) {
       res.end('<not-json>')
+    } else if (req.url.endsWith('/4')) {
+      res.end('{"ok":false,"message":"private fixture upstream detail"}')
+    } else if (req.url.endsWith('/5')) {
+      res.end('{"ok":false,"message":"fixture logical error"}')
+    } else if (req.url.endsWith('/6')) {
+      res.end('{"ok":true}')
     } else {
       res.end('{"conversation":{"context":{"koshop_user_id":"fixture"}}}')
     }
@@ -78,6 +84,13 @@ test('context distinguishes stalled body from invalid JSON', { timeout: 12000 },
     const malformed = await get(2)
     assert.equal(malformed.status, 502)
     assert.equal((await malformed.json()).ok, false)
+    const forbidden = await get(4)
+    assert.equal(forbidden.status, 403)
+    assert.equal((await forbidden.json()).message, '无权执行此操作')
+    const logicalError = await get(5)
+    assert.equal(logicalError.status, 502)
+    const missingContext = await get(6)
+    assert.equal(missingContext.status, 502)
     const good = await get(3)
     assert.equal(good.status, 200)
     assert.equal((await good.json()).context.koshop_user_id, 'fixture')
