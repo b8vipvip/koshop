@@ -251,6 +251,15 @@ func (s *SettingService) GetSMTPSetting(defaultCfg config.EmailConfig) (SMTPSett
 
 // PatchSMTPSetting 基于补丁更新 SMTP 设置
 func (s *SettingService) PatchSMTPSetting(defaultCfg config.EmailConfig, patch SMTPSettingPatch) (SMTPSetting, error) {
+	return s.PatchSMTPSettingAndApply(defaultCfg, patch, nil)
+}
+
+// PatchSMTPSettingAndApply serializes read/patch/persist/publication within
+// this service instance so disjoint admin patches and live SMTP snapshots
+// cannot overwrite each other out of commit order.
+func (s *SettingService) PatchSMTPSettingAndApply(defaultCfg config.EmailConfig, patch SMTPSettingPatch, live *EmailService) (SMTPSetting, error) {
+	s.smtpPatchMu.Lock()
+	defer s.smtpPatchMu.Unlock()
 	current, err := s.GetSMTPSetting(defaultCfg)
 	if err != nil {
 		return SMTPSetting{}, err
@@ -312,6 +321,10 @@ func (s *SettingService) PatchSMTPSetting(defaultCfg config.EmailConfig, patch S
 
 	if _, err := s.Update(constants.SettingKeySMTPConfig, SMTPSettingToMap(normalized)); err != nil {
 		return SMTPSetting{}, err
+	}
+	if live != nil {
+		cfg := SMTPSettingToConfig(normalized)
+		live.SetConfig(&cfg)
 	}
 	return normalized, nil
 }
