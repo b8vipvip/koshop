@@ -193,3 +193,36 @@ $GLOBALS['fixtureOrderDetail']=[];
 publicProductCheck(publicOrderById($ctx,'42','9999')===null,'HTTP 404 sentinel remains no matching buyer order');
 publicProductCheck(strpos($publicSource,'$selectedOrder=publicOrderById($v,$verifiedUserId,$cardIntent[\'id\'])')!==false,'Actual card send must verify the selected detail, not a capped list');
 echo "PASS exact selected buyer order detail and owner, missing vs unavailable and native decimal precision.\n";
+
+
+// Execute the actual explicit buyer product picker with an isolated transport.
+$productStart=strpos($publicSource,'function publicProductById(');
+$productEnd=strpos($publicSource,'function publicOrders(',$productStart);
+publicProductCheck($productStart!==false&&$productEnd>$productStart,'Actual product picker helpers present');
+function fixturePublicProductDetail($path,$query,$allow404) {
+    $GLOBALS['fixtureProductPaths'][]=[$path,$query,$allow404];return $GLOBALS['fixtureProductDetail'];
+}
+eval(str_replace('publicDujiaoData(','fixturePublicProductDetail(',substr($publicSource,$productStart,$productEnd-$productStart)));
+$GLOBALS['fixtureProductPaths']=[];
+$active=['id'=>42,'is_active'=>true,'title'=>['zh-CN'=>'Current title'],'price_amount'=>'12.34','slug'=>'new-product','images'=>['/uploads/current.png']];
+$GLOBALS['fixtureProductDetail']=$active;
+$context=['koshop_last_product_id'=>'42','koshop_last_product_title'=>'Stale','koshop_last_product_price'=>'0.01'];
+$preview=publicProductPicker($context);
+publicProductCheck($preview['id']==='42'&&$preview['title']==='Current title'&&$preview['price']==='12.34','Picker must display current authoritative metadata rather than stored stale context');
+$expected=str_replace(':id','42',getenv('DUJIAO_PRODUCT_DETAIL_PATH')?:'/api/v1/admin/products/:id');
+publicProductCheck($GLOBALS['fixtureProductPaths']===[[$expected,[],true]],'Picker queries only selected authoritative product');
+foreach([['id'=>43],['is_active'=>false],['price_amount'=>null]] as $override){
+    $GLOBALS['fixtureProductDetail']=array_replace($active,$override);
+    publicProductCheck(publicProductPicker($context)===null,'Unavailable/invalid product must not be offered as a card');
+}
+$GLOBALS['fixtureProductDetail']=[];
+publicProductCheck(publicProductPicker($context)===null,'Not-found product is not a sendable choice');
+$GLOBALS['fixtureProductDetail']=null;
+try{publicProductPicker($context);throw new RuntimeException('Upstream failure must not masquerade as no products');}
+catch(KoshopPublicIdempotencyException $e){publicProductCheck($e->httpStatus===503,'Explicit picker retains retryable unavailable status');}
+publicProductCheck(publicProductById('42')===null,'Optional startup context remains best effort');
+$count=count($GLOBALS['fixtureProductPaths']);
+foreach([true,[42],'01',1.5,'1e2','18446744073709551616'] as $invalid)publicProductCheck(publicProductPicker(['koshop_last_product_id'=>$invalid])===null,'Malformed ID cannot query upstream');
+publicProductCheck(count($GLOBALS['fixtureProductPaths'])===$count,'Malformed product ID made an upstream request');
+publicProductCheck(strpos($publicSource,'publicProductPicker(vars($c))')!==false,'Actual product list uses current authoritative picker');
+echo "PASS buyer product picker explicit current active metadata, invalid ID and upstream availability.\n";

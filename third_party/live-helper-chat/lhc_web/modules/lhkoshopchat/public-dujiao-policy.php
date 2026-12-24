@@ -31,13 +31,15 @@ function koshopPublicDujiaoOrderOwner($order) {
 
 
 /** Exact native uint64 order ID; never round via a PHP float. */
-function koshopPublicCanonicalOrderId($value) {
+function koshopPublicCanonicalNativeId($value) {
     if (!is_string($value)&&!is_int($value)) return null;
     $id=(string)$value;
     if (preg_match('/^[1-9][0-9]*$/D',$id)!==1||strlen($id)>20||
         (strlen($id)===20&&strcmp($id,'18446744073709551615')>0)) return null;
     return $id;
 }
+
+function koshopPublicCanonicalOrderId($value) { return koshopPublicCanonicalNativeId($value); }
 
 /** Share the same verified owner and exact money projection for list/detail. */
 function koshopPublicDujiaoOrderSummary($o,$uid) {
