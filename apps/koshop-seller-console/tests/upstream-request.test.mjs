@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import http from 'node:http'
+import { once } from 'node:events'
 import * as upstream from '../server/upstream-request.mjs'
 const {fetchWithTimeout, readJsonWithTimeout,readTextWithTimeout}=upstream
 
@@ -79,4 +81,37 @@ test('oversized text and aborted streaming response preserve typed failure',asyn
  await assert.rejects(async()=>readTextWithTimeout(new Response('0123456789'),5),error=>error.status===502)
  const stream=new ReadableStream({start(controller){controller.error(new DOMException('fixture timeout','TimeoutError'))}})
  await assert.rejects(readJsonWithTimeout(new Response(stream),null,20),error=>error.status===504&&error.code==='UPSTREAM_TIMEOUT')
+})
+
+
+test('configured upstream requests must not forward authenticated operation data through redirects', async () => {
+  let unexpected=0
+  const other=http.createServer((req,res)=>{unexpected++;req.resume();res.end('{}')})
+  const listen=async server=>{server.listen(0,'127.0.0.1');await once(server,'listening');return 'http://127.0.0.1:'+server.address().port}
+  const otherUrl=await listen(other)
+  let intended=0
+  const configured=http.createServer((req,res)=>{
+    req.resume()
+    if(req.url==='/ok')return res.end('{"ok":true}')
+    if(req.url==='/same-target'){unexpected++;return res.end('{}')}
+    intended++
+    const status=Number(req.url.split('/')[1])
+    res.writeHead(status,{location:req.url.endsWith('/same')?'/same-target':otherUrl+'/receiver'})
+    res.end()
+  })
+  try {
+    const base=await listen(configured)
+    const results=[]
+    for(const [status,method,same] of [[301,'GET',false],[302,'GET',true],[303,'POST',false],[307,'POST',false],[308,'POST',true]]){
+      const input=base+'/'+status+(same?'/same':'/cross')
+      const init={method,redirect:'follow',headers:{authorization:'Bearer synthetic-fixture','x-koshop-operator-id':'123','content-type':'application/json'},...(method==='POST'?{body:'{"fixture":"operation"}'}:{})}
+      results.push(await fetchWithTimeout(fetch,input,init,5000).then(()=>false,()=>true))
+    }
+    assert.equal(intended,5)
+    assert.equal(unexpected,0,'redirect destination must never receive requests')
+    assert.deepEqual(results,[true,true,true,true,true],'all redirect responses fail closed')
+    assert.deepEqual(await readJsonWithTimeout(await fetchWithTimeout(fetch,base+'/ok',{},5000)),{ok:true})
+  } finally {
+    for(const server of [configured,other]){server.closeAllConnections();if(server.listening)await new Promise(resolve=>server.close(resolve))}
+  }
 })

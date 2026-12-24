@@ -19,4 +19,6 @@ Do not append a trailing slash or any URI to `proxy_pass`: Nginx would replace t
 
 The deployment script validates the checked-in Nginx and systemd templates before changing frontend assets. It does not prove that the active Nginx virtual host matches the template or install/reload it automatically. Verify the active configuration, proxy path, TLS scheme, and BFF deep health before real seller acceptance. Keep credentials out of browser code and diagnostic exports.
 
+Configure the Dujiao and LHC upstream URLs to reach their final API endpoints directly. The seller BFF rejects HTTP redirects (including same-origin redirects) instead of forwarding authenticated reads or replaying request bodies to a different path. A redirect is an upstream configuration failure; fix the configured scheme, host or upstream routing before accepting real seller traffic.
+
 For the coordinated seller/buyer/LHC security update, see [CHAT_API_AUTH.md](CHAT_API_AUTH.md) and the mandatory [release gates](../RELEASE.md).
