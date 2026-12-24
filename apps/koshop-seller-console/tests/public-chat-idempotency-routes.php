@@ -35,4 +35,8 @@ publicIdempotencyRouteCheck(strpos($public, 'new KoshopPublicIdempotencyReplay($
     'Duplicate media retries must clean the redundant upload and return the original message.');
 publicIdempotencyRouteCheck(strpos($public, '$fileHash=hash_file(\'sha256\',$f[\'tmp_name\'])') !== false,
     'Media payload identity must use the uploaded file content hash.');
+publicIdempotencyRouteCheck(substr_count($public,'koshopPublicReplyAuthorizer($c,$hash)')===3,
+    'Every text, card and media send/replay must authorize the current session under the transaction lock.');
+publicIdempotencyRouteCheck(substr_count($public,"'update'=>array('last_msg_id','time','user_status'")===3,
+    'Every buyer message state write must limit ORM updates to its activity columns.');
 echo "PASS public text, card, media idempotency routes and send-status reconciliation.\\n";
