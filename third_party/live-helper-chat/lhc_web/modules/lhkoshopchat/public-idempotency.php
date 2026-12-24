@@ -92,8 +92,11 @@ function koshopPublicIdempotencyStatus(PDO $db, $chatId, $kind, $requestId, $ses
                 'FROM lh_chat c LEFT JOIN lh_koshop_message_idempotency i ' .
                 'ON i.chat_id = c.id AND i.action = ? AND i.request_id = ? LEFT JOIN lh_msg m ON m.id=i.message_id WHERE c.id = ? LIMIT 1'
             );
-            $stmt->execute(array($action,$requestId,(int)$chatId));
+            if ($stmt === false || $stmt->execute(array($action,$requestId,(int)$chatId)) !== true)
+                throw new KoshopPublicIdempotencyException(503,'发送结果查询暂不可用，请稍后重试。');
             $record = $stmt->fetch(PDO::FETCH_ASSOC);
+            if ($record === false && $stmt->errorCode() !== null && $stmt->errorCode() !== '00000')
+                throw new KoshopPublicIdempotencyException(503,'发送结果查询暂不可用，请稍后重试。');
             if (!is_array($record) || !is_string($sessionHash) || $sessionHash === ''
                 || !hash_equals((string)($record['session_hash'] ?? ''),$sessionHash)) {
                 throw new KoshopPublicIdempotencyException(403,'会话无效');
@@ -106,8 +109,11 @@ function koshopPublicIdempotencyStatus(PDO $db, $chatId, $kind, $requestId, $ses
                 'SELECT i.request_id AS match_request_id,i.message_id,i.response_json,m.chat_id AS message_chat_id,m.user_id AS message_user_id FROM lh_koshop_message_idempotency i ' .
                 'LEFT JOIN lh_msg m ON m.id=i.message_id WHERE i.chat_id = ? AND i.action = ? AND i.request_id = ? LIMIT 1'
             );
-            $stmt->execute(array((int)$chatId, $action, $requestId));
+            if ($stmt === false || $stmt->execute(array((int)$chatId, $action, $requestId)) !== true)
+                throw new KoshopPublicIdempotencyException(503,'发送结果查询暂不可用，请稍后重试。');
             $record = $stmt->fetch(PDO::FETCH_ASSOC);
+            if ($record === false && $stmt->errorCode() !== null && $stmt->errorCode() !== '00000')
+                throw new KoshopPublicIdempotencyException(503,'发送结果查询暂不可用，请稍后重试。');
         }
     } catch (Throwable $e) {
         if (koshopPublicIdempotencyMissingTable($e)) {
@@ -189,8 +195,11 @@ function koshopPublicReplayCommittedCard(PDO $db,$chatId,$requestId,$intent,call
             throw new KoshopPublicIdempotencyException(503,'消息发送事务未启动，请稍后重试。');
         $lock=$db->getAttribute(PDO::ATTR_DRIVER_NAME)==='mysql'?' FOR UPDATE':'';
         $stmt=$db->prepare('SELECT request_id,message_id,response_json FROM lh_koshop_message_idempotency WHERE chat_id=? AND action=? AND request_id=?'.$lock);
-        $stmt->execute(array((int)$chatId,koshopPublicIdempotencyAction('card'),$requestId));
+        if ($stmt === false || $stmt->execute(array((int)$chatId,koshopPublicIdempotencyAction('card'),$requestId)) !== true)
+            throw new KoshopPublicIdempotencyException(503,'发送结果查询暂不可用，请稍后重试。');
         $existing=$stmt->fetch(PDO::FETCH_ASSOC);
+        if ($existing===false && $stmt->errorCode() !== null && $stmt->errorCode() !== '00000')
+            throw new KoshopPublicIdempotencyException(503,'发送结果查询暂不可用，请稍后重试。');
         if (!is_array($existing)) {
             if ($db->commit() !== true)
                 throw new KoshopPublicIdempotencyException(503,'消息发送提交结果未确认，请刷新后确认发送结果。');
