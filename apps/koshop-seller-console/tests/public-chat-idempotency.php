@@ -5,6 +5,7 @@ function publicIdempotencyCheck(bool $condition, string $message): void {
     if (!$condition) throw new RuntimeException($message);
 }
 function publicIdempotencyFixture(PDO $db): void {
+    $db->exec("CREATE TABLE lh_msg (id INTEGER PRIMARY KEY,chat_id INTEGER NOT NULL,user_id INTEGER NOT NULL,msg TEXT NOT NULL)");
     $db->exec("CREATE TABLE lh_koshop_message_idempotency (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         chat_id INTEGER NOT NULL,
@@ -23,8 +24,9 @@ publicIdempotencyFixture($db);
 $payload = array('content' => 'same text');
 $hash = koshopPublicIdempotencyPayloadHash('text', $payload);
 $writes = 0;
-$create = function () use (&$writes) {
+$create = function () use (&$writes,$db) {
     $writes++;
+    $db->exec("INSERT INTO lh_msg VALUES(101,7,0,'same text')");
     return array('ok' => true, 'message' => array('id' => 101, 'content' => 'same text'));
 };
 $first = koshopPublicIdempotencyExecute($db, 7, 'text', 'request-id-00000001', $hash, $create);
@@ -42,11 +44,13 @@ publicIdempotencyCheck($status['status'] === 'committed' && $status['message']['
 publicIdempotencyCheck(koshopPublicIdempotencyStatus($db, 7, 'text', 'request-id-00000002')['status'] === 'not_found',
     'Status lookup must distinguish requests that never committed.');
 
-$second = koshopPublicIdempotencyExecute($db, 7, 'text', 'request-id-00000002', $hash, function () {
+$second = koshopPublicIdempotencyExecute($db, 7, 'text', 'request-id-00000002', $hash, function () use($db) {
+    $db->exec("INSERT INTO lh_msg VALUES(102,7,0,'same text')");
     return array('ok' => true, 'message' => array('id' => 102, 'content' => 'same text'));
 });
 publicIdempotencyCheck($second['message']['id'] === 102, 'A different request ID must allow intentionally identical content.');
-$card = koshopPublicIdempotencyExecute($db, 7, 'card', 'request-id-00000001', koshopPublicIdempotencyPayloadHash('card', array('sku' => 1)), function () {
+$card = koshopPublicIdempotencyExecute($db, 7, 'card', 'request-id-00000001', koshopPublicIdempotencyPayloadHash('card', array('sku' => 1)), function () use($db) {
+    $db->exec("INSERT INTO lh_msg VALUES(103,7,0,'card fixture')");
     return array('ok' => true, 'message' => array('id' => 103));
 });
 publicIdempotencyCheck($card['message']['id'] === 103, 'Request IDs must be scoped by action kind.');
@@ -74,7 +78,8 @@ publicIdempotencyCheck(koshopPublicIdempotencyStatus($db, 7, 'text', 'request-id
 $db->prepare('INSERT INTO lh_koshop_message_idempotency (chat_id, action, request_id, payload_hash, message_id, response_json, created_at, updated_at) VALUES (?, ?, ?, ?, 0, NULL, ?, ?)')->execute(array(7, 'public_media', 'request-id-00000004', $hash, time(), time()));
 $mediaHash = koshopPublicIdempotencyPayloadHash('media', array('fileHash' => 'abc123'));
 $db->beginTransaction();
-$media = koshopPublicIdempotencyExecuteInTransaction($db, 7, 'media', 'request-id-00000005', $mediaHash, function () {
+$media = koshopPublicIdempotencyExecuteInTransaction($db, 7, 'media', 'request-id-00000005', $mediaHash, function () use($db) {
+    $db->exec("INSERT INTO lh_msg VALUES(105,7,0,'media fixture')");
     return array('ok' => true, 'message' => array('id' => 105, 'type' => 'image'));
 });
 $db->commit();
@@ -117,9 +122,10 @@ $stale = new class {
     public function setState(array $row): void { $this->hash=$row['hash']; $this->chat_variables=$row['chat_variables']; }
 };
 $authorizedWrites=0;
-$authorizedCreate=function() use (&$authorizedWrites,$stale) {
+$authorizedCreate=function() use (&$authorizedWrites,$stale,$db) {
     $authorizedWrites++;
     publicIdempotencyCheck($stale->chat_variables==='fresh','Fresh database chat snapshot required before buyer message');
+    $db->exec("INSERT INTO lh_msg VALUES(200,200,0,'current session')");
     return ['ok'=>true,'message'=>['id'=>200]];
 };
 $authorize=function(PDO $db) use($stale) { koshopPublicReplyAuthorizer($stale,'old-hash')($db); };
@@ -194,3 +200,30 @@ try{
 }catch(RuntimeException $e){publicIdempotencyCheck($e->getMessage()==='Public message creation did not return a persisted message','Nonboolean success must fail closed');}
 publicIdempotencyCheck(koshopPublicIdempotencyStatus($db,7,'text','invalid-new-result-001')['status']==='not_found','Invalid newly created result must roll back reservation');
 echo "PASS public cached response identity and strict success validation.\n";
+
+$db->exec("INSERT INTO lh_msg VALUES(301,8,0,'other chat'),(302,7,12,'seller fixture')");
+$badOwnership=$db->prepare("UPDATE lh_koshop_message_idempotency SET message_id=?,response_json=? WHERE chat_id=7 AND action='public_text' AND request_id='request-id-00000001'");
+foreach([301,302,303] as $wrong){
+ $bad=json_encode(['ok'=>true,'message'=>['id'=>$wrong,'content'=>'fixture']]);
+ $badOwnership->execute([$wrong,$bad]);
+ foreach([
+  fn()=>koshopPublicIdempotencyStatus($db,7,'text','request-id-00000001'),
+  fn()=>koshopPublicIdempotencyExecute($db,7,'text','request-id-00000001',$hash,$create)
+ ] as $lookup){
+  try{$lookup();throw new LogicException('Foreign seller or missing message was returned');}
+  catch(RuntimeException $e){publicIdempotencyCheck($e->getMessage()==='Stored public message idempotency response is invalid','Wrong message row must fail closed');}
+ }
+ publicIdempotencyCheck($writes===1,'Damaged ledger must not execute writer again');
+}
+$badOwnership->execute([101,json_encode($first)]);
+publicIdempotencyCheck(koshopPublicIdempotencyStatus($db,7,'text','request-id-00000001')['status']==='committed','Restored buyer message accepted');
+$before=(int)$db->query('SELECT COUNT(*) FROM lh_msg')->fetchColumn();
+try{
+ koshopPublicIdempotencyExecute($db,7,'text','buyer-wrong-message-0001',$hash,function()use($db){
+  $db->exec("INSERT INTO lh_msg VALUES(304,8,0,'wrong chat')");
+  return ['ok'=>true,'message'=>['id'=>304]];
+ });
+ throw new LogicException('Foreign buyer writer unexpectedly committed');
+}catch(RuntimeException $e){publicIdempotencyCheck($e->getMessage()==='Public message creation did not return a persisted message','Invalid message must roll back');}
+publicIdempotencyCheck((int)$db->query('SELECT COUNT(*) FROM lh_msg')->fetchColumn()===$before,'Foreign message write rolls back');
+echo "PASS buyer ledger actual conversation and buyer sender ownership, corrupt replay and rollback.\\n";
