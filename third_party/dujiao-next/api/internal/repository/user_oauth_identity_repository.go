@@ -1,11 +1,14 @@
 package repository
 
 import (
+	"database/sql"
 	"errors"
 	"strings"
 	"time"
 
 	"github.com/dujiao-next/internal/models"
+	"github.com/dujiao-next/internal/constants"
+	"github.com/dujiao-next/internal/telegramidentity"
 
 	"gorm.io/gorm"
 )
@@ -41,7 +44,10 @@ type UserOAuthIdentityRepository interface {
 	ListByUserID(userID uint) ([]models.UserOAuthIdentity, error)
 	ListTelegramUsers(filter TelegramUserListFilter) ([]TelegramUserListItem, int64, error)
 	Create(identity *models.UserOAuthIdentity) error
-	Update(identity *models.UserOAuthIdentity) error
+	UpdateProfileIfCurrent(before, next *models.UserOAuthIdentity) (bool, error)
+	IsCurrent(before *models.UserOAuthIdentity) (bool, error)
+	MoveIfCurrent(before, next *models.UserOAuthIdentity, previous, target *models.User) (bool, error)
+	DeleteIfCurrent(before *models.UserOAuthIdentity) (bool, error)
 	DeleteByID(id uint) error
 	WithTx(tx *gorm.DB) *GormUserOAuthIdentityRepository
 }
@@ -175,12 +181,70 @@ func (r *GormUserOAuthIdentityRepository) Create(identity *models.UserOAuthIdent
 	return r.db.Create(identity).Error
 }
 
-// Update 更新绑定
-func (r *GormUserOAuthIdentityRepository) Update(identity *models.UserOAuthIdentity) error {
-	if identity == nil {
-		return nil
+// identitySnapshot scopes a write to one observed ownership generation.
+func (r *GormUserOAuthIdentityRepository) identitySnapshot(before *models.UserOAuthIdentity) *gorm.DB {
+	return r.db.Model(&models.UserOAuthIdentity{}).Where("id = ? AND user_id = ? AND provider = ? AND provider_user_id = ? AND updated_at = ?", before.ID, before.UserID, before.Provider, before.ProviderUserID, before.UpdatedAt)
+}
+
+func (r *GormUserOAuthIdentityRepository) IsCurrent(before *models.UserOAuthIdentity) (bool, error) {
+	if before == nil || before.ID == 0 { return false, nil }
+	var count int64
+	err := r.identitySnapshot(before).Count(&count).Error
+	return count == 1, err
+}
+
+// UpdateProfileIfCurrent cannot reassign or resurrect a stale identity.
+func (r *GormUserOAuthIdentityRepository) UpdateProfileIfCurrent(before, next *models.UserOAuthIdentity) (bool, error) {
+	if before == nil || next == nil || before.ID == 0 || before.ID != next.ID || before.UserID != next.UserID || before.Provider != next.Provider {
+		return false, errors.New("invalid OAuth identity profile snapshot")
 	}
-	return r.db.Save(identity).Error
+	result := r.identitySnapshot(before).Updates(map[string]interface{}{
+		"provider_user_id": next.ProviderUserID, "username": next.Username,
+		"avatar_url": next.AvatarURL, "auth_at": next.AuthAt, "updated_at": next.UpdatedAt,
+	})
+	return result.RowsAffected == 1, result.Error
+}
+
+var errOAuthSnapshotChanged = errors.New("OAuth identity snapshot changed")
+
+// MoveIfCurrent transfers only the verified placeholder identity, checks both
+// account snapshots and retires the former owner's tokens in the same transaction.
+func (r *GormUserOAuthIdentityRepository) MoveIfCurrent(before, next *models.UserOAuthIdentity, previous, target *models.User) (bool, error) {
+	if before == nil || next == nil || previous == nil || target == nil || before.ID == 0 || before.ID != next.ID ||
+		before.UserID != previous.ID || next.UserID != target.ID || previous.ID == target.ID || before.Provider != next.Provider ||
+		before.ProviderUserID != next.ProviderUserID || !telegramidentity.IsPlaceholderEmail(previous.Email) {
+		return false, errors.New("invalid OAuth identity transfer snapshot")
+	}
+	err := r.db.Transaction(func(tx *gorm.DB) error {
+		var count int64
+		if err := tx.Model(&models.User{}).Where("id = ? AND email = ? AND token_version = ? AND LOWER(TRIM(status)) = ?", target.ID, target.Email, target.TokenVersion, constants.UserStatusActive).Count(&count).Error; err != nil { return err }
+		if count != 1 { return errOAuthSnapshotChanged }
+		if err := tx.Model(&models.UserOAuthIdentity{}).Where("user_id = ? AND provider = ? AND id <> ?", target.ID, before.Provider, before.ID).Count(&count).Error; err != nil { return err }
+		if count != 0 { return errOAuthSnapshotChanged }
+		result := r.WithTx(tx).identitySnapshot(before).Updates(map[string]interface{}{
+			"user_id": target.ID, "username": next.Username, "avatar_url": next.AvatarURL,
+			"auth_at": next.AuthAt, "updated_at": next.UpdatedAt,
+		})
+		if result.Error != nil { return result.Error }
+		if result.RowsAffected != 1 { return errOAuthSnapshotChanged }
+		now := time.Now()
+		retired := tx.Model(&models.User{}).Where("id = ? AND email = ? AND status = ? AND token_version = ?", previous.ID, previous.Email, previous.Status, previous.TokenVersion).Updates(map[string]interface{}{
+			"token_version": gorm.Expr("token_version + 1"),
+			"token_invalid_before": gorm.Expr("CASE WHEN token_invalid_before IS NULL OR token_invalid_before < ? THEN ? ELSE token_invalid_before END", now, now),
+			"updated_at": now,
+		})
+		if retired.Error != nil { return retired.Error }
+		if retired.RowsAffected != 1 { return errOAuthSnapshotChanged }
+		return nil
+	}, &sql.TxOptions{Isolation:sql.LevelSerializable})
+	if errors.Is(err,errOAuthSnapshotChanged) { return false,nil }
+	return err == nil,err
+}
+
+func (r *GormUserOAuthIdentityRepository) DeleteIfCurrent(before *models.UserOAuthIdentity) (bool, error) {
+	if before == nil || before.ID == 0 { return false,nil }
+	result := r.identitySnapshot(before).Delete(&models.UserOAuthIdentity{})
+	return result.RowsAffected == 1,result.Error
 }
 
 // DeleteByID 删除绑定
