@@ -241,7 +241,31 @@ function koshopSellerReplyPayloadHash($kind, $payload) {
     return hash('sha256', json_encode($canonical, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR));
 }
 
-function koshopExecuteIdempotentSellerReply($chatId, $kind, $requestId, $payloadHash, callable $createResponse) {
+/**
+ * Re-read and lock the current conversation in the same transaction as the
+ * idempotency result. A transfer or close after the initial HTTP access check
+ * must not permit a new send or reveal a cached reply to a stale operator.
+ */
+function koshopSellerReplyAuthorizer($chat, $operatorId) {
+    return function (PDO $db) use ($chat, $operatorId) {
+        if (!$db->inTransaction()) throw new RuntimeException('Seller reply authorization requires a transaction');
+        $lock = $db->getAttribute(PDO::ATTR_DRIVER_NAME) === 'mysql' ? ' FOR UPDATE' : '';
+        $stmt = $db->prepare('SELECT * FROM lh_chat WHERE id = ? LIMIT 1' . $lock);
+        $stmt->execute(array((int)$chat->id));
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        if (!is_array($row) || !koshopOperatorCanReadChat((object)$row, $operatorId)) {
+            throw new KoshopIdempotencyException(404, '会话不存在');
+        }
+        if (!koshopOperatorCanWriteChat((object)$row, $operatorId)) {
+            throw new KoshopIdempotencyException(403, '当前客服对该会话只有只读权限');
+        }
+        // The native LHC model supports setState(); refresh its entire row
+        // under the lock before auto-accept and reply state persistence.
+        $chat->setState($row);
+    };
+}
+
+function koshopExecuteIdempotentSellerReply($chatId, $kind, $requestId, $payloadHash, callable $createResponse, ?callable $authorize = null) {
     $db = ezcDbInstance::get();
     $driver = $db->getAttribute(PDO::ATTR_DRIVER_NAME);
 
@@ -277,6 +301,10 @@ function koshopExecuteIdempotentSellerReply($chatId, $kind, $requestId, $payload
         if (!is_array($existing)) {
             throw new RuntimeException('Could not read seller message idempotency record');
         }
+
+        // Revalidate even replays; no cached response or new message can be
+        // returned using the stale conversation state from request entry.
+        if ($authorize !== null) $authorize($db);
 
         if (!hash_equals((string)$existing['payload_hash'], (string)$payloadHash)) {
             throw new KoshopIdempotencyException(409, '该发送请求 ID 已用于不同内容，请重新发送当前内容。');
@@ -720,7 +748,7 @@ try {
                 koshopMarkMediaUploadAttached($db, $uploadId);
                 $uploadAttached = true;
                 return array('ok' => true, 'message' => koshopMessageItem($m, $c));
-            });
+            }, koshopSellerReplyAuthorizer($c, $operatorId));
             // A duplicate idempotency key returns the prior result without running
             // the callback; its unused manifest must not accumulate.
             if (!$uploadAttached) {
@@ -758,7 +786,7 @@ try {
             $m->saveThis();
             koshopPersistSellerReply($c, $m, 'card', true);
             return array('ok' => true, 'message' => koshopMessageItem($m, $c));
-        });
+        }, koshopSellerReplyAuthorizer($c, $operatorId));
         out($response);
     }
 
@@ -788,7 +816,7 @@ try {
             $m->saveThis();
             koshopPersistSellerReply($c, $m, 'text', true);
             return array('ok' => true, 'message' => koshopMessageItem($m, $c, $sellerAvatar));
-        });
+        }, koshopSellerReplyAuthorizer($c, $operatorId));
         out($response);
     }
 
