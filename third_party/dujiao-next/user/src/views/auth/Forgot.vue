@@ -120,7 +120,7 @@
 
           <button
             type="submit"
-            :disabled="userAuthStore.loading"
+            :disabled="userAuthStore.loading || submitting"
             class="inline-flex w-full items-center justify-center rounded-xl theme-btn-primary px-4 py-3 text-sm font-bold transition-colors disabled:cursor-not-allowed disabled:opacity-50"
           >
             <svg v-if="!userAuthStore.loading" class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -144,11 +144,10 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useUserAuthStore } from '../../stores/userAuth'
 import { useI18n } from 'vue-i18n'
-import { debounceAsync } from '../../utils/debounce'
 import { useAppStore } from '../../stores/app'
 import type { CaptchaPayload } from '../../api'
 import ImageCaptcha from '../../components/captcha/ImageCaptcha.vue'
@@ -177,20 +176,37 @@ const turnstileToken = ref('')
 const imageCaptchaRef = ref<InstanceType<typeof ImageCaptcha> | null>(null)
 const turnstileRef = ref<InstanceType<typeof TurnstileCaptcha> | null>(null)
 let timer: number | undefined
+let disposed = false
+let mounted = false
+let emailEpoch = 0
+let formEpoch = 0
+const submitting = ref(false)
+const captureView = () => {
+  const token = userAuthStore.token
+  const storage = localStorage.getItem('user_token')
+  return () => mounted && !disposed && token === userAuthStore.token && storage === localStorage.getItem('user_token')
+}
 
 const captchaConfig = computed(() => appStore.config?.captcha || null)
 const captchaProvider = computed(() => String(captchaConfig.value?.provider || 'none'))
 const sendCodeCaptchaEnabled = computed(() => !!captchaConfig.value?.scenes?.reset_send_code && captchaProvider.value !== 'none')
 const turnstileSiteKey = computed(() => String(captchaConfig.value?.turnstile?.site_key || ''))
 
+watch(email, () => { emailEpoch++; code.value = '' }, { flush: 'sync' })
+watch(() => [email.value, newPassword.value, code.value], () => { formEpoch++ }, { flush: 'sync' })
+
+const stopCountdown = () => {
+  if (timer !== undefined) window.clearInterval(timer)
+  timer = undefined
+}
 const startCountdown = () => {
+  if (!mounted || disposed) return
+  stopCountdown()
   countdown.value = 60
   timer = window.setInterval(() => {
-    countdown.value -= 1
-    if (countdown.value <= 0 && timer) {
-      clearInterval(timer)
-      timer = undefined
-    }
+    if (disposed) { stopCountdown(); return }
+    countdown.value = Math.max(0, countdown.value - 1)
+    if (countdown.value === 0) stopCountdown()
   }, 1000)
 }
 
@@ -211,14 +227,23 @@ const getCaptchaPayload = (): CaptchaPayload | undefined => {
 }
 
 const handleCaptchaConfigStale = async () => {
+  const current = captureView()
+  if (!current()) return
+  const epoch = emailEpoch
+  const payload = JSON.stringify(captchaPayload.value)
+  const token = turnstileToken.value
   await appStore.loadConfig(true)
+  if (!current() || epoch !== emailEpoch || payload !== JSON.stringify(captchaPayload.value) || token !== turnstileToken.value) return
   captchaPayload.value = {}
   turnstileToken.value = ''
 }
 
 const performSendCode = async () => {
+  const current = captureView()
+  if (!current() || sending.value || submitting.value || countdown.value > 0) return
   error.value = ''
-  if (!email.value) {
+  const currentEmail = email.value
+  if (!currentEmail) {
     error.value = t('auth.forgot.errors.emailRequired')
     return
   }
@@ -237,17 +262,21 @@ const performSendCode = async () => {
     }
   }
 
+  const epoch = emailEpoch
+  const challenge = getCaptchaPayload()
+  const challengeKey = JSON.stringify(challenge)
   sending.value = true
   try {
     await userAuthStore.sendVerifyCode({
-      email: email.value,
+      email: currentEmail,
       purpose: 'reset',
-      captcha_payload: getCaptchaPayload(),
+      captcha_payload: challenge,
     })
-    startCountdown()
+    if (current()) startCountdown()
   } catch (err: any) {
-    if (err?.code === 'STALE_AUTH_INTENT') return
+    if (!current() || epoch !== emailEpoch || err?.code === 'STALE_AUTH_INTENT') return
     error.value = err.message || t('auth.forgot.errors.sendCodeFailed')
+    if (challengeKey !== JSON.stringify(getCaptchaPayload())) return
     if (captchaProvider.value === 'image') {
       imageCaptchaRef.value?.refresh()
     }
@@ -261,25 +290,39 @@ const performSendCode = async () => {
 }
 
 const performReset = async () => {
+  const current = captureView()
+  if (!current() || submitting.value || sending.value || userAuthStore.loading) return
   error.value = ''
   if (!email.value || !code.value || !newPassword.value) return
+  const epoch = formEpoch
+  submitting.value = true
   try {
     await userAuthStore.forgotPassword({
       email: email.value,
       code: code.value,
       new_password: newPassword.value
     })
-    router.push('/auth/login')
+    if (current() && epoch === formEpoch) router.push('/auth/login')
   } catch (err: any) {
-    if (err?.code === 'STALE_AUTH_INTENT') return
+    if (!current() || epoch !== formEpoch || err?.code === 'STALE_AUTH_INTENT') return
     error.value = err.message || t('auth.forgot.errors.resetFailed')
-  }
+  } finally { submitting.value = false }
 }
 
-const handleSendCode = debounceAsync(performSendCode, 200)
-const handleReset = debounceAsync(performReset, 200)
+const handleSendCode = performSendCode
+const handleReset = performReset
 
 onMounted(async () => {
+  mounted = true
   await appStore.loadConfig(true)
+})
+onBeforeUnmount(() => {
+  mounted = false
+  disposed = true
+  stopCountdown()
+  newPassword.value = ''
+  code.value = ''
+  captchaPayload.value = {}
+  turnstileToken.value = ''
 })
 </script>
