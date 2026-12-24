@@ -42,43 +42,51 @@ function koshopOperatorNonNegativeId($value){
     return (int)$value;
 }
 
-/** Load the current, enabled LHC operator and its actual permission flags. */
-function koshopLoadOperatorContext($operatorId,$refresh=false) {
+class KoshopOperatorAuthorityUnavailable extends RuntimeException{}
+
+/** Load current enabled operator. On strict mutation/status reconciliation
+ * paths, a failed authority lookup is unavailable, not a definitive denial. */
+function koshopLoadOperatorContext($operatorId,$refresh=false,$strict=false) {
     static $cache = array();
     $operatorId = (int)$operatorId;
     if ($operatorId <= 0) return null;
-    if (!$refresh&&array_key_exists($operatorId, $cache)) return $cache[$operatorId];
+    if (!$refresh&&!$strict&&array_key_exists($operatorId, $cache)) return $cache[$operatorId];
+    $unavailable=static function()use(&$cache,$operatorId,$strict){
+        $cache[$operatorId]=null;
+        error_log('[koshopchat] Failed to load mapped LHC operator permissions');
+        if($strict)throw new KoshopOperatorAuthorityUnavailable('Current operator authority unavailable');
+        return null;
+    };
 
     try {
-        if (!class_exists('erLhcoreClassModelUser') || !class_exists('erLhcoreClassUserDep')) return $cache[$operatorId] = null;
-        // Native fetch(..., false) bypasses the request's cached user model
-        // and therefore its cached hasAccessTo role array as well.
-        $user = erLhcoreClassModelUser::fetch($operatorId,!$refresh);
-        if (!is_object($user)
-            || koshopOperatorNonNegativeId($user->id??null)!==$operatorId
-            || koshopOperatorNonNegativeId($user->disabled??null)!==0) {
-            return $cache[$operatorId] = null;
-        }
+        if (!class_exists('erLhcoreClassModelUser') || !class_exists('erLhcoreClassUserDep')) return $unavailable();
+        // Native fetch defaults to swallowing every Exception as false.
+        // Strict checks bypass cached false and request exceptions.
+        try{$user = erLhcoreClassModelUser::fetch($operatorId,!($refresh||$strict),$strict);}
+        catch(ezcPersistentObjectNotFoundException $e){return $cache[$operatorId]=null;}
+        if($user===null||$user===false)return $cache[$operatorId]=null;
+        if(!is_object($user)||koshopOperatorNonNegativeId($user->id??null)!==$operatorId)return $unavailable();
+        $disabled=koshopOperatorNonNegativeId($user->disabled??null);
+        if($disabled===null)return $unavailable();
+        if($disabled!==0)return $cache[$operatorId]=null;
         $allDepartments=koshopOperatorNonNegativeId($user->all_departments??null);
-        if($allDepartments===null)return $cache[$operatorId]=null;
+        if($allDepartments===null)return $unavailable();
         if (!method_exists($user, 'hasAccessTo')
             || !method_exists('erLhcoreClassUserDep', 'getUserDepartaments')
             || !method_exists('erLhcoreClassUserDep', 'getUserReadDepartments')) {
-            return $cache[$operatorId] = null;
+            return $unavailable();
         }
-        if($refresh){
+        if($refresh||$strict){
             [$departments,$readOnlyDepartments]=koshopCurrentOperatorDepartments($operatorId);
         }else{
             $cacheVersion = (int)($user->cache_version ?? 0);
             $departments = erLhcoreClassUserDep::getUserDepartaments($operatorId, $cacheVersion);
             $readOnlyDepartments = erLhcoreClassUserDep::getUserReadDepartments($operatorId, $cacheVersion);
         }
-        if (!is_array($departments) || !is_array($readOnlyDepartments)) return $cache[$operatorId] = null;
-        // Native IDs are integers or canonical decimal strings. A damaged
-        // cached department value must not be coerced to another shop.
+        if (!is_array($departments) || !is_array($readOnlyDepartments)) return $unavailable();
         $departmentIds=array_map('koshopOperatorNonNegativeId',$departments);
         $readOnlyIds=array_map('koshopOperatorNonNegativeId',$readOnlyDepartments);
-        if(in_array(null,$departmentIds,true)||in_array(null,$readOnlyIds,true))return $cache[$operatorId]=null;
+        if(in_array(null,$departmentIds,true)||in_array(null,$readOnlyIds,true))return $unavailable();
         return $cache[$operatorId] = array(
             'id' => $operatorId,
             'user' => $user,
@@ -88,9 +96,10 @@ function koshopLoadOperatorContext($operatorId,$refresh=false) {
             'allow_open_closed' => (bool)$user->hasAccessTo('lhchat', 'allowopenclosedchats'),
             'allow_open_remote' => (bool)$user->hasAccessTo('lhchat', 'allowopenremotechat'),
         );
+    } catch (KoshopOperatorAuthorityUnavailable $e) {
+        throw $e;
     } catch (Throwable $e) {
-        error_log('[koshopchat] Failed to load mapped LHC operator permissions: ' . $e->getMessage());
-        return $cache[$operatorId] = null;
+        return $unavailable();
     }
 }
 
@@ -98,8 +107,8 @@ function koshopLoadOperatorContext($operatorId,$refresh=false) {
  * Mirrors Live Helper Chat hasAccessToRead() without relying on a PHP-FPM
  * browser session. All role and department data comes from the mapped LHC user.
  */
-function koshopOperatorCanReadChat($chat, $operatorId,$refresh=false) {
-    return koshopOperatorContextCanReadChat($chat, koshopLoadOperatorContext($operatorId,$refresh));
+function koshopOperatorCanReadChat($chat, $operatorId,$refresh=false,$strict=false) {
+    return koshopOperatorContextCanReadChat($chat, koshopLoadOperatorContext($operatorId,$refresh,$strict));
 }
 
 /** The canonical read decision depends only on owner, department and status. */
