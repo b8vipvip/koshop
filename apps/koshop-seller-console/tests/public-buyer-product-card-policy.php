@@ -200,7 +200,9 @@ $productStart=strpos($publicSource,'function publicProductById(');
 $productEnd=strpos($publicSource,'function publicOrders(',$productStart);
 publicProductCheck($productStart!==false&&$productEnd>$productStart,'Actual product picker helpers present');
 function fixturePublicProductDetail($path,$query,$allow404) {
-    $GLOBALS['fixtureProductPaths'][]=[$path,$query,$allow404];return $GLOBALS['fixtureProductDetail'];
+    $GLOBALS['fixtureProductPaths'][]=[$path,$query,$allow404];
+    if(isset($GLOBALS['fixtureAfterProductLookup']))($GLOBALS['fixtureAfterProductLookup'])();
+    return $GLOBALS['fixtureProductDetail'];
 }
 eval(str_replace('publicDujiaoData(','fixturePublicProductDetail(',substr($publicSource,$productStart,$productEnd-$productStart)));
 $GLOBALS['fixtureProductPaths']=[];
@@ -224,7 +226,55 @@ publicProductCheck(publicProductById('42')===null,'Optional startup context rema
 $count=count($GLOBALS['fixtureProductPaths']);
 foreach([true,[42],'01',1.5,'1e2','18446744073709551616'] as $invalid)publicProductCheck(publicProductPicker(['koshop_last_product_id'=>$invalid])===null,'Malformed ID cannot query upstream');
 publicProductCheck(count($GLOBALS['fixtureProductPaths'])===$count,'Malformed product ID made an upstream request');
-publicProductCheck(strpos($publicSource,'publicProductPicker(vars($c))')!==false,'Actual product list uses current authoritative picker');
+// Execute the actual route and current session reads around a controlled
+// upstream lookup. The earlier isolated picker exercises authoritative data.
+class ProductRouteResponse extends RuntimeException {public function __construct(public array $payload,public int $status){parent::__construct('captured product response');}}
+class ezcDbInstance {public static PDO $db;public static function get():PDO{return self::$db;}}
+function vars($c){$v=json_decode((string)($c->chat_variables??''),true);return is_array($v)?$v:[];}
+function enforcePublicLimit(...$args){}
+function pout($payload,$status=200){throw new ProductRouteResponse($payload,(int)$status);}
+$sessionStart=strpos($publicSource,'function koshopPublicReadSessionRow(');
+$sessionEnd=strpos($publicSource,'function readstate(',$sessionStart);
+$productRouteStart=strpos($publicSource,"if(\$action==='products'){");
+$productRouteEnd=strpos($publicSource,"if(\$action==='orders'){",$productRouteStart);
+publicProductCheck($sessionStart!==false&&$sessionEnd>$sessionStart&&$productRouteStart!==false&&$productRouteEnd>$productRouteStart,'Actual product and current session helpers present');
+eval(substr($publicSource,$sessionStart,$sessionEnd-$sessionStart));
+$productRoute=substr($publicSource,$productRouteStart,$productRouteEnd-$productRouteStart);
+function runCurrentProductPicker($route,$hash,$c){
+    $action='products';$sessionRateKey='fixture';
+    try{eval($route);}
+    catch(ProductRouteResponse $r){return ['status'=>$r->status,'payload'=>$r->payload];}
+    catch(KoshopPublicIdempotencyException $e){return ['status'=>$e->httpStatus,'payload'=>['ok'=>false]];}
+    throw new RuntimeException('Expected product route response');
+}
+function verifyProductPickerSession(PDO $db,$route,$active){
+    ezcDbInstance::$db=$db;$driver=$db->getAttribute(PDO::ATTR_DRIVER_NAME);
+    $db->exec($driver==='mysql'?'CREATE TEMPORARY TABLE lh_chat(id INTEGER PRIMARY KEY,hash VARCHAR(40),chat_variables TEXT) ENGINE=InnoDB':'CREATE TEMPORARY TABLE lh_chat(id INTEGER PRIMARY KEY,hash TEXT,chat_variables TEXT)');
+    $vars=json_encode(['koshop_last_product_id'=>'42']);
+    $db->prepare('INSERT INTO lh_chat VALUES(7,?,?)')->execute(['fixture-current',$vars]);
+    $c=(object)['id'=>7,'chat_variables'=>json_encode(['koshop_last_product_id'=>'99'])];
+    $GLOBALS['fixtureProductDetail']=$active;$GLOBALS['fixtureProductPaths']=[];
+    $normal=runCurrentProductPicker($route,'fixture-current',$c);
+    publicProductCheck($normal['status']===200&&($normal['payload']['items'][0]['id']??null)==='42'&&count($GLOBALS['fixtureProductPaths'])===1,'Picker must use current authoritative session product, not stale ORM context');
+    $before=count($GLOBALS['fixtureProductPaths']);
+    $db->prepare('UPDATE lh_chat SET hash=? WHERE id=7')->execute(['rotated']);
+    $denied=runCurrentProductPicker($route,'fixture-current',$c);
+    publicProductCheck($denied['status']===403&&count($GLOBALS['fixtureProductPaths'])===$before,'Revoked session cannot query product metadata');
+    $db->prepare('UPDATE lh_chat SET hash=? WHERE id=7')->execute(['fixture-current']);
+    $GLOBALS['fixtureAfterProductLookup']=static function()use($db){$db->prepare('UPDATE lh_chat SET hash=? WHERE id=7')->execute(['rotated']);};
+    try{$denied=runCurrentProductPicker($route,'fixture-current',$c);}finally{unset($GLOBALS['fixtureAfterProductLookup']);}
+    publicProductCheck($denied['status']===403&&!isset($denied['payload']['items']),'Rotation during lookup cannot disclose prior session product');
+    $db->prepare('UPDATE lh_chat SET hash=? WHERE id=7')->execute(['fixture-current']);
+    $GLOBALS['fixtureAfterProductLookup']=static function()use($db){$db->prepare('UPDATE lh_chat SET chat_variables=? WHERE id=7')->execute([json_encode(['koshop_last_product_id'=>'43'])]);};
+    try{$changed=runCurrentProductPicker($route,'fixture-current',$c);}finally{unset($GLOBALS['fixtureAfterProductLookup']);}
+    publicProductCheck($changed['status']===409&&!isset($changed['payload']['items']),'Product context change during lookup must not return old card');
+    $db->prepare('UPDATE lh_chat SET chat_variables=? WHERE id=7')->execute(['{}']);
+    $before=count($GLOBALS['fixtureProductPaths']);$missing=runCurrentProductPicker($route,'fixture-current',$c);
+    publicProductCheck($missing['status']===200&&$missing['payload']['items']===[]&&count($GLOBALS['fixtureProductPaths'])===$before,'No current product is an empty picker without upstream I/O');
+    echo 'PASS actual buyer product picker current session and context recheck ('.$driver.").\n";
+}
+verifyProductPickerSession(new PDO('sqlite::memory:',null,null,[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]),$productRoute,$active);
+if(getenv('KOSHOP_TEST_BUYER_READ_MYSQL')==='1')verifyProductPickerSession(new PDO('mysql:host=127.0.0.1;port=3306;dbname=koshop_bench;charset=utf8mb4','root','root',[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION,PDO::ATTR_EMULATE_PREPARES=>false]),$productRoute,$active);
 echo "PASS buyer product picker explicit current active metadata, invalid ID and upstream availability.\n";
 
 
