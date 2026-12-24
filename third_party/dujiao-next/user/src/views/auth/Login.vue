@@ -440,6 +440,7 @@ const performLogin = async () => {
     }
     await redirectAfterLogin()
   } catch (err: any) {
+    if (err?.code === 'STALE_AUTH_INTENT') return
     error.value = err.message || t('auth.login.error')
     if (captchaProvider.value === 'image') {
       imageCaptchaRef.value?.refresh()
@@ -503,6 +504,7 @@ const performVerify2FA = async () => {
       stopChallengeCountdown()
       await redirectAfterLogin()
     } catch (err: any) {
+      if (err?.code === 'STALE_AUTH_INTENT') return
       error.value = err.message || t('auth.login.totp.verifyFailed')
       totpCode.value = ''
     }
@@ -518,6 +520,7 @@ const performVerify2FA = async () => {
     stopChallengeCountdown()
     await redirectAfterLogin()
   } catch (err: any) {
+    if (err?.code === 'STALE_AUTH_INTENT') return
     error.value = err.message || t('auth.login.totp.verifyFailed')
     recoveryCode.value = ''
   }
@@ -566,6 +569,7 @@ const handleTelegramAuth = async (raw: any) => {
     }
     await redirectAfterLogin()
   } catch (err: any) {
+    if (err?.code === 'STALE_AUTH_INTENT') return
     error.value = err.message || t('auth.login.telegramLoginFailed')
   }
 }
@@ -587,6 +591,7 @@ const tryTelegramMiniAppLogin = async () => {
     }
     await redirectAfterLogin()
   } catch (err: any) {
+    if (err?.code === 'STALE_AUTH_INTENT') return
     error.value = err.message || t('auth.login.telegramLoginFailed')
   } finally {
     attemptingMiniAppLogin.value = false

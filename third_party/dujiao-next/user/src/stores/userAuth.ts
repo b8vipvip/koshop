@@ -26,6 +26,41 @@ export const useUserAuthStore = defineStore('user-auth', () => {
 
     const isAuthenticated = computed(() => !!token.value)
 
+    // Only the currently intended credential operation may publish a token,
+    // account or challenge. The HTTP client cannot distinguish two login
+    // attempts that both started before any token changed.
+    const activeOperations = new Set<symbol>()
+    let credentialOwner: symbol | null = null
+    const refreshLoading = () => { loading.value = activeOperations.size > 0 }
+    const invalidateCredentialIntent = () => {
+        if (credentialOwner !== null) activeOperations.delete(credentialOwner)
+        credentialOwner = null
+        refreshLoading()
+    }
+    const beginOperation = (credential = false) => {
+        if (credential) invalidateCredentialIntent()
+        const owner = Symbol()
+        activeOperations.add(owner)
+        if (credential) credentialOwner = owner
+        refreshLoading()
+        return {
+            assertCurrent: () => {
+                if (!activeOperations.has(owner) || (credential && credentialOwner !== owner)) {
+                    throw Object.assign(new Error('登录操作已取消或被替换，请重新操作。'), { code: 'STALE_AUTH_INTENT' })
+                }
+            },
+            finish: () => {
+                activeOperations.delete(owner)
+                if (credentialOwner === owner) credentialOwner = null
+                refreshLoading()
+            },
+        }
+    }
+    const clearChallengeState = () => {
+        challengeToken.value = ''
+        challengeExpiresAt.value = ''
+    }
+
     const setToken = (newToken: string) => {
         token.value = newToken
         localStorage.setItem('user_token', newToken)
@@ -37,6 +72,10 @@ export const useUserAuthStore = defineStore('user-auth', () => {
     }
 
     const clearAuth = () => {
+        activeOperations.clear()
+        credentialOwner = null
+        refreshLoading()
+        clearChallengeState()
         token.value = ''
         user.value = null
         localStorage.removeItem('user_token')
@@ -44,19 +83,25 @@ export const useUserAuthStore = defineStore('user-auth', () => {
     }
 
     const sendVerifyCode = async (payload: any) => {
-        loading.value = true
+        const operation = beginOperation(false)
         try {
             await userAuthAPI.sendVerifyCode(payload)
+            operation.assertCurrent()
             return true
+        } catch (error) {
+            operation.assertCurrent()
+            throw error
         } finally {
-            loading.value = false
+            operation.finish()
         }
     }
 
     const register = async (payload: any) => {
-        loading.value = true
+        const operation = beginOperation(true)
+        clearChallengeState()
         try {
             const response = await userAuthAPI.register(payload)
+            operation.assertCurrent()
             const { token: accessToken, user: userData } = response.data.data
             if (accessToken) {
                 setToken(accessToken)
@@ -65,23 +110,31 @@ export const useUserAuthStore = defineStore('user-auth', () => {
                 setUser(userData)
             }
             return true
+        } catch (error) {
+            operation.assertCurrent()
+            throw error
         } finally {
-            loading.value = false
+            operation.finish()
         }
     }
 
     const clearChallenge = () => {
-        challengeToken.value = ''
-        challengeExpiresAt.value = ''
+        invalidateCredentialIntent()
+        clearChallengeState()
     }
 
     const login = async (payload: any) => {
-        loading.value = true
+        const operation = beginOperation(true)
+        clearChallengeState()
         try {
             const response = await userAuthAPI.login(payload)
+            operation.assertCurrent()
             return handleLoginResponse(response.data.data)
+        } catch (error) {
+            operation.assertCurrent()
+            throw error
         } finally {
-            loading.value = false
+            operation.finish()
         }
     }
 
@@ -89,20 +142,24 @@ export const useUserAuthStore = defineStore('user-auth', () => {
         if (!challengeToken.value) {
             throw new Error('challenge_token_missing')
         }
-        loading.value = true
+        const operation = beginOperation(true)
         try {
             const response = await userAuthAPI.verify2FA({
                 challenge_token: challengeToken.value,
                 ...payload,
             })
+            operation.assertCurrent()
             const data = response.data.data || {}
             const { token: accessToken, user: userData } = data
             setToken(accessToken)
             setUser(userData)
-            clearChallenge()
+            clearChallengeState()
             return true
+        } catch (error) {
+            operation.assertCurrent()
+            throw error
         } finally {
-            loading.value = false
+            operation.finish()
         }
     }
 
@@ -112,7 +169,7 @@ export const useUserAuthStore = defineStore('user-auth', () => {
             challengeExpiresAt.value = data.challenge_expires_at || ''
             return { requiresTotp: true }
         }
-        clearChallenge()
+        clearChallengeState()
         const { token: accessToken, user: userData } = data || {}
         setToken(accessToken)
         setUser(userData)
@@ -120,42 +177,61 @@ export const useUserAuthStore = defineStore('user-auth', () => {
     }
 
     const telegramLogin = async (payload: any) => {
-        loading.value = true
+        const operation = beginOperation(true)
+        clearChallengeState()
         try {
             const response = await userAuthAPI.telegramLogin(payload)
+            operation.assertCurrent()
             return handleLoginResponse(response.data.data)
+        } catch (error) {
+            operation.assertCurrent()
+            throw error
         } finally {
-            loading.value = false
+            operation.finish()
         }
     }
 
     const telegramOidcLogin = async (payload: { code: string; state: string }) => {
-        loading.value = true
+        const operation = beginOperation(true)
+        clearChallengeState()
         try {
             const response = await userAuthAPI.telegramOidcCallback(payload)
+            operation.assertCurrent()
             return handleLoginResponse(response.data.data)
+        } catch (error) {
+            operation.assertCurrent()
+            throw error
         } finally {
-            loading.value = false
+            operation.finish()
         }
     }
 
     const telegramMiniAppLogin = async (initData: string) => {
-        loading.value = true
+        const operation = beginOperation(true)
+        clearChallengeState()
         try {
             const response = await userAuthAPI.telegramMiniAppLogin({ init_data: initData })
+            operation.assertCurrent()
             return handleLoginResponse(response.data.data)
+        } catch (error) {
+            operation.assertCurrent()
+            throw error
         } finally {
-            loading.value = false
+            operation.finish()
         }
     }
 
     const forgotPassword = async (payload: any) => {
-        loading.value = true
+        const operation = beginOperation(false)
         try {
             await userAuthAPI.forgotPassword(payload)
+            operation.assertCurrent()
             return true
+        } catch (error) {
+            operation.assertCurrent()
+            throw error
         } finally {
-            loading.value = false
+            operation.finish()
         }
     }
 
