@@ -123,8 +123,12 @@ func (h *Handler) Disable2FA(c *gin.Context) {
 	if isRecovery {
 		codeArg = req.RecoveryCode
 	}
-	if err := h.TOTPService.Disable(adminID, codeArg, isRecovery); err != nil {
+	version,ok:=shared.GetAuthTokenVersion(c,"admin_token_version")
+	if !ok { return }
+	if err := h.TOTPService.Disable(adminID,version,codeArg,isRecovery); err != nil {
 		switch {
+		case errors.Is(err,service.ErrInvalidCredentials):
+			shared.RespondError(c,response.CodeUnauthorized,"error.token_revoked",nil)
 		case errors.Is(err, service.ErrTOTPNotEnabled):
 			shared.RespondError(c, response.CodeBadRequest, "error.totp_not_enabled", nil)
 		case errors.Is(err, service.ErrTOTPCodeInvalid):
@@ -158,9 +162,13 @@ func (h *Handler) RegenerateRecoveryCodes(c *gin.Context) {
 		shared.RespondBindError(c, err)
 		return
 	}
-	codes, err := h.TOTPService.RegenerateRecoveryCodes(adminID, req.Code)
+	version,ok:=shared.GetAuthTokenVersion(c,"admin_token_version")
+	if !ok { return }
+	codes, err := h.TOTPService.RegenerateRecoveryCodes(adminID,version,req.Code)
 	if err != nil {
 		switch {
+		case errors.Is(err,service.ErrInvalidCredentials):
+			shared.RespondError(c,response.CodeUnauthorized,"error.token_revoked",nil)
 		case errors.Is(err, service.ErrTOTPNotEnabled):
 			shared.RespondError(c, response.CodeBadRequest, "error.totp_not_enabled", nil)
 		case errors.Is(err, service.ErrTOTPCodeInvalid):
