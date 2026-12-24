@@ -164,7 +164,7 @@ import { publicChatOrderRoute, publicChatProductRoute } from '../utils/publicCha
 import { publicChatSessionKey } from '../utils/publicChatSession.mjs'
 import { listPublicChatRetryWarnings, recordPublicChatRetryWarning, clearObservedPublicChatRetryWarnings, publicChatRetryWarningPrefix } from '../utils/publicChatRetryWarning.mjs'
 import { clearPendingPublicChatRequest, getPendingPublicChatRequest, listPendingPublicChatRequests } from '../utils/publicChatIdempotency.mjs'
-import { mergePublicChatMessages, latestPublicChatMessageId } from '../utils/publicChatMessages.mjs'
+import { mergePublicChatMessages, validatePublicChatPage } from '../utils/publicChatMessages.mjs'
 
 type Message = {
   card?: any
@@ -299,7 +299,13 @@ refreshUncertainTextNotice()
 const timer = ref<number>()
 let messageCursor = 0
 let messagesLoaded = false
-let messageLoadInFlight = false
+let messageLoadOwner: symbol | null = null
+let olderLoadOwner: symbol | null = null
+function resetHistoryRequests(){
+  messageLoadOwner=null
+  olderLoadOwner=null
+  loadingOlderMessages.value=false
+}
 let identityController = new AbortController()
 let previousBodyOverflow = ''
 
@@ -480,7 +486,6 @@ async function reconcilePendingRequest(kind: 'text' | 'card' | 'media', pending:
     if (!isCurrent()) return false
     if (result.status === 'committed' && result.message) {
       messages.value = mergePublicChatMessages(messages.value, [result.message])
-      messageCursor = Math.max(messageCursor, latestPublicChatMessageId(messages.value))
       clearPendingRequest(pending)
       await scroll()
       return isCurrent()
@@ -575,34 +580,39 @@ const upload = async (e: Event, type: string) => {
 }
 
 const scroll = async () => {
+  const isCurrent=captureChatOperation(true)
   await nextTick()
-  list.value?.scrollTo({ top: list.value.scrollHeight })
+  if(isCurrent())list.value?.scrollTo({ top: list.value.scrollHeight })
 }
 
 const load = async () => {
-  if (!session.value || messageLoadInFlight) return
+  if (!session.value || messageLoadOwner) return
+  const owner=Symbol('history-load')
+  const sameIdentity=captureChatOperation()
+  const sameSession=captureChatOperation(true)
+  const isCurrent=()=>messageLoadOwner===owner&&sameSession()
   const initial = !messagesLoaded
+  const cursor=messageCursor
   const keepBottom = !initial && isNearBottom()
-  messageLoadInFlight = true
+  messageLoadOwner=owner
   let rebuildSession = false
   let catchUp = false
 
   try {
-    const action = initial ? 'messages?limit=50' : `messages?after_id=${messageCursor}&limit=100`
+    const action = initial ? 'messages?limit=50' : `messages?after_id=${cursor}&limit=100`
     const data = await request(action)
-    if (!data.ok) throw new Error(data.message || '消息同步失败')
-    const incoming = data.items || []
-    messages.value = initial
-      ? mergePublicChatMessages([], incoming)
-      : mergePublicChatMessages(messages.value, incoming)
-    messageCursor = latestPublicChatMessageId(messages.value)
+    if (!isCurrent()) return
+    const page=validatePublicChatPage(data,{mode:initial?'latest':'newer',limit:initial?50:100,cursor})
+    const incoming=page.items
+    messages.value=mergePublicChatMessages(messages.value,incoming)
+    messageCursor=page.nextCursor
     messagesLoaded = true
-    if (initial) hasOlderMessages.value = Boolean(data.pagination?.hasOlder)
-    catchUp = Boolean(data.pagination?.hasMore)
+    if (initial) hasOlderMessages.value=page.hasOlder
+    catchUp=page.hasMore
     status.value = '店铺客服在线，您可以直接留言'
     if (initial || (incoming.length && keepBottom)) await scroll()
   } catch (e: any) {
-    if (e?.name === 'AbortError') return
+    if (!isCurrent() || e?.name === 'AbortError') return
     if (e.status === 403 && e.message === '会话无效') {
       // A background poll can invalidate a session even when the user has
       // already closed/reloaded after an uncertain earlier text attempt.
@@ -611,6 +621,7 @@ const load = async () => {
       }
       clearSession()
       session.value = null
+      resetHistoryRequests()
       messages.value = []
       messageCursor = 0
       messagesLoaded = false
@@ -620,14 +631,14 @@ const load = async () => {
       status.value = '消息同步失败，正在重试'
     }
   } finally {
-    messageLoadInFlight = false
+    if (messageLoadOwner===owner)messageLoadOwner=null
   }
 
-  if (rebuildSession) {
+  if (rebuildSession && sameIdentity()) {
     await start()
     return
   }
-  if (catchUp) void load()
+  if (catchUp && sameSession()) void load()
 }
 
 const isNearBottom = () => {
@@ -638,21 +649,26 @@ const isNearBottom = () => {
 const loadOlderMessages = async () => {
   if (!session.value || !hasOlderMessages.value || loadingOlderMessages.value || !messages.value.length) return
   const beforeId = Number(messages.value[0]?.id)
-  if (!Number.isFinite(beforeId) || beforeId <= 0) return
+  if (!Number.isSafeInteger(beforeId) || beforeId <= 0) return
+  const owner=Symbol('older-history')
+  const sameSession=captureChatOperation(true)
+  const isCurrent=()=>olderLoadOwner===owner&&sameSession()
+  olderLoadOwner=owner
   loadingOlderMessages.value = true
   const previousHeight = list.value?.scrollHeight || 0
   const previousTop = list.value?.scrollTop || 0
   try {
     const data = await request(`messages?before_id=${beforeId}&limit=50`)
-    if (!data.ok) throw new Error(data.message || '历史消息加载失败')
-    messages.value = mergePublicChatMessages(data.items || [], messages.value)
-    hasOlderMessages.value = Boolean(data.pagination?.hasOlder)
+    if (!isCurrent()) return
+    const page=validatePublicChatPage(data,{mode:'older',limit:50,cursor:beforeId})
+    messages.value=mergePublicChatMessages(page.items,messages.value)
+    hasOlderMessages.value=page.hasOlder
     await nextTick()
-    if (list.value) list.value.scrollTop = previousTop + (list.value.scrollHeight - previousHeight)
+    if (isCurrent() && list.value) list.value.scrollTop = previousTop + (list.value.scrollHeight - previousHeight)
   } catch (error: any) {
-    if (error?.name !== 'AbortError') status.value = error.message || '历史消息加载失败'
+    if (isCurrent() && error?.name !== 'AbortError') status.value = error.message || '历史消息加载失败'
   } finally {
-    loadingOlderMessages.value = false
+    if (olderLoadOwner===owner){olderLoadOwner=null;loadingOlderMessages.value=false}
   }
 }
 
@@ -742,6 +758,7 @@ const show = () => {
 }
 
 const close = () => {
+  resetHistoryRequests()
   resetPicker()
   open.value = false
   more.value = false
@@ -807,6 +824,7 @@ const send = async (canRebuildSession: boolean | Event = true) => {
         markUncertainTextSession()
         clearSession()
         session.value = null
+        resetHistoryRequests()
         messages.value = []
         messagesLoaded = false
         hasOlderMessages.value = false
@@ -822,7 +840,6 @@ const send = async (canRebuildSession: boolean | Event = true) => {
     if (!data.ok || !data.message) throw new Error(data.message || '消息发送失败，请重试')
     clearPendingRequest(currentPending)
     messages.value = mergePublicChatMessages(messages.value, [data.message])
-    messageCursor = Math.max(messageCursor, latestPublicChatMessageId(messages.value))
     if (draft.value.trim() === content) draft.value = ''
     status.value = '店铺客服在线，您可以直接留言'
     await scroll()
@@ -928,6 +945,7 @@ const goShop = () => {
 }
 
 watch(identityKey, () => {
+  resetHistoryRequests()
   identityController.abort()
   identityController = new AbortController()
   stopPolling()
