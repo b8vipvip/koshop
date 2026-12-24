@@ -209,3 +209,22 @@ func TestApiCredentialServiceApplyBlocksApprovedAndDisabled(t *testing.T) {
 		})
 	}
 }
+
+func TestStaleCredentialEditOrDeletedRestoreCannotOverwriteNewerGeneration(t *testing.T){
+    svc,repo,_:=setupApiCredentialServiceTest(t)
+    initial:=&models.ApiCredential{UserID:9012,ApiKey:"ci-original-key",ApiSecret:"ci-original-secret",Status:constants.ApiCredentialStatusApproved,IsActive:true}
+    if err:=repo.Create(initial);err!=nil{t.Fatal(err)}
+    stale,err:=repo.GetByID(initial.ID);if err!=nil{t.Fatal(err)}
+    if _,err:=svc.Regenerate(initial.ID);err!=nil{t.Fatal(err)}
+    next:=*stale;next.IsActive=false
+    if ok,err:=repo.UpdateIfCurrent(stale,&next,false);err!=nil||ok{t.Fatal("stale edit accepted")}
+    if err:=repo.Delete(initial.ID);err!=nil{t.Fatal(err)}
+    deleted,err:=repo.GetAnyByUserID(initial.UserID);if err!=nil||deleted==nil||!deleted.DeletedAt.Valid{t.Fatal("deleted fixture failed")}
+    if _,err:=svc.Apply(initial.UserID);err!=nil{t.Fatal(err)}
+    if _,_,err:=svc.Approve(initial.ID);err!=nil{t.Fatal(err)}
+    restored:=*deleted
+    if err:=resetApiCredentialForReapply(&restored);err!=nil{t.Fatal(err)}
+    if ok,err:=repo.UpdateIfCurrent(deleted,&restored,true);err!=nil||ok{t.Fatal("old deleted generation replaced current approval")}
+    saved,err:=repo.GetByID(initial.ID)
+    if err!=nil||saved==nil||saved.Status!=constants.ApiCredentialStatusApproved||!saved.IsActive{t.Fatal("new approval lost")}
+}
