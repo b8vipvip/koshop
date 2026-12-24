@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { promises as fs } from 'node:fs'
+import { promises as fs, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -74,4 +74,65 @@ test('rejects unaddressable dot-segment import IDs without replacing existing ph
   const result=await f.store.replace([{id:'a/b?c#d',content:'route encoded by UI'}])
   assert.deepEqual(await f.store.update(result[0].id,'updated'),{id:'a/b?c#d',content:'updated'})
  }finally{await fs.rm(f.root,{recursive:true,force:true})}
+})
+
+function deferred(){let resolve;const promise=new Promise(done=>resolve=done);return {promise,resolve}}
+test('revoked quick reply writes cannot reach atomic replacement, including a queued mutation', {timeout:5000}, async()=>{
+ const root=await fs.mkdtemp(join(tmpdir(),'koshop-quick-owner-')),file=join(root,'private','quick-replies.json')
+ let pause=null
+ const io={...fs,open:async(...args)=>{
+  const handle=await fs.open(...args)
+  if(args[1]!=='wx'||!pause)return handle
+  const gate=pause;pause=null
+  return {writeFile:handle.writeFile.bind(handle),chmod:handle.chmod.bind(handle),
+    sync:async()=>{await handle.sync();gate.started.resolve();await gate.release.promise},close:handle.close.bind(handle)}
+ }}
+ const store=createQuickRepliesStore(file,{io})
+ let allowed=true
+ const authorize=()=>{if(!allowed)throw Object.assign(Error('fixture revoked'),{status:401})}
+ function pauseNext(){const gate={started:deferred(),release:deferred()};pause=gate;return gate}
+ let gate
+ try{
+  await store.list()
+  gate=pauseNext()
+  const first=store.create('first remains committed')
+  await gate.started.promise
+  const queued=store.create('stale queued',authorize)
+  const rejected=assert.rejects(queued,error=>error.status===401)
+  allowed=false;gate.release.resolve()
+  const item=await first;await rejected
+  assert.equal((await store.list()).some(x=>x.content==='stale queued'),false)
+  const original=await fs.readFile(file,'utf8')
+  allowed=true;gate=pauseNext()
+  const midWrite=store.update(item.id,'stale before rename',authorize)
+  const midRejected=assert.rejects(midWrite,error=>error.status===401)
+  await gate.started.promise
+  allowed=false;gate.release.resolve();await midRejected
+  assert.equal(await fs.readFile(file,'utf8'),original,'Revocation before rename leaves durable data unchanged')
+  assert.equal((await fs.readdir(join(root,'private'))).some(name=>name.endsWith('.tmp')),false,'Rejected commit removes temporary file')
+  await assert.rejects(store.remove(item.id,authorize),error=>error.status===401)
+  await assert.rejects(store.replace(['stale import'],authorize),error=>error.status===401)
+  assert.equal(await fs.readFile(file,'utf8'),original)
+  allowed=true
+  assert.equal((await store.update(item.id,'authorized retry',authorize)).content,'authorized retry')
+ }finally{gate?.release.resolve();await fs.rm(root,{recursive:true,force:true})}
+})
+
+test('all actual BFF quick reply mutation routes pass a live authorization check to storage',async()=>{
+ const source=readFileSync(new URL('../server/server.mjs',import.meta.url),'utf8')
+ const start=source.indexOf('async function quickRepliesApi('),end=source.indexOf('await loadSessions();',start)
+ assert.ok(start>=0&&end>start)
+ let allowed=true
+ const calls=[]
+ const mutation=name=>async(...args)=>{calls.push(name);allowed=false;assert.equal(typeof args.at(-1),'function');args.at(-1)();throw Error('revoked write reached commit')}
+ const store={create:mutation('create'),replace:mutation('replace'),update:mutation('update'),remove:mutation('remove')}
+ const impl=new Function('quickReplies','sellerDispatchAllowed','revokedSellerResponse','body','json','fail',
+  source.slice(start,end)+';return quickRepliesApi')(store,()=>allowed,()=>({status:401}),async()=>({content:'fixture',items:['fixture']}),(_r,status)=>({status}),(_r,e)=>({status:e.status}))
+ const root='http://fixture/api/koshop-seller/quick-replies'
+ for(const [method,suffix] of [['POST',''],['POST','/import'],['PUT','/fixture'],['DELETE','/fixture']]){
+  allowed=true
+  const response=await impl({method},{},new URL(root+suffix))
+  assert.equal(response.status,401)
+ }
+ assert.deepEqual(calls,['create','replace','update','remove'])
 })
