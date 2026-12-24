@@ -266,6 +266,40 @@ function koshopAutoAcceptChat($c, $sellerName = 'admin', $operatorId = 0) {
     }
 }
 
+/** Confirm the selected native chat projection from the very same locked
+ * transaction. The native ORM updateThis() is void; a silent or partial
+ * database write is not a successful send/read acknowledgement. */
+function koshopConfirmSellerChatState($c,$columns){
+    $allowed=array('last_msg_id','last_op_msg_time','time','user_status','chat_variables','has_unread_messages','has_unread_op_messages');
+    $db=ezcDbInstance::get();
+    $chatId=koshopOperatorNonNegativeId($c->id??null);
+    if(!$chatId||!$db->inTransaction()||!$columns||array_diff($columns,$allowed))
+        throw new KoshopIdempotencyException(503,'客服会话状态暂不可用，请稍后重试。');
+    try {
+        $stmt=$db->prepare('SELECT '.implode(',',$columns).' FROM lh_chat WHERE id=? LIMIT 1');
+        if(!$stmt||$stmt->execute(array($chatId))!==true)
+            throw new RuntimeException('Could not verify seller chat projection');
+        $row=$stmt->fetch(PDO::FETCH_ASSOC);
+        if(!is_array($row)||($stmt->errorCode()!==null&&$stmt->errorCode()!=='00000'))
+            throw new RuntimeException('Could not fetch seller chat projection');
+    }catch(Throwable $e){
+        error_log('[koshopchat] Could not verify current seller chat projection');
+        throw new KoshopIdempotencyException(503,'客服会话状态暂不可用，请稍后重试。');
+    }
+    foreach($columns as $column){
+        $expected=$c->$column??null;
+        if(!array_key_exists($column,$row))
+            throw new KoshopIdempotencyException(503,'客服会话状态暂不可用，请稍后重试。');
+        if($column==='chat_variables'){
+            $same=$expected===null?$row[$column]===null:
+                (is_string($expected)&&is_string($row[$column])&&hash_equals($expected,$row[$column]));
+        }else{
+            $expectedId=koshopOperatorNonNegativeId($expected);
+            $same=$expectedId!==null&&koshopOperatorNonNegativeId($row[$column])===$expectedId;
+        }
+        if(!$same)throw new KoshopIdempotencyException(503,'客服会话状态尚未确认，请稍后重试。');
+    }
+}
 function koshopSaveChatVariables($c, $vars, $columns = array('chat_variables')) { $c->chat_variables=json_encode($vars,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES|JSON_THROW_ON_ERROR); $c->updateThis(array('update'=>$columns)); }
 function koshopMarkSellerRead($c, $visibleId = null, $markAll = true) {
     // The caller has locked and refreshed the chat. Work with its current raw
@@ -305,6 +339,7 @@ function koshopPersistSellerReply($c, $m, $kind = 'text', $throwOnFailure = fals
         error_log('[koshopchat] Failed to advance seller read cursor after ' . $kind . ' reply: ' . $e->getMessage());
         if ($throwOnFailure) throw $e;
     }
+    if ($throwOnFailure) koshopConfirmSellerChatState($c,array('last_msg_id','last_op_msg_time','time','user_status','chat_variables'));
 }
 
 class KoshopIdempotencyException extends RuntimeException {
@@ -1257,6 +1292,9 @@ try {
                     throw $e;
                 }
             }
+            $verifiedColumns=array('chat_variables','user_status');
+            if($markAll)$verifiedColumns=array_merge($verifiedColumns,array('has_unread_messages','has_unread_op_messages'));
+            koshopConfirmSellerChatState($c,$verifiedColumns);
             if ($db->commit() !== true)
                 throw new KoshopIdempotencyException(503,'已读状态提交未确认，请稍后重试。');
         } catch(Throwable $e) {
