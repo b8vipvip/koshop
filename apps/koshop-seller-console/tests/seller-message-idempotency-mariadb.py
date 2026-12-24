@@ -113,3 +113,5 @@ if __name__ == "__main__":
     ):
         run_case(case, first_mode, follow_mode)
     run_lost_response_after_commit(47)
+    assert result(spawn(".", "authorization", "A", 200)) == {"authorized": True}
+    print("MariaDB locked seller ownership: denied transferred send, authorized send, denied closed/transferred replay")
