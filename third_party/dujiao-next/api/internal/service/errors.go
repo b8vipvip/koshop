@@ -167,6 +167,7 @@ var (
 	ErrNotificationSendFailed              = errors.New("notification send failed")
 	ErrNotificationEventInvalid            = errors.New("notification event invalid")
 	ErrChannelClientNotFound               = errors.New("channel client not found")
+	ErrChannelClientConflict = errors.New("channel client changed concurrently")
 	ErrChannelClientDisabled               = errors.New("channel client disabled")
 	ErrChannelSignatureInvalid             = errors.New("channel signature invalid")
 	ErrChannelTimestampExpired             = errors.New("channel timestamp expired")
