@@ -312,11 +312,68 @@ function koshopRemoveAttachedMediaUploadGuard($uploadDir, $uploadId)
     return @unlink($guardPath);
 }
 
+// The cron's keyset checkpoint is a hidden internal record in the existing
+// LHC configuration table. Only a timestamp and manifest ID are stored.
+// Do not modify attachment updated_at: it is the retention authority.
+const KOSHOP_ATTACHED_PURGE_CURSOR_KEY = 'koshop_media_attached_purge_cursor_v1';
+const KOSHOP_ATTACHED_PURGE_CURSOR_EXPLAIN = 'KoShop internal attached media purge cursor v1';
+
+function koshopReadAttachedPurgeCursor(PDO $db, $driver)
+{
+    $sql = 'SELECT `value`, `type`, `hidden`, `explain` FROM lh_chat_config WHERE `identifier` = ?';
+    if ($driver === 'mysql') $sql .= ' FOR UPDATE';
+    $stmt = $db->prepare($sql);
+    $stmt->execute(array(KOSHOP_ATTACHED_PURGE_CURSOR_KEY));
+    $row = $stmt->fetch(PDO::FETCH_ASSOC);
+    if ($row === false) return array('exists' => false, 'cursor' => null);
+    if ((int)$row['type'] !== 0 || (int)$row['hidden'] !== 1 || $row['explain'] !== KOSHOP_ATTACHED_PURGE_CURSOR_EXPLAIN) {
+        throw new RuntimeException('KoShop attached purge cursor key is not owned by the reconciliation task');
+    }
+    $raw = $row['value'];
+    $cursor = is_string($raw) && strlen($raw) <= 128 ? json_decode($raw, true) : false;
+    if ($raw === 'null') return array('exists' => true, 'cursor' => null);
+    if (!is_array($cursor) || count($cursor) !== 2 || !isset($cursor['updated_at'], $cursor['id'])
+        || !is_int($cursor['updated_at']) || $cursor['updated_at'] < 0 || !is_int($cursor['id']) || $cursor['id'] <= 0) {
+        // A corrupted owned checkpoint is not deletion authority. Restart the
+        // bounded scan from the beginning under the same database lock.
+        error_log('[koshopchat] Invalid attached media purge cursor; restarting scan');
+        $cursor = null;
+    }
+    return array('exists' => true, 'cursor' => $cursor);
+}
+
+function koshopWriteAttachedPurgeCursor(PDO $db, $exists, $cursor)
+{
+    $value = json_encode($cursor, JSON_THROW_ON_ERROR);
+    if ($exists) {
+        $stmt = $db->prepare('UPDATE lh_chat_config SET `value` = ? WHERE `identifier` = ? AND `type` = 0 AND `hidden` = 1 AND `explain` = ?');
+        $stmt->execute(array($value, KOSHOP_ATTACHED_PURGE_CURSOR_KEY, KOSHOP_ATTACHED_PURGE_CURSOR_EXPLAIN));
+    } else {
+        $stmt = $db->prepare('INSERT INTO lh_chat_config (`identifier`, `value`, `type`, `hidden`, `explain`) VALUES (?, ?, 0, 1, ?)');
+        $stmt->execute(array(KOSHOP_ATTACHED_PURGE_CURSOR_KEY, $value, KOSHOP_ATTACHED_PURGE_CURSOR_EXPLAIN));
+    }
+}
+
+function koshopSelectAttachedPurgeBatch(PDO $db, $driver, $cutoff, $limit, $cursor)
+{
+    $sql = 'SELECT id, upload_id, updated_at FROM lh_koshop_media_uploads WHERE state = 1 AND updated_at <= ?';
+    $args = array($cutoff);
+    if ($cursor !== null) {
+        $sql .= ' AND (updated_at > ? OR (updated_at = ? AND id > ?))';
+        $args = array_merge($args, array($cursor['updated_at'], $cursor['updated_at'], $cursor['id']));
+    }
+    $sql .= ' ORDER BY updated_at ASC, id ASC LIMIT ' . (int)$limit;
+    if ($driver === 'mysql') $sql .= ' FOR UPDATE';
+    $stmt = $db->prepare($sql);
+    $stmt->execute($args);
+    return $stmt->fetchAll(PDO::FETCH_ASSOC);
+}
+
 /**
  * Purge only attached manifest metadata after the audit retention period.
  * Message rows and media files are never modified by this operation.
  */
-function koshopPurgeAttachedMediaUploadMetadata(PDO $db, $uploadDir, $now = null, $retentionSeconds = 2592000, $limit = 500)
+function koshopPurgeAttachedMediaUploadMetadata(PDO $db, $uploadDir, $now = null, $retentionSeconds = 2592000, $limit = 500, $persistentCursor = false)
 {
     $now = $now === null ? time() : (int)$now;
     $retentionSeconds = max(86400, (int)$retentionSeconds);
@@ -336,12 +393,13 @@ function koshopPurgeAttachedMediaUploadMetadata(PDO $db, $uploadDir, $now = null
         }
 
         $db->beginTransaction();
-        $sql = 'SELECT id, upload_id FROM lh_koshop_media_uploads ' .
-            'WHERE state = 1 AND updated_at <= ? ORDER BY updated_at ASC, id ASC LIMIT ' . $limit;
-        if ($driver === 'mysql') $sql .= ' FOR UPDATE';
-        $stmt = $db->prepare($sql);
-        $stmt->execute(array($cutoff));
-        $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+        $checkpoint = $persistentCursor ? koshopReadAttachedPurgeCursor($db, $driver) : array('exists' => false, 'cursor' => null);
+        $rows = koshopSelectAttachedPurgeBatch($db, $driver, $cutoff, $limit, $checkpoint['cursor']);
+        // Wrap once when the checkpoint reaches the end. Every pass stays
+        // bounded, even when all guards at the start are permanently invalid.
+        if (!$rows && $checkpoint['cursor'] !== null) {
+            $rows = koshopSelectAttachedPurgeBatch($db, $driver, $cutoff, $limit, null);
+        }
         $eligibleIDs = array();
         foreach ($rows as $row) {
             if (!koshopRemoveAttachedMediaUploadGuard($uploadDir, $row['upload_id'])) {
@@ -358,6 +416,14 @@ function koshopPurgeAttachedMediaUploadMetadata(PDO $db, $uploadDir, $now = null
             );
             $delete->execute(array_merge(array($cutoff), $eligibleIDs));
             $result['deleted_rows'] = $delete->rowCount();
+        }
+        if ($persistentCursor) {
+            $cursor = null;
+            if (count($rows) === $limit) {
+                $last = $rows[count($rows) - 1];
+                $cursor = array('updated_at' => (int)$last['updated_at'], 'id' => (int)$last['id']);
+            }
+            koshopWriteAttachedPurgeCursor($db, $checkpoint['exists'], $cursor);
         }
         $db->commit();
         return $result;
