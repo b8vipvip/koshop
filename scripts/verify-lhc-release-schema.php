@@ -28,10 +28,11 @@ function koshopVerifyLhcReleaseSchema($db, $comparisonKey = null) {
     }
     // Validate the minimum native LHC columns referenced by KoShop's
     // send/read/authorization paths. In particular, the native chat table
-    // intentionally has no required SQL identifier column. This is not a
+    // intentionally has no required SQL identifier or user_status_front
+    // column; the latter is derived from native presence/status fields. This is not a
     // substitute for the upstream updater's complete schema validation.
     $requiredNativeColumns = array(
-        'lh_chat'=>array('id','nick','status','user_id','dep_id','hash','time','user_status','last_msg_id','last_op_msg_time','support_informed','chat_variables','has_unread_messages','has_unread_op_messages'),
+        'lh_chat'=>array('id','nick','status','user_id','dep_id','hash','time','user_status','last_msg_id','last_op_msg_time','support_informed','chat_variables','has_unread_messages','has_unread_op_messages','cls_us','device_type','uagent','lsync','status_sub'),
         'lh_msg'=>array('id','chat_id','user_id','time','msg','meta_msg','name_support','del_st'),
         'lh_chat_config'=>array('identifier','value','type','hidden','explain'),
         'lh_users'=>array('id','username','disabled','all_departments','cache_version','chat_nickname'),
@@ -111,8 +112,12 @@ function koshopVerifyLhcReleaseSchema($db, $comparisonKey = null) {
         if (!is_string($identity['dbname']??null) || $identity['dbname']==='' ||
             !is_string($identity['dbhost']??null) || $identity['dbhost']==='' ||
             preg_match('/^[0-9]+$/D',(string)($identity['dbport']??''))!==1) return false;
+        // Invalid metadata encoding must not hash an empty/false value and
+        // make two unreadable connection identities look equal.
+        $encoded=json_encode(array($identity['dbname'],$identity['dbhost'],(string)$identity['dbport']),JSON_THROW_ON_ERROR);
+        if (!is_string($encoded)) return false;
         if (is_string($comparisonKey)&&strlen($comparisonKey)>=32) {
-            $fingerprint=hash_hmac('sha256',json_encode(array($identity['dbname'],$identity['dbhost'],(string)$identity['dbport'])),$comparisonKey);
+            $fingerprint=hash_hmac('sha256',$encoded,$comparisonKey);
         }
         return true;
     });
