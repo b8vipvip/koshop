@@ -3,6 +3,8 @@ require_once dirname(__DIR__, 3) . '/third_party/live-helper-chat/lhc_web/module
 require_once dirname(__DIR__, 3) . '/third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/public-dujiao-policy.php';
 require_once dirname(__DIR__, 3) . '/third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/public-idempotency.php';
 require_once dirname(__DIR__, 3) . '/third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/chat-content-url.php';
+require_once dirname(__DIR__, 3) . '/third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/public-request-guard.php';
+require_once dirname(__DIR__, 3) . '/third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/rate-limit.php';
 
 function checkOwnership(bool $condition, string $message): void {
     if (!$condition) throw new RuntimeException($message);
@@ -41,12 +43,18 @@ class CapturedStartResponse extends RuntimeException {
 #[AllowDynamicProperties]
 class erLhcoreClassModelChat {
     public static array $saved = [];
+    public static array $nicks = [];
+    public static ?PDO $nickDb = null;
     public int $id = 1;
-    public function saveThis() { self::$saved[] = json_decode($this->chat_variables, true); }
+    public function saveThis() {
+        if(self::$nickDb!==null)self::$nickDb->prepare('INSERT INTO koshop_start_nick_fixture(nick) VALUES(?)')->execute([$this->nick]);
+        self::$nicks[]=$this->nick;
+        self::$saved[] = json_decode($this->chat_variables, true);
+    }
 }
 function pout($p, $status=200) { throw new CapturedStartResponse($p, (int)$status); }
-function pbody($maxBytes=16384) { return ['name'=>'fixture','product'=>($GLOBALS['fixtureProduct'] ?? [])]; }
-function ptext($value,$maxBytes,$fallback='') { return is_scalar($value)?trim((string)$value):$fallback; }
+function pbody($maxBytes=16384) { return ['name'=>($GLOBALS['fixtureName']??'fixture'),'source'=>($GLOBALS['fixtureSource']??'storefront'),'product'=>($GLOBALS['fixtureProduct'] ?? [])]; }
+function ptext($value,$maxBytes,$fallback='') { return is_scalar($value)?koshopSafeUtf8Cut(trim((string)$value),(int)$maxBytes):$fallback; }
 function purl($value,$allowRelative=true) { return (string)$value; }
 function publicProductById($id) { $GLOBALS['fixtureProductLookups']++; return null; }
 function enforcePublicLimit(...$args) {}
@@ -63,6 +71,7 @@ function runFixtureStart($startBranch, $auth, $identity) {
     else $_SERVER['HTTP_AUTHORIZATION'] = $auth;
     $GLOBALS['fixtureVerifiedIdentity'] = $identity;
     erLhcoreClassModelChat::$saved = [];
+    erLhcoreClassModelChat::$nicks = [];
     $GLOBALS['fixtureProductLookups'] = 0;
     try { eval($startBranch); } catch (CapturedStartResponse $result) {
         return [$result->status, erLhcoreClassModelChat::$saved];
@@ -92,6 +101,43 @@ checkOwnership($status===200 && count($buyer)===1 && $buyer[0]['koshop_user_id']
     'A verified buyer must create a chat carrying only the verified identity.');
 
 echo "PASS public chat order ownership: forged IDs denied; only verified matching buyer can access orders.\\n";
+
+// The native ORM forwards nick unchanged to a VARCHAR(100) column. Test
+// actual start route with a strict storage constraint, not a byte-only cap.
+function verifyNativeStartNick(PDO $db,$startBranch){
+    $driver=$db->getAttribute(PDO::ATTR_DRIVER_NAME);
+    if($driver==='mysql'){
+        $db->exec("SET SESSION sql_mode='STRICT_ALL_TABLES'");
+        $db->exec('CREATE TEMPORARY TABLE koshop_start_nick_fixture(nick VARCHAR(100) CHARACTER SET utf8mb4 NOT NULL)');
+    }else{
+        $db->exec('CREATE TEMPORARY TABLE koshop_start_nick_fixture(nick TEXT NOT NULL CHECK(length(nick)<=100))');
+    }
+    erLhcoreClassModelChat::$nickDb=$db;
+    try{
+        foreach([str_repeat('a',150),str_repeat('é',120),str_repeat('中',80),str_repeat('😀',60)] as $full){
+            $GLOBALS['fixtureName']=$full;
+            [$status,$saved]=runFixtureStart($startBranch,null,null);
+            $expected=preg_match('/^.{1,100}/us',$full,$m)===1?$m[0]:'访客';
+            checkOwnership($status===200&&$saved[0]['koshop_buyer_name']===$full&&erLhcoreClassModelChat::$nicks===[$expected],
+                'Preserve full display name while fitting native VARCHAR(100) in '.$driver);
+        }
+        foreach([[],['marketing'],true,1,'invalid',' marketing '] as $invalid){
+            $GLOBALS['fixtureSource']=$invalid;$GLOBALS['fixtureName']='fixture';
+            set_error_handler(static function($severity,$message){throw new ErrorException($message,0,$severity);});
+            try{[$status,$saved]=runFixtureStart($startBranch,null,null);}
+            finally{restore_error_handler();}
+            checkOwnership($status===200&&$saved[0]['koshop_source']==='storefront','Malformed source falls back without PHP warnings');
+        }
+        $GLOBALS['fixtureSource']='marketing';
+        [$status,$saved]=runFixtureStart($startBranch,null,null);
+        checkOwnership($status===200&&$saved[0]['koshop_source']==='marketing','Known marketing scope retained');
+    }finally{erLhcoreClassModelChat::$nickDb=null;unset($GLOBALS['fixtureName'],$GLOBALS['fixtureSource']);}
+    echo 'PASS native buyer nickname and typed source at actual start boundary ('.$driver.").\n";
+}
+verifyNativeStartNick(new PDO('sqlite::memory:',null,null,[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]),$startBranch);
+if(getenv('KOSHOP_TEST_BUYER_READ_MYSQL')==='1'){
+    verifyNativeStartNick(new PDO('mysql:host=127.0.0.1;port=3306;dbname=koshop_bench;charset=utf8mb4','root','root',[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION,PDO::ATTR_EMULATE_PREPARES=>false]),$startBranch);
+}
 
 // Exercise the real context route with two stale copies of the same session.
 class ezcDbInstance {
