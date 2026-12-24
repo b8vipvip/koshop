@@ -39,7 +39,7 @@ async function submit(){
     })
     const j=await r.json()
     if(!r.ok||j?.ok!==true)throw Error(typeof j?.message==='string'?j.message:'登录失败')
-    if(!acceptLogin(j.user))throw Error('登录接口未返回有效用户，请重试')
+    if(!acceptLogin(j.user,j.sessionBinding))throw Error('登录接口未返回有效用户，请重试')
     authMessage.value=''
     password.value=''
 

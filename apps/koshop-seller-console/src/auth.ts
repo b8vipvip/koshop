@@ -11,6 +11,8 @@ let logoutGeneration:number|null=null
 const originalFetch=window.fetch.bind(window)
 let authGeneration=0
 let authCheckSequence=0
+let sessionBinding:string|null=null
+const sessionBindingHeader='x-koshop-seller-session-binding'
 
 // Same-origin tabs share the HttpOnly seller cookie. Broadcast only an
 // anonymous change marker, never account details, cookies or credentials.
@@ -30,6 +32,10 @@ function synchronizeExternalAuth(){
   const marker=readAuthChange()
   if(marker===null||marker===observedAuthChange)return false
   observedAuthChange=marker
+  revalidateChangedSession()
+  return true
+}
+function revalidateChangedSession(){
   // Unmount old account pages immediately, before verifying the shared cookie.
   replaceAuthenticatedUser(null,true)
   authReady.value=false
@@ -38,14 +44,14 @@ function synchronizeExternalAuth(){
   logoutError.value=''
   authMessage.value=''
   void checkAuth()
-  return true
 }
 window.addEventListener?.('storage',event=>{
   if(event.key===authChangeKey)synchronizeExternalAuth()
 })
 
 function replaceAuthenticatedUser(user:any, newSession=false){
-  if(newSession || Boolean(currentUser.value)!==Boolean(user) || currentUser.value?.username!==user?.username) authGeneration++
+  if(newSession || Boolean(currentUser.value)!==Boolean(user) || currentUser.value?.username!==user?.username){authGeneration++;sessionBinding=null}
+  if(!user)sessionBinding=null
   currentUser.value=user
 }
 
@@ -53,9 +59,13 @@ function validSellerUser(user:any){
   return Boolean(user&&typeof user==='object'&&!Array.isArray(user)&&typeof user.username==='string'&&user.username.trim())
 }
 
-export function acceptLogin(user:any){
-  if(!validSellerUser(user))return false
+function validSessionBinding(value:unknown):value is string{
+  return typeof value==='string'&&/^[a-f0-9]{64}$/.test(value)
+}
+export function acceptLogin(user:any,binding?:unknown){
+  if(!validSellerUser(user)||binding!==undefined&&!validSessionBinding(binding))return false
   replaceAuthenticatedUser(user,true)
+  sessionBinding=validSessionBinding(binding)?binding:null
   logoutGeneration=null
   logoutPending.value=false
   logoutError.value=''
@@ -66,18 +76,35 @@ export function acceptLogin(user:any){
 function withCredentials(init?:RequestInit):RequestInit{
   return {credentials:'include',...(init||{})}
 }
+function withSessionBinding(input:RequestInfo|URL,init?:RequestInit):RequestInit{
+  if(!sessionBinding)return withCredentials(init)
+  const headers=new Headers(init?.headers??(typeof Request!=='undefined'&&input instanceof Request?input.headers:undefined))
+  headers.set(sessionBindingHeader,sessionBinding)
+  return withCredentials({...init,headers,redirect:'error'})
+}
+function sellerProtectedRoute(url:string){
+  if(url.startsWith('/api/koshop-seller/'))return !url.startsWith('/api/koshop-seller/auth/')
+  try{
+    const target=new URL(url,location.origin)
+    return target.origin===location.origin&&target.pathname.startsWith('/api/koshop-seller/')&&!target.pathname.startsWith('/api/koshop-seller/auth/')
+  }catch{return false}
+}
+function rejectedSessionBinding(response:Response){
+  return response.status===409&&response.headers?.get('x-koshop-seller-session-changed')==='1'
+}
 
 window.fetch=async(input,init)=>{
   const url=typeof input==='string'?input:input instanceof URL?input.href:input.url
-  const protectedRoute=url.includes('/api/koshop-seller/')&&!url.includes('/auth/')
+  const protectedRoute=sellerProtectedRoute(url)
   // Storage events are asynchronous. Check the shared marker before sending
   // protected requests so stale pages cannot act under a newly changed cookie.
   if(protectedRoute&&(synchronizeExternalAuth()||!authReady.value&&!currentUser.value)){
     throw Error('卖家登录状态已变更，请重新操作')
   }
   const generation=authGeneration
-  const response=await originalFetch(input,withCredentials(init))
+  const response=await originalFetch(input,protectedRoute?withSessionBinding(input,init):withCredentials(init))
   if(protectedRoute)synchronizeExternalAuth()
+  if(protectedRoute&&generation===authGeneration&&rejectedSessionBinding(response)){revalidateChangedSession();return response}
   if(response.status===401&&generation===authGeneration&&protectedRoute){
     replaceAuthenticatedUser(null,true)
     publishAuthChange()
@@ -89,11 +116,14 @@ window.fetch=async(input,init)=>{
 
 export async function checkAuth(){
   const generation=authGeneration, sequence=++authCheckSequence
-  let user:any=null
+  let user:any=null,binding:string|null=null
   try{
     const r=await originalFetch('/api/koshop-seller/auth/me',withCredentials())
     const j=await r.json().catch(()=>({}))
-    user=r.ok&&j?.ok===true&&validSellerUser(j.user)?j.user:null
+    if(r.ok&&j?.ok===true&&validSellerUser(j.user)&&(!Object.hasOwn(j,'sessionBinding')||validSessionBinding(j.sessionBinding))){
+      user=j.user
+      binding=validSessionBinding(j.sessionBinding)?j.sessionBinding:null
+    }
   }catch{
     user=null
   }finally{
@@ -103,7 +133,8 @@ export async function checkAuth(){
   // An older auth/me response must not replace a newer session or result.
   if(synchronizeExternalAuth())return false
   if(sequence!==authCheckSequence||generation!==authGeneration)return Boolean(currentUser.value)
-  replaceAuthenticatedUser(user)
+  replaceAuthenticatedUser(user,binding!==sessionBinding)
+  sessionBinding=binding
   if(!currentUser.value&&location.pathname!='/login')navigate('/login')
   if(currentUser.value&&location.pathname==='/login')navigate('/')
   return Boolean(currentUser.value)
@@ -117,9 +148,10 @@ export async function logout(){
   logoutPending.value=true
   logoutError.value=''
   try{
-    const r=await originalFetch('/api/koshop-seller/auth/logout',withCredentials({method:'POST',signal:AbortSignal.timeout(10000)}))
+    const r=await originalFetch('/api/koshop-seller/auth/logout',withSessionBinding('/api/koshop-seller/auth/logout',{method:'POST',signal:AbortSignal.timeout(10000)}))
     const j=await r.json().catch(()=>null)
     if(synchronizeExternalAuth()||generation!==authGeneration)return false
+    if(rejectedSessionBinding(r)){revalidateChangedSession();return false}
     if(!r.ok||j?.ok!==true){
       logoutError.value='退出登录结果尚未确认，请重试。'
       return false
