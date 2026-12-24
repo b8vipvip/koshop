@@ -51,7 +51,7 @@
                 </a>
                 <video v-else-if="message.type==='video'" :src="message.url" :poster="message.thumbnailUrl" controls preload="metadata" class="max-w-full rounded-lg"></video>
                 <a v-else-if="message.type==='file'" :href="message.url" target="_blank">📎 {{message.fileName||message.content}}</a>
-                <div v-else-if="message.type==='product_card'" class="text-left"><img v-if="message.card?.cover" :src="message.card.cover" class="mb-2 max-h-32 rounded"><b>{{message.card?.title}}</b><p>¥{{message.card?.price}}</p><button class="underline" @click="openCard(message.card?.url)">查看商品</button></div><div v-else-if="message.type==='order_card'" class="text-left"><b>订单 {{message.card?.orderNo}}</b><p>{{message.card?.productTitle}}</p><p>¥{{message.card?.amount}} · {{message.card?.statusText}}</p><p>{{message.card?.createdAt}}</p><button class="underline" @click="openOrder(message.card)">查看订单</button></div><template v-else>{{ message.content }}</template>
+                <div v-else-if="message.type==='product_card'" class="text-left"><img v-if="message.card?.cover" :src="message.card.cover" class="mb-2 max-h-32 rounded"><b>{{message.card?.title}}</b><p>¥{{message.card?.price}}</p><button class="underline" @click="openCard(message.card?.url)" v-if="message.card?.url">查看商品</button></div><div v-else-if="message.type==='order_card'" class="text-left"><b>订单 {{message.card?.orderNo}}</b><p>{{message.card?.productTitle}}</p><p>¥{{message.card?.amount}} · {{message.card?.statusText}}</p><p>{{message.card?.createdAt}}</p><button class="underline" @click="openOrder(message.card)" v-if="message.card?.orderNo">查看订单</button></div><template v-else>{{ message.content }}</template>
               </div>
               <p v-if="message.sender === 'buyer'" class="mt-1 text-right text-xs text-gray-400">{{ message.readText || (message.read ? '已读' : '未读') }}</p>
             </div>
@@ -158,6 +158,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useUserAuthStore } from '../stores/userAuth'
 import { compressImage, getVideoThumbnail } from '../utils/chatMedia'
+import { publicChatOrderRoute, publicChatProductRoute } from '../utils/publicChatCardRoute.mjs'
 import { publicChatSessionKey } from '../utils/publicChatSession.mjs'
 import { listPublicChatRetryWarnings, recordPublicChatRetryWarning, clearObservedPublicChatRetryWarnings, publicChatRetryWarningPrefix } from '../utils/publicChatRetryWarning.mjs'
 import { clearPendingPublicChatRequest, getPendingPublicChatRequest, listPendingPublicChatRequests } from '../utils/publicChatIdempotency.mjs'
@@ -898,8 +899,8 @@ async function sendCard(x:any){
     sendingCard.value=false
   }
 }
-function openCard(url:string){if(url){close();location.href=url}}
-function openOrder(card:any){close();void router.push(auth.isAuthenticated?`/me/orders/${card.id}`:`/guest/orders/${card.orderNo}`)}
+function openCard(url:string){const route=publicChatProductRoute(url,location.origin);if(route){close();void router.push(route)}}
+function openOrder(card:any){const route=publicChatOrderRoute(card,auth.isAuthenticated);if(route){close();void router.push(route)}}
 
 const soon = () => alert('该功能即将上线')
 
