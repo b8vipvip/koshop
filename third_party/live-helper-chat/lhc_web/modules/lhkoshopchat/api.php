@@ -508,6 +508,10 @@ function koshopExecuteIdempotentSellerReply($chatId, $kind, $requestId, $payload
     $db = ezcDbInstance::get();
     $driver = $db->getAttribute(PDO::ATTR_DRIVER_NAME);
 
+    if ($db->inTransaction()) {
+        throw new KoshopIdempotencyException(503, '客服发送事务状态异常，请稍后重试。');
+    }
+
     // Keep only a bounded tail of expired keys. The indexed delete is capped so
     // old idempotency rows cannot turn a normal send into a large cleanup job.
     if ($driver === 'mysql') {
@@ -519,12 +523,11 @@ function koshopExecuteIdempotentSellerReply($chatId, $kind, $requestId, $payload
         }
     }
 
-    if ($db->inTransaction()) {
-        throw new KoshopIdempotencyException(503, '客服发送事务状态异常，请稍后重试。');
-    }
 
-    $db->beginTransaction();
     try {
+        if ($db->beginTransaction() !== true || !$db->inTransaction()) {
+            throw new KoshopIdempotencyException(503, '客服发送事务未启动，请稍后重试。');
+        }
         $insertSql = $driver === 'sqlite'
             ? 'INSERT OR IGNORE INTO lh_koshop_message_idempotency (chat_id, action, request_id, payload_hash, message_id, response_json, created_at, updated_at) VALUES (?, ?, ?, ?, 0, NULL, ?, ?)'
             : 'INSERT IGNORE INTO lh_koshop_message_idempotency (chat_id, action, request_id, payload_hash, message_id, response_json, created_at, updated_at) VALUES (?, ?, ?, ?, 0, NULL, ?, ?)';
@@ -560,7 +563,9 @@ function koshopExecuteIdempotentSellerReply($chatId, $kind, $requestId, $payload
                 throw new RuntimeException('Stored seller message idempotency response is invalid');
             }
             if ($matchCardIntent&&!koshopSellerCommittedCardMatches($cached,$cardIntent)) throw new KoshopIdempotencyException(409,'该发送请求 ID 已用于不同内容，请重新发送当前内容。');
-            $db->commit();
+            if ($db->commit() !== true) {
+                throw new KoshopIdempotencyException(503, '客服发送提交结果未确认，请刷新会话后确认发送结果。');
+            }
             $cached['idempotentReplay'] = true;
             return $cached;
         }
@@ -579,10 +584,17 @@ function koshopExecuteIdempotentSellerReply($chatId, $kind, $requestId, $payload
             throw new RuntimeException('Could not persist seller message idempotency response');
         }
 
-        $db->commit();
+        if ($db->commit() !== true) {
+            throw new KoshopIdempotencyException(503, '客服发送提交结果未确认，请刷新会话后确认发送结果。');
+        }
         return $response;
     } catch (Throwable $e) {
-        if ($db->inTransaction()) $db->rollBack();
+        try {
+            if ($db->inTransaction() && $db->rollBack() !== true)
+                error_log('[koshopchat] Seller message rollback could not be confirmed');
+        } catch (Throwable $rollbackError) {
+            error_log('[koshopchat] Seller message rollback failed; original send error retained');
+        }
         if ($e instanceof KoshopIdempotencyException) throw $e;
 
         $errorInfo = $e instanceof PDOException ? ($e->errorInfo ?? array()) : array();
