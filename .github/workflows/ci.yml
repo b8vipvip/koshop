@@ -388,7 +388,7 @@ jobs:
         working-directory: third_party/dujiao-next/api
         env:
           KOSHOP_TEST_POSTGRES_DSN: postgres://koshop_ci:koshop_ci_synthetic_only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/koshop_ci_ephemeral?sslmode=disable
-        run: go test -count=1 -v -run '^TestCI(PostgresReserveSendSingleWinner|PostgresMemberRankSingleWinner|PostgresAdminDeleteKeepsAccount)$' ./internal/repository
+        run: go test -count=1 -v -run '^TestCI(PostgresReserveSendSingleWinner|PostgresMemberRankSingleWinner|PostgresAdminDeleteKeepsAccount|PostgresOAuthMoveSingleBinding|PostgresEmailVerifyClaimSingleWinner)$' ./internal/repository
 
       - name: Run API tests
         working-directory: third_party/dujiao-next/api
