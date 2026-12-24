@@ -36,6 +36,33 @@ function out($payload, $status = 200) { throw new SellerReadResponse((int)$statu
 function koshopAutoAcceptChat(...$args) { if (empty($GLOBALS['readFixtureReady'])) throw new RuntimeException('A non-POST read must not accept a conversation'); $GLOBALS['readAccepted']++; }
 function koshopOperatorDisplayName($operatorId) { return 'fixture'; }
 
+// Exercise the actual admission block after shared token authentication.
+// Wrong-method and unknown actions must exit before operator or ORM access.
+$routeStart=strpos($source,'function koshopSellerRouteAdmission(');
+$routeEnd=strpos($source,'// List/health actions have no chat target.',$routeStart);
+sellerReadLogCheck($routeStart!==false&&$routeEnd>$routeStart,'Seller pre-ORM action admission must exist');
+$admissionStart=strpos($source,'$routeAdmission=koshopSellerRouteAdmission(',$routeStart);
+eval(substr($source,$routeStart,$admissionStart-$routeStart));
+$admission=substr($source,$admissionStart,$routeEnd-$admissionStart);
+$methods=['health'=>['GET','HEAD'],'unread'=>['GET'],'conversations'=>['GET'],'conversation'=>['GET'],'send-status'=>['GET'],'messages'=>['GET','POST'],'upload'=>['POST'],'cards'=>['POST'],'read'=>['POST'],'star'=>['POST'],'pin'=>['POST']];
+foreach($methods as $route=>$allowed){
+    $Params=['user_parameters_unordered'=>['action'=>$route,'id'=>'1']];
+    foreach(['GET','HEAD','POST','PUT','PATCH','DELETE','OPTIONS','TRACE',''] as $method){
+        $_SERVER['REQUEST_METHOD']=$method;
+        try{eval($admission);sellerReadLogCheck(in_array($method,$allowed,true)&&$action===$route,'Invalid method reached operator/ORM boundary');}
+        catch(SellerReadResponse $e){sellerReadLogCheck(!in_array($method,$allowed,true)&&$e->status===405,'Only supported methods may pass actual dispatch');}
+    }
+}
+foreach([[],['health'],true,1,' transfer','unknown'] as $invalid){
+    $Params=['user_parameters_unordered'=>['action'=>$invalid]];
+    $_SERVER['REQUEST_METHOD']='POST';
+    try{eval($admission);throw new RuntimeException('Malformed action reached operator/ORM boundary');}
+    catch(SellerReadResponse $e){sellerReadLogCheck($e->status===404,'Unknown/malformed action must return 404');}
+}
+foreach([null,false,''] as $missing){
+    $Params=['user_parameters_unordered'=>['action'=>$missing]];
+    $_SERVER['REQUEST_METHOD']='GET';eval($admission);sellerReadLogCheck($action==='conversations','Native absent action remains legacy inbox alias');
+}
 $action = 'read';
 $c = (object)array('id' => 1);
 $operatorId = 1;
@@ -49,6 +76,7 @@ foreach (array('GET', 'HEAD', 'PUT', 'DELETE') as $method) {
     }
 }
 
+echo "PASS seller method and action guards before operator/ORM lookup.\n";
 echo "PASS seller auto-accept and explicit-read persistence failures are observable.\n";
 
 class ezcDbInstance {
