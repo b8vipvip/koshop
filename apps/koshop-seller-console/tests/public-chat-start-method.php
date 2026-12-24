@@ -94,7 +94,7 @@ echo "PASS chat session header, legacy compatibility and conflict rejection." . 
 // Evaluate the actual pre-dispatch guard, not just the action-method helper.
 // Any invalid request must exit before reading even its session ID/credential.
 $dispatchStart = strpos($publicSource, '$action=koshopPublicAction($Params);');
-$dispatchEnd = strpos($publicSource, '$id=(int)', $dispatchStart);
+$dispatchEnd = strpos($publicSource, '$id=0;', $dispatchStart);
 publicStartGuardCheck($dispatchStart !== false && $dispatchEnd !== false, 'Public dispatch must have a guard before session lookup.');
 $dispatch = substr($publicSource, $dispatchStart, $dispatchEnd - $dispatchStart);
 function koshopPublicAction($Params) { return $Params['action']; }
@@ -113,3 +113,37 @@ foreach (['context'=>'GET','orders'=>'GET','messages'=>'GET','products'=>'GET','
 }
 publicStartGuardCheck(koshopPublicAllowedMethod('unknown') === null, 'Unknown action has no method');
 echo "PASS all public action methods before session lookup." . PHP_EOL;
+
+
+// Run the actual ID/credential guard before the ORM is reachable.
+$identityStart=strpos($publicSource,'$id=0;$hash=null;');
+$identityEnd=strpos($publicSource,"try{if(\$action==='start')",$identityStart);
+publicStartGuardCheck($identityStart!==false&&$identityEnd!==false,'Public identity guard must precede action dispatch');
+$identityGuard=substr($publicSource,$identityStart,$identityEnd-$identityStart);
+foreach ([null,0,-1,true,1.5,[],['1'],'0','01','1.0','1e2','1x',' 1',"1\n",(string)PHP_INT_MAX.'0'] as $invalid) {
+    publicStartGuardCheck(koshopPublicCanonicalChatId($invalid)===null,'Malformed chat ID fails closed');
+    $action='messages';$_GET=['id'=>$invalid];$_SERVER[$headerKey]=$fixture;
+    try {
+        eval($identityGuard);
+        publicStartGuardCheck(false,'Invalid chat ID reached the ORM boundary');
+    } catch(CapturedInvalidBody $error) {
+        publicStartGuardCheck($error->status===403,'Invalid chat ID retains the existing forbidden response');
+    }
+}
+foreach ([1,'1',PHP_INT_MAX,(string)PHP_INT_MAX] as $valid) {
+    publicStartGuardCheck(koshopPublicCanonicalChatId($valid)===(int)$valid,'Exact positive ID remains valid');
+    $action='messages';$_GET=['id'=>$valid];$_SERVER[$headerKey]=$fixture;
+    eval($identityGuard);
+    publicStartGuardCheck($id===(int)$valid&&$hash===$fixture,'Validated ID and header reach the ORM boundary');
+}
+$action='messages';$_GET=['id'=>'8'];unset($_SERVER[$headerKey]);
+try {
+    eval($identityGuard);
+    publicStartGuardCheck(false,'Missing session hash reached the ORM boundary');
+} catch(CapturedInvalidBody $error) {
+    publicStartGuardCheck($error->status===403,'Missing credential remains forbidden');
+}
+$action='start';$_GET=['id'=>['invalid'],'hash'=>['invalid']];unset($_SERVER[$headerKey]);
+eval($identityGuard);
+publicStartGuardCheck($id===0&&$hash===null,'Start never reads an unrelated query chat identity');
+echo "PASS canonical chat ID and credential before ORM lookup; start isolated." . PHP_EOL;
