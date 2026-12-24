@@ -462,17 +462,13 @@ func (s *UserAuthService) verifyCode(email, purpose, code string) (*models.Email
 }
 
 func (s *UserAuthService) sendVerifyCode(email, purpose, locale string) error {
-	latest, err := s.codeRepo.GetLatest(email, purpose)
-	if err != nil {
-		return err
-	}
+	if s.emailService == nil { return ErrEmailServiceNotConfigured }
+	return s.sendVerifyCodeWithSender(email, purpose, locale, s.emailService.SendVerifyCode)
+}
+
+func (s *UserAuthService) sendVerifyCodeWithSender(email, purpose, locale string, send func(string, string, string, string) error) error {
 	now := time.Now()
-	if latest != nil {
-		interval := time.Duration(resolveSendIntervalSeconds(s.cfg.Email.VerifyCode)) * time.Second
-		if !latest.SentAt.IsZero() && now.Sub(latest.SentAt) < interval {
-			return ErrVerifyCodeTooFrequent
-		}
-	}
+	interval := time.Duration(resolveSendIntervalSeconds(s.cfg.Email.VerifyCode)) * time.Second
 
 	code, err := randomNumericCode(resolveCodeLength(s.cfg.Email.VerifyCode))
 	if err != nil {
@@ -487,15 +483,13 @@ func (s *UserAuthService) sendVerifyCode(email, purpose, locale string) error {
 		SentAt:    now,
 		CreatedAt: now,
 	}
-	if err := s.emailService.SendVerifyCode(email, code, purpose, locale); err != nil {
-		return err
-	}
+	reserved, err := s.codeRepo.ReserveSend(record, interval)
+	if err != nil { return err }
+	if !reserved { return ErrVerifyCodeTooFrequent }
 
-	if err := s.codeRepo.Create(record); err != nil {
-		return err
-	}
-
-	return nil
+	// Retain the durable record even if delivery is uncertain: the provider
+	// may have accepted the email before a timeout, and its code must work.
+	return send(email, code, purpose, locale)
 }
 
 func normalizeEmail(email string) (string, error) {

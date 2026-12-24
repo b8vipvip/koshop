@@ -1,17 +1,20 @@
 package repository
 
 import (
+	"database/sql"
 	"errors"
 	"time"
 
 	"github.com/dujiao-next/internal/models"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 )
 
 // EmailVerifyCodeRepository 邮箱验证码数据访问接口
 type EmailVerifyCodeRepository interface {
 	Create(code *models.EmailVerifyCode) error
+	ReserveSend(code *models.EmailVerifyCode, interval time.Duration) (bool, error)
 	GetLatest(email, purpose string) (*models.EmailVerifyCode, error)
 	MarkVerified(id uint, email, purpose string, verifiedAt time.Time, maxAttempts int) (bool, error)
 	IncrementAttempt(id uint, email, purpose string, attemptedAt time.Time, maxAttempts int) (bool, error)
@@ -29,7 +32,7 @@ func NewEmailVerifyCodeRepository(db *gorm.DB) *GormEmailVerifyCodeRepository {
 
 // Create 创建验证码记录
 func (r *GormEmailVerifyCodeRepository) Create(code *models.EmailVerifyCode) error {
-	return r.db.Create(code).Error
+	return r.db.Session(&gorm.Session{Logger: logger.Default.LogMode(logger.Silent)}).Create(code).Error
 }
 
 // GetLatest 获取最新验证码记录
@@ -78,4 +81,25 @@ func (r *GormEmailVerifyCodeRepository) IncrementAttempt(id uint, email, purpose
 	result := r.activeLatestCode(id, email, purpose, attemptedAt, maxAttempts).
 		UpdateColumn("attempt_count", gorm.Expr("attempt_count + 1"))
 	return result.RowsAffected == 1, result.Error
+}
+
+// ReserveSend commits the code and cooldown before any external delivery.
+// SERIALIZABLE protects the latest-record predicate on Postgres; SQLite
+// serializes writers or returns an error. A conflict/error cannot send email.
+func (r *GormEmailVerifyCodeRepository) ReserveSend(code *models.EmailVerifyCode, interval time.Duration) (bool, error) {
+	if code == nil || code.Email == "" || code.Purpose == "" || code.Code == "" || code.SentAt.IsZero() || interval <= 0 {
+		return false, errors.New("invalid verification send reservation")
+	}
+	reserved := false
+	err := r.db.Session(&gorm.Session{Logger: logger.Default.LogMode(logger.Silent)}).Transaction(func(tx *gorm.DB) error {
+		txRepo := NewEmailVerifyCodeRepository(tx)
+		latest, err := txRepo.GetLatest(code.Email, code.Purpose)
+		if err != nil { return err }
+		if latest != nil && !latest.SentAt.IsZero() && code.SentAt.Sub(latest.SentAt) < interval { return nil }
+		if err := txRepo.Create(code); err != nil { return err }
+		reserved = true
+		return nil
+	}, &sql.TxOptions{Isolation: sql.LevelSerializable})
+	if err != nil { return false, err }
+	return reserved, nil
 }
