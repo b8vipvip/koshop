@@ -18,7 +18,7 @@ function fixture() {
     replyBody: body => resolve({ok:true,json:async()=>body}),
   }))
   const state = new Function('ref', 'computed', 'defineProps', 'fetch', 'route', 'watch', 'onMounted', 'onBeforeUnmount',
-    outputText + '\nreturn {load,detail,items,summary,error,loading,pagination,totalPages,changePage,applyFilters,summaryMoney,keyword,status};')(
+    outputText + '\nreturn {load,detail,items,summary,error,loading,pagination,totalPages,changePage,applyFilters,summaryMoney,financeRecordMoney:typeof financeRecordMoney==="undefined"?null:financeRecordMoney,financePageMoney:typeof financePageMoney==="undefined"?null:financePageMoney,keyword,status};')(
     value => ({ value }), fn => ({ get value() { return fn() } }),
     () => ({ kind: 'products', title: '商品' }), fetch, route, () => {}, () => {}, fn => { unmount = fn },
   )
@@ -133,4 +133,16 @@ test('seller can return to an available page after concurrent removal shrinks to
  f.pending[1].replyList([{id:1}],{page:1,pageSize:20,total:5})
  await back
  assert.equal(f.pagination.value.page,1)
+})
+
+test('finance shows exact per-currency totals and unavailable data without false yuan amounts',()=>{
+ const f=fixture()
+ assert.equal(f.summaryMoney('999999999999999999.99'),'¥999999999999999999.99')
+ assert.equal(f.financeRecordMoney({amount:'12.50',currency:'USD'}),'USD 12.50')
+ assert.equal(f.financeRecordMoney({amount:'0.00',currency:'CNY'}),'¥0.00')
+ assert.equal(f.financeRecordMoney({amount:null,currency:'CNY'}),'—')
+ assert.equal(f.financeRecordMoney({amount:'12.50'}),'12.50（币种未知）')
+ assert.equal(f.financePageMoney({totalIncomeByCurrency:[{currency:'CNY',amount:'0.02'},{currency:'USD',amount:'1.00'}]}),'¥0.02 / USD 1.00')
+ assert.equal(f.financePageMoney({totalIncome:null,totalIncomeByCurrency:null}),'—')
+ assert.equal(f.financePageMoney({totalIncome:'0.00',totalIncomeByCurrency:[]}),'0.00')
 })
