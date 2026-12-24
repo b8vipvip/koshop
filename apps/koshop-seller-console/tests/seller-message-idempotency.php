@@ -483,3 +483,61 @@ echo "PASS strict native card intent.\n";
 
 try{koshopSellerOrderProofForCard(['koshopType'=>'order_card','orderId'=>'7','koshopOrderAuthorization'=>['kind'=>'registered','userId'=>'18446744073709551616']]);throw new RuntimeException('Overflow seller order owner accepted');}
 catch(KoshopIdempotencyException $e){idempotencyCheck($e->httpStatus===403,'Overflow owner proof fails closed');}
+
+
+class SellerTxnFaultPDO extends PDO {
+    public string $fault='';
+    public function beginTransaction(): bool {
+        if($this->fault==='begin-false')return false;
+        return parent::beginTransaction();
+    }
+    public function commit(): bool {
+        if($this->fault==='commit-false')return false;
+        if($this->fault==='committed-false'){parent::commit();return false;}
+        return parent::commit();
+    }
+    public function rollBack(): bool {
+        if($this->fault==='rollback-throw')throw new RuntimeException('fixture rollback failed');
+        if($this->fault==='rollback-false')return false;
+        return parent::rollBack();
+    }
+    public function fixtureRollback(): bool{return parent::rollBack();}
+}
+
+foreach(['begin-false','commit-false','committed-false','rollback-throw','rollback-false'] as $fault){
+    $tx=new SellerTxnFaultPDO('sqlite::memory:',null,null,[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]);
+    ezcDbInstance::$db=$tx;
+    $tx->exec('CREATE TABLE lh_msg(id INTEGER PRIMARY KEY AUTOINCREMENT,chat_id INTEGER NOT NULL,user_id INTEGER NOT NULL,msg TEXT NOT NULL)');
+    $tx->exec('CREATE TABLE lh_koshop_message_idempotency(id INTEGER PRIMARY KEY AUTOINCREMENT,chat_id INTEGER NOT NULL,action TEXT NOT NULL,request_id TEXT NOT NULL,payload_hash TEXT NOT NULL,message_id INTEGER NOT NULL DEFAULT 0,response_json TEXT,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL,UNIQUE(chat_id,action,request_id))');
+    $writes=0;$key='seller-transaction-fixture-123';$hash=koshopSellerReplyPayloadHash('text',['content'=>'fixture']);
+    $create=function()use($tx,&$writes,$fault){
+        $writes++;
+        $tx->exec("INSERT INTO lh_msg(chat_id,user_id,msg) VALUES(7,8,'fixture')");
+        if(in_array($fault,['rollback-throw','rollback-false'],true)&&$tx->fault!=='')throw new RuntimeException('original seller persistence error');
+        return ['ok'=>true,'message'=>['id'=>(int)$tx->lastInsertId(),'content'=>'fixture']];
+    };
+    $tx->fault=$fault;
+    try{koshopExecuteIdempotentSellerReply(7,'text',$key,$hash,$create);throw new RuntimeException('False transaction result accepted as success');}
+    catch(KoshopIdempotencyException $e){idempotencyCheck($e->httpStatus===503&&!str_starts_with($fault,'rollback'),'Unconfirmed transaction must be retryable error');}
+    catch(RuntimeException $e){idempotencyCheck(str_starts_with($fault,'rollback')&&$e->getMessage()==='original seller persistence error','Rollback error cannot replace the primary failure');}
+    if(str_starts_with($fault,'rollback')){
+        idempotencyCheck($tx->inTransaction(),'Unconfirmed rollback must remain observable');
+        $tx->fixtureRollback();
+    }else idempotencyCheck(!$tx->inTransaction(),'Failed begin/commit must leave no active transaction');
+    $expected=$fault==='committed-false'?1:0;
+    idempotencyCheck((int)$tx->query('SELECT COUNT(*) FROM lh_msg')->fetchColumn()===$expected,'Only a real commit may persist the message');
+    idempotencyCheck((int)$tx->query('SELECT COUNT(*) FROM lh_koshop_message_idempotency')->fetchColumn()===$expected,'Ledger follows the actual transaction result');
+    if($fault==='begin-false')idempotencyCheck($writes===0,'Failed begin must not invoke seller mutation');
+    $tx->fault='';
+    $retry=koshopExecuteIdempotentSellerReply(7,'text',$key,$hash,$create);
+    idempotencyCheck((int)$tx->query('SELECT COUNT(*) FROM lh_msg')->fetchColumn()===1,'Same key retry leaves one durable message');
+    if($fault==='committed-false'){
+        idempotencyCheck(!empty($retry['idempotentReplay'])&&$writes===1,'Lost commit acknowledgment must replay, not duplicate');
+        $tx->fault='commit-false';
+        try{koshopExecuteIdempotentSellerReply(7,'text',$key,$hash,$create);throw new RuntimeException('Replay with unconfirmed commit returned success');}
+        catch(KoshopIdempotencyException $e){idempotencyCheck($e->httpStatus===503,'Replay must verify its read transaction commit');}
+    }
+    $tx->fault='';
+}
+ezcDbInstance::$db=$db;
+echo "PASS seller false begin/commit, ambiguous commit replay, rollback failure and exact retry.\n";
