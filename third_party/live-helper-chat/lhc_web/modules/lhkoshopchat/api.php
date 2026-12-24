@@ -1113,12 +1113,18 @@ try {
                 if (!move_uploaded_file($f['tmp_name'], $filePath)) throw new Exception('保存失败');
                 $base = rtrim(getenv('KOSHOP_UPLOAD_BASE_URL') ?: 'https://kefu.cn12.vip/var/koshop_uploads', '/');
                 $thumbUrl = $type === 'image' ? $base . '/' . $storedName : '';
+                $movedThumbnailName = null;
                 if ($thumbnailFile !== null && $thumbnailName !== null) {
                     $thumbnailPath = $dir . '/' . $thumbnailName;
                     if (move_uploaded_file($thumbnailFile['tmp_name'], $thumbnailPath)) {
                         $thumbUrl = $base . '/' . $thumbnailName;
+                        $movedThumbnailName = $thumbnailName;
+                    } else {
+                        clearstatcache(true, $thumbnailPath);
+                        if (is_link($thumbnailPath) || file_exists($thumbnailPath)) throw new RuntimeException('Unable to persist uploaded thumbnail');
                     }
                 }
+                koshopSyncStoredMediaUpload($dir, $storedName, $movedThumbnailName);
                 koshopAutoAcceptChat($c, $sellerName, $operatorId);
                 $payload = array(
                     'koshopType' => $type, 'url' => $base . '/' . $storedName, 'thumbnailUrl' => $thumbUrl,

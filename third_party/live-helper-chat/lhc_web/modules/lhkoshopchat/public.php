@@ -288,18 +288,26 @@ if($action==='upload'){
     }
 
     $filePath=rtrim($dir,'/\\\\').'/'.$storedName;
-    if(!move_uploaded_file($f['tmp_name'],$filePath)){
-        koshopRecoverFailedMediaUpload($db,$dir,$uploadId);
-        throw new Exception('保存文件失败');
-    }
-
     $base=rtrim(getenv('KOSHOP_UPLOAD_BASE_URL')?:'https://kefu.cn12.vip/var/koshop_uploads','/');
     $thumbUrl=$type==='image'?$base.'/'.$storedName:'';
-    if($thumbnailFile!==null&&$thumbnailName!==null){
-        $thumbnailPath=rtrim($dir,'/\\\\').'/'.$thumbnailName;
-        if(move_uploaded_file($thumbnailFile['tmp_name'],$thumbnailPath)){
-            $thumbUrl=$base.'/'.$thumbnailName;
+    $movedThumbnailName=null;
+    try {
+        if(!move_uploaded_file($f['tmp_name'],$filePath))throw new Exception('保存文件失败');
+        if($thumbnailFile!==null&&$thumbnailName!==null){
+            $thumbnailPath=rtrim($dir,'/\\\\').'/'.$thumbnailName;
+            if(move_uploaded_file($thumbnailFile['tmp_name'],$thumbnailPath)){
+                $thumbUrl=$base.'/'.$thumbnailName;
+                $movedThumbnailName=$thumbnailName;
+            }else{
+                clearstatcache(true,$thumbnailPath);
+                if(is_link($thumbnailPath)||file_exists($thumbnailPath))throw new RuntimeException('Unable to persist uploaded thumbnail');
+            }
         }
+        koshopSyncStoredMediaUpload($dir,$storedName,$movedThumbnailName);
+    } catch(Throwable $e) {
+        if(!koshopRecoverFailedMediaUpload($db,$dir,$uploadId))
+            error_log('[koshopchat] Buyer media storage recovery deferred for manifest '.$uploadId);
+        throw $e;
     }
     $payload=array('koshopType'=>$type,'url'=>$base.'/'.$storedName,'thumbnailUrl'=>$thumbUrl,'fileName'=>ptext(basename((string)$f['name']),255),'mimeType'=>$mime,'size'=>(int)$f['size'],'text'=>$type==='image'?'图片':'视频');
     $thumbnailHash=$thumbnailHash??'';
