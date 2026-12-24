@@ -1,4 +1,5 @@
 <?php
+ob_start();
 require_once __DIR__ . '/../../../third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/public-request-guard.php';
 
 function publicStartGuardCheck($condition, $message) {
@@ -89,3 +90,26 @@ foreach (array(
 publicStartGuardCheck(koshopPublicSessionCredential(array(),array())===null,'Missing credential must fail closed');
 publicStartGuardCheck(strpos($publicSource,'X-Koshop-Chat-Session')!==false&&strpos($publicSource,'koshopPublicSessionCredential($_GET,$_SERVER)')!==false,'Public endpoint and CORS must consume the header.');
 echo "PASS chat session header, legacy compatibility and conflict rejection." . PHP_EOL;
+
+// Evaluate the actual pre-dispatch guard, not just the action-method helper.
+// Any invalid request must exit before reading even its session ID/credential.
+$dispatchStart = strpos($publicSource, '$action=koshopPublicAction($Params);');
+$dispatchEnd = strpos($publicSource, '$id=(int)', $dispatchStart);
+publicStartGuardCheck($dispatchStart !== false && $dispatchEnd !== false, 'Public dispatch must have a guard before session lookup.');
+$dispatch = substr($publicSource, $dispatchStart, $dispatchEnd - $dispatchStart);
+function koshopPublicAction($Params) { return $Params['action']; }
+foreach (['context'=>'GET','orders'=>'GET','messages'=>'GET','products'=>'GET','send-status'=>'GET','start'=>'POST','send'=>'POST','send-card'=>'POST','upload'=>'POST'] as $action => $method) {
+    $Params=['action'=>$action];
+    foreach (['HEAD','GET','POST','DELETE','PUT','PATCH','TRACE',''] as $candidate) {
+        $_SERVER['REQUEST_METHOD']=$candidate;
+        try {
+            eval($dispatch);
+            publicStartGuardCheck($candidate === $method, 'Unsupported method passed dispatch: '.$action.' '.$candidate);
+        } catch (CapturedInvalidBody $error) {
+            publicStartGuardCheck($candidate !== $method && $error->status === 405, 'Unsupported method must return 405 before session lookup: '.$action.' '.$candidate);
+        }
+    }
+    if (function_exists('koshopPublicAllowedMethod')) publicStartGuardCheck(koshopPublicAllowedMethod($action) === $method, 'Supported action must preserve its deployed method: '.$action);
+}
+publicStartGuardCheck(koshopPublicAllowedMethod('unknown') === null, 'Unknown action has no method');
+echo "PASS all public action methods before session lookup." . PHP_EOL;
