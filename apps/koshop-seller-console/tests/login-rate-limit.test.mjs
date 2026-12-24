@@ -125,3 +125,23 @@ test('simultaneous first login attempts share initialization and count both atte
   assert.equal(reads,1)
   assert.deepEqual(results.map(x=>x.allowed).sort(),[false,true])
 })
+
+test('only loopback and explicitly trusted proxy peers may supply login IP headers', async () => {
+  const {resolveLoginClientIp}=await import('../server/login-rate-limit.mjs')
+  assert.equal(resolveLoginClientIp({'x-real-ip':'192.0.2.10'},'198.51.100.7'),'198.51.100.7')
+  assert.equal(resolveLoginClientIp({'cf-connecting-ip':'192.0.2.10'},'198.51.100.7'),'198.51.100.7')
+  assert.equal(resolveLoginClientIp({'x-real-ip':'192.0.2.10'},'198.51.100.7','198.51.100.7'),'192.0.2.10')
+  assert.equal(resolveLoginClientIp({'x-real-ip':'192.0.2.10'},'::ffff:127.0.0.1'),'192.0.2.10')
+  assert.equal(resolveLoginClientIp({'x-real-ip':'192.0.2.10, 192.0.2.11'},'127.0.0.1'),'127.0.0.1')
+  assert.equal(resolveLoginClientIp({'x-real-ip':['192.0.2.10','192.0.2.11']},'127.0.0.1'),'127.0.0.1')
+  assert.equal(resolveLoginClientIp({'x-real-ip':'192.0.2.10'},''),'unknown')
+})
+
+test('IPv6 address spellings and mapped IPv4 share one login limit bucket', async () => {
+  const limiter=createLoginRateLimiter({store:memoryStore(),maxAttempts:1,now:()=>30_000_000})
+  await limiter.load()
+  assert.equal((await limiter.consume('2001:db8::1','one')).allowed,true)
+  assert.equal((await limiter.consume('2001:0db8:0:0:0:0:0:1','two')).allowed,false)
+  assert.equal((await limiter.consume('192.0.2.1','three')).allowed,true)
+  assert.equal((await limiter.consume('::ffff:192.0.2.1','four')).allowed,false)
+})
