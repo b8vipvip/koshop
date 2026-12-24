@@ -1,5 +1,5 @@
 <?php
-header('Content-Type: application/json; charset=utf-8'); header('Cache-Control: no-store'); require_once __DIR__ . '/identity.php'; require_once __DIR__ . '/rate-limit.php'; require_once __DIR__ . '/order-card.php'; require_once __DIR__ . '/media-upload-reconciliation.php'; require_once __DIR__ . '/public-media-upload.php'; require_once __DIR__ . '/public-request-guard.php'; require_once __DIR__ . '/public-product-policy.php'; require_once __DIR__ . '/public-dujiao-policy.php'; require_once __DIR__ . '/public-idempotency.php'; require_once __DIR__ . '/unread-cache.php'; require_once __DIR__ . '/chat-content-url.php'; require_once __DIR__ . '/message-page-request.php';
+header('Content-Type: application/json; charset=utf-8'); header('Cache-Control: no-store'); require_once __DIR__ . '/identity.php'; require_once __DIR__ . '/rate-limit.php'; require_once __DIR__ . '/order-card.php'; require_once __DIR__ . '/media-upload-reconciliation.php'; require_once __DIR__ . '/public-media-upload.php'; require_once __DIR__ . '/media-upload-validation.php'; require_once __DIR__ . '/public-request-guard.php'; require_once __DIR__ . '/public-product-policy.php'; require_once __DIR__ . '/public-dujiao-policy.php'; require_once __DIR__ . '/public-idempotency.php'; require_once __DIR__ . '/unread-cache.php'; require_once __DIR__ . '/chat-content-url.php'; require_once __DIR__ . '/message-page-request.php';
 $origin=$_SERVER['HTTP_ORIGIN']??''; if(in_array($origin,array('https://shop.cn12.vip','https://www.shop.cn12.vip'),true)||preg_match('#^https?://localhost(?::\d+)?$#',$origin)){header('Access-Control-Allow-Origin: '.$origin);header('Vary: Origin');} header('Access-Control-Allow-Methods: GET, POST, OPTIONS');header('Access-Control-Allow-Headers: Content-Type, Authorization, X-Koshop-Chat-Session, X-Koshop-Chat-Pending-Protocol');if(($_SERVER['REQUEST_METHOD']??'')==='OPTIONS'){http_response_code(204);exit;}
 function pout($v,$code=200){http_response_code($code);echo json_encode($v,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES);exit;}
 function pbody($maxBytes=16384){
@@ -230,31 +230,29 @@ if($action==='upload'){
     if($contentLength>54*1024*1024)pout(array('ok'=>false,'message'=>'上传请求不能超过 54MB'),413);
     if(($_SERVER['REQUEST_METHOD']??'')!=='POST'||!isset($_FILES['file']))pout(array('ok'=>false,'message'=>'请选择文件'),422);
     $requestId=koshopPublicRequireIdempotencyKey($_POST['requestId']??'');
-    $f=$_FILES['file'];
-    if((int)$f['error']!==UPLOAD_ERR_OK)pout(array('ok'=>false,'message'=>'上传失败'),422);
-    $type=(string)($_POST['type']??'file');
-    $allowed=array('image'=>array('image/jpeg'=>'jpg','image/png'=>'png','image/gif'=>'gif','image/webp'=>'webp'),'video'=>array('video/mp4'=>'mp4','video/webm'=>'webm','video/quicktime'=>'mov'));
-    if(!isset($allowed[$type]))pout(array('ok'=>false,'message'=>'暂不支持该文件类型'),422);
-    $max=$type==='image'?10485760:52428800;
-    if((int)$f['size']>$max)pout(array('ok'=>false,'message'=>$type==='image'?'图片不能超过 10MB':'视频不能超过 50MB'),422);
-    $mime=(new finfo(FILEINFO_MIME_TYPE))->file($f['tmp_name']);
-    if(!isset($allowed[$type][$mime]))pout(array('ok'=>false,'message'=>'文件格式不支持'),422);
+    $type=$_POST['type']??'file';
+    if(!in_array($type,array('image','video'),true))pout(array('ok'=>false,'message'=>'暂不支持该文件类型'),422);
+    $validated=koshopValidateMediaUploadPart($_FILES['file'],$type);
+    if(!$validated['ok'])pout(array('ok'=>false,'message'=>$validated['message']),$validated['status']);
+    $f=$validated['file'];$mime=$validated['mime'];
     $fileHash=hash_file('sha256',$f['tmp_name']);
     if(!is_string($fileHash)||$fileHash==='')throw new Exception('无法校验上传文件内容');
 
     $dir=getenv('KOSHOP_UPLOAD_DIR')?:dirname(__DIR__,3).'/var/koshop_uploads';
     if(!is_dir($dir)&&!mkdir($dir,0750,true)&&!is_dir($dir))throw new Exception('无法创建上传目录');
-    $storedName=bin2hex(random_bytes(20)).'.'.$allowed[$type][$mime];
+    $storedName=bin2hex(random_bytes(20)).'.'.$validated['extension'];
     $thumbnailFile=null;
     $thumbnailName=null;
-    if($type==='video'&&isset($_FILES['thumbnail'])&&(int)$_FILES['thumbnail']['error']===UPLOAD_ERR_OK){
-        $tf=$_FILES['thumbnail'];
-        $tm=(new finfo(FILEINFO_MIME_TYPE))->file($tf['tmp_name']);
-        if(in_array($tm,array('image/jpeg','image/webp'),true)&&$tf['size']<=2097152){
-            $thumbnailFile=$tf;
-            $thumbnailHash=hash_file('sha256',$tf['tmp_name']);
-            if(!is_string($thumbnailHash))$thumbnailHash='';
-            $thumbnailName=bin2hex(random_bytes(20)).($tm==='image/webp'?'.webp':'.jpg');
+    if($type==='video'&&isset($_FILES['thumbnail'])){
+        $thumb=koshopValidateMediaUploadPart($_FILES['thumbnail'],'thumbnail');
+        // A malformed optional thumbnail never opens an arbitrary path,
+        // creates a manifest claim or prevents the valid primary video.
+        if($thumb['ok']){
+            $tf=$thumb['file'];$thumbnailHash=hash_file('sha256',$tf['tmp_name']);
+            if(is_string($thumbnailHash)&&$thumbnailHash!==''){
+                $thumbnailFile=$tf;
+                $thumbnailName=bin2hex(random_bytes(20)).'.'.$thumb['extension'];
+            }
         }
     }
 
