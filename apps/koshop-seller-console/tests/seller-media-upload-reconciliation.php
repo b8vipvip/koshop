@@ -17,6 +17,8 @@ mediaReconcileCheck(koshopResolveConfiguredMediaUploadDirectory($configuredDir) 
     'Configured media directory must resolve to its canonical path');
 mediaReconcileCheck(strpos(file_get_contents(dirname(__DIR__, 3) . '/third_party/live-helper-chat/lhc_web/modules/lhcron/koshop_media_uploads.php'), 'koshopResolveConfiguredMediaUploadDirectory()') !== false,
     'Cron must use the explicit configured media directory resolver');
+mediaReconcileCheck(strpos(file_get_contents(dirname(__DIR__, 3) . '/third_party/live-helper-chat/lhc_web/modules/lhcron/koshop_media_uploads.php'), '$retentionSeconds, 500, true)') !== false,
+    'Cron must opt in to durable attached purge rotation');
 @rmdir($configuredDir);
 
 
@@ -328,6 +330,62 @@ function verifyMediaClaimRace(MediaClaimRaceDb $db): void {
         file_put_contents($guard,'koshop-media-upload:'.$uploadId."\\n");
         mediaReconcileCheck(koshopRecoverFailedMediaUpload($db,$dir,$uploadId),'Correct guard can be removed on retry');
         mediaReconcileCheck(!file_exists($guard)&&is_file($dir.'/'.$file)&&koshopMediaUploadState($db,$uploadId)===1,'Attached files and manifest remain untouched');
+        // Use the existing LHC table shape, isolated as a temporary table.
+        $db->exec($driver==='mysql'
+            ? 'CREATE TEMPORARY TABLE lh_chat_config (`identifier` VARCHAR(50) PRIMARY KEY,`value` TEXT NOT NULL,`type` INTEGER NOT NULL,`hidden` INTEGER NOT NULL,`explain` VARCHAR(250) NOT NULL) ENGINE=InnoDB'
+            : 'CREATE TEMPORARY TABLE lh_chat_config (`identifier` TEXT PRIMARY KEY,`value` TEXT NOT NULL,`type` INTEGER NOT NULL,`hidden` INTEGER NOT NULL,`explain` TEXT NOT NULL)');
+        // Remove the preceding old attachment metadata (never the media).
+        $initial=koshopPurgeAttachedMediaUploadMetadata($db,$dir,200000,86400,500,true);
+        mediaReconcileCheck($initial['deleted_rows']===1 && is_file($dir.'/'.$file),'First old attachment metadata is removable');
+        $blocked=[];
+        for($i=0;$i<4;$i++){
+            $name=str_pad(dechex(100+$i),40,'0',STR_PAD_LEFT).'.jpg';
+            $id=koshopRegisterMediaUpload($db,7,'blocked-attachment-'.$i,$name,null,1000,$dir);
+            koshopMarkMediaUploadAttached($db,$id,1001);
+            file_put_contents($dir.'/'.koshopMediaUploadGuardName($id),'damaged fixture '.$i);
+            file_put_contents($dir.'/'.$name,'attached fixture '.$i);
+            $blocked[]=array($id,$name);
+        }
+        $goodFile=str_repeat('b',40).'.jpg';
+        $good=koshopRegisterMediaUpload($db,7,'good-after-blocked',$goodFile,null,1000,$dir);
+        koshopMarkMediaUploadAttached($db,$good,1001);
+        file_put_contents($dir.'/'.$goodFile,'attached good fixture');
+        $recent=koshopRegisterMediaUpload($db,7,'recent-attachment',str_repeat('c',40).'.jpg',null,200000,$dir);
+        koshopMarkMediaUploadAttached($db,$recent,200000);
+        $pending=koshopRegisterMediaUpload($db,7,'pending-attachment',str_repeat('d',40).'.jpg',null,1000,$dir);
+        $first=koshopPurgeAttachedMediaUploadMetadata($db,$dir,200000,86400,2,true);
+        mediaReconcileCheck($first['failed']===2 && $first['deleted_rows']===0,'First batch is entirely blocked');
+        $checkpoint=$db->query("SELECT `value`,`hidden` FROM lh_chat_config WHERE `identifier`='koshop_media_attached_purge_cursor_v1'")->fetch(PDO::FETCH_ASSOC);
+        $value=json_decode($checkpoint['value'],true);
+        mediaReconcileCheck((int)$checkpoint['hidden']===1 && $value['updated_at']===1001 && $value['id']>0,'Persist indexed keyset cursor without attachment data');
+        $second=koshopPurgeAttachedMediaUploadMetadata($db,$dir,200000,86400,2,true);
+        mediaReconcileCheck($second['failed']===2 && $second['deleted_rows']===0,'Second pass must reach different tied timestamps');
+        $third=koshopPurgeAttachedMediaUploadMetadata($db,$dir,200000,86400,2,true);
+        mediaReconcileCheck($third['deleted_rows']===1 && $third['failed']===0,'Later valid attachment must not be starved');
+        mediaReconcileCheck(koshopMediaUploadState($db,$good)===null && is_file($dir.'/'.$goodFile),'Purge removes metadata, never attached media');
+        mediaReconcileCheck(koshopMediaUploadState($db,$recent)===1 && koshopMediaUploadState($db,$pending)===0,'Recent and pending manifests remain outside retention selection');
+        foreach($blocked as [$id,$name]){
+            mediaReconcileCheck(koshopMediaUploadState($db,$id)===1 && is_file($dir.'/'.$name),'Blocked attached metadata and file remain');
+        }
+        mediaReconcileCheck((int)$db->query('SELECT COUNT(*) FROM lh_koshop_media_uploads WHERE state = 1 AND updated_at = 1001')->fetchColumn()===4,'Retry order must not rewrite attachment timestamps');
+        // Once the sweep wraps, a repaired guard from the first page is retried.
+        file_put_contents($dir.'/'.koshopMediaUploadGuardName($blocked[0][0]),'koshop-media-upload:'.$blocked[0][0]."\\n");
+        $repair=koshopPurgeAttachedMediaUploadMetadata($db,$dir,200001,86400,2,true);
+        mediaReconcileCheck($repair['deleted_rows']===1 && $repair['failed']===1 && koshopMediaUploadState($db,$blocked[0][0])===null,'Wrapping retries repaired earlier entries');
+        mediaReconcileCheck(is_file($dir.'/'.$blocked[0][1]),'Repaired guard does not delete attached media');
+        // Corrupted owned checkpoint starts a bounded fresh scan, not a delete-all.
+        $db->exec("UPDATE lh_chat_config SET `value`='corrupt' WHERE `identifier`='koshop_media_attached_purge_cursor_v1'");
+        $reset=koshopPurgeAttachedMediaUploadMetadata($db,$dir,200002,86400,1,true);
+        mediaReconcileCheck($reset['failed']===1 && $reset['deleted_rows']===0,'Corrupted owned cursor starts a bounded scan');
+        $saved=json_decode($db->query("SELECT `value` FROM lh_chat_config WHERE `identifier`='koshop_media_attached_purge_cursor_v1'")->fetchColumn(),true);
+        mediaReconcileCheck(is_int($saved['id']) && $saved['updated_at']===1001,'Corrupted cursor is repaired transactionally');
+        // An unexpected record using the reserved key is never overwritten.
+        $db->exec("UPDATE lh_chat_config SET `hidden`=0 WHERE `identifier`='koshop_media_attached_purge_cursor_v1'");
+        $refused=false;
+        try{koshopPurgeAttachedMediaUploadMetadata($db,$dir,200002,86400,2,true);}
+        catch(RuntimeException $e){$refused=strpos($e->getMessage(),'cursor key is not owned')!==false;}
+        mediaReconcileCheck($refused && koshopMediaUploadState($db,$blocked[1][0])===1,'Unexpected checkpoint ownership fails closed');
+        echo 'PASS durable attached purge fairness (' . $driver . ')' . PHP_EOL;
         echo 'PASS pending media claim and verified attached guard cleanup (' . $driver . ')' . PHP_EOL;
     } finally {
         foreach(glob($dir.'/{,.}*',GLOB_BRACE)?:[] as $path) if(is_file($path)||is_link($path))unlink($path);
