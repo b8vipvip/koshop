@@ -1,7 +1,8 @@
 import { defineStore } from 'pinia'
-import { ref, computed } from 'vue'
+import { ref, computed, watch, onScopeDispose } from 'vue'
 import { useRouter } from 'vue-router'
 import { userAuthAPI } from '../api'
+import { bindStorefrontAuthToken } from '../api/client'
 
 export const useUserAuthStore = defineStore('user-auth', () => {
     const router = useRouter()
@@ -41,6 +42,9 @@ export const useUserAuthStore = defineStore('user-auth', () => {
         }
     } catch { /* invalid hydration never becomes reactive authentication */ }
     const user = ref<any>(parsedUser)
+    bindStorefrontAuthToken(token.value || null)
+    // Includes authorized same-account token rotation from the 2FA view.
+    watch(token, value => bindStorefrontAuthToken(value || null), { flush: 'sync' })
     const loading = ref(false)
 
     // 2FA 挑战中间状态（不持久化到 localStorage）
@@ -63,12 +67,14 @@ export const useUserAuthStore = defineStore('user-auth', () => {
     const beginOperation = (credential = false) => {
         if (credential) invalidateCredentialIntent()
         const owner = Symbol()
+        const storedAtDispatch = localStorage.getItem('user_token')
         activeOperations.add(owner)
         if (credential) credentialOwner = owner
         refreshLoading()
         return {
-            assertCurrent: () => {
-                if (!activeOperations.has(owner) || (credential && credentialOwner !== owner)) {
+            assertCurrent: (checkStorage = true) => {
+                if (!activeOperations.has(owner) || (credential && credentialOwner !== owner)
+                    || (checkStorage && localStorage.getItem('user_token') !== storedAtDispatch)) {
                     throw Object.assign(new Error('登录操作已取消或被替换，请重新操作。'), { code: 'STALE_AUTH_INTENT' })
                 }
             },
@@ -85,8 +91,8 @@ export const useUserAuthStore = defineStore('user-auth', () => {
     }
 
     const setToken = (newToken: string) => {
-        token.value = newToken
         localStorage.setItem('user_token', newToken)
+        token.value = newToken
     }
 
     const setUser = (newUser: any) => {
@@ -104,15 +110,44 @@ export const useUserAuthStore = defineStore('user-auth', () => {
         setUser(data.user)
     }
 
-    const clearAuth = () => {
+    const clearLocalAuth = () => {
         activeOperations.clear()
         credentialOwner = null
         refreshLoading()
         clearChallengeState()
         token.value = ''
         user.value = null
-        localStorage.removeItem('user_token')
-        localStorage.removeItem('user_profile')
+    }
+    const clearAuth = () => {
+        const ownedToken = token.value
+        const ownedProfile = localStorage.getItem('user_profile')
+        clearLocalAuth()
+        // An old tab may log out before the asynchronous storage notification.
+        // Never delete a newer session owned by another tab.
+        if (ownedToken && localStorage.getItem('user_token') === ownedToken) {
+            localStorage.removeItem('user_token')
+            if (localStorage.getItem('user_token') === null && localStorage.getItem('user_profile') === ownedProfile) {
+                localStorage.removeItem('user_profile')
+            }
+        }
+    }
+
+    const onExternalAuthChange = (event: StorageEvent) => {
+        if (event.storageArea && event.storageArea !== localStorage) return
+        if (event.key !== null && event.key !== 'user_token') return
+        const stored = localStorage.getItem('user_token') || ''
+        if (stored === token.value) return
+        const wasAuthenticated = Boolean(token.value)
+        // Do not adopt another tab's identity or edit its stored credentials.
+        // Clear this view and require its own explicit authentication again.
+        clearLocalAuth()
+        if (wasAuthenticated && router.currentRoute.value.meta.requiresUserAuth) {
+            void router.replace('/auth/login')
+        }
+    }
+    if (typeof window !== 'undefined') {
+        window.addEventListener('storage', onExternalAuthChange)
+        onScopeDispose(() => window.removeEventListener('storage', onExternalAuthChange))
     }
 
     const sendVerifyCode = async (payload: any) => {
@@ -122,7 +157,7 @@ export const useUserAuthStore = defineStore('user-auth', () => {
             operation.assertCurrent()
             return true
         } catch (error) {
-            operation.assertCurrent()
+            operation.assertCurrent(false)
             throw error
         } finally {
             operation.finish()
@@ -144,7 +179,7 @@ export const useUserAuthStore = defineStore('user-auth', () => {
             }
             return true
         } catch (error) {
-            operation.assertCurrent()
+            operation.assertCurrent(false)
             throw error
         } finally {
             operation.finish()
@@ -164,7 +199,7 @@ export const useUserAuthStore = defineStore('user-auth', () => {
             operation.assertCurrent()
             return handleLoginResponse(response.data.data)
         } catch (error) {
-            operation.assertCurrent()
+            operation.assertCurrent(false)
             throw error
         } finally {
             operation.finish()
@@ -186,7 +221,7 @@ export const useUserAuthStore = defineStore('user-auth', () => {
             clearChallengeState()
             return true
         } catch (error) {
-            operation.assertCurrent()
+            operation.assertCurrent(false)
             throw error
         } finally {
             operation.finish()
@@ -215,7 +250,7 @@ export const useUserAuthStore = defineStore('user-auth', () => {
             operation.assertCurrent()
             return handleLoginResponse(response.data.data)
         } catch (error) {
-            operation.assertCurrent()
+            operation.assertCurrent(false)
             throw error
         } finally {
             operation.finish()
@@ -230,7 +265,7 @@ export const useUserAuthStore = defineStore('user-auth', () => {
             operation.assertCurrent()
             return handleLoginResponse(response.data.data)
         } catch (error) {
-            operation.assertCurrent()
+            operation.assertCurrent(false)
             throw error
         } finally {
             operation.finish()
@@ -245,7 +280,7 @@ export const useUserAuthStore = defineStore('user-auth', () => {
             operation.assertCurrent()
             return handleLoginResponse(response.data.data)
         } catch (error) {
-            operation.assertCurrent()
+            operation.assertCurrent(false)
             throw error
         } finally {
             operation.finish()
@@ -259,7 +294,7 @@ export const useUserAuthStore = defineStore('user-auth', () => {
             operation.assertCurrent()
             return true
         } catch (error) {
-            operation.assertCurrent()
+            operation.assertCurrent(false)
             throw error
         } finally {
             operation.finish()

@@ -19,7 +19,7 @@ function fixture(fetchImpl,{schedule=setTimeout,cancel=clearTimeout}={}){
   const source=readFileSync(new URL('../src/api/client.ts',import.meta.url),'utf8')
     .replace(/^import .*$/gm,'').replace(/import\.meta\.env\.VITE_API_BASE_URL/g,"''")
     .replace(/export (interface|const)/g,'$1').replace(/^export \{.*\}$/gm,'').replace(/^export default api$/gm,'')
-  const clients=new Function('i18n','fetch','localStorage','window','console','setTimeout','clearTimeout',stripTypeScriptTypes(source)+'\nreturn {api,userApi}')(i18n,fetchImpl,localStorage,window,quietConsole,schedule,cancel)
+  const clients=new Function('i18n','fetch','localStorage','window','console','setTimeout','clearTimeout',stripTypeScriptTypes(source)+'\nreturn {api,userApi,bindStorefrontAuthToken:typeof bindStorefrontAuthToken==="function"?bindStorefrontAuthToken:()=>{}}')(i18n,fetchImpl,localStorage,window,quietConsole,schedule,cancel)
   const switchAccount=()=>{localStorage.setItem('user_token','synthetic-token-b');localStorage.setItem('user_profile','{"id":"2"}')}
   const assertCurrent=()=>{assert.equal(localStorage.getItem('user_token'),'synthetic-token-b');assert.equal(localStorage.getItem('user_profile'),'{"id":"2"}');assert.equal(window.location.href,'/account')}
   return {...clients,localStorage,window,switchAccount,assertCurrent}
@@ -202,4 +202,35 @@ test('successful HTTP status with malformed JSON shape is never a business succe
   }
   const legacy=fixture(async()=>new Response('{"data":{"id":1}}'))
   assert.deepEqual((await legacy.userApi.get('/me')).data.data,{id:1})
+})
+
+
+test('old tab cannot dispatch with newer storage account before the storage event and credential flows inherit no bearer',async()=>{
+  const calls=[]
+  const f=fixture(async(url,options)=>{
+    calls.push({url,auth:new Headers(options.headers).get('authorization')})
+    return new Response('{"status_code":0,"data":{"id":2}}')
+  })
+  f.bindStorefrontAuthToken('synthetic-token-a')
+  f.switchAccount()
+  await assert.rejects(f.userApi.get('/me'),err=>err.code==='STALE_AUTH_SCOPE')
+  assert.deepEqual(calls,[])
+  await f.userApi.post('/auth/login',{email:'synthetic'})
+  assert.equal(calls[0].auth,null)
+  f.bindStorefrontAuthToken('synthetic-token-b')
+  await f.userApi.get('/me')
+  assert.equal(calls[1].auth,'Bearer synthetic-token-b')
+})
+
+test('tab binding generation invalidates A→B→A requests even when current storage token equals original',async()=>{
+  const delayed=deferred()
+  const f=fixture(async()=>delayed.promise)
+  f.bindStorefrontAuthToken('synthetic-token-a')
+  const old=f.userApi.get('/me')
+  f.switchAccount()
+  f.bindStorefrontAuthToken('synthetic-token-b')
+  f.localStorage.setItem('user_token','synthetic-token-a')
+  f.bindStorefrontAuthToken('synthetic-token-a')
+  delayed.resolve(new Response('{"status_code":0,"data":{"id":1}}'))
+  await assert.rejects(old,error=>error.code==='STALE_AUTH_SCOPE')
 })
