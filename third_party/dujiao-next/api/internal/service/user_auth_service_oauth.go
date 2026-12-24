@@ -200,7 +200,7 @@ func (s *UserAuthService) loginWithVerifiedTelegram(verified *TelegramIdentityVe
 			CreatedAt:      time.Now(),
 			UpdatedAt:      time.Now(),
 		}
-		if err := s.userOAuthIdentityRepo.Create(identity); err != nil {
+		if err := s.userOAuthIdentityRepo.CreateForCurrentUser(identity, user); err != nil {
 			existing, getErr := s.userOAuthIdentityRepo.GetByProviderUserID(verified.Provider, verified.ProviderUserID)
 			if getErr != nil {
 				return nil, err
@@ -297,9 +297,8 @@ func (s *UserAuthService) BindTelegramMiniApp(input BindTelegramMiniAppInput) (*
 }
 
 func (s *UserAuthService) bindVerifiedTelegram(userID uint, verified *TelegramIdentityVerified) (*models.UserOAuthIdentity, error) {
-	if _, err := s.getActiveUserByID(userID); err != nil {
-		return nil, err
-	}
+	user, err := s.getActiveUserByID(userID)
+	if err != nil { return nil, err }
 
 	occupied, err := s.getTelegramIdentityByVerifiedID(verified)
 	if err != nil {
@@ -327,7 +326,7 @@ func (s *UserAuthService) bindVerifiedTelegram(userID uint, verified *TelegramId
 			CreatedAt:      time.Now(),
 			UpdatedAt:      time.Now(),
 		}
-		if err := s.userOAuthIdentityRepo.Create(current); err != nil {
+		if err := s.userOAuthIdentityRepo.CreateForCurrentUser(current, user); err != nil {
 			return nil, err
 		}
 		return current, nil
@@ -510,7 +509,7 @@ func (s *UserAuthService) provisionTelegramChannelIdentity(verified *TelegramIde
 		CreatedAt:      time.Now(),
 		UpdatedAt:      time.Now(),
 	}
-	if err := s.userOAuthIdentityRepo.Create(identity); err != nil {
+	if err := s.userOAuthIdentityRepo.CreateForCurrentUser(identity, user); err != nil {
 		existing, getErr := s.userOAuthIdentityRepo.GetByProviderUserID(verified.Provider, verified.ProviderUserID)
 		if getErr != nil {
 			return nil, nil, false, err
@@ -585,7 +584,7 @@ func (s *UserAuthService) bindTelegramIdentityToUser(targetUser *models.User, ve
 		CreatedAt:      time.Now(),
 		UpdatedAt:      time.Now(),
 	}
-	if err := s.userOAuthIdentityRepo.Create(identity); err != nil {
+	if err := s.userOAuthIdentityRepo.CreateForCurrentUser(identity, targetUser); err != nil {
 		return nil, nil, 0, err
 	}
 	return targetUser, identity, 0, nil
