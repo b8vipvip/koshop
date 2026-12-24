@@ -80,6 +80,7 @@ type UserTOTPSetupResult struct {
 
 // UserTOTPEnableResult /me/2fa/enable 响应
 type UserTOTPEnableResult struct {
+	TokenVersion uint64 `json:"-"`
 	EnabledAt     time.Time `json:"enabled_at"`
 	RecoveryCodes []string  `json:"recovery_codes"`
 	// 启用 2FA 时同步 bump TokenVersion 强制其他设备下线，因此当前 session 也需要换发新的 JWT
@@ -159,9 +160,10 @@ func (s *UserTOTPService) Setup(userID uint) (*UserTOTPSetupResult, error) {
 }
 
 // Enable 校验首次 code，启用 2FA，生成恢复码
-func (s *UserTOTPService) Enable(userID uint, code string) (*UserTOTPEnableResult, error) {
+func (s *UserTOTPService) Enable(userID uint, tokenVersion uint64, code string) (*UserTOTPEnableResult, error) {
 	prepared, err := enableTOTPFor(s, totpEnableInput{
 		accountID:         userID,
+		tokenVersion:      tokenVersion,
 		encKey:            s.encKey,
 		code:              code,
 		recoveryCodeCount: userTotpRecoveryCodeCount,
@@ -170,7 +172,7 @@ func (s *UserTOTPService) Enable(userID uint, code string) (*UserTOTPEnableResul
 	if err != nil {
 		return nil, err
 	}
-	return &UserTOTPEnableResult{EnabledAt: prepared.enabledAt, RecoveryCodes: prepared.recoveryCodes}, nil
+	return &UserTOTPEnableResult{EnabledAt: prepared.enabledAt, RecoveryCodes: prepared.recoveryCodes, TokenVersion: prepared.tokenVersion + 1}, nil
 }
 
 // Disable 关闭 2FA
@@ -367,6 +369,7 @@ func (s *UserTOTPService) loadTOTPEnableSubject(userID uint) (totpEnableSubject,
 	}
 	return totpEnableSubject{
 		exists:           true,
+		tokenVersion:     user.TokenVersion,
 		enabledAt:        user.TOTPEnabledAt,
 		pendingSecret:    user.TOTPPendingSecret,
 		pendingExpiresAt: user.TOTPPendingExpiresAt,
@@ -374,7 +377,10 @@ func (s *UserTOTPService) loadTOTPEnableSubject(userID uint) (totpEnableSubject,
 }
 
 func (s *UserTOTPService) updateTOTPEnabledFromPrepared(userID uint, result *totpEnableResult) error {
-	return s.userRepo.UpdateTOTPEnabled(userID, result.encryptedSecret, result.enabledAt, result.recoveryCodesJSON)
+	changed, err := s.userRepo.UpdateTOTPEnabledIfCurrent(userID, result.tokenVersion, result.pendingSecret, result.pendingExpiry, result.checkedAt, result.encryptedSecret, result.enabledAt, result.recoveryCodesJSON)
+	if err != nil { return err }
+	if !changed { return ErrInvalidCredentials }
+	return nil
 }
 
 func (s *UserTOTPService) clearTOTPEnableFailures(userID uint) {
