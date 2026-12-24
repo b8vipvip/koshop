@@ -47,6 +47,7 @@ type UserRepository interface {
 	// TOTP 相关
 	UpdateTOTPPending(userID uint, encSecret string, expiresAt time.Time) error
 	UpdateTOTPEnabled(userID uint, encSecret string, enabledAt time.Time, recoveryCodesJSON string) error
+	UpdateTOTPEnabledIfCurrent(id uint, tokenVersion uint64, pendingSecret string, pendingExpiry, checkedAt time.Time, encSecret string, enabledAt time.Time, recoveryCodesJSON string) (bool, error)
 	ReplaceRecoveryCodesIfCurrent(userID uint, expectedJSON string, enabledAt time.Time, tokenVersion uint64, replacementJSON string) (bool, error)
 	ClearTOTP(userID uint) error
 }
@@ -425,5 +426,23 @@ func (r *GormUserRepository) UpdateAdminUserIfCurrent(id uint, version uint64, e
 	}
 	fields["updated_at"] = at
 	result := r.db.Model(&models.User{}).Where("id = ? AND token_version = ? AND email = ? AND status = ?", id, version, email, status).Updates(fields)
+	return result.RowsAffected == 1, result.Error
+}
+
+// UpdateTOTPEnabledIfCurrent consumes exactly the pending setup and account
+// generation verified by the request; a concurrent reset or replacement wins.
+func (r *GormUserRepository) UpdateTOTPEnabledIfCurrent(id uint, tokenVersion uint64, pendingSecret string, pendingExpiry, checkedAt time.Time, encSecret string, enabledAt time.Time, recoveryCodesJSON string) (bool, error) {
+	if id == 0 || pendingSecret == "" || encSecret == "" || checkedAt.IsZero() || !pendingExpiry.After(checkedAt) {
+		return false, nil
+	}
+	q := r.db.Model(&models.User{}).Where("id = ? AND token_version = ? AND totp_enabled_at IS NULL AND totp_pending_secret = ? AND totp_pending_expires_at = ? AND totp_pending_expires_at > ?", id, tokenVersion, pendingSecret, pendingExpiry, checkedAt)
+	q = q.Where("LOWER(status) = ?", constants.UserStatusActive)
+	result := q.Updates(map[string]interface{}{
+		"totp_secret": encSecret, "totp_enabled_at": enabledAt,
+		"totp_pending_secret": "", "totp_pending_expires_at": nil,
+		"recovery_codes": recoveryCodesJSON,
+		"token_version": gorm.Expr("token_version + 1"),
+		"token_invalid_before": enabledAt,
+	})
 	return result.RowsAffected == 1, result.Error
 }

@@ -8,6 +8,7 @@ import (
 )
 
 type totpEnableInput struct {
+	tokenVersion uint64
 	accountID         uint
 	encKey            []byte
 	pendingSecret     string
@@ -21,6 +22,10 @@ type totpEnableInput struct {
 }
 
 type totpEnableResult struct {
+	tokenVersion uint64
+	pendingSecret string
+	pendingExpiry time.Time
+	checkedAt time.Time
 	encryptedSecret   string
 	recoveryCodes     []string
 	recoveryCodesJSON string
@@ -28,6 +33,7 @@ type totpEnableResult struct {
 }
 
 type totpEnableSubject struct {
+	tokenVersion uint64
 	exists           bool
 	enabledAt        *time.Time
 	pendingSecret    string
@@ -51,6 +57,9 @@ func enableTOTPFor(store totpEnableStore, input totpEnableInput) (*totpEnableRes
 	if !subject.exists {
 		return nil, ErrNotFound
 	}
+	if subject.tokenVersion != input.tokenVersion {
+		return nil, ErrInvalidCredentials
+	}
 	if subject.enabledAt != nil {
 		return nil, ErrTOTPAlreadyEnabled
 	}
@@ -65,6 +74,10 @@ func enableTOTPFor(store totpEnableStore, input totpEnableInput) (*totpEnableRes
 	if err != nil {
 		return nil, err
 	}
+	result.tokenVersion = subject.tokenVersion
+	result.pendingSecret = subject.pendingSecret
+	result.pendingExpiry = *subject.pendingExpiresAt
+	result.checkedAt = input.now()
 	if err := store.updateTOTPEnabledFromPrepared(input.accountID, result); err != nil {
 		return nil, err
 	}

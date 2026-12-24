@@ -41,6 +41,7 @@ type AdminRepository interface {
 	// TOTP 相关
 	UpdateTOTPPending(adminID uint, encSecret string, expiresAt time.Time) error
 	UpdateTOTPEnabled(adminID uint, encSecret string, enabledAt time.Time, recoveryCodesJSON string) error
+	UpdateTOTPEnabledIfCurrent(id uint, tokenVersion uint64, pendingSecret string, pendingExpiry, checkedAt time.Time, encSecret string, enabledAt time.Time, recoveryCodesJSON string) (bool, error)
 	ReplaceRecoveryCodesIfCurrent(adminID uint, expectedJSON string, enabledAt time.Time, tokenVersion uint64, replacementJSON string) (bool, error)
 	ClearTOTP(adminID uint) error
 
@@ -292,4 +293,19 @@ func (r *GormAdminRepository) DeleteAuthzIfCurrent(operatorID, id uint, tokenVer
 	}, &sql.TxOptions{Isolation: sql.LevelSerializable})
 	if err != nil { return false, err }
 	return deleted, nil
+}
+
+// UpdateTOTPEnabledIfCurrent consumes exactly the pending setup and account
+// generation verified by the request; a concurrent reset or replacement wins.
+func (r *GormAdminRepository) UpdateTOTPEnabledIfCurrent(id uint, tokenVersion uint64, pendingSecret string, pendingExpiry, checkedAt time.Time, encSecret string, enabledAt time.Time, recoveryCodesJSON string) (bool, error) {
+	if id == 0 || pendingSecret == "" || encSecret == "" || checkedAt.IsZero() || !pendingExpiry.After(checkedAt) {
+		return false, nil
+	}
+	q := r.db.Model(&models.Admin{}).Where("id = ? AND token_version = ? AND totp_enabled_at IS NULL AND totp_pending_secret = ? AND totp_pending_expires_at = ? AND totp_pending_expires_at > ?", id, tokenVersion, pendingSecret, pendingExpiry, checkedAt)
+	result := q.Updates(map[string]interface{}{
+		"totp_secret": encSecret, "totp_enabled_at": enabledAt,
+		"totp_pending_secret": "", "totp_pending_expires_at": nil,
+		"recovery_codes": recoveryCodesJSON,
+	})
+	return result.RowsAffected == 1, result.Error
 }
