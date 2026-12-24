@@ -44,7 +44,7 @@
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { navigate } from '../router'
 import ConversationList from '../components/ConversationList.vue'
-import { mergeHistoryConversations } from '../utils/history-list.mjs'
+import { mergeHistoryConversations, validateHistoryPage } from '../utils/history-list.mjs'
 
 const items = ref<any[]>([])
 const keyword = ref('')
@@ -59,15 +59,19 @@ const tip = ref('')
 let active: AbortController | undefined
 let searchTimer: number | undefined
 
+function clearHistoryView() {
+  items.value = []
+  nextBeforeId.value = 0
+  hasMore.value = false
+  truncated.value = false
+}
+
 async function load(reset = true) {
   active?.abort()
   const controller = new AbortController()
   active = controller
   if (reset) {
-    items.value = []
-    nextBeforeId.value = 0
-    hasMore.value = false
-    truncated.value = false
+    clearHistoryView()
     loading.value = true
     loadingMore.value = false
   } else {
@@ -81,7 +85,8 @@ async function load(reset = true) {
     filter: filter.value,
   })
   if (keyword.value.trim()) query.set('keyword', keyword.value.trim())
-  if (!reset && nextBeforeId.value > 0) query.set('before_id', String(nextBeforeId.value))
+  const beforeId = reset ? 0 : nextBeforeId.value
+  if (beforeId > 0) query.set('before_id', String(beforeId))
 
   try {
     const response = await fetch('/api/koshop-seller/messages/conversations?' + query, {
@@ -89,15 +94,19 @@ async function load(reset = true) {
     })
     const data = await response.json().catch(() => ({}))
     if (controller.signal.aborted || active !== controller) return
-    if (!response.ok || !data.ok) throw new Error(data.message || '历史会话加载失败')
+    if (!response.ok || !data.ok) {
+      if (response.status === 401 || response.status === 403) clearHistoryView()
+      throw new Error(data.message || '历史会话加载失败')
+    }
+    const verified = validateHistoryPage(data, beforeId)
+    if (!verified) throw new Error('历史会话分页响应异常，请重试')
 
-    const incoming = data.items || []
     items.value = reset
-      ? mergeHistoryConversations([], incoming)
-      : mergeHistoryConversations(items.value, incoming)
-    hasMore.value = Boolean(data.pagination?.hasMore)
-    truncated.value = Boolean(data.pagination?.truncated)
-    nextBeforeId.value = Number(data.pagination?.nextBeforeId) || 0
+      ? mergeHistoryConversations([], verified.items)
+      : mergeHistoryConversations(items.value, verified.items)
+    hasMore.value = verified.hasMore
+    truncated.value = verified.truncated
+    nextBeforeId.value = verified.nextBeforeId
     tip.value = ''
   } catch (error: any) {
     if (error?.name !== 'AbortError' && active === controller) tip.value = error.message || '历史会话加载失败'
@@ -114,7 +123,9 @@ function scheduleSearch() {
   if (searchTimer !== undefined) clearTimeout(searchTimer)
   active?.abort()
   active = undefined
-  loading.value = false
+  clearHistoryView()
+  tip.value = ''
+  loading.value = true
   loadingMore.value = false
   searchTimer = window.setTimeout(() => {
     searchTimer = undefined
@@ -131,7 +142,7 @@ function resetAndLoad() {
 }
 
 function loadMore() {
-  if (!hasMore.value || loading.value || loadingMore.value || nextBeforeId.value <= 0) return
+  if (searchTimer !== undefined || !hasMore.value || loading.value || loadingMore.value || nextBeforeId.value <= 0) return
   void load(false)
 }
 
