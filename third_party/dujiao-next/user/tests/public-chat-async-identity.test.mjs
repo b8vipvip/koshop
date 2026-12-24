@@ -736,3 +736,38 @@ test('reconciled old committed message cannot jump backward pagination past unse
  assert.ok(f.messages.value.some(x=>x.id===21))
  assert.equal(f.hasOlderMessages.value,false)
 })
+
+
+test('start and stored session identities reject malformed IDs or credentials before issuing further requests',async()=>{
+ const bad=[{id:true,hash:'fixture'},{id:1.5,hash:'fixture'},{id:'01',hash:'fixture'},{id:'1\n',hash:'fixture'},
+   {id:'9007199254740993',hash:'fixture'},{id:9007199254740992,hash:'fixture'},
+   {id:[1],hash:'fixture'},{id:1,hash:{value:'fixture'}},{id:1,hash:'x y'},
+   {id:1,hash:'x,y'},{id:1,hash:'x\n'},{id:1,hash:'x'.repeat(129)}]
+ for(const value of bad){
+   const st=storage()
+   st.setItem('koshop_public_chat:user:101',JSON.stringify(value))
+   const f=fixture({firstSession:false,sharedStorage:st,reply:()=>({ok:true,session:value})})
+   assert.equal(f.session.value,null,'invalid stored identity must not become a request key')
+   await f.start()
+   assert.equal(f.session.value,null,'invalid start response must not become a session')
+   assert.deepEqual(f.calls.map(x=>x.action),['start'])
+   assert.equal(f.calls[0].redirect,'error')
+   assert.equal(f.calls[0].sessionHeader,null)
+   assert.equal(f.calls[0].queryHash,null)
+ }
+})
+
+test('canonical legacy string ID normalizes to numeric identity and start never follows redirects',async()=>{
+ const f=fixture({firstSession:false,reply:call=>call.action==='start'
+   ?{ok:true,session:{id:'123',hash:'fixture-a',irrelevant:'not stored'}}
+   :call.action==='messages'?historyPage([]):{ok:true,items:[]}})
+ await f.start()
+ assert.deepEqual(f.session.value,{id:123,hash:'fixture-a'})
+ assert.deepEqual(JSON.parse(f.localStorage.getItem('koshop_public_chat:user:101')),{id:123,hash:'fixture-a'})
+ assert.equal(f.calls[0].redirect,'error')
+ assert.equal(f.calls[0].accountAuth,'Bearer fixture-token-a')
+ assert.equal(f.calls[0].sessionHeader,null)
+ for(const call of f.calls.slice(1)) {
+   assert.equal(call.chat,'123');assert.equal(call.sessionHeader,'fixture-a');assert.equal(call.redirect,'error')
+ }
+})
