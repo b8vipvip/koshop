@@ -43,3 +43,48 @@ $unsafeCard = koshopBuildVerifiedPublicProductCard('42', $unsafeImage);
 publicProductCheck($unsafeCard['cover'] === '', 'Unsafe image URLs must be omitted.');
 
 echo "PASS public buyer product cards are rebuilt from authoritative active product data." . PHP_EOL;
+
+require_once __DIR__ . '/../../../third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/public-dujiao-policy.php';
+require_once __DIR__ . '/../../../third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/identity.php';
+require_once __DIR__ . '/../../../third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/public-idempotency.php';
+foreach ([
+    '{"status_code":403,"data":{"id":42,"is_active":true}}',
+    '{"data":{"id":42,"is_active":true}}',
+    '{"status_code":null,"data":[]}',
+    '{"status_code":false,"data":[]}',
+    '{"status_code":0}',
+    '<html>',
+] as $bad) {
+    publicProductCheck(koshopPublicDujiaoResponseData(200,$bad)===null,'Malformed/logical error response must not be authoritative product or order data');
+}
+publicProductCheck(koshopPublicDujiaoResponseData(403,'{"status_code":0,"data":[]}')===null,'HTTP denial cannot be overridden by status code 0');
+publicProductCheck(koshopPublicDujiaoResponseData(200,'{"status_code":0,"data":[]}')===[],'Explicit success empty list must remain valid');
+$validResponse=json_encode(['status_code'=>0,'data'=>$valid]);
+publicProductCheck(koshopBuildVerifiedPublicProductCard('42',koshopPublicDujiaoResponseData(200,$validResponse))!==null,'Normal product response must produce verified card');
+publicProductCheck(koshopPublicDujiaoListData(['unexpected'=>true])===null && koshopPublicDujiaoListData([null])===null,'Malformed order list is not an empty result');
+publicProductCheck(koshopPublicDujiaoListData(['items'=>[]])===[],'Explicit empty item wrapper is valid');
+$publicSource=file_get_contents(__DIR__.'/../../../third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/public.php');
+// Execute the actual HTTP-response tail without networking or credentials.
+$parseStart=strpos($publicSource,'curl_close($ch);',strpos($publicSource,'function publicDujiaoData('))+strlen('curl_close($ch);');
+$parseEnd=strpos($publicSource,'}function publicDujiao(', $parseStart);
+eval('function fixtureActualResponse($raw,$code){'.substr($publicSource,$parseStart,$parseEnd-$parseStart).'}');
+publicProductCheck(fixtureActualResponse('{"status_code":403,"data":{"id":42,"is_active":true}}',200)===null,
+    'Actual old response parser must not use an HTTP 200 business error as authoritative data');
+publicProductCheck(fixtureActualResponse('{"status_code":0,"data":[]}',200)===[],'Actual successful empty response remains valid');
+$start=strpos($publicSource,'function publicOrders(');$end=strpos($publicSource,'function savePublicCard(',$start);
+function fixturePublicDujiao($path,$query){return $GLOBALS['fixtureOrderList'];}
+eval(str_replace('publicDujiao(','fixturePublicDujiao(',substr($publicSource,$start,$end-$start)));
+$GLOBALS['fixtureOrderList']=null;
+try{
+    publicOrders(['koshop_user_id'=>'42'],'42');
+    throw new RuntimeException('An unavailable order API must not be treated as successful empty orders');
+}catch(KoshopPublicIdempotencyException $e){
+    publicProductCheck($e->httpStatus===503,'Unavailable upstream order list must yield explicit 503');
+}
+$GLOBALS['fixtureOrderList']=[];
+publicProductCheck(publicOrders(['koshop_user_id'=>'42'],'42')===[],'Real empty order list remains successful');
+$GLOBALS['fixtureOrderList']=[['id'=>10,'user_id'=>42,'order_no'=>'fixture-10'],['id'=>11,'user_id'=>0,'user'=>['id'=>42]],['id'=>12,'user_id'=>43]];
+$orders=publicOrders(['koshop_user_id'=>'42'],'42');
+publicProductCheck(count($orders)===1 && $orders[0]['id']===10,'Only exact current buyer owner may be returned');
+publicProductCheck(strpos($publicSource,'koshopPublicDujiaoResponseData($code,$raw)')!==false,'Actual product/order upstream path must validate response envelope');
+echo "PASS public Dujiao product/order response contract, failure vs empty list and exact ownership." . PHP_EOL;
