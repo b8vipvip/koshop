@@ -401,11 +401,23 @@ function koshopUnreadOperatorContext($operatorId){
     if($context===null)throw new KoshopIdempotencyException(403,'客服操作员不存在或已停用');
     return $context;
 }
-function koshopUnreadCountIfCurrent($operatorId,$initialContext,$count):int{
+function koshopUnreadCountIfCurrent($operatorId,$initialContext,$count,$fallbackDeadlineNs=null):int{
     $current=koshopUnreadOperatorContext($operatorId);
     if(!koshopOperatorReadScopeMatches($initialContext,$current))
         throw new KoshopIdempotencyException(403,'未读会话授权已变更，请重新查询。');
+    if($fallbackDeadlineNs!==null&&hrtime(true)>=$fallbackDeadlineNs)
+        throw new KoshopIdempotencyException(503,'未读会话统计暂不可用，请稍后重试。');
     return (int)$count;
+}
+// Cooperative budget for only the legacy PHP fallback, including elapsed
+// time on the preceding fast paths. It cannot interrupt an active SQL
+// statement, but must not launch another query or publish a partial count.
+function koshopRequireUnreadFallbackBudget($deadlineNs,$operatorId,$initialContext):void{
+    if(hrtime(true)<$deadlineNs)return;
+    // A known authority change still takes precedence over temporary
+    // performance unavailability, even if we stopped scanning early.
+    koshopUnreadCountIfCurrent($operatorId,$initialContext,0);
+    throw new KoshopIdempotencyException(503,'未读会话统计暂不可用，请稍后重试。');
 }
 // Read authorization must use the current native row and distinguish a
 // storage outage from confirmed absence/revocation. Do not reuse the cached
@@ -827,6 +839,7 @@ function chatItem($c,$last=null,$unreadCount=0) { $avatar=koshopBuyerAvatar($c);
 
 try {
     if ($action === 'unread') {
+        $unreadStartedNs = hrtime(true);
         $operator = koshopUnreadOperatorContext($operatorId);
         // The global aggregate is safe only for an operator whose LHC role
         // explicitly grants every department, remote chats and closed chats.
@@ -841,16 +854,22 @@ try {
         if ($scopedCount !== null) out(array('ok' => true, 'count' => koshopUnreadCountIfCurrent($operatorId,$operator,$scopedCount)));
         $count = 0;
         $beforeId = null;
+        // Five seconds is the unread poll cadence. When both optimized
+        // paths are unavailable, avoid stacks of obsolete full PHP scans.
+        $fallbackDeadlineNs = $unreadStartedNs + 5_000_000_000;
         do {
+            koshopRequireUnreadFallbackBudget($fallbackDeadlineNs,$operatorId,$operator);
             // Apply the LHC operator's owner/department/remote/closed scope in
             // SQL first, then re-check each returned row through the canonical
             // permission policy before counting unread messages.
             $page=koshopGetOperatorChatBatchPage($operatorId,$beforeId,500);
+            koshopRequireUnreadFallbackBudget($fallbackDeadlineNs,$operatorId,$operator);
             if($page['rawCount']===0)break;
             if($page['chats'])$count+=array_sum(koshopUnreadCounts($page['chats']));
+            koshopRequireUnreadFallbackBudget($fallbackDeadlineNs,$operatorId,$operator);
             $beforeId=$page['nextBeforeId'];
         } while ($page['hasMore']);
-        out(array('ok' => true, 'count' => koshopUnreadCountIfCurrent($operatorId,$operator,$count)));
+        out(array('ok' => true, 'count' => koshopUnreadCountIfCurrent($operatorId,$operator,$count,$fallbackDeadlineNs)));
     }
 
     if ($action === 'conversations') {

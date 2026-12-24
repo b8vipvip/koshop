@@ -323,6 +323,7 @@ function operatorUnreadSparseFallbackFixture(PDO $db,$operatorId,$apiSource){
     ezcDbInstance::$connection=$db;
     $driver=$db->getAttribute(PDO::ATTR_DRIVER_NAME);
     $db->exec('CREATE TEMPORARY TABLE lh_chat(id INTEGER PRIMARY KEY,user_id VARCHAR(32) NULL,dep_id INTEGER NOT NULL,status INTEGER NOT NULL,user_status INTEGER NOT NULL,chat_variables TEXT)');
+    $db->exec('CREATE TEMPORARY TABLE lh_userdep(id INTEGER PRIMARY KEY,user_id INTEGER NOT NULL,dep_id INTEGER NOT NULL,ro INTEGER NOT NULL)');
     $db->exec($driver==='mysql'?'CREATE TEMPORARY TABLE lh_msg(id INTEGER PRIMARY KEY,chat_id INTEGER,user_id INTEGER,time INTEGER,INDEX chat_user_id_id(chat_id,user_id,id))':'CREATE TEMPORARY TABLE lh_msg(id INTEGER PRIMARY KEY,chat_id INTEGER,user_id INTEGER,time INTEGER)');
     $insert=$db->prepare('INSERT INTO lh_chat VALUES(?,?,0,1,0,?)');
     $msg=$db->prepare('INSERT INTO lh_msg VALUES(?,?,0,100)');
@@ -337,6 +338,8 @@ function operatorUnreadSparseFallbackFixture(PDO $db,$operatorId,$apiSource){
     $start=strpos($apiSource,'        $count = 0;',strpos($apiSource,"if (\$action === 'unread')"));
     $end=strpos($apiSource,"        out(array('ok' => true, 'count' => koshopUnreadCountIfCurrent(",$start);
     operatorAccessCheck($start!==false&&$end>$start,'Actual unread fallback loop exists');
+    $operator=koshopUnreadOperatorContext($operatorId);
+    $unreadStartedNs=hrtime(true);
     eval(substr($apiSource,$start,$end-$start));
     operatorAccessCheck($count===120,'Fully filtered first raw batch must not hide older authorized unread messages');
     echo "PASS native-schema (no identifier column) fully filtered raw unread batch advances cursor ($driver).\n";
