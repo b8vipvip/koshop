@@ -1,0 +1,42 @@
+import { buildVerifiedOrderCard } from './chat-card-policy.mjs'
+import { normalizeOrder } from './dujiao-adapter.mjs'
+
+const field=(raw,...keys)=>{
+  for(const key of keys)if(Object.hasOwn(raw,key))return raw[key]
+}
+function titleOf(value){
+  if(typeof value==='string')return value.trim()
+  if(!value||typeof value!=='object'||Array.isArray(value))return ''
+  for(const key of ['zh-CN','zh_CN','zh','zh-TW','zh_TW','en-US','en']){
+    if(typeof value[key]==='string'&&value[key].trim())return value[key].trim()
+  }
+  return Object.values(value).find(v=>typeof v==='string'&&v.trim())?.trim()??''
+}
+function exactOrderAmount(value){
+  // Native Go Money marshals decimal(20,2) as a string. Preserve every
+  // cent without passing through IEEE-754, including values above 2^53.
+  if(typeof value==='string'){
+    const match=/^(\d{1,18})(?:\.(\d{1,2}))?$/.exec(value.trim())
+    if(!match)return null
+    return match[1].replace(/^0+(?=\d)/,'')+'.'+(match[2]??'').padEnd(2,'0')
+  }
+  if(typeof value!=='number'||!Number.isFinite(value)||value<0||!Number.isSafeInteger(Math.round(value*100)))return null
+  const fixed=value.toFixed(2)
+  return Number(fixed)===value?fixed:null
+}
+export function buildVerifiedSellerOrderCard(payload,raw){
+  if(!raw||typeof raw!=='object'||Array.isArray(raw))return null
+  const id=typeof raw.id==='string'?raw.id:Number.isSafeInteger(raw.id)&&raw.id>0?String(raw.id):''
+  const requested=typeof payload?.orderId==='string'?payload.orderId:Number.isSafeInteger(payload?.orderId)&&payload.orderId>0?String(payload.orderId):''
+  if(!id||id!==requested)return null
+  const orderNo=field(raw,'order_no','order_sn','orderNo','trade_no')
+  if(typeof orderNo!=='string'||!orderNo.trim())return null
+  const status=field(raw,'status','order_status')
+  if(typeof status!=='string'||!status.trim())return null
+  const first=Array.isArray(raw.items)?raw.items[0]:null
+  const productTitle=[raw.product_title,raw.goods_name,raw.product_name,raw.product?.title,first?.product_title,first?.title].map(titleOf).find(Boolean)
+  const amount=exactOrderAmount(field(raw,'total_amount','amount','price'))
+  if(!productTitle||amount===null)return null
+  const normalized=normalizeOrder({...raw,status:status.trim()})
+  return buildVerifiedOrderCard({orderId:requested},{...normalized,id,orderNo:orderNo.trim(),productTitle,amount})
+}
