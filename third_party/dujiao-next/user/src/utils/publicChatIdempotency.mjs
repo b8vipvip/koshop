@@ -273,7 +273,7 @@ function transactPendingState(factory,legacyStorage,chatId,operation,{signal,isC
       db=opening.result
       if(settled){try{db.close()}catch{};return}
       try{
-        tx=db.transaction('state','readwrite')
+        tx=db.transaction('state','readwrite',{durability:'strict'})
         tx.onabort=tx.onerror=()=>finish(pendingStorageError('发送凭证事务异常，请确认上次发送状态后重试。'))
         tx.oncomplete=()=>finish()
         const store=tx.objectStore('state')
