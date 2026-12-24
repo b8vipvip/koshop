@@ -8,7 +8,7 @@ function authFixture(storage){
   const code=stripTypeScriptTypes(raw.replace(/^import.*$/gm,'').replace(/export /g,''))
   const calls=[],navigation=[],listeners={}
   const window={fetch:(url,init)=>new Promise((resolve,reject)=>calls.push({url,init,resolve,reject})),localStorage:storage,addEventListener:(type,fn)=>{listeners[type]=fn}}
-  const location={pathname:'/'}
+  const location={pathname:'/',origin:'https://seller.fixture.invalid'}
   const auth=new Function('ref','navigate','window','location',code+
     ';return {currentUser,authReady,authMessage,logoutPending:typeof logoutPending==="undefined"?{value:false}:logoutPending,logoutError:typeof logoutError==="undefined"?{value:""}:logoutError,checkAuth,logout,accept:typeof acceptLogin==="function"?acceptLogin:user=>{currentUser.value=user}}')(
     value=>({value}),path=>{navigation.push(path);location.pathname=path},window,location)
@@ -205,4 +205,54 @@ test('late logout response does not publish an obsolete account change before th
  assert.equal(b.calls[2].url,'/api/koshop-seller/auth/me')
  b.calls[2].resolve(response(200,{username:'other'}));await new Promise(resolve=>setImmediate(resolve))
  assert.equal(b.currentUser.value.username,'other')
+})
+
+const bindingA='a'.repeat(64),bindingB='b'.repeat(64)
+const boundResponse=(user,binding)=>({status:200,ok:true,json:async()=>({ok:true,user,sessionBinding:binding})})
+const bindingMismatch=()=>({status:409,ok:false,headers:new Headers({'x-koshop-seller-session-changed':'1'}),json:async()=>({ok:false})})
+test('seller view binding attaches only to protected same-origin requests and revalidates stale cookie responses',async()=>{
+ const f=authFixture()
+ assert.equal(f.accept({username:'fixture'},bindingA),true)
+ const pending=f.window.fetch('/api/koshop-seller/messages',{method:'POST',headers:{'content-type':'application/json'}})
+ assert.equal(new Headers(f.calls[0].init.headers).get('x-koshop-seller-session-binding'),bindingA)
+ assert.equal(new Headers(f.calls[0].init.headers).get('content-type'),'application/json')
+ assert.equal(f.calls[0].init.redirect,'error')
+ f.calls[0].resolve(bindingMismatch());await pending
+ assert.equal(f.currentUser.value,null)
+ assert.equal(f.authReady.value,false)
+ assert.equal(f.calls[1].url,'/api/koshop-seller/auth/me')
+ assert.equal(new Headers(f.calls[1].init.headers).has('x-koshop-seller-session-binding'),false)
+ f.calls[1].resolve(boundResponse({username:'fixture'},bindingB));await new Promise(resolve=>setImmediate(resolve))
+ assert.equal(f.currentUser.value.username,'fixture')
+ const local=f.window.fetch(new URL('https://seller.fixture.invalid/api/koshop-seller/dashboard'))
+ assert.equal(new Headers(f.calls[2].init.headers).get('x-koshop-seller-session-binding'),bindingB)
+ f.calls[2].resolve(response(200,null));await local
+ const remote=f.window.fetch('https://outside.invalid/api/koshop-seller/dashboard')
+ assert.equal(new Headers(f.calls[3].init.headers).has('x-koshop-seller-session-binding'),false)
+ f.calls[3].resolve(response(200,null));await remote
+})
+test('bound logout mismatch triggers revalidation rather than local false success',async()=>{
+ const f=authFixture();f.accept({username:'fixture'},bindingA)
+ const logout=f.logout()
+ assert.equal(new Headers(f.calls[0].init.headers).get('x-koshop-seller-session-binding'),bindingA)
+ f.calls[0].resolve(bindingMismatch())
+ assert.equal(await logout,false)
+ assert.equal(f.currentUser.value,null)
+ assert.equal(f.authReady.value,false)
+ assert.equal(f.calls[1].url,'/api/koshop-seller/auth/me')
+ f.calls[1].resolve(boundResponse({username:'fixture'},bindingB));await new Promise(resolve=>setImmediate(resolve))
+ assert.equal(f.currentUser.value.username,'fixture')
+ assert.deepEqual(f.navigation,[])
+})
+test('malformed explicit binding cannot authenticate while older API omission remains compatible',async()=>{
+ const f=authFixture()
+ assert.equal(f.accept({username:'fixture'},'invalid'),false)
+ const checked=f.checkAuth();f.calls[0].resolve(boundResponse({username:'fixture'},'invalid'))
+ assert.equal(await checked,false)
+ assert.equal(f.currentUser.value,null)
+ const legacy=f.checkAuth();f.calls[1].resolve(response(200,{username:'legacy'}))
+ assert.equal(await legacy,true)
+ const request=f.window.fetch('/api/koshop-seller/dashboard')
+ assert.equal(new Headers(f.calls[2].init.headers).has('x-koshop-seller-session-binding'),false)
+ f.calls[2].resolve(response(200,null));await request
 })
