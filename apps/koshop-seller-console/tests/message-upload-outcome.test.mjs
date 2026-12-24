@@ -61,7 +61,7 @@ test('retrying the same timed-out media upload reuses its idempotency key', asyn
     requestIds.push(options.body.get('requestId'))
     calls++
     if (calls === 1) throw new DOMException('aborted', 'AbortError')
-    return { ok: true, status: 200, json: async () => ({ ok: true, message: { id: 902, sender: 'seller', type: 'image', content: '[图片]' } }) }
+    return { ok: true, status: 200, json: async () => ({ ok: true, message: { id: 902, sender: 'seller', type: 'image', content: '[图片]', url:'/fixture.png',fileName:'buyer-proof.png',size:1234 } }) }
   }, true)
   await view.upload({ name: 'buyer-proof.png', size: 1234, lastModified: 77 }, () => {})
   await view.upload({ name: 'buyer-proof.png', size: 1234, lastModified: 77 }, () => {})
@@ -73,11 +73,24 @@ test('missing upload message on HTTP200 keeps pending ID and reports uncertainty
   const ids=[];let done=0
   const view=fixture(async (_url, options)=>{
     ids.push(options.body.get('requestId'))
-    return {ok:true,status:200,json:async()=>ids.length===1?{ok:true}:{ok:true,message:{id:20,sender:'seller',type:'image',content:'[图片]'}}}
+    return {ok:true,status:200,json:async()=>ids.length===1?{ok:true}:{ok:true,message:{id:20,sender:'seller',type:'image',content:'[图片]',url:'/fixture.png',fileName:'buyer-proof.png',size:1234}}}
   })
   const file={name:'buyer-proof.png',size:1234,lastModified:77}
   await view.upload(file,()=>done++)
   assert.match(view.error.value,/图片上传结果尚未确认/)
   await view.upload(file,()=>done++)
   assert.equal(done,2);assert.equal(ids[0],ids[1])
+})
+
+test('another uploaded file or action does not clear the original upload ID',async()=>{
+ const file={name:'buyer-proof.png',size:1234,lastModified:77},ids=[]
+ const valid={id:20,sender:'seller',type:'image',content:'图片',fileName:file.name,size:file.size,url:'/fixture.png'}
+ const acks=[{...valid,fileName:'different.png'},{...valid,size:99},{...valid,type:'video'},{...valid,url:''},valid]
+ const view=fixture(async(_url,options)=>{ids.push(options.body.get('requestId'));return{ok:true,status:200,json:async()=>({ok:true,message:acks.shift()})}})
+ for(let i=0;i<5;i++){
+  await view.upload(file,()=>{})
+  if(i<4)assert.match(view.error.value,/结果尚未确认/)
+ }
+ assert.equal(new Set(ids).size,1)
+ assert.equal(view.error.value,'')
 })

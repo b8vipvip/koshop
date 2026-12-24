@@ -135,3 +135,11 @@ test('HTTP rejection contradicting explicit success is not treated as safe-to-re
   await view.send('synthetic',ok=>view.outcomes.push(ok))
   assert.deepEqual(view.outcomes,[false,true]);assert.equal(ids[0],ids[1])
 })
+
+test('a valid-looking acknowledgement of another text or action cannot clear the pending send',async()=>{
+ const ids=[],acks=[{id:1,sender:'seller',type:'text',content:'different'},{id:2,sender:'seller',type:'image',content:'synthetic'},{id:3,sender:'seller',type:'text',content:'synthetic'}]
+ const view=fixture(async(_url,options)=>{ids.push(JSON.parse(options.body).requestId);return{ok:true,status:200,json:async()=>({ok:true,message:acks.shift()})}})
+ for(let i=0;i<3;i++)await view.send('synthetic',ok=>view.outcomes.push(ok))
+ assert.deepEqual(view.outcomes,[false,false,true])
+ assert.equal(new Set(ids).size,1)
+})
