@@ -8,7 +8,7 @@ class EvidenceFakeStatement{
     public function fetchAll($mode){return $mode===PDO::FETCH_COLUMN?array_map(static fn($row)=>reset($row),$this->rows):$this->rows;}
 }
 class EvidenceFixtureDb{
-    public $queries=array(),$badIndex=false,$badEngine=false,$badVersion=false,$missingSeed=false,$badCollation=false,$missingNativeColumn=false;
+    public $queries=array(),$badIndex=false,$badEngine=false,$badVersion=false,$missingSeed=false,$badCollation=false,$missingNativeColumn=false,$missingPresenceColumn=false,$invalidIdentity=false;
     public function query($sql){
         $this->queries[]=$sql;
         if(strpos($sql,'SHOW TABLE STATUS')===0){
@@ -17,7 +17,7 @@ class EvidenceFixtureDb{
         if(preg_match('/^SHOW COLUMNS FROM `([^\x60]+)`$/',$sql,$match)){
             $rows=array();
             $native=array(
-        'lh_chat'=>array('id','nick','status','user_id','dep_id','hash','time','user_status','last_msg_id','last_op_msg_time','support_informed','chat_variables','has_unread_messages','has_unread_op_messages'),
+        'lh_chat'=>array('id','nick','status','user_id','dep_id','hash','time','user_status','last_msg_id','last_op_msg_time','support_informed','chat_variables','has_unread_messages','has_unread_op_messages','cls_us','device_type','uagent','lsync','status_sub'),
         'lh_msg'=>array('id','chat_id','user_id','time','msg','meta_msg','name_support','del_st'),
         'lh_chat_config'=>array('identifier','value','type','hidden','explain'),
         'lh_users'=>array('id','username','disabled','all_departments','cache_version','chat_nickname'),
@@ -27,6 +27,7 @@ class EvidenceFixtureDb{
                 foreach($native[$match[1]] as $field){
                     if($this->missingNativeColumn&&$match[1]==='lh_userdep'&&$field==='ro')continue;
                     if($this->missingNativeColumn&&$match[1]==='lh_chat'&&$field==='hash')continue;
+                    if($this->missingPresenceColumn&&$match[1]==='lh_chat'&&$field==='lsync')continue;
                     $rows[]=array('Field'=>$field);
                 }
                 return new EvidenceFakeStatement($rows);
@@ -50,7 +51,7 @@ class EvidenceFixtureDb{
         }
         if(strpos($sql,'SELECT value FROM lh_chat_config')===0)return new EvidenceFakeStatement(array(array('value'=>$this->badVersion?'357':'359')));
         if(strpos($sql,'SELECT id,unread_count,')===0)return new EvidenceFakeStatement($this->missingSeed?array():array(array('id'=>1,'unread_count'=>0,'refreshed_at'=>0,'refresh_count'=>0,'generation'=>0)));
-        if(strpos($sql,'SELECT DATABASE()')===0)return new EvidenceFakeStatement(array(array('dbname'=>'private-fixture-db','dbhost'=>'private-fixture-host','dbport'=>3306)));
+        if(strpos($sql,'SELECT DATABASE()')===0)return new EvidenceFakeStatement(array(array('dbname'=>$this->invalidIdentity?"private-fixture-\xff":'private-fixture-db','dbhost'=>'private-fixture-host','dbport'=>3306)));
         throw new RuntimeException('unexpected query');
     }
 }
@@ -62,6 +63,14 @@ checkSchemaEvidence(koshopVerifyLhcReleaseSchema($db,$key)['connectionComparison
 checkSchemaEvidence(koshopVerifyLhcReleaseSchema($db,str_repeat('b',32))['connectionComparisonFingerprint']!==$report['connectionComparisonFingerprint'],'Different comparison keys must not imply parity.');
 checkSchemaEvidence(koshopVerifyLhcReleaseSchema($db)['connectionComparisonFingerprint']===null,'No fingerprint without private comparison key.');
 checkSchemaEvidence(strpos(json_encode($report),'private-fixture')===false,'Report must not disclose database identity.');
+$db->invalidIdentity=true;
+$badIdentity=koshopVerifyLhcReleaseSchema($db,$key);
+checkSchemaEvidence(!$badIdentity['passed']&&!$badIdentity['checks']['database_selected']&&$badIdentity['connectionComparisonFingerprint']===null,'Unencodable identity must not establish a matching database fingerprint.');
+$db->invalidIdentity=false;
+$db->missingPresenceColumn=true;
+$presenceMissing=koshopVerifyLhcReleaseSchema($db,$key);
+checkSchemaEvidence(!$presenceMissing['passed']&&!$presenceMissing['checks']['native_columns_lh_chat'],'Missing native presence source column must block readiness.');
+$db->missingPresenceColumn=false;
 $db->missingNativeColumn=true;
 $nativeMissing=koshopVerifyLhcReleaseSchema($db);
 checkSchemaEvidence(!$nativeMissing['passed']&&!$nativeMissing['checks']['native_columns_lh_chat']&&!$nativeMissing['checks']['native_columns_lh_userdep'],'Missing native columns alone must block readiness.');
@@ -79,7 +88,7 @@ if(getenv('KOSHOP_TEST_SCHEMA_MYSQL')==='1'&&getenv('GITHUB_ACTIONS')==='true'){
     $db->exec('CREATE DATABASE `'.$name.'`');
     try{
         $db->exec('USE `'.$name.'`');
-        $db->exec('CREATE TABLE lh_chat(id BIGINT UNSIGNED PRIMARY KEY,nick VARCHAR(100),status INT,user_id INT,dep_id INT,hash VARCHAR(40),time INT,user_status INT,last_msg_id BIGINT,last_op_msg_time INT,support_informed INT,chat_variables TEXT,has_unread_messages INT,has_unread_op_messages INT) ENGINE=InnoDB');
+        $db->exec('CREATE TABLE lh_chat(id BIGINT UNSIGNED PRIMARY KEY,nick VARCHAR(100),status INT,user_id INT,dep_id INT,hash VARCHAR(40),time INT,user_status INT,last_msg_id BIGINT,last_op_msg_time INT,support_informed INT,chat_variables TEXT,has_unread_messages INT,has_unread_op_messages INT,cls_us INT,device_type INT,uagent TEXT,lsync INT,status_sub INT) ENGINE=InnoDB');
         $db->exec('CREATE TABLE lh_msg(id BIGINT UNSIGNED PRIMARY KEY,chat_id BIGINT UNSIGNED,user_id INT,time INT,msg LONGTEXT,meta_msg LONGTEXT,name_support VARCHAR(100),del_st TINYINT,KEY chat_user_id_id(chat_id,user_id,id)) ENGINE=InnoDB');
         $db->exec('CREATE TABLE lh_chat_config(identifier VARCHAR(64),value VARCHAR(64),`type` INT,hidden INT,`explain` VARCHAR(250)) ENGINE=InnoDB');
         $db->exec("INSERT INTO lh_chat_config(identifier,value) VALUES ('version_updates','359')");
@@ -108,6 +117,11 @@ if(getenv('KOSHOP_TEST_SCHEMA_MYSQL')==='1'&&getenv('GITHUB_ACTIONS')==='true'){
         $fixture=koshopVerifyLhcReleaseSchema($db,$key);
         checkSchemaEvidence($fixture['passed']===true,'Actual ephemeral MariaDB correct schema must pass: '.json_encode($fixture['checks']));
         checkSchemaEvidence(strpos(json_encode($fixture),$name)===false,'Actual database name not printed.');
+        $db->exec('ALTER TABLE lh_chat DROP COLUMN lsync');
+        $presenceMissing=koshopVerifyLhcReleaseSchema($db,$key);
+        checkSchemaEvidence(!$presenceMissing['passed']&&!$presenceMissing['checks']['native_columns_lh_chat'],'Actual MariaDB missing presence column must block readiness.');
+        $db->exec('ALTER TABLE lh_chat ADD COLUMN lsync INT');
+        checkSchemaEvidence(koshopVerifyLhcReleaseSchema($db,$key)['passed'],'Restoring actual native presence column recovers readiness');
         $db->exec('ALTER TABLE lh_chat DROP COLUMN hash');
         $db->exec('ALTER TABLE lh_userdep DROP COLUMN ro');
         $nativeMissing=koshopVerifyLhcReleaseSchema($db);
