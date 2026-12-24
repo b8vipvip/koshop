@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import { buildVerifiedSellerOrderCard, sellerOrderLookupId } from '../server/seller-order-card.mjs'
-import { buildVerifiedSellerCatalogCard, sellerCatalogId } from '../server/seller-product-card.mjs'
+import { buildVerifiedSellerOrderCard, sellerOrderLookupId, sellerOrderPickerItem } from '../server/seller-order-card.mjs'
+import { buildVerifiedSellerCatalogCard, sellerCatalogId, sellerProductPickerItem } from '../server/seller-product-card.mjs'
 import { buildVerifiedProductCard, buildVerifiedOrderCard, findOwnedOrder, verifiedOrderScope } from '../server/chat-card-policy.mjs'
 import { normalizeProduct, normalizeOrder, verifiedSellerDetail } from '../server/dujiao-adapter.mjs'
 
@@ -104,4 +104,25 @@ test('seller product card retains native decimal(20,2) price and rejects ambiguo
   for(const price of ['1e309','1e2','3.141','1000000000000000000.00','\u002d0.01',true,NaN,Infinity,1e13,1.234]){
     assert.equal(buildVerifiedSellerCatalogCard({productId:'9'},{...raw,price_amount:price}),null)
   }
+})
+
+
+test('conversation picker returns only verified sendable card fields, not internal catalog/order details',()=>{
+ const product={id:9,is_active:true,title:'fixture',price_amount:'2.00',slug:'fixture',cost_price:'internal-fixture',skus:[{secret:'internal'}],description:'internal-fixture',fulfillment_type:'private'}
+ const p=sellerProductPickerItem(product)
+ assert.deepEqual(Object.keys(p).sort(),['cover','id','price','title','url'])
+ assert.equal(p.price,'2.00')
+ assert.equal(sellerProductPickerItem({...product,is_active:false}),null)
+ assert.equal(sellerProductPickerItem({...product,price_amount:null}),null)
+ const order={id:9,user_id:42,order_no:'ORDER-9',items:[{title:'fixture',cost_price:'private'}],total_amount:'2.00',status:'paid',user:{email:'private'},fulfillment:{payload:'private'},logs:[{payload:'private'}],payments:[{secret:'private'}]}
+ const o=sellerOrderPickerItem(order)
+ assert.deepEqual(Object.keys(o).sort(),['amount','createdAt','id','orderNo','productTitle','statusText'])
+ assert.equal(o.amount,'2.00')
+ assert.equal(sellerOrderPickerItem({...order,total_amount:null}),null)
+ assert.equal(sellerOrderPickerItem({...order,id:9007199254740992}),null)
+ assert.ok(!JSON.stringify([p,o]).includes('private'))
+ assert.ok(!JSON.stringify([p,o]).includes('internal'))
+ const source=readFileSync(new URL('../server/server.mjs',import.meta.url),'utf8')
+ assert.ok(source.includes("items:listOf(raw).map(sellerProductPickerItem).filter(Boolean)"))
+ assert.ok(source.includes("filterOwnedOrders(listOf(raw),uid,guests).map(sellerOrderPickerItem).filter(Boolean)"))
 })
