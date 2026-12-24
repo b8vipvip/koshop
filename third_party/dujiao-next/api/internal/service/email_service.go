@@ -8,9 +8,11 @@ import (
 	"encoding/hex"
 	"fmt"
 	"mime"
+	"net"
 	"net/mail"
 	"net/smtp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/dujiao-next/internal/config"
@@ -46,12 +48,15 @@ func generateMessageID(from string) string {
 
 // EmailService 邮件发送服务
 type EmailService struct {
+	mu sync.RWMutex
 	cfg *config.EmailConfig
 }
 
 // NewEmailService 创建邮件服务
 func NewEmailService(cfg *config.EmailConfig) *EmailService {
-	return &EmailService{cfg: cfg}
+	service := &EmailService{}
+	service.SetConfig(cfg)
+	return service
 }
 
 // SetConfig 更新运行时邮件配置
@@ -59,7 +64,21 @@ func (s *EmailService) SetConfig(cfg *config.EmailConfig) {
 	if cfg == nil {
 		return
 	}
-	s.cfg = cfg
+	snapshot := *cfg
+	s.mu.Lock()
+	s.cfg = &snapshot
+	s.mu.Unlock()
+}
+
+// ConfigSnapshot returns an immutable copy for one request. No caller can
+// alter the active service configuration by mutating its original pointer.
+func (s *EmailService) ConfigSnapshot() *config.EmailConfig {
+	if s == nil { return nil }
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.cfg == nil { return nil }
+	cfg := *s.cfg
+	return &cfg
 }
 
 // SendVerifyCode 发送邮箱验证码
@@ -202,52 +221,54 @@ func (s *EmailService) sendTextEmail(toEmail, subject, body string) error {
 	if telegramidentity.IsPlaceholderEmail(toEmail) {
 		return nil
 	}
-	from, addr, err := s.prepareSMTPEnvelope(toEmail)
+	cfg := s.ConfigSnapshot()
+	from, addr, err := prepareSMTPEnvelope(cfg, toEmail)
 	if err != nil {
 		return err
 	}
 	msg := buildEmailMessage(from, toEmail, subject, body)
-	return s.sendSMTPMessage(addr, toEmail, []byte(msg))
+	return sendSMTPMessage(cfg, addr, toEmail, []byte(msg))
 }
 
 func (s *EmailService) sendEmailWithAttachment(toEmail, subject, body, attachName, attachContent string) error {
 	if telegramidentity.IsPlaceholderEmail(toEmail) {
 		return nil
 	}
-	from, addr, err := s.prepareSMTPEnvelope(toEmail)
+	cfg := s.ConfigSnapshot()
+	from, addr, err := prepareSMTPEnvelope(cfg, toEmail)
 	if err != nil {
 		return err
 	}
 	msg := buildEmailMessageWithAttachment(from, toEmail, subject, body, attachName, attachContent)
-	return s.sendSMTPMessage(addr, toEmail, []byte(msg))
+	return sendSMTPMessage(cfg, addr, toEmail, []byte(msg))
 }
 
 // prepareSMTPEnvelope 校验配置与收件人，并返回发件地址与 SMTP 服务器地址。
-func (s *EmailService) prepareSMTPEnvelope(toEmail string) (string, string, error) {
-	if s.cfg == nil || !s.cfg.Enabled {
+func prepareSMTPEnvelope(cfg *config.EmailConfig, toEmail string) (string, string, error) {
+	if cfg == nil || !cfg.Enabled {
 		return "", "", ErrEmailServiceDisabled
 	}
-	if s.cfg.Host == "" || s.cfg.Port == 0 || s.cfg.From == "" {
+	if cfg.Host == "" || cfg.Port == 0 || cfg.From == "" {
 		return "", "", ErrEmailServiceNotConfigured
 	}
 	if _, err := mail.ParseAddress(toEmail); err != nil {
 		return "", "", ErrInvalidEmail
 	}
-	from := buildFromAddress(s.cfg.From, s.cfg.FromName)
-	addr := fmt.Sprintf("%s:%d", s.cfg.Host, s.cfg.Port)
+	from := buildFromAddress(cfg.From, cfg.FromName)
+	addr := fmt.Sprintf("%s:%d", cfg.Host, cfg.Port)
 	return from, addr, nil
 }
 
 // sendSMTPMessage 根据配置选择 SSL/STARTTLS/明文通道发送邮件。
-func (s *EmailService) sendSMTPMessage(addr, toEmail string, msg []byte) error {
+func sendSMTPMessage(cfg *config.EmailConfig, addr, toEmail string, msg []byte) error {
 	recipients := []string{toEmail}
-	if s.cfg.UseSSL {
-		return normalizeEmailSendError(sendMailWithSSL(addr, s.cfg.Host, s.cfg.From, recipients, msg, s.cfg.Username, s.cfg.Password))
+	if cfg.UseSSL {
+		return normalizeEmailSendError(sendMailWithSSL(addr, cfg.Host, cfg.From, recipients, msg, cfg.Username, cfg.Password))
 	}
-	if s.cfg.UseTLS {
-		return normalizeEmailSendError(sendMailWithStartTLS(addr, s.cfg.Host, s.cfg.From, recipients, msg, s.cfg.Username, s.cfg.Password))
+	if cfg.UseTLS {
+		return normalizeEmailSendError(sendMailWithStartTLS(addr, cfg.Host, cfg.From, recipients, msg, cfg.Username, cfg.Password))
 	}
-	return normalizeEmailSendError(sendMailPlain(addr, s.cfg.Host, s.cfg.From, recipients, msg, s.cfg.Username, s.cfg.Password))
+	return normalizeEmailSendError(sendMailPlain(addr, cfg.Host, cfg.From, recipients, msg, cfg.Username, cfg.Password))
 }
 
 func buildEmailMessageWithAttachment(from, to, subject, body, attachName, attachContent string) string {
@@ -440,19 +461,34 @@ func buildEmailMessage(from, to, subject, body string) string {
 	return buf.String()
 }
 
-func sendMailWithSSL(addr, host, from string, to []string, msg []byte, username, password string) (err error) {
-	conn, err := tls.Dial("tcp", addr, &tls.Config{ServerName: host})
-	if err != nil {
-		return err
-	}
+const (
+	smtpConnectTimeout = 10 * time.Second
+	smtpSessionTimeout = 30 * time.Second
+)
 
-	client, err := smtp.NewClient(conn, host)
-	if err != nil {
-		if closeErr := conn.Close(); closeErr != nil && !isSMTPAlreadyClosedError(closeErr) {
-			logger.Debugw("smtp_tls_conn_close_failed", "host", host, "addr", addr, "error", closeErr)
-		}
-		return err
+func dialBoundedSMTP(addr, host string, implicitTLS bool) (*smtp.Client, error) {
+	conn, err := (&net.Dialer{Timeout: smtpConnectTimeout}).Dial("tcp", addr)
+	if err != nil { return nil, err }
+	return openBoundedSMTP(conn, host, implicitTLS, time.Now().Add(smtpSessionTimeout))
+}
+
+// openBoundedSMTP bounds greeting, TLS handshake, SMTP commands and data by
+// the same deadline. It owns the given connection on failure.
+func openBoundedSMTP(conn net.Conn, host string, implicitTLS bool, deadline time.Time) (*smtp.Client, error) {
+	if err := conn.SetDeadline(deadline); err != nil { _ = conn.Close(); return nil, err }
+	if implicitTLS {
+		tlsConn := tls.Client(conn, &tls.Config{ServerName: host})
+		if err := tlsConn.Handshake(); err != nil { _ = conn.Close(); return nil, err }
+		conn = tlsConn
 	}
+	client, err := smtp.NewClient(conn, host)
+	if err != nil { _ = conn.Close(); return nil, err }
+	return client, nil
+}
+
+func sendMailWithSSL(addr, host, from string, to []string, msg []byte, username, password string) (err error) {
+	client, err := dialBoundedSMTP(addr, host, true)
+	if err != nil { return err }
 	defer closeSMTPClientOnError(client, &err, host, addr)
 
 	if err := authenticateSMTPClient(client, host, username, password); err != nil {
@@ -464,7 +500,7 @@ func sendMailWithSSL(addr, host, from string, to []string, msg []byte, username,
 }
 
 func sendMailWithStartTLS(addr, host, from string, to []string, msg []byte, username, password string) (err error) {
-	client, err := smtp.Dial(addr)
+	client, err := dialBoundedSMTP(addr, host, false)
 	if err != nil {
 		return err
 	}
@@ -483,7 +519,7 @@ func sendMailWithStartTLS(addr, host, from string, to []string, msg []byte, user
 }
 
 func sendMailPlain(addr, host, from string, to []string, msg []byte, username, password string) (err error) {
-	client, err := smtp.Dial(addr)
+	client, err := dialBoundedSMTP(addr, host, false)
 	if err != nil {
 		return err
 	}
