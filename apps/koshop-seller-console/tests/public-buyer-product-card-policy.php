@@ -64,13 +64,28 @@ publicProductCheck(koshopBuildVerifiedPublicProductCard('42',koshopPublicDujiaoR
 publicProductCheck(koshopPublicDujiaoListData(['unexpected'=>true])===null && koshopPublicDujiaoListData([null])===null,'Malformed order list is not an empty result');
 publicProductCheck(koshopPublicDujiaoListData(['items'=>[]])===[],'Explicit empty item wrapper is valid');
 $publicSource=file_get_contents(__DIR__.'/../../../third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/public.php');
-// Execute the actual HTTP-response tail without networking or credentials.
-$parseStart=strpos($publicSource,'curl_close($ch);',strpos($publicSource,'function publicDujiaoData('))+strlen('curl_close($ch);');
-$parseEnd=strpos($publicSource,'}function publicDujiao(', $parseStart);
-eval('function fixtureActualResponse($raw,$code){'.substr($publicSource,$parseStart,$parseEnd-$parseStart).'}');
-publicProductCheck(fixtureActualResponse('{"status_code":403,"data":{"id":42,"is_active":true}}',200)===null,
-    'Actual old response parser must not use an HTTP 200 business error as authoritative data');
-publicProductCheck(fixtureActualResponse('{"status_code":0,"data":[]}',200)===[],'Actual successful empty response remains valid');
+// Execute the actual public Dujiao path with a synthetic bounded transport.
+require_once __DIR__.'/../../../third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/public-upstream-budget.php';
+$parseStart=strpos($publicSource,'function publicDujiaoData(');
+$parseEnd=strpos($publicSource,'function publicDujiao(', $parseStart);
+function fixturePublicBoundedResponse($url,$authorization,$timeout,$budget) {
+    publicProductCheck($budget===KOSHOP_PUBLIC_ADMIN_RESPONSE_MAX_BYTES,'actual admin response budget');
+    return $GLOBALS['fixtureDujiaoResponse'];
+}
+eval(str_replace(['publicDujiaoData(','koshopPublicFetchDujiaoResponse('],['fixtureActualResponse(','fixturePublicBoundedResponse('],substr($publicSource,$parseStart,$parseEnd-$parseStart)));
+$oldBase=getenv('DUJIAO_API_BASE');$oldToken=getenv('DUJIAO_ADMIN_TOKEN');
+try {
+    putenv('DUJIAO_API_BASE=http://fixture.invalid');putenv('DUJIAO_ADMIN_TOKEN=synthetic');
+    $GLOBALS['fixtureDujiaoResponse']=['status'=>200,'raw'=>'{"status_code":403,"data":{"id":42,"is_active":true}}'];
+    publicProductCheck(fixtureActualResponse('/orders')===null,'Actual response parser must not use HTTP 200 business error as authoritative data');
+    $GLOBALS['fixtureDujiaoResponse']=['status'=>200,'raw'=>'{"status_code":0,"data":[]}'];
+    publicProductCheck(fixtureActualResponse('/orders')===[],'Actual successful empty response remains valid');
+    $GLOBALS['fixtureDujiaoResponse']=null;
+    publicProductCheck(fixtureActualResponse('/orders')===null,'Incomplete response is unavailable, never a successful empty result');
+} finally {
+    if ($oldBase===false) putenv('DUJIAO_API_BASE');else putenv('DUJIAO_API_BASE='.$oldBase);
+    if ($oldToken===false) putenv('DUJIAO_ADMIN_TOKEN');else putenv('DUJIAO_ADMIN_TOKEN='.$oldToken);
+}
 $start=strpos($publicSource,'function publicOrders(');$end=strpos($publicSource,'function savePublicCard(',$start);
 function fixturePublicDujiao($path,$query){return $GLOBALS['fixtureOrderList'];}
 eval(str_replace('publicDujiao(','fixturePublicDujiao(',substr($publicSource,$start,$end-$start)));
@@ -86,7 +101,7 @@ publicProductCheck(publicOrders(['koshop_user_id'=>'42'],'42')===[],'Real empty 
 $GLOBALS['fixtureOrderList']=[['id'=>10,'user_id'=>42,'order_no'=>'fixture-10'],['id'=>11,'user_id'=>0,'user'=>['id'=>42]],['id'=>12,'user_id'=>43]];
 $orders=publicOrders(['koshop_user_id'=>'42'],'42');
 publicProductCheck(count($orders)===1 && $orders[0]['id']==='10','Only exact current buyer owner may be returned');
-publicProductCheck(strpos($publicSource,'koshopPublicDujiaoResponseData($code,$raw)')!==false,'Actual product/order upstream path must validate response envelope');
+publicProductCheck(strpos($publicSource,"koshopPublicDujiaoResponseData(\$response['status'],\$response['raw'])")!==false,'Actual product/order upstream path must validate response envelope');
 echo "PASS public Dujiao product/order response contract, failure vs empty list and exact ownership." . PHP_EOL;
 
 $GLOBALS['fixtureOrderList']=[
