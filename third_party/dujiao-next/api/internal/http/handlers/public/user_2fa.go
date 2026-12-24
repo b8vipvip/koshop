@@ -64,9 +64,13 @@ func (h *Handler) EnableUser2FA(c *gin.Context) {
 		shared.RespondBindError(c, err)
 		return
 	}
-	res, err := h.UserTOTPService.Enable(uid, req.Code)
+	version, ok := shared.GetAuthTokenVersion(c, "user_token_version")
+	if !ok { return }
+	res, err := h.UserTOTPService.Enable(uid, version, req.Code)
 	if err != nil {
 		switch {
+		case errors.Is(err, service.ErrInvalidCredentials):
+			shared.RespondError(c, response.CodeUnauthorized, "error.token_revoked", nil)
 		case errors.Is(err, service.ErrTOTPAlreadyEnabled):
 			shared.RespondError(c, response.CodeBadRequest, "error.totp_already_enabled", nil)
 		case errors.Is(err, service.ErrTOTPPendingExpired):
@@ -81,11 +85,15 @@ func (h *Handler) EnableUser2FA(c *gin.Context) {
 		return
 	}
 	// 启用 2FA 时 TokenVersion++，原 token 已失效；签发新 token 让当前 session 继续可用
-	loginRes, signErr := h.UserAuthService.CompleteLoginAfter2FA(uid, false)
-	if signErr == nil {
-		res.Token = loginRes.Token
-		res.ExpiresAt = loginRes.ExpiresAt
+	loginRes, signErr := h.UserAuthService.CompleteChallengeLogin(uid, res.TokenVersion, false)
+	if signErr != nil {
+		// Enrollment may have committed, but a retired request must not
+		// receive recovery material or a newer session token.
+		shared.RespondError(c, response.CodeUnauthorized, "error.token_revoked", nil)
+		return
 	}
+	res.Token = loginRes.Token
+	res.ExpiresAt = loginRes.ExpiresAt
 	response.Success(c, res)
 }
 

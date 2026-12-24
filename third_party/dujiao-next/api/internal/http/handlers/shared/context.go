@@ -54,3 +54,14 @@ func GetContextUintWithKeys(c *gin.Context, key, invalidKey, typeInvalidKey stri
 		return 0, false
 	}
 }
+
+// GetAuthTokenVersion returns the exact validated credential version, including zero.
+func GetAuthTokenVersion(c *gin.Context, key string) (uint64, bool) {
+	value, exists := c.Get(key)
+	version, ok := value.(uint64)
+	if !exists || !ok {
+		RespondError(c, response.CodeUnauthorized, "error.token_invalid", nil)
+		return 0, false
+	}
+	return version, true
+}

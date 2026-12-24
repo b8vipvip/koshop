@@ -90,7 +90,7 @@ func TestUserLoginStep1WithTOTPReturnsChallenge(t *testing.T) {
 	user := createActiveUser(t, repo, "twofa@example.com", "secret123")
 	setupRes, _ := totpSvc.Setup(user.ID)
 	code, _ := totp.GenerateCode(setupRes.Secret, time.Now())
-	if _, err := totpSvc.Enable(user.ID, code); err != nil {
+	if _, err := totpSvc.Enable(user.ID, currentUserChallengeVersion(t, repo, user.ID), code); err != nil {
 		t.Fatalf("enable: %v", err)
 	}
 
@@ -135,11 +135,11 @@ func TestUserCompleteLoginAfter2FAIssuesAccessToken(t *testing.T) {
 	user := createActiveUser(t, repo, "complete@example.com", "secret123")
 	setupRes, _ := totpSvc.Setup(user.ID)
 	code, _ := totp.GenerateCode(setupRes.Secret, time.Now())
-	if _, err := totpSvc.Enable(user.ID, code); err != nil {
+	if _, err := totpSvc.Enable(user.ID, currentUserChallengeVersion(t, repo, user.ID), code); err != nil {
 		t.Fatalf("enable: %v", err)
 	}
 
-	res, err := authSvc.CompleteLoginAfter2FA(user.ID, false)
+	res, err := authSvc.CompleteChallengeLogin(user.ID, currentUserChallengeVersion(t, repo, user.ID), false)
 	if err != nil {
 		t.Fatalf("complete: %v", err)
 	}

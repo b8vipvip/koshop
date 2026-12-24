@@ -305,3 +305,7 @@ func (r *concurrentUserRepository) NormalizeVirtualEmailIfCurrent(id uint, token
 func (r *concurrentUserRepository) UpdateAdminUserIfCurrent(id uint, version uint64, email, status string, patch repository.AdminUserPatch, at time.Time) (bool, error) {
 	return r.base.UpdateAdminUserIfCurrent(id, version, email, status, patch, at)
 }
+
+func (r *concurrentUserRepository) UpdateTOTPEnabledIfCurrent(id uint, tokenVersion uint64, pendingSecret string, pendingExpiry, checkedAt time.Time, encSecret string, enabledAt time.Time, recoveryCodesJSON string) (bool, error) {
+	return r.base.UpdateTOTPEnabledIfCurrent(id, tokenVersion, pendingSecret, pendingExpiry, checkedAt, encSecret, enabledAt, recoveryCodesJSON)
+}
