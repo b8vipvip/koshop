@@ -1,5 +1,5 @@
 <?php
-header('Content-Type: application/json; charset=utf-8'); require_once __DIR__ . '/media-upload-reconciliation.php'; require_once __DIR__ . '/unread-query-plan.php'; require_once __DIR__ . '/unread-cache.php'; require_once __DIR__ . '/conversation-filters.php'; require_once __DIR__ . '/conversation-flags.php'; require_once __DIR__ . '/chat-content-url.php';
+header('Content-Type: application/json; charset=utf-8'); require_once __DIR__ . '/media-upload-reconciliation.php'; require_once __DIR__ . '/unread-query-plan.php'; require_once __DIR__ . '/unread-cache.php'; require_once __DIR__ . '/conversation-filters.php'; require_once __DIR__ . '/conversation-flags.php'; require_once __DIR__ . '/chat-content-url.php'; require_once __DIR__ . '/message-page-request.php';
 header('Cache-Control: no-store');
 
 require_once __DIR__ . '/auth.php';
@@ -1033,41 +1033,16 @@ try {
             out(array('ok' => false, 'message' => '消息历史接口仅支持 GET'));
         }
         // GET is deliberately read-only: it must not auto-accept a queued chat or change unread state.
-        $limit = min(100, max(1, (int)($_GET['limit'] ?? 50)));
-        $hasBefore = array_key_exists('before_id', $_GET) && (string)$_GET['before_id'] !== '';
-        $hasAfter = array_key_exists('after_id', $_GET) && (string)$_GET['after_id'] !== '';
-
-        if ($hasBefore && $hasAfter) {
-            http_response_code(400);
-            out(array('ok' => false, 'message' => 'before_id 与 after_id 不能同时使用'));
-        }
-
-        $mode = 'latest';
-        $params = array(
-            'filter' => array('chat_id' => $id),
-            'limit' => $limit + 1
-        );
-
-        if ($hasAfter) {
-            $afterId = (int)$_GET['after_id'];
-            if ($afterId < 0) {
-                http_response_code(400);
-                out(array('ok' => false, 'message' => 'after_id 无效'));
-            }
-            $mode = 'newer';
-            $params['filtergt'] = array('id' => $afterId);
-            $params['sort'] = 'id ASC';
-        } else {
-            if ($hasBefore) {
-                $beforeId = (int)$_GET['before_id'];
-                if ($beforeId <= 0) {
-                    http_response_code(400);
-                    out(array('ok' => false, 'message' => 'before_id 无效'));
-                }
-                $mode = 'older';
-                $params['filterlt'] = array('id' => $beforeId);
-            }
-            $params['sort'] = 'id DESC';
+        $page=koshopParseMessagePageRequest($_GET);
+        if(!$page['ok'])out(array('ok'=>false,'message'=>$page['message']),400);
+        $limit=$page['limit'];$mode=$page['mode'];
+        $params=array('filter'=>array('chat_id'=>$id),'limit'=>$limit+1);
+        if($mode==='newer'){
+            $params['filtergt']=array('id'=>$page['afterId']);
+            $params['sort']='id ASC';
+        }else{
+            if($mode==='older')$params['filterlt']=array('id'=>$page['beforeId']);
+            $params['sort']='id DESC';
         }
 
         $rows = erLhcoreClassModelmsg::getList($params);
@@ -1084,7 +1059,7 @@ try {
 
         $firstId = $items ? (int)$items[0]['id'] : null;
         $lastId = $items ? (int)$items[count($items) - 1]['id'] : 0;
-        $nextAfterId = $mode === 'newer' ? max((int)($_GET['after_id'] ?? 0), $lastId) : $lastId;
+        $nextAfterId = $mode === 'newer' ? max($page['afterId'], $lastId) : $lastId;
 
         out(array(
             'ok' => true,
