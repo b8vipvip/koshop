@@ -71,8 +71,26 @@ function messageItem($m,$c){$v=vars($c);$s=sender($m);$a=attachment($m->msg,$m->
 function setprop($o,$n,$v){try{$o->$n=$v;}catch(Throwable $e){}}
 
 function publicProduct($v){if(empty($v['koshop_last_product_id']))return null;return array('id'=>$v['koshop_last_product_id'],'title'=>$v['koshop_last_product_title']??('商品 #'.$v['koshop_last_product_id']),'price'=>$v['koshop_last_product_price']??'0.00','cover'=>purl($v['koshop_last_product_cover']??''),'url'=>purl($v['koshop_last_product_url']??''));}
-function publicDujiaoData($path,$query=array()){$base=rtrim((string)getenv('DUJIAO_API_BASE'),'/');$token=(string)getenv('DUJIAO_ADMIN_TOKEN');if($base===''||$token==='')return null;$url=$base.$path.($query?'?'.http_build_query($query):'');$response=koshopPublicFetchDujiaoResponse($url,'Bearer '.$token,8,KOSHOP_PUBLIC_ADMIN_RESPONSE_MAX_BYTES);return $response===null?null:koshopPublicDujiaoResponseData($response['status'],$response['raw']);}function publicDujiao($path,$query=array()){return koshopPublicDujiaoListData(publicDujiaoData($path,$query));}function publicProductById($productId){$path=getenv('DUJIAO_PRODUCT_DETAIL_PATH')?:'/api/v1/admin/products/:id';$path=str_replace(':id',rawurlencode((string)$productId),$path);$d=publicDujiaoData($path);if(!is_array($d))return null;if(isset($d['product'])&&is_array($d['product']))$d=$d['product'];elseif(isset($d['item'])&&is_array($d['item']))$d=$d['item'];return koshopBuildVerifiedPublicProductCard($productId,$d);}
-function publicOrders($v,$verifiedUserId=''){$uid=trim((string)$verifiedUserId);if($uid===''||koshopPublicOrderUserId($v,array('id'=>$uid))==='')return array();$raw=publicDujiao(getenv('DUJIAO_ORDERS_PATH')?:'/api/v1/admin/orders',array('user_id'=>$uid,'page_size'=>100));if($raw===null)throw new KoshopPublicIdempotencyException(503,'订单服务暂时不可用，请稍后重试');$out=array();foreach($raw as $o){if(koshopPublicCanonicalIdentity(koshopPublicDujiaoOrderOwner($o))!==$uid)continue;$orderId=koshopPublicCanonicalIdentity($o['id']??null);if($orderId===null||$orderId===''||strlen($orderId)>20||(strlen($orderId)===20&&strcmp($orderId,'18446744073709551615')>0))continue;$item=(array)($o['items'][0]??array());$title=$o['product_title']??$item['product_title']??$item['title']??'';if(is_array($title))$title=$title['zh-CN']??reset($title);$status=array('pending_payment'=>'待付款','paid'=>'已支付','processing'=>'待发货','pending_delivery'=>'待发货','delivered'=>'已发货','completed'=>'已完成','closed'=>'已关闭','refunded'=>'已退款');$out[]=array('id'=>$orderId,'orderNo'=>$o['order_no']??'','productTitle'=>(string)$title,'amount'=>koshopPublicExactMoney(array_key_exists('total_amount',$o)?$o['total_amount']:($o['amount']??null)),'statusText'=>$status[strtolower((string)($o['status']??''))]??(string)($o['status']??''),'createdAt'=>(string)($o['created_at']??''));}return $out;}
+function publicDujiaoData($path,$query=array(),$emptyOnNotFound=false){$base=rtrim((string)getenv('DUJIAO_API_BASE'),'/');$token=(string)getenv('DUJIAO_ADMIN_TOKEN');if($base===''||$token==='')return null;$url=$base.$path.($query?'?'.http_build_query($query):'');$response=koshopPublicFetchDujiaoResponse($url,'Bearer '.$token,8,KOSHOP_PUBLIC_ADMIN_RESPONSE_MAX_BYTES);if($emptyOnNotFound&&$response!==null&&$response['status']===404)return array();return $response===null?null:koshopPublicDujiaoResponseData($response['status'],$response['raw']);}function publicDujiao($path,$query=array()){return koshopPublicDujiaoListData(publicDujiaoData($path,$query));}function publicProductById($productId){$path=getenv('DUJIAO_PRODUCT_DETAIL_PATH')?:'/api/v1/admin/products/:id';$path=str_replace(':id',rawurlencode((string)$productId),$path);$d=publicDujiaoData($path);if(!is_array($d))return null;if(isset($d['product'])&&is_array($d['product']))$d=$d['product'];elseif(isset($d['item'])&&is_array($d['item']))$d=$d['item'];return koshopBuildVerifiedPublicProductCard($productId,$d);}
+function publicOrders($v,$verifiedUserId=''){
+    $uid=trim((string)$verifiedUserId);
+    if($uid===''||koshopPublicOrderUserId($v,array('id'=>$uid))==='')return array();
+    $raw=publicDujiao(getenv('DUJIAO_ORDERS_PATH')?:'/api/v1/admin/orders',array('user_id'=>$uid,'page_size'=>100));
+    if($raw===null)throw new KoshopPublicIdempotencyException(503,'订单服务暂时不可用，请稍后重试');
+    $out=array();foreach($raw as $o){$item=koshopPublicDujiaoOrderSummary($o,$uid);if($item!==null)$out[]=$item;}
+    return $out;
+}
+function publicOrderById($v,$verifiedUserId,$requestedId){
+    $uid=trim((string)$verifiedUserId);
+    if($uid===''||koshopPublicOrderUserId($v,array('id'=>$uid))==='')return null;
+    $id=koshopPublicCanonicalOrderId($requestedId);
+    if($id===null)return null;
+    $path=getenv('DUJIAO_ORDER_DETAIL_PATH')?:'/api/v1/admin/orders/:id';
+    $raw=publicDujiaoData(str_replace(':id',rawurlencode($id),$path),array(),true);
+    if($raw===null)throw new KoshopPublicIdempotencyException(503,'订单服务暂时不可用，请稍后重试');
+    $summary=koshopPublicDujiaoOrderSummary($raw,$uid);
+    return $summary!==null&&$summary['id']===$id&&trim($summary['orderNo'])!==''&&trim($summary['productTitle'])!==''&&trim($summary['statusText'])!==''&&$summary['amount']!==null?$summary:null;
+}
 function savePublicCard($c,$id,$payload){$allowed=array('product_card','order_card');if(!in_array($payload['koshopType']??'',$allowed,true))pout(array('ok'=>false,'message'=>'卡片类型无效'),422);$m=new erLhcoreClassModelmsg();$m->chat_id=$id;$m->user_id=0;$m->time=time();$m->msg=json_encode($payload,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES);$m->saveThis();$c->last_msg_id=$m->id;$c->time=$m->time;$c->user_status=0;$c->updateThis(array('update'=>array('last_msg_id','time','user_status')));return $m;}
 
 function koshopPublicAction($Params) {
@@ -134,7 +152,7 @@ if($action==='send-card'){
         if($verifiedUserId==='')pout(array('ok'=>false,'message'=>'登录后才能发送订单卡片'),401);
         $replay=koshopPublicReplayCommittedCard(ezcDbInstance::get(),$id,$requestId,$cardIntent,koshopPublicReplyAuthorizer($c,$hash,$verifiedUserId));
         if($replay!==null)pout($replay);
-        $orders=publicOrders($v,$verifiedUserId);$normalized=koshopNormalizePublicOrderCard($b,$orders);
+        $selectedOrder=publicOrderById($v,$verifiedUserId,$cardIntent['id']);$normalized=koshopNormalizePublicOrderCard($b,$selectedOrder===null?array():array($selectedOrder));
         if($normalized===null)pout(array('ok'=>false,'message'=>'订单不属于当前买家或订单信息无效'),403);
         $b=$normalized;
         $verifiedOrderUserId=$verifiedUserId;
