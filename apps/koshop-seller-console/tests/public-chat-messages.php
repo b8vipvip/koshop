@@ -1,10 +1,12 @@
 <?php
 ob_start();
 require_once dirname(__DIR__,3).'/third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/message-page-request.php';
+require_once dirname(__DIR__,3).'/third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/public-idempotency.php';
 class CapturedPublicMessagePage extends Exception {}
 class erLhcoreClassModelmsg {
     public static array $rows = [];
     public static int $queries=0;
+    public static $afterQuery=null;
     public static function getList(array $query): array {
         self::$queries++;
         $rows = array_values(array_filter(self::$rows, function($row) use ($query) {
@@ -15,13 +17,19 @@ class erLhcoreClassModelmsg {
         }));
         $descending = str_contains($query['sort'] ?? 'id ASC', 'DESC');
         usort($rows, fn($a, $b) => $descending ? $b->id <=> $a->id : $a->id <=> $b->id);
-        return array_slice($rows, 0, (int)$query['limit']);
+        $result=array_slice($rows, 0, (int)$query['limit']);
+        if(self::$afterQuery!==null)(self::$afterQuery)();
+        return $result;
     }
 }
 function enforcePublicLimit(...$args): void {}
-function markBuyerRead($chat, $visibleMessageId = 0): void {
+function markBuyerRead($chat, $visibleMessageId, $sessionHash='fixture-current'): void {
     global $buyerReadCursor;
+    if(!empty($GLOBALS['actualBuyerRead']))realMarkBuyerRead($chat,$visibleMessageId,$sessionHash);
     $buyerReadCursor = (int)$visibleMessageId;
+}
+function koshopPublicRefreshReadSnapshot($chat,$sessionHash):void {
+    if(!empty($GLOBALS['actualBuyerRead']))realRefreshBuyerReadSnapshot($chat,$sessionHash);
 }
 function messageItem($message, $chat): array {
     return array('id' => (int)$message->id, 'chatId' => (int)$message->chat_id);
@@ -51,6 +59,7 @@ function runPublicMessagePage(string $branch, array $query, string $method = 'GE
     $id = 7;
     $c = (object) array('id' => 7);
     $sessionRateKey = 'fixture-session';
+    $hash='fixture-current';
     $_GET = $query;
     $_SERVER['REQUEST_METHOD'] = $method;
     $buyerReadCursor = 0;
@@ -58,6 +67,8 @@ function runPublicMessagePage(string $branch, array $query, string $method = 'GE
         eval($branch);
     } catch (CapturedPublicMessagePage $response) {
         return json_decode($response->getMessage(), true, flags: JSON_THROW_ON_ERROR) + array('readCursor' => $buyerReadCursor);
+    }catch(KoshopPublicIdempotencyException $e){
+        return ['payload'=>['ok'=>false],'status'=>$e->httpStatus,'readCursor'=>$buyerReadCursor];
     }
     throw new RuntimeException('Public messages endpoint did not return a response.');
 }
@@ -97,7 +108,12 @@ echo "PASS public message history: bounded initial page, older cursor, increment
 class BuyerReadFixtureDb extends PDO {
     public bool $interleave = false;
     public bool $caseOnly = false;
+    public bool $rotateHash = false;
     public function prepare(string $query, array $options = []): PDOStatement|false {
+        if ($this->rotateHash && str_starts_with($query, 'UPDATE lh_chat SET chat_variables')) {
+            $this->rotateHash=false;
+            parent::prepare('UPDATE lh_chat SET hash=? WHERE id=7')->execute(['FIXTURE-CURRENT']);
+        }
         if ($this->interleave && str_starts_with($query, 'UPDATE lh_chat SET chat_variables')) {
             $this->interleave = false;
             $current = json_decode($this->query('SELECT chat_variables FROM lh_chat WHERE id=7')->fetchColumn(), true);
@@ -127,21 +143,21 @@ function savevars($c,$v) {
 $functionStart = strpos($source, 'function markBuyerRead(');
 $functionEnd = strpos($source, 'function readstate(', $functionStart);
 publicMessageCheck($functionStart !== false && $functionEnd !== false, 'Could not locate actual buyer read cursor function.');
-eval(str_replace('function markBuyerRead(', 'function realMarkBuyerRead(', substr($source,$functionStart,$functionEnd-$functionStart)));
+eval(str_replace(['function markBuyerRead(','function koshopPublicRefreshReadSnapshot('], ['function realMarkBuyerRead(','function realRefreshBuyerReadSnapshot('], substr($source,$functionStart,$functionEnd-$functionStart)));
 function runBuyerReadStorageFixture(BuyerReadFixtureDb $db): void {
     ezcDbInstance::$db=$db;
     $driver=$db->getAttribute(PDO::ATTR_DRIVER_NAME);
-    $db->exec($driver==='mysql'?'CREATE TEMPORARY TABLE lh_chat (id INTEGER PRIMARY KEY, chat_variables LONGTEXT) ENGINE=InnoDB':'CREATE TABLE lh_chat (id INTEGER PRIMARY KEY, chat_variables TEXT)');
-    $seed=$db->prepare('INSERT INTO lh_chat VALUES(?,?)');
-    $seed->execute([7,json_encode(['koshop_buyer_read_message_id'=>20,'koshop_seller_read_message_id'=>77,'label'=>'保留'])]);
+    $db->exec($driver==='mysql'?'CREATE TEMPORARY TABLE lh_chat (id INTEGER PRIMARY KEY, hash VARCHAR(40) COLLATE utf8mb4_unicode_ci NOT NULL, chat_variables LONGTEXT) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4':'CREATE TABLE lh_chat (id INTEGER PRIMARY KEY, hash TEXT COLLATE NOCASE NOT NULL, chat_variables TEXT)');
+    $seed=$db->prepare('INSERT INTO lh_chat VALUES(?,?,?)');
+    $seed->execute([7,'fixture-current',json_encode(['koshop_buyer_read_message_id'=>20,'koshop_seller_read_message_id'=>77,'label'=>'保留'])]);
     $stale=(object)['id'=>7,'chat_variables'=>json_encode(['koshop_buyer_read_message_id'=>10,'koshop_seller_read_message_id'=>50])];
     $stored=static function() use ($db) { return json_decode($db->query('SELECT chat_variables FROM lh_chat WHERE id=7')->fetchColumn(),true); };
-    realMarkBuyerRead($stale,15);
+    realMarkBuyerRead($stale,15,'fixture-current');
     publicMessageCheck($stored()['koshop_buyer_read_message_id']===20&&$stored()['koshop_seller_read_message_id']===77&&$stored()['label']==='保留',
         'A delayed buyer page must not regress the newer cursor or erase unrelated chat variables.');
     $stale->chat_variables=json_encode(['koshop_buyer_read_message_id'=>10,'koshop_seller_read_message_id'=>50]);
     $db->interleave=true;
-    realMarkBuyerRead($stale,25);
+    realMarkBuyerRead($stale,25,'fixture-current');
     $new=$stored();
     publicMessageCheck($new['koshop_buyer_read_message_id']===25&&$new['koshop_seller_read_message_id']===88&&$new['koshop_starred']===true&&$new['label']==='保留',
         'Buyer cursor update must retry a concurrent variable change and preserve both writers.');
@@ -151,15 +167,38 @@ function runBuyerReadStorageFixture(BuyerReadFixtureDb $db): void {
     $update->execute([json_encode($new)]);
     $db->caseOnly=true;
     $db->interleave=true;
-    realMarkBuyerRead($stale,26);
+    realMarkBuyerRead($stale,26,'fixture-current');
     publicMessageCheck($stored()['label']==='keep' && $stored()['koshop_buyer_read_message_id']===26,
         'Exact-byte guard must retain case-only metadata updates under case-insensitive SQL collation.');
     $update->execute([null]);
-    realMarkBuyerRead($stale,30);
+    realMarkBuyerRead($stale,30,'fixture-current');
     publicMessageCheck($stored()['koshop_buyer_read_message_id']===30,'Null legacy variables permit the first cursor.');
     $update->execute(['{malformed']);
-    try { realMarkBuyerRead($stale,35); publicMessageCheck(false,'Malformed stored JSON must not be overwritten.'); }
+    try { realMarkBuyerRead($stale,35,'fixture-current'); publicMessageCheck(false,'Malformed stored JSON must not be overwritten.'); }
     catch (RuntimeException $error) { publicMessageCheck($db->query('SELECT chat_variables FROM lh_chat WHERE id=7')->fetchColumn()==='{malformed','Invalid variables must be preserved.'); }
+    $update->execute([json_encode(['koshop_buyer_read_message_id'=>30,'label'=>'keep'])]);
+    $db->rotateHash=true;
+    try{realMarkBuyerRead($stale,40,'fixture-current');publicMessageCheck(false,'Rotated hash must not advance read marker');}
+    catch(KoshopPublicIdempotencyException $e){publicMessageCheck($e->httpStatus===403,'Exact session rotation during CAS denies old read');}
+    publicMessageCheck($stored()['koshop_buyer_read_message_id']===30,'Case-only token rotation must preserve current cursor even on case-insensitive DB');
+    $db->prepare('UPDATE lh_chat SET hash=? WHERE id=7')->execute(['fixture-current']);
+    // Simulate rotation after ORM has materialized the rows, before any
+    // response can escape. Both new and older/empty pages must fail closed.
+    $GLOBALS['actualBuyerRead']=true;
+    try{
+        foreach([['limit'=>'50'],['before_id'=>'156','limit'=>'50'],['after_id'=>'207','limit'=>'50']] as $query){
+            $db->prepare('UPDATE lh_chat SET hash=? WHERE id=7')->execute(['fixture-current']);
+            erLhcoreClassModelmsg::$afterQuery=static function()use($db){$db->prepare('UPDATE lh_chat SET hash=? WHERE id=7')->execute(['rotated-fixture']);};
+            $page=runPublicMessagePage($GLOBALS['branch'],$query);
+            publicMessageCheck($page['status']===403&&!isset($page['payload']['items'])&&$page['readCursor']===0,'Rotated public session cannot receive old or new page, even if ORM query finished');
+            publicMessageCheck($stored()['koshop_buyer_read_message_id']===30,'Revoked request cannot alter read cursor');
+            erLhcoreClassModelmsg::$afterQuery=null;
+        }
+        $db->prepare('UPDATE lh_chat SET hash=? WHERE id=7')->execute(['fixture-current']);
+        $valid=runPublicMessagePage($GLOBALS['branch'],['limit'=>'50']);
+        publicMessageCheck($valid['status']===200&&$valid['readCursor']===207&&$stored()['koshop_buyer_read_message_id']===207,'Authorized current page advances only through returned message');
+    }finally{erLhcoreClassModelmsg::$afterQuery=null;$GLOBALS['actualBuyerRead']=false;}
+    echo 'PASS buyer session rotation during cursor CAS and post-query page authorization ('.$driver.").\n";
 }
 
 runBuyerReadStorageFixture(new BuyerReadFixtureDb('sqlite::memory:',null,null,[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]));

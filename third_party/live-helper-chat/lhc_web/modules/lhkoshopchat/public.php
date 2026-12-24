@@ -27,29 +27,17 @@ function purl($value,$allowRelative=true){return koshopChatSafeContentURL($value
 function enforcePublicLimit($action,$ipLimit,$ipWindow,$sessionKey='',$sessionLimit=null,$sessionWindow=null){$directory=getenv('KOSHOP_RATE_LIMIT_DIR')?:dirname(__DIR__,3).'/var/koshop_rate_limits';$ip=koshopPublicClientIp();$result=koshopPublicRateLimit($directory,$action,$ip,$ipLimit,$ipWindow,$sessionKey,$sessionLimit,$sessionWindow);if(!$result['allowed']){if((int)$result['status']===429)header('Retry-After: '.max(1,(int)$result['retry_after']));pout(array('ok'=>false,'message'=>$result['message']),$result['status']);}}
 function safe($o,$n,$d=''){try{return isset($o->$n)?$o->$n:$d;}catch(Throwable $e){return $d;}}
 function bj($t,$f='m-d H:i'){$d=new DateTime('@'.(int)$t);$d->setTimezone(new DateTimeZone('Asia/Shanghai'));return $d->format($f);} function vars($c){$v=json_decode((string)safe($c,'chat_variables',''),true);return is_array($v)?$v:array();} function sender($m){return (int)safe($m,'user_id',0)>0||trim((string)safe($m,'name_support',''))!==''?'seller':'buyer';}
-function attachment($raw,$meta=''){$kind=is_string($meta)&&$meta!==''?json_decode($meta,true):null;if(is_array($kind)&&($kind['koshopMessageKind']??null)==='text')return null;$x=json_decode((string)$raw,true);return is_array($x)&&isset($x['koshopType'])?koshopChatSanitizeAttachment($x):null;} function markBuyerRead($c,$visibleMessageId=0){
+function attachment($raw,$meta=''){$kind=is_string($meta)&&$meta!==''?json_decode($meta,true):null;if(is_array($kind)&&($kind['koshopMessageKind']??null)==='text')return null;$x=json_decode((string)$raw,true);return is_array($x)&&isset($x['koshopType'])?koshopChatSanitizeAttachment($x):null;} function markBuyerRead($c,$visibleMessageId,$sessionHash){
     $lastId=(int)$visibleMessageId;
-    if($lastId<=0){
-        $lastId=(int)safe($c,'last_msg_id',0);
-        if($lastId<=0){
-            try{
-                $latest=erLhcoreClassModelmsg::getList(array('filter'=>array('chat_id'=>$c->id),'sort'=>'id DESC','limit'=>1));
-                $lastId=$latest?(int)reset($latest)->id:0;
-            }catch(Throwable $e){$lastId=0;}
-        }
-    }
     if($lastId<=0)return;
     $db=ezcDbInstance::get();
     $chatId=(int)$c->id;
-    $read=$db->prepare('SELECT chat_variables FROM lh_chat WHERE id = ? LIMIT 1');
     $driver=$db->getAttribute(PDO::ATTR_DRIVER_NAME);
-    // Read from current storage and compare exact old bytes at write time.
-    // A stale buyer poll must not lower a newer cursor or replace unrelated
-    // chat variables updated while the request was in flight.
+    // Bind the visible cursor to the same current session credential in
+    // both the fresh read and the exact-byte compare-and-set. A rotated
+    // token must never advance a different buyer's read state.
     for($attempt=0;$attempt<3;$attempt++){
-        $read->execute(array($chatId));
-        $row=$read->fetch(PDO::FETCH_ASSOC);
-        if(!is_array($row))throw new RuntimeException('Buyer read conversation is unavailable');
+        $row=koshopPublicReadSessionRow($db,$chatId,$sessionHash);
         $raw=$row['chat_variables'];
         $v=($raw===null||$raw==='')?array():json_decode((string)$raw,true);
         if(!is_array($v))throw new RuntimeException('Buyer read conversation variables are invalid');
@@ -62,15 +50,30 @@ function attachment($raw,$meta=''){$kind=is_string($meta)&&$meta!==''?json_decod
         $v['koshop_buyer_read_message_id']=$lastId;
         $encoded=json_encode($v,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES|JSON_THROW_ON_ERROR);
         $where=$raw===null?'chat_variables IS NULL':($driver==='mysql'?'BINARY chat_variables = BINARY ?':'chat_variables COLLATE BINARY = ?');
-        $write=$db->prepare('UPDATE lh_chat SET chat_variables = ? WHERE id = ? AND '.$where);
-        $params=$raw===null?array($encoded,$chatId):array($encoded,$chatId,$raw);
-        $write->execute($params);
+        $hashWhere=$driver==='mysql'?'BINARY hash = BINARY ?':'hash COLLATE BINARY = ?';
+        $write=$db->prepare('UPDATE lh_chat SET chat_variables = ? WHERE id = ? AND '.$hashWhere.' AND '.$where);
+        $params=$raw===null?array($encoded,$chatId,$sessionHash):array($encoded,$chatId,$sessionHash,$raw);
+        if($write===false||$write->execute($params)!==true)throw new KoshopPublicIdempotencyException(503,'已读状态暂不可用，请稍后重试。');
         if($write->rowCount()===1){
             $c->chat_variables=$encoded;
             return;
         }
     }
-    throw new RuntimeException('Buyer read conversation changed concurrently; retry');
+    throw new RuntimeException('Buyer read cursor changed concurrently; retry');
+}
+/** Current session lookup at the response/read-cursor boundary. */
+function koshopPublicReadSessionRow(PDO $db,$chatId,$sessionHash){
+    $read=$db->prepare('SELECT hash, chat_variables FROM lh_chat WHERE id = ? LIMIT 1');
+    if($read===false||$read->execute(array((int)$chatId))!==true)throw new KoshopPublicIdempotencyException(503,'会话状态暂不可用，请稍后重试。');
+    $row=$read->fetch(PDO::FETCH_ASSOC);
+    if($row===false&&$read->errorCode()!==null&&$read->errorCode()!=='00000')throw new KoshopPublicIdempotencyException(503,'会话状态暂不可用，请稍后重试。');
+    if(!is_array($row)||!is_string($sessionHash)||$sessionHash===''||!is_string($row['hash']??null)||!hash_equals($row['hash'],$sessionHash))
+        throw new KoshopPublicIdempotencyException(403,'会话无效');
+    return $row;
+}
+function koshopPublicRefreshReadSnapshot($c,$sessionHash){
+    $row=koshopPublicReadSessionRow(ezcDbInstance::get(),(int)$c->id,$sessionHash);
+    $c->chat_variables=(string)($row['chat_variables']??'');
 }
 function readstate($m,$c){$v=vars($c);$buyer=sender($m)==='buyer';$cursorKey=$buyer?'koshop_seller_read_message_id':'koshop_buyer_read_message_id';if(array_key_exists($cursorKey,$v))return (int)$m->id<=(int)$v[$cursorKey];$at=$buyer?(int)($v['koshop_seller_read_at']??0):(int)($v['koshop_buyer_read_at']??0);return (int)$m->time<=$at;}
 function messageItem($m,$c){$v=vars($c);$s=sender($m);$a=attachment($m->msg,$m->meta_msg??'');$bn=trim((string)($v['koshop_buyer_name']??''))?:((string)safe($c,'nick','访客'));$ba=koshopChatSafeContentURL($v['koshop_buyer_avatar']??'');$sn=trim((string)safe($m,'name_support',''))?:'店铺客服';return array('id'=>(int)$m->id,'sender'=>$s,'type'=>$a?$a['koshopType']:'text','content'=>$a?($a['text']??'附件'):(string)$m->msg,'url'=>$a?($a['url']??''):'','thumbnailUrl'=>$a?($a['thumbnailUrl']??(($a['koshopType']??'')==='image'?($a['url']??''):'')):'','fileName'=>$a?($a['fileName']??''):'','mimeType'=>$a?($a['mimeType']??''):'','size'=>$a?(int)($a['size']??0):0,'createdAt'=>bj($m->time),'createdAtText'=>bj($m->time,'Y-m-d H:i:s'),'read'=>readstate($m,$c),'readText'=>readstate($m,$c)?'已读':'未读','senderName'=>$s==='seller'?$sn:$bn,'senderAvatar'=>$s==='seller'?'':$ba,'buyerName'=>$bn,'buyerAvatar'=>$ba,'sellerName'=>$sn,'sellerAvatar'=>'','card'=>$a);}
@@ -346,7 +349,8 @@ if($action==='messages'){
     if($mode!=='newer')$rows=array_reverse($rows);
     $firstId=$rows?(int)reset($rows)->id:null;
     $lastId=$rows?(int)end($rows)->id:0;
-    if($mode!=='older'&&$lastId>0)markBuyerRead($c,$lastId);
+    if($mode!=='older'&&$lastId>0)markBuyerRead($c,$lastId,$hash);
+    else koshopPublicRefreshReadSnapshot($c,$hash);
     $items=array();
     foreach($rows as $m)$items[]=messageItem($m,$c);
     pout(array('ok'=>true,'items'=>$items,'pagination'=>array(
