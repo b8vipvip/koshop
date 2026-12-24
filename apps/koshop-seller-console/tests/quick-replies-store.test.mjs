@@ -126,8 +126,8 @@ test('all actual BFF quick reply mutation routes pass a live authorization check
  const calls=[]
  const mutation=name=>async(...args)=>{calls.push(name);allowed=false;assert.equal(typeof args.at(-1),'function');args.at(-1)();throw Error('revoked write reached commit')}
  const store={create:mutation('create'),replace:mutation('replace'),update:mutation('update'),remove:mutation('remove')}
- const impl=new Function('quickReplies','sellerDispatchAllowed','revokedSellerResponse','body','json','fail',
-  source.slice(start,end)+';return quickRepliesApi')(store,()=>allowed,()=>({status:401}),async()=>({content:'fixture',items:['fixture']}),(_r,status)=>({status}),(_r,e)=>({status:e.status}))
+ const impl=new Function('quickReplies','sellerDispatchAllowed','revokedSellerResponse','body','json','fail','quickRepliesImportMaxBytes',
+  source.slice(start,end)+';return quickRepliesApi')(store,()=>allowed,()=>({status:401}),async()=>({content:'fixture',items:['fixture']}),(_r,status)=>({status}),(_r,e)=>({status:e.status}),7*1024*1024)
  const root='http://fixture/api/koshop-seller/quick-replies'
  for(const [method,suffix] of [['POST',''],['POST','/import'],['PUT','/fixture'],['DELETE','/fixture']]){
   allowed=true
@@ -160,8 +160,8 @@ test('actual quick reply route rejects malformed percent/oversized IDs before mu
  const start=source.indexOf('async function quickRepliesApi('),end=source.indexOf('await loadSessions();',start)
  let writes=0
  const store={update:async()=>{writes++},remove:async()=>{writes++}}
- const impl=new Function('quickReplies','sellerDispatchAllowed','revokedSellerResponse','body','json','fail',
-  source.slice(start,end)+';return quickRepliesApi')(store,()=>true,()=>({status:401}),async()=>({content:'fixture'}),(_r,status)=>({status}),(_r,e)=>({status:e.status||502}))
+ const impl=new Function('quickReplies','sellerDispatchAllowed','revokedSellerResponse','body','json','fail','quickRepliesImportMaxBytes',
+  source.slice(start,end)+';return quickRepliesApi')(store,()=>true,()=>({status:401}),async()=>({content:'fixture'}),(_r,status)=>({status}),(_r,e)=>({status:e.status||502}),7*1024*1024)
  const root='http://fixture/api/koshop-seller/quick-replies/'
  for(const suffix of ['%ZZ','%ED%A0%80','a'.repeat(129)]){
   for(const method of ['PUT','DELETE']){
@@ -170,4 +170,42 @@ test('actual quick reply route rejects malformed percent/oversized IDs before mu
   }
  }
  assert.equal(writes,0)
+})
+
+test('actual quick reply export at supported limits can be imported without raising general JSON cap',async()=>{
+ const {Readable}=await import('node:stream')
+ const {readJsonLimited}=await import('../server/request-body.mjs')
+ const f=await fixture()
+ try{
+  const source=readFileSync(new URL('../server/server.mjs',import.meta.url),'utf8')
+  const start=source.indexOf('async function quickRepliesApi('),end=source.indexOf('await loadSessions();',start)
+  const generalLimit=1024*1024, importLimit=7*1024*1024
+  const limits=[]
+  const body=async(req,limit=generalLimit)=>{limits.push(limit);return readJsonLimited(req,limit,Number(req.headers?.['content-length']||0))}
+  const impl=new Function('quickReplies','sellerDispatchAllowed','revokedSellerResponse','body','json','fail','quickRepliesImportMaxBytes',
+    source.slice(start,end)+';return quickRepliesApi')(f.store,()=>true,()=>({status:401}),body,(_r,status,data)=>({status,data}),(_r,e)=>({status:e.status||502}),importLimit)
+  const root='http://fixture/api/koshop-seller/quick-replies'
+  const original=Array.from({length:500},(_,i)=>({id:'id-'+i+'-'+String.fromCharCode(1).repeat(120),content:String.fromCharCode(0).repeat(2000)}))
+  await f.store.replace(original)
+  const exported=await impl({method:'GET'},{},new URL(root+'/export'))
+  assert.equal(exported.status,200);assert.deepEqual(exported.data,{version:1,items:original})
+  const bytes=Buffer.from(JSON.stringify(exported.data))
+  assert.ok(bytes.length>generalLimit&&bytes.length<=importLimit)
+  const request=(value,length=value.length)=>Object.assign(Readable.from([value]),{method:'POST',headers:{'content-length':String(length)}})
+  const restored=await impl(request(bytes),{},new URL(root+'/import'))
+  assert.equal(restored.status,200,'The exported maximum valid library must round-trip through the actual import route')
+  assert.deepEqual(await f.store.list(),original)
+  assert.equal(limits.at(-1),importLimit)
+  const general=await impl(request(bytes),{},new URL(root))
+  assert.equal(general.status,413,'Ordinary create request retains general JSON cap')
+  assert.equal(limits.at(-1),generalLimit)
+  const tooLarge=await impl(request(bytes,importLimit+1),{},new URL(root+'/import'))
+  assert.equal(tooLarge.status,413)
+  const chunked=Object.assign(Readable.from([Buffer.alloc(importLimit),Buffer.from('x')]),{method:'POST',headers:{}})
+  const oversizedChunked=await impl(chunked,{},new URL(root+'/import'))
+  assert.equal(oversizedChunked.status,413,'Chunked imports cannot bypass the bound')
+  const wrongVersion=Buffer.from(JSON.stringify({version:2,items:['must not replace']}))
+  assert.equal((await impl(request(wrongVersion),{},new URL(root+'/import'))).status,422)
+  assert.deepEqual(await f.store.list(),original,'An oversized or unsupported-version import cannot replace the saved library')
+ }finally{await fs.rm(f.root,{recursive:true,force:true})}
 })

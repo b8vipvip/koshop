@@ -6,6 +6,7 @@ import { randomUUID, timingSafeEqual, createHash } from 'node:crypto';
 import { createJsonFileStore } from './json-file-store.mjs';
 import { createLoginRateLimiter, resolveLoginClientIp } from './login-rate-limit.mjs';
 import { createQuickRepliesStore } from './quick-replies-store.mjs';
+import { QUICK_REPLIES_IMPORT_MAX_BYTES } from './quick-replies-contract.mjs';
 import { readBodyLimited, readJsonLimited } from './request-body.mjs';
 import { fetchWithTimeout, readJsonWithTimeout, readTextWithTimeout, nativeDujiaoIdReviver } from './upstream-request.mjs';
 import { findOwnedOrder, filterOwnedOrders, verifiedOrderScope, sameVerifiedOrderScope } from './chat-card-policy.mjs';
@@ -26,6 +27,7 @@ const boundedNumber=(value,fallback,min,max)=>{
   return clamp(Number.isSafeInteger(n)?n:fallback)
 };
 const lhcRequestTimeoutMs=boundedNumber(env.LHC_REQUEST_TIMEOUT_MS,15000,1000,300000),lhcUploadTimeoutMs=boundedNumber(env.LHC_UPLOAD_TIMEOUT_MS,65000,lhcRequestTimeoutMs,300000),lhcUploadMaxBytes=boundedNumber(env.LHC_UPLOAD_MAX_BYTES,54*1024*1024,1024,256*1024*1024),jsonBodyMaxBytes=boundedNumber(env.BFF_JSON_MAX_BYTES,1048576,1024,16*1024*1024);
+const quickRepliesImportMaxBytes=boundedNumber(env.BFF_QUICK_REPLIES_IMPORT_MAX_BYTES,QUICK_REPLIES_IMPORT_MAX_BYTES,1024,QUICK_REPLIES_IMPORT_MAX_BYTES);
 // Bound receipt of the entire client request separately from upstream I/O.
 const bffInboundRequestTimeoutMs=boundedNumber(env.BFF_INBOUND_REQUEST_TIMEOUT_MS,120000,1000,300000);
 const bffInboundHeadersTimeoutMs=boundedNumber(env.BFF_INBOUND_HEADERS_TIMEOUT_MS,15000,1000,bffInboundRequestTimeoutMs);
@@ -33,7 +35,7 @@ const bffInboundHttpOptions={requestTimeout:bffInboundRequestTimeoutMs,headersTi
 const upstreamResponseMaxBytes=Math.trunc(boundedNumber(env.SELLER_UPSTREAM_RESPONSE_MAX_BYTES,32*1024*1024,1024,128*1024*1024));
 const sessionFile=env.SELLER_SESSION_FILE||'/var/lib/koshop-seller-bff/sessions.json',sessionTtl=boundedNumber(env.SELLER_SESSION_TTL_SECONDS,604800,60,2592000),cookieName='koshop_seller_session',sessionStore=createJsonFileStore(sessionFile,{fileMode:0o600,directoryMode:0o700}),loginRateLimitStore=createJsonFileStore(env.SELLER_LOGIN_RATE_LIMIT_FILE||`${dirname(sessionFile)}/login-attempts.json`,{fileMode:0o600,directoryMode:0o700}),loginRateLimiter=createLoginRateLimiter({store:loginRateLimitStore,maxAttempts:boundedNumber(env.SELLER_LOGIN_MAX_ATTEMPTS,8,3,20),windowSeconds:boundedNumber(env.SELLER_LOGIN_WINDOW_SECONDS,900,60,3600),blockSeconds:boundedNumber(env.SELLER_LOGIN_BLOCK_SECONDS,900,60,86400)});let sessions=Object.create(null);
 const paths={login:'/api/v1/admin/login',dashboard:env.DUJIAO_DASHBOARD_PATH||'/api/v1/admin/dashboard/overview',products:env.DUJIAO_PRODUCTS_PATH||'/api/v1/admin/products',productDetail:env.DUJIAO_PRODUCT_DETAIL_PATH||'/api/v1/admin/products/:id',orders:env.DUJIAO_ORDERS_PATH||'/api/v1/admin/orders',orderDetail:env.DUJIAO_ORDER_DETAIL_PATH||'/api/v1/admin/orders/:id',finance:env.DUJIAO_FINANCE_PATH||'/api/v1/admin/payments',settings:env.DUJIAO_SETTINGS_PATH||'/api/v1/admin/settings'};
-const json=(r,s,b,h={})=>{if(r.destroyed||r.writableEnded)return;r.writeHead(s,{'content-type':'application/json; charset=utf-8','cache-control':'no-store',...h});r.end(JSON.stringify(b))},body=async q=>readJsonLimited(q,jsonBodyMaxBytes,Number(q.headers['content-length']||0));
+const json=(r,s,b,h={})=>{if(r.destroyed||r.writableEnded)return;r.writeHead(s,{'content-type':'application/json; charset=utf-8','cache-control':'no-store',...h});r.end(JSON.stringify(b))},body=async(q,limit=jsonBodyMaxBytes)=>readJsonLimited(q,limit,Number(q.headers['content-length']||0));
 // A failed durable write must not make a revoked in-memory session look
 // successfully logged out on retry while the old record remains on disk.
 const pendingSessionRevocations=new Map();
@@ -292,7 +294,7 @@ async function quickRepliesApi(req,res,u){
    return json(res,200,{version:1,items},{'content-disposition':'attachment; filename="koshop-quick-replies.json"'});
   }
   if(p===root+'/import'&&req.method==='POST'){
-   const b=await body(req);if(!sellerDispatchAllowed(req))return revokedSellerResponse(res);const items=await quickReplies.replace(Array.isArray(b)?b:b?.items,requireCurrentSession);
+   const b=await body(req,quickRepliesImportMaxBytes);if(!sellerDispatchAllowed(req))return revokedSellerResponse(res);if(b&&Object.hasOwn(b,'version')&&b.version!==1)return json(res,422,{ok:false,message:'快捷短语导入版本无效'});const items=await quickReplies.replace(Array.isArray(b)?b:b?.items,requireCurrentSession);
    return json(res,200,{ok:true,items});
   }
   const m=p.match(/^\/api\/koshop-seller\/quick-replies\/([^/]+)$/);

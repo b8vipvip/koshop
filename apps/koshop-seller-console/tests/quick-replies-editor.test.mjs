@@ -2,25 +2,31 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import ts from 'typescript'
+import * as quickContract from '../server/quick-replies-contract.mjs'
 
-function fixture(readResponse = { ok:true, items: [] }) {
+function fixture(readResponse = { ok:true, items: [] }, allowImport=true) {
   const src = readFileSync(new URL('../src/components/QuickRepliesPage.vue', import.meta.url), 'utf8')
     .split('<script setup lang="ts">')[1].split('</script>')[0]
   const { outputText } = ts.transpileModule(src, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   })
-  const writes = []
+  const writes = [], confirmations=[]
+  let unmount
   const fetch = (url, options) => options
     ? new Promise(resolve => writes.push({
-        url, options, resolve: (ok = true, bodyOk = ok) => resolve({ ok, json: async () => ({ ok:bodyOk, message: '旧请求失败' }) }),
+        url, options, resolve: (ok = true, bodyOk = ok, override) => {
+          const input=url.endsWith('/import')?JSON.parse(options.body).items:null
+          const items=input?.map((q,i)=>({id:typeof q?.id==='string'&&q.id.trim()?q.id.trim():'fixture-generated-'+i,content:(typeof q==='string'?q:q.content).trim()}))
+          return resolve({ok,json:async()=>override??({ok:bodyOk,message:'旧请求失败',...(items?{items}:{})})})
+        },
       }))
     : Promise.resolve({ ok: true, json: async () => readResponse })
-  const vue = { ref: value => ({ value }), onMounted() {}, onBeforeUnmount() {} }
-  const state = new Function('require', 'exports', 'defineEmits', 'fetch',
+  const vue = { ref: value => ({ value }), onMounted() {}, onBeforeUnmount(fn) {unmount=fn} }
+  const state = new Function('require', 'exports', 'defineEmits', 'fetch','confirm',
     outputText + '\nreturn { editing, editError, begin, save, importReplies, notice, replies, load };')(
-    name => name === 'vue' ? vue : {}, {}, () => {}, fetch,
+    name => name === 'vue' ? vue : name.includes('quick-replies-contract')?quickContract:{}, {}, () => {}, fetch,message=>{confirmations.push(message);return allowImport},
   )
-  return { ...state, writes }
+  return { ...state, writes,confirmations,unmount:()=>unmount?.() }
 }
 
 test('an old save does not close the replacement editor or apply a stale error', async () => {
@@ -93,4 +99,88 @@ test('malformed list success cannot replace the previous displayed phrases',asyn
  await view.load()
  assert.deepEqual(view.replies.value,[{id:'old',content:'known phrase'}])
  assert.match(view.notice.value,/响应无效/)
+})
+
+test('oversized quick reply import fails before file read or replacement confirmation',async()=>{
+ const view=fixture()
+ let reads=0
+ const input={value:'selected',files:[{size:quickContract.QUICK_REPLIES_IMPORT_MAX_BYTES+1,text:async()=>{reads++;return '[]'}}]}
+ const pending=view.importReplies({target:input});await Promise.resolve()
+ for(const write of view.writes)write.resolve()
+ await pending
+ assert.equal(reads,0)
+ assert.equal(view.writes.length,0)
+ assert.deepEqual(view.confirmations,[])
+ assert.match(view.notice.value,/过大/)
+ assert.equal(input.value,'')
+})
+test('cancelled import replacement preserves data and cannot dispatch',async()=>{
+ const view=fixture(undefined,false)
+ const input={value:'selected',files:[{size:20,text:async()=>JSON.stringify(['fixture'])}]}
+ const pending=view.importReplies({target:input});await Promise.resolve()
+ for(const write of view.writes)write.resolve()
+ await pending
+ assert.equal(view.confirmations.length,1)
+ assert.match(view.confirmations[0],/替换/)
+ assert.equal(view.writes.length,0)
+ assert.equal(input.value,'')
+})
+test('only one quick reply import is prepared/dispatched at a time',async()=>{
+ const view=fixture()
+ let resolveText
+ const input={value:'selected',files:[{size:20,text:()=>new Promise(resolve=>{resolveText=resolve})}]}
+ const first=view.importReplies({target:input})
+ const duplicate=view.importReplies({target:{value:'duplicate',files:[{size:20,text:async()=>JSON.stringify(['duplicate'])}]}})
+ await Promise.resolve()
+ for(const write of view.writes)write.resolve()
+ await duplicate
+ assert.equal(view.writes.length,0)
+ resolveText(JSON.stringify(['fixture']))
+ await Promise.resolve()
+ assert.equal(view.confirmations.length,1)
+ assert.equal(view.writes.length,1)
+ view.writes[0].resolve()
+ await first
+ assert.equal(view.notice.value,'导入成功')
+})
+test('an unconfirmed import result is not presented as successful',async()=>{
+ const view=fixture()
+ const input={value:'selected',files:[{size:20,text:async()=>JSON.stringify(['fixture'])}]}
+ const pending=view.importReplies({target:input});await Promise.resolve()
+ view.writes[0].resolve(true,true,{ok:true,items:[]})
+ await pending
+ assert.match(view.notice.value,/未确认/)
+})
+test('closing quick replies while file is loading cannot confirm or submit a late import',async()=>{
+ const view=fixture()
+ let resolveText
+ const input={value:'selected',files:[{size:20,text:()=>new Promise(resolve=>{resolveText=resolve})}]}
+ const pending=view.importReplies({target:input})
+ view.unmount()
+ resolveText(JSON.stringify(['fixture']));await Promise.resolve()
+ for(const write of view.writes)write.resolve()
+ await pending
+ assert.equal(view.confirmations.length,0)
+ assert.equal(view.writes.length,0)
+})
+
+test('library replacement and other in-flight edits cannot overlap',async()=>{
+ const view=fixture()
+ view.begin({id:'a',content:'existing edit'})
+ const saving=view.save()
+ const input={value:'selected',files:[{size:20,text:async()=>JSON.stringify(['fixture'])}]}
+ await view.importReplies({target:input})
+ assert.equal(view.writes.length,1)
+ assert.match(view.notice.value,/尚未完成/)
+ view.writes[0].resolve();await saving
+ let resolveText
+ const second={value:'selected',files:[{size:20,text:()=>new Promise(resolve=>{resolveText=resolve})}]}
+ const importing=view.importReplies({target:second})
+ view.begin({id:'b',content:'new draft'})
+ await view.save()
+ assert.equal(view.writes.length,1)
+ assert.match(view.editError.value,/导入进行中/)
+ resolveText(JSON.stringify(['fixture']));await Promise.resolve()
+ assert.equal(view.writes.length,2)
+ view.writes[1].resolve();await importing
 })
