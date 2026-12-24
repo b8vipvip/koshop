@@ -30,7 +30,13 @@ class CapturedSellerBoundary extends RuntimeException {
 }
 function out($payload,$status=200){throw new CapturedSellerBoundary($status);}
 $source=file_get_contents(dirname(__DIR__,3).'/third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/api.php');
-$start=strpos($source,'$action = isset(');$end=strpos($source,'function koshopBeijingDate',$start);
+$admissionStart=strpos($source,'function koshopSellerRouteAdmission(');
+$start=strpos($source,'$routeAdmission=koshopSellerRouteAdmission(',$admissionStart);
+$end=strpos($source,'function koshopBeijingDate',$start);
+checkAuth($admissionStart!==false&&$start>$admissionStart,'Actual method admission helper must precede route ID setup');
+checkAuth(strpos($source,'$authError = koshopChatApiAuthError(')<$admissionStart,'Shared API token must be checked first');
+eval(substr($source,$admissionStart,$start-$admissionStart));
+$_SERVER['REQUEST_METHOD']='GET';
 checkAuth($start!==false&&$end>$start,'Seller route ID setup must be available');
 $setup=substr($source,$start,$end-$start);
 foreach ([true,null,0,-1,1.2,[],['1'],'01','1e2','1.0',' 1',"1\n",(string)PHP_INT_MAX.'0'] as $invalid){
