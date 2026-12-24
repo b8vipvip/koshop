@@ -20,8 +20,8 @@ test('actual BFF cancels abandoned upstream GET while a dispatched mutation reta
  const dir=await mkdtemp(path.join(os.tmpdir(),'koshop-cancel-reads-'))
  const sessionId=randomUUID(),sessionFile=path.join(dir,'sessions.json')
  await writeFile(sessionFile,JSON.stringify({[sessionId]:{username:'fixture',dujiaoToken:'synthetic',expiresAt:Math.floor(Date.now()/1000)+604800}}))
- const reads=[{started:deferred(),closed:deferred()},{started:deferred(),closed:deferred()},{started:deferred(),closed:deferred()}],writeStarted=deferred(),releaseWrite=deferred(),writeFinished=deferred()
- let writePrematurelyClosed=false
+ const reads=Array.from({length:4},()=>({started:deferred(),closed:deferred()})),writeStarted=deferred(),releaseWrite=deferred(),writeFinished=deferred()
+ let writePrematurelyClosed=false,unreadCalls=0
  const upstream=http.createServer(async(req,res)=>{
     if(req.method==='GET'&&req.url.startsWith('/api/v1/admin/products')){
       const fixture=reads[req.url.includes('fixture-body')?1:0]
@@ -32,6 +32,10 @@ test('actual BFF cancels abandoned upstream GET while a dispatched mutation reta
     if(req.method==='GET'&&req.url.includes('/(action)/conversation/(id)/7')){
       const fixture=reads[2];res.on('close',()=>fixture.closed.resolve(!res.writableEnded));fixture.started.resolve();return
     }
+    if(req.method==='GET'&&req.url.includes('/(action)/messages/(id)/7')){
+      const fixture=reads[3];res.on('close',()=>fixture.closed.resolve(!res.writableEnded));fixture.started.resolve();return
+    }
+    if(req.url.includes('/(action)/unread')){unreadCalls++;res.writeHead(200);res.end('{"ok":true}');return}
     if(req.method==='PATCH'&&req.url==='/api/v1/admin/products/42'){
       req.resume()
       res.on('close',()=>{if(!res.writableEnded)writePrematurelyClosed=true})
@@ -59,7 +63,7 @@ test('actual BFF cancels abandoned upstream GET while a dispatched mutation reta
       new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Fixture startup timeout')),5000)})
     ])
     clearTimeout(timer)
-    for(const [index,target] of ['/products','/products?keyword=fixture-body','/messages/conversations/7/context'].entries()){
+    for(const [index,target] of ['/products','/products?keyword=fixture-body','/messages/conversations/7/context','/messages/conversations/7/messages'].entries()){
       const getController=new AbortController()
       const read=fetch(prefix+target,{headers:{cookie},signal:getController.signal}).catch(e=>e)
       await wait(reads[index].started.promise,2000,'GET must reach synthetic upstream')
@@ -69,6 +73,8 @@ test('actual BFF cancels abandoned upstream GET while a dispatched mutation reta
       assert.equal(await wait(reads[index].closed.promise,3000,'Abandoned GET must close upstream promptly'),true)
     }
     assert.equal((await fetch(prefix+'/health')).status,200)
+    const wrongMethod=await fetch(prefix+'/messages/unread-count',{method:'POST',headers:{cookie}})
+    assert.equal(wrongMethod.status,405);assert.equal(unreadCalls,0)
     const writeController=new AbortController()
     const write=fetch(prefix+'/products/42/status',{method:'POST',headers:{cookie,'content-type':'application/json'},body:'{"status":"on_sale"}',signal:writeController.signal}).catch(e=>e)
     await wait(writeStarted.promise,2000,'Mutation must be dispatched')
