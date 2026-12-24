@@ -80,7 +80,19 @@ export function unwrap(raw){
 
 export function listOf(raw){
   const d=unwrap(raw)
-  return d?.items||d?.list||d?.records||(Array.isArray(d)?d:[])
+  // An upstream contract error is not a real empty order/product/payment list.
+  // Only an explicit list is authoritative; invalid earlier fields must not
+  // be hidden behind a second fallback field.
+  let items=Array.isArray(d)?d:null
+  if(items===null&&d&&typeof d==='object'){
+    for(const key of ['items','list','records']){
+      if(Object.hasOwn(d,key)){items=d[key];break}
+    }
+  }
+  if(!Array.isArray(items)||items.some(row=>!row||typeof row!=='object'||Array.isArray(row))){
+    throw Object.assign(Error('Dujiao Admin 列表响应格式异常，请稍后重试'),{status:502})
+  }
+  return items
 }
 
 function productStock(x){
