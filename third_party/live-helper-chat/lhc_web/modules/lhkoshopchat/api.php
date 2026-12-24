@@ -863,7 +863,7 @@ try {
             $truncated = $hasMore && $scanned >= $scanBudget;
             out(array(
                 'ok' => true,
-                'items' => $items,
+                'items' => koshopBoundConversationPreviews($items),
                 'pagination' => array(
                     'pageSize' => $size,
                     'hasMore' => $hasMore,
@@ -933,7 +933,7 @@ try {
 
         out(array(
             'ok' => true,
-            'items' => $items,
+            'items' => koshopBoundConversationPreviews($items),
             'pagination' => array(
                 'page' => $page,
                 'pageSize' => $size,

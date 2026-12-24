@@ -32,3 +32,14 @@ checkFilter(array_column($sorted, 'id') === array(3, 2, 1, 5, 4),
 
 
 echo "PASS conversation filters: tabs, online/starred/closed filters, and buyer/message search.\\n";
+
+$sourceText=str_repeat('漢',30000);
+$wide=array_fill(0,500,['lastMessage'=>$sourceText]);
+$bounded=koshopBoundConversationPreviews($wide);
+checkFilter(strlen(json_encode($bounded,JSON_UNESCAPED_UNICODE|JSON_THROW_ON_ERROR))<2*1024*1024,
+    '500 large previews must not serialize more than 2 MiB of preview JSON');
+checkFilter(strlen($wide[0]['lastMessage'])===strlen($sourceText),'Output cap must not alter original text');
+$malformed=koshopBoundConversationPreviews([['lastMessage'=>"\xff".str_repeat('x',3000)]]);
+checkFilter(!empty($malformed[0]['lastMessageUnavailable'])&&preg_match('//u',$malformed[0]['lastMessage'])===1,
+    'Malformed oversized prefix returns an explicit unavailable preview, not invalid UTF-8');
+echo "PASS bounded 500-row preview projection and invalid prefix.\n";
