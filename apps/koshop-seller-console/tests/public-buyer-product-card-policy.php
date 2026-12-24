@@ -100,3 +100,16 @@ $GLOBALS['fixtureOrderList']=[
 $orders=publicOrders(['koshop_user_id'=>'42'],'42');
 publicProductCheck(array_column($orders,'id')===[22,23],'Present null user_id must not fall back to a nested owner; only missing direct field may use valid nested owner.');
 echo "PASS explicit null order ownership cannot be replaced by nested identity." . PHP_EOL;
+
+foreach ([['999999999999999999.99','999999999999999999.99'],['90071992547409.91','90071992547409.91'],['00012.5','12.50'],[12.5,'12.50'],[0,'0.00']] as [$amount,$expected]) {
+    $fixture=$valid; $fixture['price_amount']=$amount;
+    $actual=koshopBuildVerifiedPublicProductCard('42',$fixture);
+    publicProductCheck(is_array($actual)&&$actual['price']===$expected,'Native decimal price must retain exact cents: '.$expected);
+}
+foreach (['1e309','1e2','3.141','1000000000000000000.00','-0.01',true,NAN,INF,1e13,1.234] as $amount) {
+    $fixture=$valid; $fixture['price_amount']=$amount;
+    publicProductCheck(koshopBuildVerifiedPublicProductCard('42',$fixture)===null,'Ambiguous or invalid money must fail closed.');
+}
+echo "PASS public product card preserves native decimal precision." . PHP_EOL;
+$fixture=$valid; $fixture['price_amount']=null; $fixture['price']='1.00';
+publicProductCheck(koshopBuildVerifiedPublicProductCard('42',$fixture)===null,'An explicitly invalid native price cannot fall back to another field.');
