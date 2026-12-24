@@ -227,3 +227,61 @@ try{
 }catch(RuntimeException $e){publicIdempotencyCheck($e->getMessage()==='Public message creation did not return a persisted message','Invalid message must roll back');}
 publicIdempotencyCheck((int)$db->query('SELECT COUNT(*) FROM lh_msg')->fetchColumn()===$before,'Foreign message write rolls back');
 echo "PASS buyer ledger actual conversation and buyer sender ownership, corrupt replay and rollback.\\n";
+
+
+// Mutable catalog metadata is not the identity of an already-selected card.
+require_once dirname(__DIR__,3).'/third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/identity.php';
+$cardDb=new PDO('sqlite::memory:',null,null,[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]);
+publicIdempotencyFixture($cardDb);
+$cardDb->exec('CREATE TABLE lh_chat (id INTEGER PRIMARY KEY,hash TEXT NOT NULL,chat_variables TEXT)');
+$cardDb->prepare('INSERT INTO lh_chat VALUES (?,?,?)')->execute([7,'fixture-hash',json_encode(['koshop_user_id'=>'42','koshop_identity_verified'=>1])]);
+$chat=new class {
+    public int $id=7;
+    public function setState(array $row): void {}
+};
+$product=['koshopType'=>'product_card','productId'=>'42','title'=>'Original','price'=>'1.00'];
+$changed=['koshopType'=>'product_card','productId'=>'42','title'=>'Changed','price'=>'2.00'];
+$productIntent=['type'=>'product_card','id'=>'42'];
+$authorize=koshopPublicReplyAuthorizer($chat,'fixture-hash');
+$writes=0;
+$make=function($payload)use($cardDb,&$writes){
+    return function()use($cardDb,&$writes,$payload){
+        $writes++;
+        $id=100+$writes;
+        $cardDb->prepare('INSERT INTO lh_msg VALUES(?,7,0,?)')->execute([$id,json_encode($payload)]);
+        return ['ok'=>true,'message'=>['id'=>$id,'sender'=>'buyer','type'=>$payload['koshopType'],'card'=>$payload]];
+    };
+};
+$key='legacy-mutable-card-0001';
+// Commit an old-format ledger without an explicit card-intent parameter.
+$first=koshopPublicIdempotencyExecute($cardDb,7,'card',$key,koshopPublicIdempotencyPayloadHash('card',$product),$make($product),$authorize);
+$retry=koshopPublicIdempotencyExecute($cardDb,7,'card',$key,koshopPublicIdempotencyPayloadHash('card',$changed),$make($changed),$authorize,$productIntent);
+publicIdempotencyCheck(!empty($retry['idempotentReplay'])&&$retry['message']===$first['message']&&$writes===1,'Changed catalog data after lost response must return original committed card');
+publicIdempotencyCheck(koshopPublicReplayCommittedCard($cardDb,7,$key,$productIntent,$authorize)['message']===$first['message'],'Committed retry needs no fresh catalog lookup');
+publicIdempotencyCheck(koshopPublicReplayCommittedCard($cardDb,7,'missing-card-request-001',$productIntent,$authorize)===null,'Unknown intent must proceed to authoritative lookup');
+foreach ([['type'=>'product_card','id'=>'43'],['type'=>'order_card','id'=>'42']] as $conflict) {
+    foreach ([
+        fn()=>koshopPublicReplayCommittedCard($cardDb,7,$key,$conflict,$authorize),
+        fn()=>koshopPublicIdempotencyExecute($cardDb,7,'card',$key,koshopPublicIdempotencyPayloadHash('card',$changed),$make($changed),$authorize,$conflict)
+    ] as $lookup) {
+        try {$lookup();throw new RuntimeException('Conflicting selected item was replayed');}
+        catch(KoshopPublicIdempotencyException $e){publicIdempotencyCheck($e->httpStatus===409,'Different selected item/type must retain 409');}
+    }
+}
+publicIdempotencyCheck($writes===1,'Card retries/conflicts cannot create another message');
+$next=koshopPublicIdempotencyExecute($cardDb,7,'card','different-card-id-0001',koshopPublicIdempotencyPayloadHash('card',$changed),$make($changed),$authorize,$productIntent);
+publicIdempotencyCheck($writes===2&&$next['message']['card']['title']==='Changed','Separate request may intentionally send changed/current metadata');
+
+$order=['koshopType'=>'order_card','orderId'=>'7','orderNo'=>'fixture-order','statusText'=>'待发货','amount'=>'10.00'];
+$orderIntent=['type'=>'order_card','id'=>'7'];$orderKey='order-replay-current-001';
+$orderAuth=koshopPublicReplyAuthorizer($chat,'fixture-hash','42');
+$sent=koshopPublicIdempotencyExecute($cardDb,7,'card',$orderKey,koshopPublicIdempotencyPayloadHash('card',$order),$make($order),$orderAuth,$orderIntent);
+publicIdempotencyCheck(koshopPublicReplayCommittedCard($cardDb,7,$orderKey,$orderIntent,$orderAuth)['message']===$sent['message'],'Verified current order owner can replay original card');
+$cardDb->prepare('UPDATE lh_chat SET chat_variables=? WHERE id=7')->execute([json_encode(['koshop_user_id'=>'43','koshop_identity_verified'=>1])]);
+try{koshopPublicReplayCommittedCard($cardDb,7,$orderKey,$orderIntent,$orderAuth);throw new RuntimeException('Stale order owner received replay');}
+catch(KoshopPublicIdempotencyException $e){publicIdempotencyCheck($e->httpStatus===403,'Order replay requires the current locked buyer identity');}
+$cardDb->exec("UPDATE lh_chat SET hash='rotated' WHERE id=7");
+try{koshopPublicReplayCommittedCard($cardDb,7,$key,$productIntent,$authorize);throw new RuntimeException('Rotated session received replay');}
+catch(KoshopPublicIdempotencyException $e){publicIdempotencyCheck($e->httpStatus===403,'Card replay requires the current locked session');}
+publicIdempotencyCheck($writes===3&&(int)$cardDb->query('SELECT COUNT(*) FROM lh_msg')->fetchColumn()===3,'Only original and intentional separate cards exist');
+echo "PASS card intent replay across mutable metadata, legacy ledger, exact selection and current buyer authorization.\n";
