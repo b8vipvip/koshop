@@ -946,6 +946,7 @@ const show = () => {
 }
 
 const close = () => {
+  contextFlight=null
   verifiedBuyerScope=null
   buyerVerificationFlight=null
   invalidateSendOperations()
@@ -1076,34 +1077,44 @@ const send = async (canRebuildSession: boolean | Event = true) => {
 const browserId=()=>{let x=localStorage.getItem('koshop_browser_id');if(!x){x=crypto.randomUUID();localStorage.setItem('koshop_browser_id',x)}return x}
 const recentProduct=()=>{try{return JSON.parse(localStorage.getItem('koshop_last_product')||'null')}catch{return null}}
 
-async function loadContext(){
+// Concurrent opens/recovery for the same live chat share its read-only
+// context query. An obsolete flight cannot populate a different scope or
+// release the newer flight, even if its underlying fetch ignores abort.
+let contextFlight:{isCurrent:()=>boolean;promise:Promise<boolean>}|null=null
+async function loadContext():Promise<boolean>{
+  if(contextFlight?.isCurrent())return contextFlight.promise
   const isCurrent = captureChatOperation(true)
-  try {
-    const data = await request('context')
-    if (!isCurrent()) return false
-    const expectedBuyer=currentUserId()
-    const returnedBuyer=data?.buyer?.id
-    // Successful context can also prove a stale local profile disagrees
-    // with the authenticated account. Never continue into message history.
-    if(expectedBuyer&&returnedBuyer!==undefined&&returnedBuyer!==null&&returnedBuyer!==''&&String(returnedBuyer)!==expectedBuyer){
-      rejectCurrentChatIdentity()
-      return false
+  const promise=(async()=>{
+    try {
+      const data = await request('context')
+      if (!isCurrent()) return false
+      const expectedBuyer=currentUserId()
+      const returnedBuyer=data?.buyer?.id
+      // Successful context can also prove a stale local profile disagrees
+      // with the authenticated account. Never continue into message history.
+      if(expectedBuyer&&returnedBuyer!==undefined&&returnedBuyer!==null&&returnedBuyer!==''&&String(returnedBuyer)!==expectedBuyer){
+        rejectCurrentChatIdentity()
+        return false
+      }
+      if(hasRejectedChatScope()){
+        if(!expectedBuyer||String(returnedBuyer??'')!==expectedBuyer){status.value=chatIdentityMismatchText;return false}
+        rejectedChatScope=null
+      }
+      context.value = data
+      return true
+    } catch(error:any) {
+      if (!isCurrent()) return false
+      context.value = {}
+      if(auth.isAuthenticated&&!hasVerifiedBuyerScope()){
+        if(error?.name!=='AbortError')status.value=error?.message||'客服身份验证暂不可用，请稍后重试。'
+        return false
+      }
+      return true
     }
-    if(hasRejectedChatScope()){
-      if(!expectedBuyer||String(returnedBuyer??'')!==expectedBuyer){status.value=chatIdentityMismatchText;return false}
-      rejectedChatScope=null
-    }
-    context.value = data
-    return true
-  } catch(error:any) {
-    if (!isCurrent()) return false
-    context.value = {}
-    if(auth.isAuthenticated&&!hasVerifiedBuyerScope()){
-      if(error?.name!=='AbortError')status.value=error?.message||'客服身份验证暂不可用，请稍后重试。'
-      return false
-    }
-    return true
-  }
+  })()
+  contextFlight={isCurrent,promise}
+  try{return await promise}
+  finally{if(contextFlight?.promise===promise)contextFlight=null}
 }
 function validPickerItems(data:any){
   return Array.isArray(data.items)&&!data.items.some((item:any)=>!item||typeof item!=='object'||Array.isArray(item)||!(typeof item.id==='string'&&item.id.trim()!==''||Number.isSafeInteger(item.id)&&item.id>0))
@@ -1207,6 +1218,7 @@ const goShop = () => {
 }
 
 watch([identityKey,()=>auth.token], () => {
+  contextFlight=null
   rejectedChatScope=null
   verifiedBuyerScope=null
   buyerVerificationFlight=null
