@@ -242,6 +242,37 @@ function koshopPublicReplayCommittedCard(PDO $db,$chatId,$requestId,$intent,call
  * activity, idempotency response and (for media) attached manifest commit
  * together. A replay returns the original response without calling the writer.
  */
+
+/** Every buyer message kind advances the same native chat projection as text.
+ * In the owning locked transaction, confirm the persisted result before the
+ * idempotency record can acknowledge a send. No broad native ORM save. */
+function koshopPublicPersistBuyerMessageState(PDO $db,$chat,$messageId,$now){
+    $chatId=koshopPublicLedgerMessageId($chat->id??null);
+    $messageId=koshopPublicLedgerMessageId($messageId);
+    $timestamp=koshopPublicLedgerMessageId($now);
+    if(!$db->inTransaction()||$chatId===null||$messageId===null||$timestamp===null)
+        throw new KoshopPublicIdempotencyException(503,'消息会话状态暂不可用，请稍后重试。');
+    $expected=array('last_msg_id'=>(int)$messageId,'time'=>(int)$timestamp,'user_status'=>0,'status'=>1,
+        'has_unread_messages'=>1,'has_unread_op_messages'=>1,'last_user_msg_time'=>(int)$timestamp,'pnd_time'=>(int)$timestamp);
+    $columns=array_keys($expected);
+    try{
+        foreach($expected as $column=>$value)$chat->$column=$value;
+        if($chat->updateThis(array('update'=>$columns))===false)throw new RuntimeException('Buyer chat state update failed');
+        $stmt=$db->prepare('SELECT '.implode(',',$columns).' FROM lh_chat WHERE id=? LIMIT 1');
+        if(!$stmt||$stmt->execute(array((int)$chatId))!==true)throw new RuntimeException('Buyer chat state verification failed');
+        $row=$stmt->fetch(PDO::FETCH_ASSOC);
+        if(!is_array($row)||($stmt->errorCode()!==null&&$stmt->errorCode()!=='00000'))throw new RuntimeException('Buyer chat state unavailable');
+        foreach($expected as $column=>$value){
+            $actual=$row[$column]??null;
+            if((!is_int($actual)&&!is_string($actual))||(string)$actual!==(string)$value)
+                throw new RuntimeException('Buyer chat state not persisted');
+        }
+    }catch(Throwable $e){
+        error_log('[koshopchat] Could not persist or verify buyer message projection');
+        throw new KoshopPublicIdempotencyException(503,'消息会话状态尚未确认，请稍后重试。');
+    }
+}
+
 function koshopPublicIdempotencyExecuteInTransaction(PDO $db, $chatId, $kind, $requestId, $payloadHash, callable $createResponse, ?callable $authorize = null, $cardIntent = null) {
     if (!$db->inTransaction()) throw new KoshopPublicIdempotencyException(503, '消息发送事务状态异常，请稍后重试。');
     $action = koshopPublicIdempotencyAction($kind);
