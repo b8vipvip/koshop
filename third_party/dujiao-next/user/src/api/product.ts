@@ -1,13 +1,22 @@
 import { api } from './client'
 
+// Router parameters are decoded slugs, not URL fragments. Keep the detail
+// lookup on its intended single route segment and reject impossible paths.
+function catalogSlugSegment(slug: string): string {
+    if (typeof slug !== 'string' || !slug.trim() || slug === '.' || slug === '..' || /[\/\\\u0000-\u001f\u007f]/.test(slug)) {
+        throw new Error('Invalid catalog slug')
+    }
+    return encodeURIComponent(slug)
+}
+
 export const productAPI = {
     list: (params?: any) => api.get('/public/products', { params }),
-    detail: (slug: string) => api.get(`/public/products/${slug}`),
+    detail: async (slug: string) => api.get(`/public/products/${catalogSlugSegment(slug)}`),
 }
 
 export const postAPI = {
     list: (params?: any) => api.get('/public/posts', { params }),
-    detail: (slug: string) => api.get(`/public/posts/${slug}`),
+    detail: async (slug: string) => api.get(`/public/posts/${catalogSlugSegment(slug)}`),
 }
 
 export const bannerAPI = {
