@@ -55,8 +55,16 @@ function getHttpErrorMessage(status: number): string {
     }
 }
 
-const isAuthEndpoint = (url: string) =>
-    /\/auth\/(login|register|telegram\/login|telegram\/miniapp\/login|telegram\/oidc\/start|telegram\/oidc\/callback|forgot-password)/.test(url)
+// A denial from a credential/challenge flow is not proof that a previously
+// issued buyer session is invalid. Keep the exception exact and complete.
+const authFlowEndpoints = new Set([
+    '/auth/send-verify-code',
+    '/auth/login', '/auth/login/verify-2fa', '/auth/register',
+    '/auth/telegram/login', '/auth/telegram/miniapp/login',
+    '/auth/telegram/oidc/start', '/auth/telegram/oidc/callback',
+    '/auth/forgot-password',
+])
+const isAuthEndpoint = (path: string) => authFlowEndpoints.has(path)
 
 function createClient(injectAuth: boolean) {
     const baseURL = `${API_BASE_URL}${API_PREFIX}`
@@ -190,6 +198,15 @@ function createClient(injectAuth: boolean) {
                 }
                 console.error('HTTP Error:', message)
                 return Promise.reject(new Error(message))
+            }
+
+            // A successful HTTP transport is not a successful API envelope.
+            // Preserve the legacy object without status_code, but reject
+            // scalars, arrays and malformed explicit business status values.
+            if (!data || typeof data !== 'object' || Array.isArray(data)
+                || (data.status_code !== undefined && !Number.isSafeInteger(data.status_code))) {
+                console.error('API Error: Invalid response envelope')
+                return Promise.reject(new Error(t('common.api.responseMissing')))
             }
 
             // Business error check

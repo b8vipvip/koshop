@@ -177,3 +177,29 @@ test('non-success blob response cancels unread body and releases its timer',asyn
   assert.equal(cancelled,true)
   assert.equal(deadline.active.size,0)
 })
+
+test('auth-flow denial is not a registered-session revocation, including verification-code endpoint',async()=>{
+  const authEndpoints=['/auth/send-verify-code','/auth/login','/auth/login/verify-2fa','/auth/register',
+    '/auth/telegram/login','/auth/telegram/miniapp/login','/auth/telegram/oidc/start','/auth/telegram/oidc/callback','/auth/forgot-password']
+  for(const status of [200,401]){
+    for(const path of authEndpoints){
+      const f=fixture(async()=>new Response('{"status_code":401,"msg":"fixture rejection"}',{status}))
+      await assert.rejects(f.userApi.post(path,{}))
+      assert.equal(f.localStorage.getItem('user_token'),'synthetic-token-a',path)
+      assert.equal(f.window.location.href,'/account')
+    }
+  }
+  const unrelated=fixture(async()=>new Response('{"status_code":401}',{status:401}))
+  await assert.rejects(unrelated.userApi.get('/auth/login-unrelated'))
+  assert.equal(unrelated.localStorage.getItem('user_token'),null,'unrelated path must not inherit login exemption')
+})
+
+test('successful HTTP status with malformed JSON shape is never a business success',async()=>{
+  for(const body of ['null','[]','42','"fixture"','{"status_code":"0"}','{"status_code":null}']){
+    const f=fixture(async()=>new Response(body,{status:200}))
+    await assert.rejects(f.userApi.get('/me'),error=>error.message==='common.api.responseMissing')
+    assert.equal(f.localStorage.getItem('user_token'),'synthetic-token-a')
+  }
+  const legacy=fixture(async()=>new Response('{"data":{"id":1}}'))
+  assert.deepEqual((await legacy.userApi.get('/me')).data.data,{id:1})
+})
