@@ -12,6 +12,7 @@ test('hiding the seller chat pauses polling, not an explicit send; route exit an
   const slice = (start, end) => file.slice(file.indexOf(start), file.indexOf(end))
   const script = stripTypeScriptTypes(
     slice('const initialLoaded', 'const selectQuick') +
+    slice('async function openPicker(', 'function appendMessages(') +
     slice('async function send(', 'async function upload(') +
     slice('function stop', '</script>'))
   const calls = []
@@ -42,7 +43,7 @@ test('hiding the seller chat pauses polling, not an explicit send; route exit an
   const clearKey = (chatId, action, payload, requestId) => clearIdempotencyKey(chatId, action, payload, requestId, storage)
   const bind = new Function('ref', 'computed', 'watch', 'onMounted', 'onBeforeUnmount',
     'route', 'document', 'window', 'clearInterval', 'clearTimeout', 'fetch', 'outcomes', 'isUncertainMessageRequest', 'uncertainMessageRequestText', 'getOrCreateIdempotencyKey', 'clearIdempotencyKey', 'listPendingIdempotencyKeys', 'clearIdempotencyKeyByRequestId', 'isCommittedSellerMessage', 'h',
-    `const readOnly = computed(() => route.value.readOnly), picker = ref(''), choices = ref([]), keyword = ref('');
+    `const readOnly = computed(() => route.value.readOnly), picker = ref(''), choices = ref([]), keyword = ref(''), choicesLoading=ref(false);
      const more = ref(false), quickPage = ref(false), conversation = ref({}), messages = ref([]);
      const hasOlder = ref(false), loadingOlder = ref(false), error = ref('');
      const conversationLoader = { cancel(){} };
