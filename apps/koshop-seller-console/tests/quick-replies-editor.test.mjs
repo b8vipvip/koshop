@@ -4,7 +4,7 @@ import test from 'node:test'
 import ts from 'typescript'
 import * as quickContract from '../server/quick-replies-contract.mjs'
 
-function fixture(readResponse = { ok:true, items: [] }, allowImport=true) {
+function fixture(readResponse = { ok:true, items: [] }, allowImport=true, readHandler) {
   const src = readFileSync(new URL('../src/components/QuickRepliesPage.vue', import.meta.url), 'utf8')
     .split('<script setup lang="ts">')[1].split('</script>')[0]
   const { outputText } = ts.transpileModule(src, {
@@ -12,7 +12,7 @@ function fixture(readResponse = { ok:true, items: [] }, allowImport=true) {
   })
   const writes = [], confirmations=[], deadlines=new Map()
   let unmount,seq=0
-  const fetch = (url, options) => options
+  const fetch = (url, options) => options?.method && options.method !== "GET"
     ? new Promise(resolve => writes.push({
         url, options, resolve: (ok = true, bodyOk = ok, override) => {
           const input=url.endsWith('/import')?JSON.parse(options.body).items:null
@@ -22,10 +22,10 @@ function fixture(readResponse = { ok:true, items: [] }, allowImport=true) {
           return resolve({ok,status:ok?200:422,json:async()=>override??({ok:bodyOk,message:'旧请求失败',...(items?{items}:{}),...(item?{item}:{})})})
         },
       }))
-    : Promise.resolve({ ok: true, json: async () => readResponse })
+    : readHandler ? readHandler(url,options) : Promise.resolve({ ok: true, status:200, json: async () => readResponse })
   const vue = { ref: value => ({ value }), onMounted() {}, onBeforeUnmount(fn) {unmount=fn} }
   const state = new Function('require', 'exports', 'defineEmits', 'fetch','confirm','window','clearTimeout',
-    outputText + '\nreturn { editing, editError, begin, save, importReplies, notice, replies, load };')(
+    outputText + '\nreturn { editing, editError, begin, save, importReplies, notice, replies, load, keyword, scheduleLoad };')(
     name => name === 'vue' ? vue : name.includes('quick-replies-contract')?quickContract:{}, {}, () => {}, fetch,message=>{confirmations.push(message);return allowImport},{setTimeout:(fn,ms)=>{deadlines.set(++seq,{fn,ms});return seq}},id=>deadlines.delete(id),
   )
   return { ...state, writes,confirmations,deadlines,unmount:()=>unmount?.() }
@@ -230,4 +230,71 @@ test('save deadline releases editor slot, retains unknown create ID and refuses 
  view.writes[1].resolve(true,true,{ok:true,item:{id:'wrong',content:'fixture'}});await retry
  assert.equal(view.editing.value.content,'fixture')
  assert.match(view.editError.value,/未确认/)
+})
+
+
+test('superseded search immediately cancels its old fetch and ignores a late result',async()=>{
+ const reads=[]
+ const view=fixture(undefined,true,(url,options)=>new Promise(resolve=>reads.push({url,options,resolve})))
+ const old=view.load()
+ view.keyword.value='new'
+ view.scheduleLoad()
+ assert.equal(reads[0].options?.signal?.aborted,true)
+ const debounce=[...view.deadlines.values()].find(x=>x.ms===180)
+ debounce.fn()
+ reads[1].resolve({ok:true,status:200,json:async()=>({ok:true,items:[{id:'new',content:'new reply'}]})})
+ await new Promise(resolve=>setImmediate(resolve))
+ reads[0].resolve({ok:true,status:200,json:async()=>({ok:true,items:[{id:'old',content:'old reply'}]})})
+ await old
+ assert.deepEqual(view.replies.value,[{id:'new',content:'new reply'}])
+})
+
+test('a stalled list body has an absolute deadline and does not erase a good snapshot',async()=>{
+ const view=fixture(undefined,true,()=>Promise.resolve({ok:true,status:200,json:()=>new Promise(()=>{})}))
+ view.replies.value=[{id:'known',content:'known reply'}]
+ const pending=view.load()
+ await Promise.resolve()
+ const deadline=[...view.deadlines.values()].find(x=>x.ms===15000)
+ assert.ok(deadline,'list deadline missing')
+ deadline.fn()
+ assert.equal(await pending,false)
+ assert.deepEqual(view.replies.value,[{id:'known',content:'known reply'}])
+ assert.match(view.notice.value,/超时/)
+})
+
+test('definitive list denial clears stale phrases before parsing a stalled response body',async()=>{
+ for (const status of [401,403]) {
+  let parsed=0
+  const view=fixture(undefined,true,()=>Promise.resolve({ok:false,status,json:()=>{parsed++;return new Promise(()=>{})}}))
+  view.replies.value=[{id:'private',content:'old phrase'}]
+  const result=view.load()
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.deepEqual(view.replies.value,[])
+  assert.equal(parsed,0)
+  assert.equal(await result,false)
+ }
+})
+
+test('closing quick replies aborts its pending list and ignores late data',async()=>{
+ let resolveRead,signal
+ const view=fixture(undefined,true,(url,options)=>new Promise(resolve=>{resolveRead=resolve;signal=options?.signal}))
+ const pending=view.load()
+ view.unmount()
+ assert.equal(signal?.aborted,true)
+ resolveRead({ok:true,status:200,json:async()=>({ok:true,items:[{id:'late',content:'late'}]})})
+ assert.equal(await pending,false)
+ assert.deepEqual(view.replies.value,[])
+})
+
+test('duplicate phrase IDs and temporary list failures preserve the last good snapshot',async()=>{
+ for (const payload of [
+   {status:200,body:{ok:true,items:[{id:'duplicate',content:'a'},{id:'duplicate',content:'b'}]}},
+   {status:503,body:{ok:false,message:'暂时不可用'}},
+ ]) {
+  const view=fixture(undefined,true,()=>Promise.resolve({ok:payload.status===200,status:payload.status,json:async()=>payload.body}))
+  view.replies.value=[{id:'known',content:'known reply'}]
+  assert.equal(await view.load(),false)
+  assert.deepEqual(view.replies.value,[{id:'known',content:'known reply'}])
+  assert.ok(view.notice.value)
+ }
 })
