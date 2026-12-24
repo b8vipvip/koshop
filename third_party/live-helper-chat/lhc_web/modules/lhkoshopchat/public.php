@@ -165,7 +165,22 @@ if($action==='context'){
     }
     pout(array('ok'=>true,'buyer'=>array('id'=>$verifiedUserId,'name'=>$v['koshop_buyer_name']??'访客','avatar'=>koshopChatSafeContentURL($v['koshop_buyer_avatar']??'')),'product'=>publicProduct($v),'hasOrders'=>count($orders)>0,'orderCount'=>count($orders)));
 }
-if($action==='products'){enforcePublicLimit('products',120,300,$sessionRateKey,30,300);pout(array('ok'=>true,'items'=>array_values(array_filter(array(publicProductPicker(vars($c)))))));}
+if($action==='products'){
+    enforcePublicLimit('products',120,300,$sessionRateKey,30,300);
+    // The entrance ORM object may be stale. Verify the current session and
+    // selected native product, without holding a DB lock across upstream I/O.
+    koshopPublicRefreshReadSnapshot($c,$hash);
+    $productVariables=vars($c);
+    $selectedProduct=koshopPublicCanonicalNativeId($productVariables['koshop_last_product_id']??null);
+    $item=publicProductPicker($productVariables);
+    if($selectedProduct!==null){
+        koshopPublicRefreshReadSnapshot($c,$hash);
+        $currentProduct=koshopPublicCanonicalNativeId(vars($c)['koshop_last_product_id']??null);
+        if($currentProduct!==$selectedProduct)
+            throw new KoshopPublicIdempotencyException(409,'当前会话商品已变更，请刷新后重试。');
+    }
+    pout(array('ok'=>true,'items'=>$item===null?array():array($item)));
+}
 if($action==='orders'){
     enforcePublicLimit('order_lookup',60,300,$sessionRateKey,20,300);
     $paged=array_key_exists('page',$_GET);
