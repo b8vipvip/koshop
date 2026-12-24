@@ -405,3 +405,5 @@ func TestCheckOrderAllowed_ZeroLimitMeansNoLimit(t *testing.T) {
 		t.Fatalf("expected nil when limits are 0 (disabled), got %v", err)
 	}
 }
+
+func (m *mockOrderRepoForRisk) TransactionSerializable(_ func(tx *gorm.DB)error)error{return nil}
