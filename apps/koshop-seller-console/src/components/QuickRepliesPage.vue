@@ -2,24 +2,55 @@
 <script setup lang="ts">import{onBeforeUnmount,onMounted,ref}from'vue';import{ArrowLeft,Search,Plus,Pencil,Trash2}from'lucide-vue-next';import{QUICK_REPLIES_IMPORT_MAX_BYTES,QUICK_REPLIES_MAX_ITEMS,QUICK_REPLIES_MAX_CONTENT_LENGTH}from'../../server/quick-replies-contract.mjs';defineEmits(['close','select']);const replies=ref<any[]>([]),keyword=ref(''),editing=ref<any>(null),editError=ref(''),notice=ref(''),picker=ref<HTMLInputElement>(),importing=ref(false),activeWrites=ref(0);let disposed=false;async function api(url:string,options?:RequestInit){const r=await fetch(url,options),j=await r.json().catch(()=>({}));if(!r.ok||j?.ok!==true)throw Object.assign(Error(typeof j?.message==='string'&&j.message?j.message:'操作失败'),{status:r.status});return j}let searchTimer:number|undefined,searchSequence=0;function scheduleLoad(){if(searchTimer!==undefined)clearTimeout(searchTimer);const sequence=++searchSequence;searchTimer=window.setTimeout(()=>void load(sequence),180)}async function load(sequence=++searchSequence){try{const result=await api('/api/koshop-seller/quick-replies?keyword='+encodeURIComponent(keyword.value.trim()));if(sequence!==searchSequence)return false;if(!Array.isArray(result.items)||result.items.some((q:any)=>!q||typeof q.id!=='string'||!q.id||typeof q.content!=='string'))throw Error('快捷短语列表响应无效');replies.value=result.items;notice.value='';return true}catch(e:any){if(sequence===searchSequence)notice.value=e.message;return false}}function encodedReplyId(id:string){if(typeof id!=='string'||!id||id==='.'||id==='..')throw Error('快捷短语 ID 无效');return encodeURIComponent(id)}function begin(q?:any){editError.value='';editing.value={id:q?.id,content:q?.content||''}}const savesInFlight = new WeakSet<object>()
 async function save() {
   const editor = editing.value
-  if (!editor || savesInFlight.has(editor)) return
+  if (!editor || disposed || savesInFlight.has(editor)) return
   if (importing.value) return editError.value='导入进行中，请等待完成。'
-  const content = editor.content.trim()
-  if (!content) return editError.value = '短语内容不能为空'
+  const draft=editor.content.trim()
+  if(!draft&&!editor.pendingCreate)return editError.value='短语内容不能为空'
+  if(!editor.pendingCreate&&draft.length>QUICK_REPLIES_MAX_CONTENT_LENGTH)return editError.value='短语内容不能超过 2000 个字符'
+  const editingExisting=Boolean(editor.id)
+  if(!editingExisting&&!editor.pendingCreate){
+    if(typeof globalThis.crypto?.randomUUID!=='function')return editError.value='当前浏览器无法创建安全请求 ID，请升级后重试。'
+    editor.pendingCreate={id:globalThis.crypto.randomUUID(),content:draft}
+  }
+  // If a prior create result is uncertain, reconcile the exact original
+  // content/ID first. Editing the text does not silently start another create.
+  const intended=editingExisting?{id:editor.id,content:draft}:editor.pendingCreate
+  const controller=new AbortController()
+  let timedOut=false,onAbort:()=>void
+  const interrupted=new Promise<never>((_,reject)=>{
+    onAbort=()=>reject(new DOMException('快捷短语保存已取消','AbortError'))
+    controller.signal.addEventListener('abort',onAbort,{once:true})
+  })
+  const deadline=window.setTimeout(()=>{timedOut=true;controller.abort()},15000)
   savesInFlight.add(editor)
   activeWrites.value++
-  editError.value = ''
+  editError.value=''
   try {
-    await api('/api/koshop-seller/quick-replies' + (editor.id ? '/' + encodedReplyId(editor.id) : ''), {
-      method: editor.id ? 'PUT' : 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ content }),
-    })
-    if (editing.value === editor) editing.value = null
-    await load()
-  } catch (e: any) {
-    if (editing.value === editor) editError.value = e.message
-  } finally {
+    const result=await Promise.race([
+      api('/api/koshop-seller/quick-replies'+(editingExisting?'/'+encodedReplyId(intended.id):''),{
+        method:editingExisting?'PUT':'POST',
+        headers:{'content-type':'application/json'},
+        body:JSON.stringify({content:intended.content,...(editingExisting?{}:{requestId:intended.id})}),
+        signal:controller.signal,
+      }),interrupted
+    ])
+    clearTimeout(deadline)
+    if(!result?.item||result.item.id!==intended.id||result.item.content!==intended.content)
+      throw Error('保存结果未确认，请核对后重试。')
+    if(!disposed&&editing.value===editor){
+      if(!editingExisting){editor.id=intended.id;delete editor.pendingCreate}
+      if(editor.content.trim()===intended.content)editing.value=null
+      else editError.value='上一版已保存，当前修改尚未保存。'
+    }
+    if(!disposed)await load()
+  }catch(e:any){
+    if(!disposed&&editing.value===editor){
+      const definite=Number.isInteger(e?.status)&&e.status>=400&&e.status<500
+      editError.value=timedOut||!definite?'保存结果未确认，请核对后重试。':e.message
+    }
+  }finally{
+    clearTimeout(deadline)
+    controller.signal.removeEventListener('abort',onAbort!)
     savesInFlight.delete(editor)
     activeWrites.value--
   }

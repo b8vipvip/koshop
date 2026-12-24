@@ -10,23 +10,25 @@ function fixture(readResponse = { ok:true, items: [] }, allowImport=true) {
   const { outputText } = ts.transpileModule(src, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   })
-  const writes = [], confirmations=[]
-  let unmount
+  const writes = [], confirmations=[], deadlines=new Map()
+  let unmount,seq=0
   const fetch = (url, options) => options
     ? new Promise(resolve => writes.push({
         url, options, resolve: (ok = true, bodyOk = ok, override) => {
           const input=url.endsWith('/import')?JSON.parse(options.body).items:null
           const items=input?.map((q,i)=>({id:typeof q?.id==='string'&&q.id.trim()?q.id.trim():'fixture-generated-'+i,content:(typeof q==='string'?q:q.content).trim()}))
-          return resolve({ok,json:async()=>override??({ok:bodyOk,message:'旧请求失败',...(items?{items}:{})})})
+          const payload=options.body?JSON.parse(options.body):{}
+          const item=typeof payload.content==='string'?{id:options.method==='PUT'?decodeURIComponent(url.split('/').at(-1)):(payload.requestId??'fixture-created'),content:payload.content.trim()}:undefined
+          return resolve({ok,status:ok?200:422,json:async()=>override??({ok:bodyOk,message:'旧请求失败',...(items?{items}:{}),...(item?{item}:{})})})
         },
       }))
     : Promise.resolve({ ok: true, json: async () => readResponse })
   const vue = { ref: value => ({ value }), onMounted() {}, onBeforeUnmount(fn) {unmount=fn} }
-  const state = new Function('require', 'exports', 'defineEmits', 'fetch','confirm',
+  const state = new Function('require', 'exports', 'defineEmits', 'fetch','confirm','window','clearTimeout',
     outputText + '\nreturn { editing, editError, begin, save, importReplies, notice, replies, load };')(
-    name => name === 'vue' ? vue : name.includes('quick-replies-contract')?quickContract:{}, {}, () => {}, fetch,message=>{confirmations.push(message);return allowImport},
+    name => name === 'vue' ? vue : name.includes('quick-replies-contract')?quickContract:{}, {}, () => {}, fetch,message=>{confirmations.push(message);return allowImport},{setTimeout:(fn,ms)=>{deadlines.set(++seq,{fn,ms});return seq}},id=>deadlines.delete(id),
   )
-  return { ...state, writes,confirmations,unmount:()=>unmount?.() }
+  return { ...state, writes,confirmations,deadlines,unmount:()=>unmount?.() }
 }
 
 test('an old save does not close the replacement editor or apply a stale error', async () => {
@@ -90,7 +92,7 @@ test('HTTP success without explicit operation success preserves the current edit
   view.writes[0].resolve(true,false)
   await saving
   assert.equal(view.editing.value.content,'needed draft')
-  assert.equal(view.editError.value,'旧请求失败')
+  assert.match(view.editError.value,/未确认/)
 })
 
 test('malformed list success cannot replace the previous displayed phrases',async()=>{
@@ -183,4 +185,49 @@ test('library replacement and other in-flight edits cannot overlap',async()=>{
  resolveText(JSON.stringify(['fixture']));await Promise.resolve()
  assert.equal(view.writes.length,2)
  view.writes[1].resolve();await importing
+})
+
+test('new phrase acknowledgement preserves edits made while saving and binds the created ID',async()=>{
+ const view=fixture();view.begin();view.editing.value.content='version A'
+ const p=view.save()
+ const request=JSON.parse(view.writes[0].options.body)
+ assert.match(request.requestId,/^[a-f0-9-]{36}$/)
+ view.editing.value.content='version B'
+ view.writes[0].resolve();await p
+ assert.equal(view.editing.value.content,'version B')
+ assert.equal(view.editing.value.id,request.requestId)
+ const update=view.save()
+ assert.equal(view.writes[1].options.method,'PUT')
+ assert.equal(JSON.parse(view.writes[1].options.body).content,'version B')
+ view.writes[1].resolve();await update
+ assert.equal(view.editing.value,null)
+})
+test('unconfirmed create retains original request identity and does not duplicate a newly edited phrase',async()=>{
+ const view=fixture();view.begin();view.editing.value.content='original'
+ const first=view.save()
+ const sent=JSON.parse(view.writes[0].options.body)
+ assert.match(sent.requestId,/^[a-f0-9-]{36}$/)
+ view.writes[0].resolve(true,false);await first
+ assert.match(view.editError.value,/未确认/)
+ view.editing.value.content='new draft'
+ const retry=view.save()
+ assert.deepEqual(JSON.parse(view.writes[1].options.body),sent,'Retry reconciles exact original create before any new draft update')
+ view.writes[1].resolve();await retry
+ assert.equal(view.editing.value.id,sent.requestId)
+ assert.equal(view.editing.value.content,'new draft')
+})
+test('save deadline releases editor slot, retains unknown create ID and refuses wrong acknowledgement',async()=>{
+ const view=fixture();view.begin();view.editing.value.content='fixture'
+ const first=view.save();const sent=JSON.parse(view.writes[0].options.body)
+ const deadline=[...view.deadlines.values()].find(x=>x.ms>=10000)
+ assert.ok(deadline,'Save must have a bounded response deadline')
+ deadline.fn();await first
+ assert.equal(view.writes[0].options.signal.aborted,true)
+ assert.equal(view.editing.value.content,'fixture')
+ assert.match(view.editError.value,/未确认/)
+ const retry=view.save()
+ assert.deepEqual(JSON.parse(view.writes[1].options.body),sent)
+ view.writes[1].resolve(true,true,{ok:true,item:{id:'wrong',content:'fixture'}});await retry
+ assert.equal(view.editing.value.content,'fixture')
+ assert.match(view.editError.value,/未确认/)
 })

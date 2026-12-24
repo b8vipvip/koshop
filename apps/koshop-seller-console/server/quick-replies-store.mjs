@@ -95,9 +95,18 @@ export function createQuickRepliesStore(file, { io } = {}) {
     return query ? items.filter(item => item.content.toLocaleLowerCase().includes(query)) : items
   }
 
-  function create(content, authorize) {
-    const item = { id: randomUUID(), content: normalizeContent(content) }
+  function create(content, authorize, requestId) {
+    // A new editor can retry its exact request after a lost acknowledgement.
+    // Legacy callers still receive a distinct server-generated ID.
+    if(requestId!==undefined&&(typeof requestId!=='string'||!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(requestId)))
+      throw invalid('快捷短语请求 ID 无效')
+    const item = { id: requestId??randomUUID(), content: normalizeContent(content) }
     return mutate(items => {
+      const existing=items.find(value=>value.id===item.id)
+      if(existing){
+        if(existing.content!==item.content)throw Object.assign(Error('快捷短语请求 ID 已用于不同内容，请重新加载核对'),{status:409})
+        return existing
+      }
       if (items.length >= MAX_ITEMS) throw invalid(`最多允许 ${MAX_ITEMS} 条快捷短语`)
       items.push(item)
       return item
