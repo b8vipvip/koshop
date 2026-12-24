@@ -291,3 +291,13 @@ func (r *concurrentUserRepository) RecordLoginIfCurrent(id uint, tokenVersion ui
 func (r *concurrentUserRepository) UpdatePasswordIfCurrent(id uint, tokenVersion uint64, email, passwordHash string, at time.Time) (bool, error) {
 	return r.base.UpdatePasswordIfCurrent(id, tokenVersion, email, passwordHash, at)
 }
+
+func (r *concurrentUserRepository) UpdateProfileIfCurrent(id uint, tokenVersion uint64, nickname, locale *string, at time.Time) (bool, error) {
+	return r.base.UpdateProfileIfCurrent(id, tokenVersion, nickname, locale, at)
+}
+func (r *concurrentUserRepository) ChangeEmailIfCurrent(id uint, tokenVersion uint64, oldEmail, newEmail string, at time.Time) (bool, error) {
+	return r.base.ChangeEmailIfCurrent(id, tokenVersion, oldEmail, newEmail, at)
+}
+func (r *concurrentUserRepository) NormalizeVirtualEmailIfCurrent(id uint, tokenVersion uint64, email string, at time.Time) (bool, error) {
+	return r.base.NormalizeVirtualEmailIfCurrent(id, tokenVersion, email, at)
+}
