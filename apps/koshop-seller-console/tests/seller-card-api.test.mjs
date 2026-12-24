@@ -19,12 +19,14 @@ test('seller card endpoint verifies the target chat buyer and fetches server cat
 })
 
 test('seller catalog card uses explicit active state, real localized title, price and exact ID', () => {
-  const raw={id:9,is_active:true,title:{'zh-CN':'真实商品'},price_amount:'88.50',images:['/uploads/a.png']}
+  const raw={id:9,is_active:true,title:{'zh-CN':'真实商品'},price_amount:'88.50',slug:'native-product',images:['/uploads/a.png']}
   const result=buildVerifiedSellerCatalogCard({productId:'9',title:'forged',price:'0.00'},raw)
   assert.equal(result.title,'真实商品')
   assert.equal(result.price,'88.50')
   assert.equal(result.cover,'/uploads/a.png?v=9')
-  assert.equal(result.url,'/products/9')
+  assert.equal(result.url,'/products/native-product')
+  assert.equal(buildVerifiedSellerCatalogCard({productId:'9'},{...raw,slug:null}).url,'')
+  assert.equal(buildVerifiedSellerCatalogCard({productId:'9'},{...raw,slug:'../other'}).url,'')
   assert.equal(sellerCatalogId([9]),'')
   assert.equal(sellerCatalogId(true),'')
   assert.equal(buildVerifiedSellerCatalogCard({productId:[9]},raw),null)
