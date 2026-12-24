@@ -398,3 +398,21 @@ test('exact large string card ID is never converted to an unsafe numeric alias',
   assert.notEqual(a.requestId,b.requestId)
   assert.equal(getPendingPublicChatRequest(storage,7,'card',{type:'order_card',orderId:'9007199254740992'},create,2000).requestId,a.requestId)
 })
+
+
+test('observed concurrent legacy numeric alias update refuses a new card allocation',()=>{
+  const backing=memoryStorage()
+  const numeric={type:'product_card',productId:42}
+  const signature=legacyCardSignature(numeric)
+  const alias='koshop_public_chat_pending:7:card:'+signature
+  let reads=0,allocations=0
+  const raw=JSON.stringify({requestId:'other-tab-card-000001',signature,createdAt:1000})
+  const storage={...backing,getItem(key){
+    if(key===alias&&++reads===2)backing.setItem(key,raw)
+    return backing.getItem(key)
+  }}
+  assert.throws(()=>getPendingPublicChatRequest(storage,7,'card',{type:'product_card',productId:'42'},()=>{allocations++;return 'new-card-request-00001'},2000),
+    e=>e.code==='IDEMPOTENCY_STORAGE_UNAVAILABLE')
+  assert.equal(allocations,0)
+  assert.equal(backing.getItem(alias),raw)
+})
