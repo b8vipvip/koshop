@@ -728,12 +728,11 @@ try {
             // Apply the LHC operator's owner/department/remote/closed scope in
             // SQL first, then re-check each returned row through the canonical
             // permission policy before counting unread messages.
-            $batch = koshopGetOperatorChatBatch($operatorId, $beforeId, 500);
-            if (!$batch) break;
-            $count += array_sum(koshopUnreadCounts($batch));
-            $oldestChat = end($batch);
-            $beforeId = (int)$oldestChat->id;
-        } while (count($batch) === 500);
+            $page=koshopGetOperatorChatBatchPage($operatorId,$beforeId,500);
+            if($page['rawCount']===0)break;
+            if($page['chats'])$count+=array_sum(koshopUnreadCounts($page['chats']));
+            $beforeId=$page['nextBeforeId'];
+        } while ($page['hasMore']);
         out(array('ok' => true, 'count' => (int)$count));
     }
 
