@@ -229,6 +229,7 @@ func (s *Service) BootstrapBuiltinRoles() error {
 	}
 	s.policyMu.Lock()
 	defer s.policyMu.Unlock()
+	if !s.policyHealthy { return fmt.Errorf("authz policy reload required") }
 
 	changed := false
 	for _, seed := range BuiltinRoleSeeds() {
