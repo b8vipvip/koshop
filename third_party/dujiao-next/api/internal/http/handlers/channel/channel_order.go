@@ -213,70 +213,39 @@ func (h *Handler) CreateOrder(c *gin.Context) {
 //   - order_no: 根据订单中的商品过滤允许的支付渠道
 //   - context: "recharge" 返回钱包充值允许的支付渠道
 func (h *Handler) GetPaymentChannels(c *gin.Context) {
-	contextParam := strings.TrimSpace(c.Query("context"))
-	orderNo := strings.TrimSpace(c.Query("order_no"))
-
-	var channels []models.PaymentChannel
-	var err error
-
-	if contextParam == "recharge" {
-		// 钱包充值渠道
-		channels, err = h.PaymentService.GetWalletRechargeChannels()
-	} else if orderNo != "" {
-		// 按订单商品过滤渠道
-		channelUserID := channelUserIDFromQuery(c)
-		if channelUserID == "" {
-			// 缺少 channel_user_id，无法查找订单，返回全部渠道
-			channels, _, err = h.PaymentService.ListChannels(repository.PaymentChannelListFilter{
-				ActiveOnly: true,
-				Page:       1,
-				PageSize:   50,
-			})
-		} else {
-			userID, resolveErr := h.provisionTelegramChannelUserID(service.TelegramChannelIdentityInput{ChannelUserID: channelUserID})
-			if resolveErr != nil {
-				logger.Errorw("channel_payment_channels_resolve_user", "channel_user_id", channelUserID, "error", resolveErr)
-				channels, _, err = h.PaymentService.ListChannels(repository.PaymentChannelListFilter{
-					ActiveOnly: true,
-					Page:       1,
-					PageSize:   50,
-				})
-			} else {
-				order, orderErr := h.OrderService.GetOrderByUserOrderNo(orderNo, userID)
-				if orderErr != nil || order == nil {
-					// 找不到订单，返回全部渠道
-					channels, _, err = h.PaymentService.ListChannels(repository.PaymentChannelListFilter{
-						ActiveOnly: true,
-						Page:       1,
-						PageSize:   50,
-					})
-				} else {
-					allItems := order.Items
-					for _, child := range order.Children {
-						allItems = append(allItems, child.Items...)
-					}
-					productIDSet := make(map[uint]struct{})
-					for _, item := range allItems {
-						if item.ProductID > 0 {
-							productIDSet[item.ProductID] = struct{}{}
-						}
-					}
-					productIDs := make([]uint, 0, len(productIDSet))
-					for id := range productIDSet {
-						productIDs = append(productIDs, id)
-					}
-					channels, err = h.PaymentService.GetAllowedChannelsForProducts(productIDs)
-				}
-			}
-		}
-	} else {
-		// 默认：全部活跃渠道
-		channels, _, err = h.PaymentService.ListChannels(repository.PaymentChannelListFilter{
-			ActiveOnly: true,
-			Page:       1,
-			PageSize:   50,
-		})
-	}
+    contextParam:=strings.TrimSpace(c.Query("context"))
+    orderNo:=strings.TrimSpace(c.Query("order_no"))
+    channelUserID,identityOK:=channelUserIDQuery(c)
+    if !identityOK || (contextParam=="recharge" && orderNo!="") || (orderNo!="" && channelUserID==""){
+        respondChannelError(c,400,response.CodeBadRequest,"validation_error","error.bad_request",nil)
+        return
+    }
+    var channels []models.PaymentChannel
+    var err error
+    if contextParam=="recharge"{
+        channels,err=h.PaymentService.GetWalletRechargeChannels()
+    }else if orderNo!=""{
+        // Searching for an existing order must not provision a new account or
+        // fall back to unscoped payment channels on an identity/lookup failure.
+        user,identity,resolveErr:=h.UserAuthService.ResolveTelegramChannelIdentity(service.TelegramChannelIdentityInput{ChannelUserID:channelUserID})
+        if resolveErr!=nil{respondChannelIdentityServiceError(c,resolveErr);return}
+        if user==nil||identity==nil{respondChannelError(c,404,response.CodeNotFound,"order_not_found","error.order_not_found",nil);return}
+        order,orderErr:=h.OrderService.GetOrderByUserOrderNo(orderNo,user.ID)
+        if errors.Is(orderErr,service.ErrOrderNotFound)||(orderErr==nil&&order==nil){
+            respondChannelError(c,404,response.CodeNotFound,"order_not_found","error.order_not_found",nil);return
+        }
+        if orderErr!=nil{respondChannelError(c,500,response.CodeInternal,"internal_error","error.order_fetch_failed",orderErr);return}
+        allItems:=append([]models.OrderItem(nil),order.Items...)
+        for _,child:=range order.Children { allItems=append(allItems,child.Items...) }
+        productIDSet:=make(map[uint]struct{})
+        for _,item:=range allItems{if item.ProductID>0{productIDSet[item.ProductID]=struct{}{}}}
+        if len(productIDSet)==0{respondChannelError(c,400,response.CodeBadRequest,"validation_error","error.order_item_invalid",nil);return}
+        productIDs:=make([]uint,0,len(productIDSet))
+        for id:=range productIDSet{productIDs=append(productIDs,id)}
+        channels,err=h.PaymentService.GetAllowedChannelsForProducts(productIDs)
+    }else{
+        channels,_,err=h.PaymentService.ListChannels(repository.PaymentChannelListFilter{ActiveOnly:true,Page:1,PageSize:50})
+    }
 
 	if err != nil {
 		logger.Errorw("channel_order_list_payment_channels", "error", err)
