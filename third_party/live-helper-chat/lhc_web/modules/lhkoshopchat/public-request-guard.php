@@ -92,3 +92,14 @@ function koshopPublicBuyerPendingProtocolStatus($action,$server,$required){
     if($required!=='2')return 503;
     return ($server['HTTP_X_KOSHOP_CHAT_PENDING_PROTOCOL']??null)==='2'?200:426;
 }
+
+/** Native LHC lh_chat.nick is VARCHAR(100) characters. Keep the longer
+ * display name in KoShop chat_variables but fit the native field exactly.
+ */
+function koshopPublicNativeNick($name) {
+    if (!is_string($name)||preg_match('/^.{1,100}/us',$name,$match)!==1) return '访客';
+    return $match[0];
+}
+function koshopPublicChatSource($value) {
+    return in_array($value,array('marketing','storefront'),true)?$value:'storefront';
+}
