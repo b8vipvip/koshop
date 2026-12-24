@@ -82,7 +82,7 @@ function fixture({ firstSession = true, secondSession = true, compress = async f
     location: { search: '' },
     document: { hidden: false, body: { style: {} } },
     fetch: async (url, options) => {
-      const call = { action: url.pathname.split('/').at(-1), chat: url.searchParams.get('id'), requestId: url.searchParams.get('requestId'), body: options.body, signal: options.signal, queryHash:url.searchParams.get('hash'),afterId:url.searchParams.get('after_id'),beforeId:url.searchParams.get('before_id'),page:url.searchParams.get('page'),limit:url.searchParams.get('limit'),sessionHeader:new Headers(options.headers).get('X-Koshop-Chat-Session'),accountAuth:new Headers(options.headers).get('Authorization'),redirect:options.redirect }
+      const call = { action: url.pathname.split('/').at(-1), chat: url.searchParams.get('id'), requestId: url.searchParams.get('requestId'), body: options.body, signal: options.signal, queryHash:url.searchParams.get('hash'),afterId:url.searchParams.get('after_id'),beforeId:url.searchParams.get('before_id'),page:url.searchParams.get('page'),limit:url.searchParams.get('limit'),sessionHeader:new Headers(options.headers).get('X-Koshop-Chat-Session'),accountAuth:new Headers(options.headers).get('Authorization'),pendingProtocol:new Headers(options.headers).get('X-Koshop-Chat-Pending-Protocol'),redirect:options.redirect }
       calls.push(call)
       const sent=typeof call.body==='string'?JSON.parse(call.body):null
       const media=call.action==='upload'?call.body?.get('file'):null
@@ -178,6 +178,7 @@ test('normal text and image send still allocate and POST under their own session
   await f.upload({ target: { files: [file], value: 'fixture' } }, 'image')
   assert.deepEqual(f.allocated.map(x => [x.chatId, x.kind]), [[2, 'text'], [2, 'media']])
   assert.deepEqual(f.calls.map(x => [x.chat, x.action]), [['2', 'send'], ['2', 'upload']])
+  assert.deepEqual(f.calls.map(x=>x.pendingProtocol),['2','2'])
   assert.equal(f.draft.value, '')
   assert.equal(f.cleared.length, 2)
 })
@@ -302,6 +303,7 @@ test('a valid card acknowledgement closes its picker and releases only that requ
   const f = fixture({ reply: () => ({ ok: true, message: { id: 902, sender: 'buyer', type: 'product_card', content: '[商品] synthetic', card:{koshopType:'product_card',productId:7} } }) })
   f.picker.value = 'products'
   await f.sendCard({ id: 7, title: 'synthetic', price: 1 })
+  assert.equal(f.calls[0].pendingProtocol,'2')
   assert.equal(f.cleared.length, 1)
   assert.equal(f.picker.value, '')
   assert.equal(f.messages.value.at(-1).id, 902)
@@ -923,4 +925,15 @@ test('new buyer card send owns its busy state when old reply settles late',async
  assert.equal(f.picker.value,'products')
  newReply.resolve({ok:true,message:{id:103,sender:'buyer',type:'product_card',content:'fixture',card:{koshopType:'product_card',productId:7}}});await fresh
  assert.equal(f.sendingCard.value,false)
+})
+
+test('legacy protocol rejection preserves durable request and shows refresh instruction',async()=>{
+ const f=fixture({reply:()=>({ok:false,fixtureHttpStatus:426,message:'客服页面已升级，请刷新页面后继续发送。'})})
+ f.draft.value='fixture'
+ await f.send()
+ assert.equal(f.calls[0].pendingProtocol,'2')
+ assert.equal(f.calls.length,1,'No automatic second mutation')
+ assert.equal(f.cleared.length,0)
+ assert.equal(f.draft.value,'fixture')
+ assert.match(f.status.value,/刷新页面/)
 })
