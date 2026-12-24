@@ -1,5 +1,5 @@
 <template><section class="quick-replies-page"><header><button @click="$emit('close')"><ArrowLeft/></button><strong>快捷短语</strong><span/><button :disabled="importing || activeWrites>0" :aria-busy="importing" @click="picker?.click()">{{importing?'导入中…':'导入'}}</button><button :disabled="exporting" :aria-busy="exporting" @click="exportReplies">{{exporting?'导出中…':'导出'}}</button></header><div class="quick-search"><Search/><input v-model="keyword" placeholder="搜索快捷短语" @input="scheduleLoad"></div><div class="quick-toolbar"><button class="primary" @click="begin()"><Plus/>新增短语</button><span>{{replies.length}} 条</span></div><p v-if="notice" class="quick-notice">{{notice}}</p><div class="quick-list"><article v-for="q in replies" :key="q.id" @click="$emit('select',q.content)"><p>{{q.content}}</p><div><button @click.stop="begin(q)"><Pencil/></button><button class="danger" :disabled="importing || phraseBusy(q.id)" :aria-busy="phraseBusy(q.id)" @click.stop="remove(q.id,q.revision)"><Trash2/></button></div></article><p v-if="!replies.length" class="empty">没有匹配的快捷短语</p></div><div v-if="editing" class="quick-editor-mask"><form class="quick-editor" @submit.prevent="save"><h3>{{editing.id?'编辑短语':'新增短语'}}</h3><textarea v-model="editing.content" rows="6" placeholder="短语内容" autofocus/><p v-if="editError" class="error">{{editError}}</p><footer><button type="button" @click="editing=null">取消</button><button class="primary" :disabled="importing || phraseBusy(editing.id || editing.pendingCreate?.id)" :aria-busy="phraseBusy(editing.id || editing.pendingCreate?.id)">保存</button></footer></form></div><input ref="picker" :disabled="importing" hidden type="file" accept="application/json,.json" @change="importReplies"></section></template>
-<script setup lang="ts">import{onBeforeUnmount,onMounted,ref}from'vue';import{ArrowLeft,Search,Plus,Pencil,Trash2}from'lucide-vue-next';import{QUICK_REPLIES_IMPORT_MAX_BYTES,QUICK_REPLIES_MAX_ITEMS,QUICK_REPLIES_MAX_CONTENT_LENGTH,QUICK_REPLIES_MAX_ID_LENGTH}from'../../server/quick-replies-contract.mjs';defineEmits(['close','select']);const replies=ref<any[]>([]),keyword=ref(''),editing=ref<any>(null),editError=ref(''),notice=ref(''),picker=ref<HTMLInputElement>(),importing=ref(false),activeWrites=ref(0);let disposed=false;async function api(url:string,options?:RequestInit){const r=await fetch(url,options);if(r.status===401||r.status===403||r.status===412){discardResponse(r);throw Object.assign(Error(r.status===401?'登录已过期，请重新登录':r.status===403?'没有操作快捷短语的权限':'快捷短语已变更，请刷新后核对'),{status:r.status})}const j=await r.json().catch(()=>({}));if(!r.ok||j?.ok!==true)throw Object.assign(Error(typeof j?.message==='string'&&j.message?j.message:'操作失败'),{status:r.status});return j}let searchTimer:number|undefined,searchSequence=0
+<script setup lang="ts">import{onBeforeUnmount,onMounted,ref}from'vue';import{ArrowLeft,Search,Plus,Pencil,Trash2}from'lucide-vue-next';import{QUICK_REPLIES_IMPORT_MAX_BYTES,QUICK_REPLIES_MAX_ITEMS,QUICK_REPLIES_MAX_CONTENT_LENGTH,QUICK_REPLIES_MAX_ID_LENGTH}from'../../server/quick-replies-contract.mjs';defineEmits(['close','select']);const replies=ref<any[]>([]),keyword=ref(''),editing=ref<any>(null),editError=ref(''),notice=ref(''),picker=ref<HTMLInputElement>(),importing=ref(false),activeWrites=ref(0);let disposed=false;async function api(url:string,options?:RequestInit){const r=await fetch(url,options);if(r.status===401||r.status===403||r.status===412){discardResponse(r);throw Object.assign(Error(r.status===401?'登录已过期，请重新登录':r.status===403?'没有操作快捷短语的权限':'快捷短语已变更，请刷新后核对'),{status:r.status})}const j=await readResponseJSON(r,options?.signal,r.ok&&url.endsWith('/import')?QUICK_REPLIES_IMPORT_MAX_BYTES:65536);if(!r.ok||j?.ok!==true)throw Object.assign(Error(typeof j?.message==='string'&&j.message?j.message:'操作失败'),{status:r.status});return j}let searchTimer:number|undefined,searchSequence=0
 let listController:AbortController|undefined,exportController:AbortController|undefined,importController:AbortController|undefined
 let importDispatched=false
 function cancelImportPreparation(){if(!importDispatched)importController?.abort()}
@@ -38,7 +38,7 @@ async function load(sequence=++searchSequence){
         discardResponse(r)
         throw Object.assign(Error(r.status===401?'登录已过期，请重新登录':'没有访问快捷短语的权限'),{status:r.status})
       }
-      const j=await r.json().catch(()=>({}))
+      const j=await readResponseJSON(r,controller.signal,r.ok?QUICK_REPLIES_IMPORT_MAX_BYTES:65536)
       if(!r.ok||j?.ok!==true)throw Error(typeof j?.message==='string'&&j.message?j.message:'快捷短语读取失败')
       return j
     })(),interrupted])
@@ -249,6 +249,38 @@ async function importReplies(e:Event) {
     el.value=''
   }
 }
+async function readResponseText(r:Response,signal:AbortSignal|null|undefined,limit:number){
+  if(signal?.aborted){discardResponse(r);throw new DOMException('快捷短语读取已取消','AbortError')}
+  const size=r.headers.get('content-length')
+  if(size!==null&&Number(size)>limit){discardResponse(r);throw Error('快捷短语响应过大')}
+  if(!r.body)throw Error('快捷短语响应为空')
+  const reader=r.body.getReader()
+  const stop=()=>{try{void reader.cancel().catch(()=>{})}catch{}}
+  signal?.addEventListener('abort',stop,{once:true})
+  const decoder=new TextDecoder('utf-8',{fatal:true})
+  let total=0,raw='',complete=false
+  try{
+    while(true){
+      const {value,done}=await reader.read()
+      if(signal?.aborted)throw new DOMException('快捷短语读取已取消','AbortError')
+      if(done)break
+      total+=value.byteLength
+      if(total>limit)throw Error('快捷短语响应过大')
+      raw+=decoder.decode(value,{stream:true})
+    }
+    raw+=decoder.decode()
+    complete=true
+  }finally{
+    signal?.removeEventListener('abort',stop)
+    if(!complete)stop()
+    reader.releaseLock()
+  }
+  return raw
+}
+async function readResponseJSON(r:Response,signal:AbortSignal|null|undefined,limit:number){
+  const raw=await readResponseText(r,signal,limit)
+  try{return JSON.parse(raw)}catch{throw Error('快捷短语响应格式无效')}
+}
 async function readExport(r:Response,signal:AbortSignal){
   if(signal.aborted){discardResponse(r);throw new DOMException('导出已取消','AbortError')}
   if(r.status===401||r.status===403){
@@ -256,30 +288,7 @@ async function readExport(r:Response,signal:AbortSignal){
     throw Object.assign(Error(r.status===401?'登录已过期，请重新登录':'没有导出快捷短语的权限'),{status:r.status})
   }
   if(!r.ok){discardResponse(r);throw Error('导出失败')}
-  const size=r.headers.get('content-length')
-  if(size!==null&&Number(size)>QUICK_REPLIES_IMPORT_MAX_BYTES){discardResponse(r);throw Error('导出文件过大')}
-  if(!r.body)throw Error('导出文件为空')
-  const reader=r.body.getReader()
-  const stop=()=>{try{void reader.cancel().catch(()=>{})}catch{}}
-  signal.addEventListener('abort',stop,{once:true})
-  const decoder=new TextDecoder('utf-8',{fatal:true})
-  let total=0,raw='',complete=false
-  try{
-    while(true){
-      const {value,done}=await reader.read()
-      if(signal.aborted)throw new DOMException('导出已取消','AbortError')
-      if(done)break
-      total+=value.byteLength
-      if(total>QUICK_REPLIES_IMPORT_MAX_BYTES)throw Error('导出文件过大')
-      raw+=decoder.decode(value,{stream:true})
-    }
-    raw+=decoder.decode()
-    complete=true
-  }finally{
-    signal.removeEventListener('abort',stop)
-    if(!complete)stop()
-    reader.releaseLock()
-  }
+  const raw=await readResponseText(r,signal,QUICK_REPLIES_IMPORT_MAX_BYTES)
   let data
   try{data=JSON.parse(raw)}catch{throw Error('导出文件格式无效')}
   if(data?.version!==1||!Array.isArray(data.items)||data.items.length>QUICK_REPLIES_MAX_ITEMS||

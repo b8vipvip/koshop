@@ -17,7 +17,21 @@ function fixture(readResponse = { ok:true, items: [] }, allowImport=true, readHa
   })
   const writes = [], confirmations=[], deadlines=new Map(), downloads=[], blobs=[], revoked=[]
   let unmount,seq=0
-  const fetch = (url, options) => options?.method && options.method !== "GET"
+  const withBody=response=>{
+    if('body' in response)return response
+    let cancelled=false
+    const body=new ReadableStream({
+      async pull(controller){
+        try{
+          const value=await response.json()
+          if(!cancelled){controller.enqueue(new TextEncoder().encode(JSON.stringify(value)));controller.close()}
+        }catch(e){if(!cancelled)controller.error(e)}
+      },
+      cancel(){cancelled=true}
+    },{highWaterMark:0})
+    return {...response,headers:new Headers(),body}
+  }
+  const fetch = (url, options) => (options?.method && options.method !== "GET"
     ? new Promise(resolve => writes.push({
         url, options, resolveRaw:resolve, resolve: (ok = true, bodyOk = ok, override) => {
           const input=url.endsWith('/import')?JSON.parse(options.body).items:null
@@ -28,7 +42,7 @@ function fixture(readResponse = { ok:true, items: [] }, allowImport=true, readHa
         },
       }))
     : url.endsWith('/import-preview') ? (previewHandler?previewHandler(url,options):Promise.resolve({ok:true,status:200,json:async()=>({ok:true,count:1,revision:libraryRevision})}))
-    : readHandler ? readHandler(url,options) : Promise.resolve({ ok: true, status:200, json: async () => readResponse })
+    : readHandler ? readHandler(url,options) : Promise.resolve({ ok: true, status:200, json: async () => readResponse })).then(withBody)
   const vue = { ref: value => ({ value }), onMounted() {}, onBeforeUnmount(fn) {unmount=fn} }
   const state = new Function('require', 'exports', 'defineEmits', 'fetch','confirm','window','clearTimeout','document','URL','setTimeout',
     outputText + '\nreturn { editing, editError, begin, save, importReplies, notice, replies, load, keyword, scheduleLoad, exportReplies, remove };')(
@@ -733,4 +747,79 @@ test('stalled import preview times out or cancels on close before confirmation',
   assert.equal(view.writes.length,0)
   if(!close)assert.match(view.notice.value,/短语库超时/)
  }
+})
+
+test('oversized chunked list JSON cannot replace previous verified phrases',async()=>{
+ const limit=quickContract.QUICK_REPLIES_IMPORT_MAX_BYTES
+ let cancelled=false,sent=0
+ const encoder=new TextEncoder()
+ const stream=new ReadableStream({pull(c){
+  if(sent===0)c.enqueue(encoder.encode('{"ok":true,"items":[{"id":"new","content":"new"}],"padding":"'))
+  else if(sent<=8)c.enqueue(encoder.encode('x'.repeat(Math.ceil(limit/7))))
+  else{c.enqueue(encoder.encode('"}'));c.close()}
+  sent++
+ },cancel(){cancelled=true}})
+ const view=fixture(undefined,true,()=>Promise.resolve(new Response(stream)))
+ view.replies.value=[{id:'verified',content:'old'}]
+ const result=await view.load()
+ assert.equal(result,false)
+ assert.equal(cancelled,true)
+ assert.deepEqual(view.replies.value,[{id:'verified',content:'old'}])
+ assert.match(view.notice.value,/过大/)
+})
+
+test('declared oversized list is cancelled before reading a hostile stalled body',async()=>{
+ let cancelled=false
+ const view=fixture(undefined,true,()=>Promise.resolve(new Response(new ReadableStream({cancel(){cancelled=true}}),{
+  headers:{'content-length':String(quickContract.QUICK_REPLIES_IMPORT_MAX_BYTES+1)}
+ })))
+ const pending=view.load()
+ const result=await Promise.race([pending,new Promise(resolve=>setImmediate(()=>resolve('pending')))])
+ assert.equal(result,false)
+ assert.equal(cancelled,true)
+})
+
+test('oversized import-preview response cannot trigger confirmation or replacement',async()=>{
+ const view=fixture(undefined,true,undefined,()=>Promise.resolve(new Response(JSON.stringify({
+  ok:true,count:1,revision:libraryRevision,padding:'x'.repeat(65537)
+ }))))
+ const input={value:'selected',files:[{size:10,text:async()=>JSON.stringify(['fixture'])}]}
+ const pending=view.importReplies({target:input})
+ await new Promise(resolve=>setImmediate(resolve))
+ for(const write of view.writes)write.resolve()
+ await pending
+ assert.equal(view.confirmations.length,0)
+ assert.equal(view.writes.length,0)
+ assert.match(view.notice.value,/过大/)
+})
+
+test('large valid list and confirmed import response fit the dedicated library byte budget',async()=>{
+ const entries=Array.from({length:500},(_,i)=>({id:String(i).padStart(128,'a'),content:'\u0000'.repeat(1999)+'猫'}))
+ const items=entries.map(q=>({...q,revision:revisionFor(q.id,q.content)}))
+ const raw=JSON.stringify({ok:true,items})
+ assert.ok(new TextEncoder().encode(raw).length>1024*1024)
+ const view=fixture(undefined,true,()=>Promise.resolve(new Response(raw)))
+ assert.equal(await view.load(),true)
+ assert.deepEqual(view.replies.value,items)
+ const file=JSON.stringify({version:1,items:entries})
+ const input={value:'selected',files:[{size:new TextEncoder().encode(file).length,text:async()=>file}]}
+ const pending=view.importReplies({target:input})
+ await new Promise(resolve=>setImmediate(resolve))
+ assert.equal(view.writes.length,1)
+ view.writes[0].resolveRaw(new Response(raw))
+ await pending
+ assert.equal(view.notice.value,'导入成功')
+})
+
+test('oversized mutation acknowledgement does not close an unconfirmed editor or resend',async()=>{
+ const view=fixture()
+ view.begin();view.editing.value.content='new phrase'
+ const pending=view.save()
+ const id=JSON.parse(view.writes[0].options.body).requestId
+ view.writes[0].resolveRaw(new Response(JSON.stringify({ok:true,item:{id,content:'new phrase',revision:revisionFor(id,'new phrase')},padding:'x'.repeat(65537)}),{status:201}))
+ await pending
+ assert.equal(view.writes.length,1)
+ assert.equal(view.editing.value.content,'new phrase')
+ assert.equal(view.editing.value.pendingCreate.id,id)
+ assert.match(view.editError.value,/未确认/)
 })
