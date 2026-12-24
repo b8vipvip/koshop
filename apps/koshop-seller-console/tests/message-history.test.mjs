@@ -24,7 +24,11 @@ test('read-only history route does not mark read or poll', () => {
   const detail = readFileSync(new URL('../src/pages/MessageDetailPage.vue', import.meta.url), 'utf8')
   assert.ok(router.includes('/history'))
   assert.ok(detail.includes("readOnly ? '返回接待' : '查看历史'"))
-  assert.ok(detail.includes('latest && !readOnly.value'))
+  // Read acknowledgement now goes through the rendered-tail gate. Keep
+  // checking readonly at that entry point instead of the obsolete load path.
+  const tailSource = detail.slice(detail.indexOf('function readPresentedTail()'), detail.indexOf('async function presentTail('))
+  const invoke = new Function('document', 'readOnly', 'messageStream', 'read', tailSource + ';readPresentedTail()')
+  invoke({ hidden: false }, { value: true }, { get value() { throw new Error('readonly reached the message DOM') } }, () => { throw new Error('readonly marked a message read') })
   assert.ok(detail.includes('readOnly.value || !id'))
   assert.ok(detail.includes('!document.hidden && !readOnly.value'))
   assert.ok(detail.includes('v-if="!readOnly"'))
