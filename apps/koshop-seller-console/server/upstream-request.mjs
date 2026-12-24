@@ -4,7 +4,10 @@ export async function fetchWithTimeout(fetchImpl, input, init = {}, timeoutMs = 
   try {
     const timeoutSignal=AbortSignal.timeout(boundedTimeout)
     const signal=init.signal?AbortSignal.any([init.signal,timeoutSignal]):timeoutSignal
-    return await fetchImpl(input, { ...init, signal })
+    // The configured API endpoint is the boundary for seller credentials,
+    // operator authority and write payloads. Never follow a redirected
+    // request, even to the same origin: 307/308 can replay the operation.
+    return await fetchImpl(input, { ...init, signal, redirect: 'error' })
   } catch (error) {
     if (error?.name === 'TimeoutError' || error?.name === 'AbortError') {
       throw Object.assign(new Error('上游客服服务响应超时'), { status: 504, code: 'UPSTREAM_TIMEOUT' })
