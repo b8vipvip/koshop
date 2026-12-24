@@ -155,6 +155,7 @@ jobs:
           php apps/koshop-seller-console/tests/seller-media-upload-reconciliation.php
           php apps/koshop-seller-console/tests/lhc-db-version-migration-gate.php
           php scripts/test-verify-lhc-release-schema.php
+          php scripts/test-verify-lhc-upload-parity.php
           php apps/koshop-seller-console/tests/public-buyer-media-upload-recovery.php
           php apps/koshop-seller-console/tests/legacy-last-messages.php
           php apps/koshop-seller-console/tests/history-conversations.php

@@ -42,8 +42,36 @@ only in the private runtime. Do not commit or disclose the key. The output
 contains a keyed comparison fingerprint of database name/host/port rather
 than those identifiers. Matching fingerprints are useful connection-parity
 evidence; mismatches require investigation. A null fingerprint means no
-comparison was performed. This does not establish upload-root/mount identity,
-which must be checked separately as documented in the media guide.
+comparison was performed. This does not establish upload-root/mount identity. Perform the separate comparison below.
+
+
+## Compare actual upload directory and mount
+
+In each real authorized PHP-FPM and reconciliation CLI context, include the
+read-only upload helper from the same deployed SHA and pass the **same**
+private ephemeral comparison key used across those two checks:
+
+```php
+require_once '/path/to/koshop/scripts/verify-lhc-upload-parity.php';
+$result = koshopVerifyLhcUploadParity($privateComparisonKey);
+echo json_encode($result, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE);
+```
+
+The environment must explicitly set `KOSHOP_UPLOAD_DIR` in both runtimes.
+The checker invokes the cleanup CLI's actual resolver and compares canonical
+path, directory device/inode, Linux mount filesystem identity and host boot
+identity with a keyed fingerprint. It does not list or open customer media
+or write test files. Both checks must pass, both fingerprints must be equal,
+and the reported SAPIs must be the actual PHP-FPM and CLI contexts. A missing
+or ambiguous mount, absent key, inaccessible metadata or different fingerprint
+is unresolved evidence; do not enable the media reconciliation timer on that
+basis. Record only the redacted JSON results, not the private comparison key.
+
+This comparison is designed for the intended same Linux host; differing boot,
+mount namespace representation or other identity metadata may prevent a match
+even when storage is shared. Investigate with the operator rather than
+assuming success. Independently perform the controlled manual media cleanup
+and write-access verification from the release checklist.
 
 ## Keep release evidence honest
 
