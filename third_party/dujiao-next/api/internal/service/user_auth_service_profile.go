@@ -1,11 +1,9 @@
 package service
 
 import (
-	"context"
 	"strings"
 	"time"
 
-	"github.com/dujiao-next/internal/cache"
 	"github.com/dujiao-next/internal/constants"
 	"github.com/dujiao-next/internal/models"
 	"github.com/dujiao-next/internal/telegramidentity"
@@ -38,16 +36,13 @@ func (s *UserAuthService) ResetPassword(email, code, newPassword string) error {
 	if err != nil {
 		return err
 	}
-	user.PasswordHash = string(hashedPassword)
-	user.PasswordSetupRequired = false
-	now := time.Now()
-	user.UpdatedAt = now
-	user.TokenVersion++
-	user.TokenInvalidBefore = &now
-	if err := s.userRepo.Update(user); err != nil {
+	ok, err := s.userRepo.UpdatePasswordIfCurrent(user.ID, user.TokenVersion, user.Email, string(hashedPassword), time.Now())
+	if err != nil {
 		return err
 	}
-	_ = cache.SetUserAuthState(context.Background(), cache.BuildUserAuthState(user))
+	if !ok {
+		return ErrVerifyCodeInvalid
+	}
 	return nil
 }
 
@@ -83,16 +78,13 @@ func (s *UserAuthService) ChangePassword(userID uint, oldPassword, newPassword s
 		return err
 	}
 
-	user.PasswordHash = string(hashedPassword)
-	user.PasswordSetupRequired = false
-	now := time.Now()
-	user.UpdatedAt = now
-	user.TokenVersion++
-	user.TokenInvalidBefore = &now
-	if err := s.userRepo.Update(user); err != nil {
+	ok, err := s.userRepo.UpdatePasswordIfCurrent(user.ID, user.TokenVersion, user.Email, string(hashedPassword), time.Now())
+	if err != nil {
 		return err
 	}
-	_ = cache.SetUserAuthState(context.Background(), cache.BuildUserAuthState(user))
+	if !ok {
+		return ErrInvalidPassword
+	}
 	return nil
 }
 
