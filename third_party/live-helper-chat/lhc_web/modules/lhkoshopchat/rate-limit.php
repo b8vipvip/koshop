@@ -60,6 +60,11 @@ function koshopIsTrustedProxy($ip, $trustedProxyIps) {
  * Forwarded client headers are honored only when REMOTE_ADDR is explicitly trusted.
  * For X-Forwarded-For, walk right-to-left and skip trusted proxy hops.
  */
+function koshopCanonicalClientIp($ip) {
+    $bytes = @inet_pton((string)$ip);
+    return $bytes === false ? 'unknown' : inet_ntop($bytes);
+}
+
 function koshopPublicClientIp($server = null, $trustedProxyIps = null) {
     $server = is_array($server) ? $server : $_SERVER;
     if ($trustedProxyIps === null) {
@@ -71,23 +76,23 @@ function koshopPublicClientIp($server = null, $trustedProxyIps = null) {
         return 'unknown';
     }
     if (!koshopIsTrustedProxy($remote, $trustedProxyIps)) {
-        return $remote;
+        return koshopCanonicalClientIp($remote);
     }
 
     $cloudflareIp = trim((string)($server['HTTP_CF_CONNECTING_IP'] ?? ''));
     if (filter_var($cloudflareIp, FILTER_VALIDATE_IP) !== false) {
-        return $cloudflareIp;
+        return koshopCanonicalClientIp($cloudflareIp);
     }
 
     $forwarded = explode(',', (string)($server['HTTP_X_FORWARDED_FOR'] ?? ''));
     for ($i = count($forwarded) - 1; $i >= 0; $i--) {
         $candidate = trim($forwarded[$i]);
         if (filter_var($candidate, FILTER_VALIDATE_IP) !== false && !koshopIsTrustedProxy($candidate, $trustedProxyIps)) {
-            return $candidate;
+            return koshopCanonicalClientIp($candidate);
         }
     }
 
-    return $remote;
+    return koshopCanonicalClientIp($remote);
 }
 
 // A worker may have opened an expired inode before cleanup removed it.
@@ -213,12 +218,15 @@ function koshopRateLimitCleanup($directory, $now = null, $maximum = 200) {
  * Apply both an IP-wide and, when supplied, a session-specific bucket.
  */
 function koshopPublicRateLimit($directory, $action, $ip, $ipLimit, $ipWindow, $sessionKey = '', $sessionLimit = null, $sessionWindow = null, $now = null) {
+    $ip = koshopCanonicalClientIp($ip);
     $checks = array(
         array('key' => $action . '|ip|' . $ip, 'limit' => $ipLimit, 'window' => $ipWindow),
     );
     if ((string)$sessionKey !== '' && $sessionLimit !== null && $sessionWindow !== null) {
         $checks[] = array(
-            'key' => $action . '|session|' . $ip . '|' . $sessionKey,
+            // The caller has already verified the chat credential. Keep the
+            // session budget independent of network/IP changes.
+            'key' => $action . '|session|' . $sessionKey,
             'limit' => $sessionLimit,
             'window' => $sessionWindow,
         );
