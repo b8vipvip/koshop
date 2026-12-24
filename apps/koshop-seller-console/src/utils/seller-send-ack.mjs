@@ -1,3 +1,5 @@
+import { safeSellerChatURL } from './chat-display-url.mjs'
+
 // A 2xx success flag without a real seller message is not a commit proof.
 // The backend idempotency ledger returns the canonical LHC message on replay.
 export function isCommittedSellerMessage(message, action, expected) {
@@ -17,7 +19,7 @@ export function isCommittedSellerMessage(message, action, expected) {
     return Boolean(id) && (!expected || expected.koshopType===message.type && id===exactId(expected[key]))
   }
   if (action === 'media') {
-    if (!['image','video','file'].includes(message.type) || typeof message.url!=='string' || !message.url.trim()
+    if (!['image','video','file'].includes(message.type) || !safeSellerChatURL(message.url)
       || typeof message.fileName!=='string'||!message.fileName || !Number.isSafeInteger(message.size)||message.size<=0) return false
     return !expected || message.type===expected.type && message.fileName===expected.fileName && message.size===expected.size
   }

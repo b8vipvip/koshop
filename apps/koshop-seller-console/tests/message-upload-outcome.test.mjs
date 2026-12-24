@@ -94,3 +94,17 @@ test('another uploaded file or action does not clear the original upload ID',asy
  assert.equal(new Set(ids).size,1)
  assert.equal(view.error.value,'')
 })
+
+
+test('unsafe media URL cannot acknowledge otherwise matching seller upload; same pending ID remains',async()=>{
+ const file={name:'buyer-proof.png',size:1234,lastModified:77},ids=[]
+ const valid={id:20,sender:'seller',type:'image',content:'图片',fileName:file.name,size:file.size,url:'/fixture.png'}
+ const acks=['javascript:fixture','//external.invalid/media','https://fixture:fixture@external.invalid/media','/\\external.invalid/media'].map(url=>({...valid,url})).concat(valid)
+ const view=fixture(async(_url,options)=>{ids.push(options.body.get('requestId'));return{ok:true,status:200,json:async()=>({ok:true,message:acks.shift()})}})
+ for(let i=0;i<5;i++){
+  await view.upload(file,()=>{})
+  if(i<4)assert.match(view.error.value,/结果尚未确认/)
+ }
+ assert.equal(new Set(ids).size,1)
+ assert.equal(view.error.value,'')
+})
