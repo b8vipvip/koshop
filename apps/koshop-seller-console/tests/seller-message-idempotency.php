@@ -197,3 +197,62 @@ idempotencyCheck(koshopGetSellerReplyStatus(44, 'media', $mediaCommitId)['status
     'Committed media requests must be discoverable through the status endpoint.');
 idempotencyCheck((int)$db->query('SELECT COUNT(*) FROM lh_msg')->fetchColumn() === 5,
     'Distinct request IDs and action scopes must persist only their intentional messages.');
+
+
+// Use the actual send transaction helper to prove that a permission change
+// after request entry cannot create or replay a reply. No external data.
+function koshopOperatorCanReadChat($chat, $operatorId) {
+    return (int)$chat->user_id === (int)$operatorId || (int)$chat->user_id === 0;
+}
+function koshopOperatorCanWriteChat($chat, $operatorId) {
+    return koshopOperatorCanReadChat($chat, $operatorId) && (int)$chat->status !== 2;
+}
+$db->exec('CREATE TABLE lh_chat (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, dep_id INTEGER NOT NULL, status INTEGER NOT NULL, chat_variables TEXT)');
+$db->exec("INSERT INTO lh_chat VALUES (200, 8, 1, 1, 'fresh')");
+$stale = new class {
+    public int $id = 200;
+    public int $user_id = 7;
+    public string $chat_variables = 'stale';
+    public function setState(array $row): void { $this->user_id = (int)$row['user_id']; $this->chat_variables = $row['chat_variables']; }
+};
+$authCalls=0;
+$createAuthorized = function () use ($db, &$authCalls, $stale) {
+    $authCalls++;
+    idempotencyCheck($stale->chat_variables === 'fresh', 'Authorize must refresh the locked conversation, not persist stale variables');
+    $stmt=$db->prepare("INSERT INTO lh_msg(chat_id,msg) VALUES(200,'authorized fixture')");
+    $stmt->execute();
+    return array('ok'=>true,'message'=>array('id'=>(int)$db->lastInsertId()));
+};
+$authKey='seller-transfer-auth-0001';
+$authHash=koshopSellerReplyPayloadHash('text', array('content'=>'authorized fixture'));
+$authorization = function(PDO $db) use ($stale) {
+    koshopSellerReplyAuthorizer($stale, 7)($db);
+};
+try {
+    koshopExecuteIdempotentSellerReply(200,'text',$authKey,$authHash,$createAuthorized,$authorization);
+    throw new RuntimeException('Transfer after request entry must deny seller send');
+} catch (KoshopIdempotencyException $e) {
+    idempotencyCheck($e->httpStatus===404,'Transferred unreadable chat must be hidden');
+}
+idempotencyCheck($authCalls===0 && (int)$db->query('SELECT COUNT(*) FROM lh_koshop_message_idempotency WHERE chat_id=200')->fetchColumn()===0,
+    'Denied send must roll back reservation without creating a message');
+$db->exec('UPDATE lh_chat SET user_id=7 WHERE id=200');
+$sent=koshopExecuteIdempotentSellerReply(200,'text',$authKey,$authHash,$createAuthorized,$authorization);
+idempotencyCheck($sent['ok'] && $authCalls===1,'Authorized current owner may send');
+$db->exec('UPDATE lh_chat SET status=2 WHERE id=200');
+try {
+    koshopExecuteIdempotentSellerReply(200,'text',$authKey,$authHash,$createAuthorized,$authorization);
+    throw new RuntimeException('Read-only closed chat must not replay a cached send');
+} catch (KoshopIdempotencyException $e) {
+    idempotencyCheck($e->httpStatus===403,'Read-only chat must deny cached reply');
+}
+$db->exec('UPDATE lh_chat SET status=1,user_id=8 WHERE id=200');
+try {
+    koshopExecuteIdempotentSellerReply(200,'text',$authKey,$authHash,$createAuthorized,$authorization);
+    throw new RuntimeException('Transferred chat must not replay a cached send');
+} catch (KoshopIdempotencyException $e) {
+    idempotencyCheck($e->httpStatus===404,'Transfer must deny cached reply');
+}
+idempotencyCheck($authCalls===1 && (int)$db->query('SELECT COUNT(*) FROM lh_msg WHERE chat_id=200')->fetchColumn()===1,
+    'Denied replays must not create extra messages');
+echo "PASS seller send locks current chat, rejects transferred/closed stale owner and cached replay.\n";
