@@ -387,6 +387,11 @@ function koshopSellerLedgerLookupMessage(PDO $db,$messageId,$chatId) {
     $stmt->execute(array((int)$messageId));
     return koshopSellerLedgerOwnsMessage($stmt->fetch(PDO::FETCH_ASSOC),$chatId);
 }
+function koshopSellerFreshReadAuthority($chat,$operatorId){
+    if(!is_object($chat))return false;
+    try{return koshopOperatorCanReadChat($chat,$operatorId,true,true);}
+    catch(KoshopOperatorAuthorityUnavailable $e){throw new KoshopIdempotencyException(503,'客服会话授权暂不可用，请稍后重试。');}
+}
 function koshopGetSellerReplyStatus($chatId, $kind, $requestId, $operatorId = null) {
     if (!is_string($kind)||!in_array($kind, array('text', 'media', 'card'), true)) {
         throw new KoshopIdempotencyException(400, '发送类型无效。');
@@ -408,7 +413,7 @@ function koshopGetSellerReplyStatus($chatId, $kind, $requestId, $operatorId = nu
             $record = $stmt->fetch(PDO::FETCH_ASSOC);
             if ($record === false && $stmt->errorCode() !== null && $stmt->errorCode() !== '00000')
                 throw new KoshopIdempotencyException(503,'发送结果查询暂不可用，请稍后重试。');
-            if (!is_array($record) || !koshopOperatorCanReadChat((object)$record,$operatorId,true)) {
+            if (!is_array($record) || !koshopSellerFreshReadAuthority((object)$record,$operatorId)) {
                 throw new KoshopIdempotencyException(404,'会话不存在');
             }
             if ($record['match_request_id']===null) return array('status'=>'not_found');
@@ -511,7 +516,7 @@ function koshopSellerReplyAuthorizer($chat, $operatorId, $orderProof = null) {
         $row = $stmt->fetch(PDO::FETCH_ASSOC);
         if ($row === false && $stmt->errorCode() !== null && $stmt->errorCode() !== '00000')
             throw new KoshopIdempotencyException(503,'客服会话授权暂不可用，请稍后重试。');
-        if (!is_array($row) || !koshopOperatorCanReadChat((object)$row, $operatorId,true)) {
+        if (!is_array($row) || !koshopSellerFreshReadAuthority((object)$row,$operatorId)) {
             throw new KoshopIdempotencyException(404, '会话不存在');
         }
         if (!koshopOperatorCanWriteChat((object)$row, $operatorId)) {
@@ -981,7 +986,19 @@ try {
     }
 
     $c = erLhcoreClassModelChat::fetch($id);
-    if (!$c || !koshopOperatorCanReadChat($c, $operatorId)) {
+    $strictAuthority=in_array($action,array('send-status','upload','cards','read','star','pin'),true)
+        ||($action==='messages'&&($_SERVER['REQUEST_METHOD']??'GET')==='POST');
+    if($strictAuthority){
+        // The native nonthrowing fetch masks storage errors as false. Resolve
+        // a failed fetch strictly before declaring a definitive no-chat result.
+        if(!$c){
+            try{$c=erLhcoreClassModelChat::fetch($id,false,true);}
+            catch(ezcPersistentObjectNotFoundException $e){$c=false;}
+            catch(Throwable $e){throw new KoshopIdempotencyException(503,'客服会话授权暂不可用，请稍后重试。');}
+        }
+        if(!$c||!koshopSellerFreshReadAuthority($c,$operatorId))
+            out(array('ok'=>false,'message'=>'会话不存在'),404);
+    } elseif (!$c || !koshopOperatorCanReadChat($c, $operatorId)) {
         // Use the same response for missing and unauthorized IDs to prevent enumeration.
         out(array('ok' => false, 'message' => '会话不存在'), 404);
     }
