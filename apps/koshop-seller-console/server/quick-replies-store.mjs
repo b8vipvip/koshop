@@ -44,6 +44,9 @@ function normalizeImportedItems(input, { importing = false } = {}) {
 function revision(item) {
   return '"qr-'+createHash('sha256').update(JSON.stringify([item.id,item.content])).digest('hex')+'"'
 }
+function libraryRevision(items) {
+  return '"qr-library-'+createHash('sha256').update(JSON.stringify(items.map(item=>[item.id,item.content]))).digest('hex')+'"'
+}
 function verifyExpectedRevision(item, expected) {
   if(expected!==undefined&&revision(item)!==expected)
     throw Object.assign(Error('快捷短语已变更，请刷新后核对再操作'),{status:412})
@@ -151,13 +154,17 @@ export function createQuickRepliesStore(file, { io } = {}) {
     }, authorize)
   }
 
-  function replace(input, authorize) {
+  function replace(input, authorize, expectedRevision) {
+    if(expectedRevision!==undefined&&(typeof expectedRevision!=='string'||!/^"qr-library-[a-f0-9]{64}"$/.test(expectedRevision)))
+      throw Object.assign(Error('快捷短语库版本标识无效'),{status:400})
     const normalized = normalizeImportedItems(input, { importing: true })
     return mutate(items => {
+      if(expectedRevision!==undefined&&libraryRevision(items)!==expectedRevision)
+        throw Object.assign(Error('快捷短语库已变更，请核对后重新导入'),{status:412})
       items.splice(0, items.length, ...normalized)
       return items
     }, authorize)
   }
 
-  return { list, create, update, remove, replace, revision }
+  return { list, create, update, remove, replace, revision, libraryRevision }
 }

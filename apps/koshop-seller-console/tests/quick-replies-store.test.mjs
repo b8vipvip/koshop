@@ -320,3 +320,48 @@ test('actual quick reply BFF exposes per-row revisions, checks If-Match, and kee
   assert.deepEqual(removed,{status:200,data:{ok:true,deletedId:'a/b'}})
  }finally{await fs.rm(f.root,{recursive:true,force:true})}
 })
+
+test('an import preview revision prevents replacing a library changed after confirmation',async()=>{
+ const f=await fixture()
+ try{
+  const original=await f.store.replace([{id:'original',content:'old'}])
+  const revision=f.store.libraryRevision?.(original)
+  assert.match(revision,/^"qr-library-[a-f0-9]{64}"$/)
+  await f.store.create('new phrase added in another tab')
+  const updated=await f.store.list()
+  await assert.rejects(f.store.replace([{id:'replacement',content:'import'}],undefined,revision),e=>e.status===412)
+  assert.deepEqual(await f.store.list(),updated)
+  const current=f.store.libraryRevision(updated)
+  await f.store.replace([{id:'replacement',content:'import'}],undefined,current)
+  assert.deepEqual(await f.store.list(),[{id:'replacement',content:'import'}])
+ }finally{await fs.rm(f.root,{recursive:true,force:true})}
+})
+
+test('actual quick reply import preview and conditional replace preserve newer data on stale import',async()=>{
+ const f=await fixture()
+ try{
+  const source=readFileSync(new URL('../server/server.mjs',import.meta.url),'utf8')
+  const start=source.indexOf('async function quickRepliesApi('),end=source.indexOf('await loadSessions();',start)
+  await f.store.replace([{id:'a',content:'old'}])
+  let payload={items:[{id:'new',content:'imported'}]}
+  let allowed=true
+  const root='http://fixture/api/koshop-seller/quick-replies'
+  const impl=new Function('quickReplies','sellerDispatchAllowed','revokedSellerResponse','body','json','fail','quickRepliesImportMaxBytes',
+   source.slice(start,end)+';return quickRepliesApi')(f.store,()=>allowed,()=>({status:401}),async()=>payload,(_r,status,data)=>({status,data}),(_r,e)=>({status:e.status||502}),7*1024*1024)
+  const invoke=(method,suffix='',condition)=>impl({method,headers:condition===undefined?{}:{'if-match':condition}},{},new URL(root+suffix))
+  const preview=await invoke('GET','/import-preview')
+  assert.equal(preview.status,200);assert.equal(preview.data.count,1)
+  assert.match(preview.data.revision,/^"qr-library-[a-f0-9]{64}"$/)
+  assert.equal(Object.hasOwn(preview.data,'items'),false)
+  await f.store.update('a','changed after confirmation')
+  assert.equal((await invoke('POST','/import',preview.data.revision)).status,412)
+  assert.deepEqual(await f.store.list(),[{id:'a',content:'changed after confirmation'}])
+  assert.equal((await invoke('POST','/import','*')).status,400)
+  const next=await invoke('GET','/import-preview')
+  const imported=await invoke('POST','/import',next.data.revision)
+  assert.equal(imported.status,200)
+  assert.deepEqual(await f.store.list(),[{id:'new',content:'imported'}])
+  allowed=false
+  assert.equal((await invoke('GET','/import-preview')).status,401)
+ }finally{await fs.rm(f.root,{recursive:true,force:true})}
+})
