@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import ts from 'typescript'
 import { clearIdempotencyKey, getOrCreateIdempotencyKey, isUncertainMessageRequest, uncertainMessageRequestText } from '../src/utils/message-request-outcome.mjs'
+import { isCommittedSellerMessage } from '../src/utils/seller-send-ack.mjs'
 
 function deferred() {
   let resolve
@@ -31,10 +32,10 @@ function fixture(fetchImpl, timedOut = false) {
   const durableKey = (chatId, action, payload) => getOrCreateIdempotencyKey(chatId, action, payload, storage)
   const clearKey = (chatId, action, payload, requestId) => clearIdempotencyKey(chatId, action, payload, requestId, storage)
   const sendCard = new Function('route', 'sendingCard', 'picker', 'choices', 'error',
-    'beginOperation', 'appendMessages', 'fetch', 'reconcilePendingSends', 'isUncertainMessageRequest', 'uncertainMessageRequestText', 'getOrCreateIdempotencyKey', 'clearIdempotencyKey',
+    'beginOperation', 'appendMessages', 'fetch', 'reconcilePendingSends', 'isUncertainMessageRequest', 'uncertainMessageRequestText', 'getOrCreateIdempotencyKey', 'clearIdempotencyKey', 'isCommittedSellerMessage',
     outputText + '; return sendCard')(
     route, sendingCard, picker, choices, error, beginOperation, appendMessages, fetchImpl, () => {},
-    isUncertainMessageRequest, uncertainMessageRequestText, durableKey, clearKey,
+    isUncertainMessageRequest, uncertainMessageRequestText, durableKey, clearKey, isCommittedSellerMessage,
   )
   return { sendCard, sendingCard, picker, error, appended }
 }
@@ -50,12 +51,12 @@ test('card sends are single-flight while a request is pending', async () => {
   assert.equal(calls, 1)
   assert.equal(view.sendingCard.value, true)
 
-  pending.resolve({ ok: true, json: async () => ({ ok: true, message: { id: 901 } }) })
+  pending.resolve({ ok: true, json: async () => ({ ok: true, message: { id: 901, sender: 'seller', type: 'product_card', content: '[商品] 商品 A' } }) })
   await Promise.all([first, second])
 
   assert.equal(view.sendingCard.value, false)
   assert.equal(view.picker.value, '')
-  assert.deepEqual(view.appended, [{ id: 901 }])
+  assert.deepEqual(view.appended, [{ id: 901, sender: 'seller', type: 'product_card', content: '[商品] 商品 A' }])
 })
 
 test('a failed card send releases the lock and preserves the selected card picker', async () => {
@@ -90,7 +91,7 @@ test('retrying the same uncertain card send reuses its idempotency key', async (
     requestIds.push(JSON.parse(options.body).requestId)
     calls++
     if (calls === 1) throw new DOMException('aborted', 'AbortError')
-    return { ok: true, status: 200, json: async () => ({ ok: true, message: { id: 903 } }) }
+    return { ok: true, status: 200, json: async () => ({ ok: true, message: { id: 903, sender: 'seller', type: 'product_card', content: '[商品] 商品 A' } }) }
   }, true)
   const item = { id: 'product-1', title: '商品 A', price: '10.00', cover: '/a.png' }
 
@@ -98,4 +99,15 @@ test('retrying the same uncertain card send reuses its idempotency key', async (
   await view.sendCard(item)
   assert.equal(requestIds.length, 2)
   assert.equal(requestIds[0], requestIds[1])
+})
+
+test('malformed card acknowledgement preserves picker and reuses pending ID', async () => {
+  const ids=[]
+  const view=fixture(async (_url,options)=>{
+    ids.push(JSON.parse(options.body).requestId)
+    return {ok:true,status:200,json:async()=>({ok:true,message:ids.length===1?'invalid':{id:30,sender:'seller',type:'product_card',content:'[商品]'}})}
+  })
+  const item={id:'product-1',title:'商品 A',price:'10.00'}
+  await view.sendCard(item);assert.equal(view.picker.value,'products');assert.match(view.error.value,/结果尚未确认/)
+  await view.sendCard(item);assert.equal(view.picker.value,'');assert.equal(ids[0],ids[1])
 })
