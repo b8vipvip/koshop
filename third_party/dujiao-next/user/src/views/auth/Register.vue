@@ -410,6 +410,7 @@ const performSendCode = async () => {
     })
     startCountdown()
   } catch (err: any) {
+    if (err?.code === 'STALE_AUTH_INTENT') return
     error.value = err.message || t('auth.register.errors.sendCodeFailed')
     if (captchaProvider.value === 'image') {
       imageCaptchaRef.value?.refresh()
@@ -441,6 +442,7 @@ const performRegister = async () => {
     })
     router.push('/me/orders')
   } catch (err: any) {
+    if (err?.code === 'STALE_AUTH_INTENT') return
     error.value = err.message || t('auth.register.errors.registerFailed')
   }
 }

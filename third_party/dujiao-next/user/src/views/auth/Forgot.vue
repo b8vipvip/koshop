@@ -246,6 +246,7 @@ const performSendCode = async () => {
     })
     startCountdown()
   } catch (err: any) {
+    if (err?.code === 'STALE_AUTH_INTENT') return
     error.value = err.message || t('auth.forgot.errors.sendCodeFailed')
     if (captchaProvider.value === 'image') {
       imageCaptchaRef.value?.refresh()
@@ -270,6 +271,7 @@ const performReset = async () => {
     })
     router.push('/auth/login')
   } catch (err: any) {
+    if (err?.code === 'STALE_AUTH_INTENT') return
     error.value = err.message || t('auth.forgot.errors.resetFailed')
   }
 }
