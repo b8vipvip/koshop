@@ -1,6 +1,7 @@
 package authz
 
 import (
+	"database/sql"
 	"fmt"
 	"sort"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"github.com/casbin/casbin/v3/util"
 	gormadapter "github.com/casbin/gorm-adapter/v3"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 const (
@@ -49,6 +51,8 @@ type Policy struct {
 // 统一封装策略加载、授权判定与策略管理逻辑
 type Service struct {
 	policyMu sync.RWMutex
+	db *gorm.DB
+	policyHealthy bool
 	enforcer *casbin.SyncedEnforcer
 }
 
@@ -79,7 +83,7 @@ func NewService(db *gorm.DB) (*Service, error) {
 		return nil, fmt.Errorf("load authz policy failed: %w", err)
 	}
 
-	return &Service{enforcer: enforcer}, nil
+	return &Service{enforcer: enforcer, db: db, policyHealthy: true}, nil
 }
 
 // Enforcer 返回底层 enforcer（供策略管理模块复用）
@@ -97,6 +101,7 @@ func (s *Service) Enforce(sub, obj, act string) (bool, error) {
 	}
 	s.policyMu.RLock()
 	defer s.policyMu.RUnlock()
+	if !s.policyHealthy { return false, fmt.Errorf("authz policy reload required") }
 	return s.enforcer.Enforce(strings.TrimSpace(sub), NormalizeObject(obj), NormalizeAction(act))
 }
 
@@ -112,7 +117,9 @@ func (s *Service) ReloadPolicy() error {
 	}
 	s.policyMu.Lock()
 	defer s.policyMu.Unlock()
-	return s.enforcer.LoadPolicy()
+	err := s.enforcer.LoadPolicy()
+	s.policyHealthy = err == nil
+	return err
 }
 
 // EnsureRole 确保角色存在
@@ -120,6 +127,7 @@ func (s *Service) EnsureRole(role string) (string, error) {
 	if s == nil || s.enforcer == nil { return "", fmt.Errorf("authz service unavailable") }
 	s.policyMu.Lock()
 	defer s.policyMu.Unlock()
+	if !s.policyHealthy { return "", fmt.Errorf("authz policy reload required") }
 	return s.ensureRoleLocked(role)
 }
 
@@ -162,6 +170,7 @@ func (s *Service) ListRoles() ([]string, error) {
 	}
 	s.policyMu.RLock()
 	defer s.policyMu.RUnlock()
+	if !s.policyHealthy { return nil, fmt.Errorf("authz policy reload required") }
 	rules, err := s.enforcer.GetFilteredNamedGroupingPolicy("g", 0)
 	if err != nil {
 		return nil, fmt.Errorf("list roles failed: %w", err)
@@ -201,6 +210,7 @@ func (s *Service) DeleteRole(role string) error {
 	}
 	s.policyMu.Lock()
 	defer s.policyMu.Unlock()
+	if !s.policyHealthy { return fmt.Errorf("authz policy reload required") }
 
 	changed := false
 	if removed, err := s.enforcer.RemoveFilteredPolicy(0, normalized); err != nil {
@@ -239,6 +249,7 @@ func (s *Service) GrantRolePolicy(role, object, action string) error {
 	}
 	s.policyMu.Lock()
 	defer s.policyMu.Unlock()
+	if !s.policyHealthy { return fmt.Errorf("authz policy reload required") }
 	normalizedRole, err := s.ensureRoleLocked(role)
 	if err != nil { return err }
 
@@ -270,6 +281,7 @@ func (s *Service) RevokeRolePolicy(role, object, action string) error {
 	}
 	s.policyMu.Lock()
 	defer s.policyMu.Unlock()
+	if !s.policyHealthy { return fmt.Errorf("authz policy reload required") }
 
 	removed, err := s.enforcer.RemovePolicy(normalizedRole, normalizedObject, normalizedAction)
 	if err != nil {
@@ -294,6 +306,7 @@ func (s *Service) GetRolePolicies(role string) ([]Policy, error) {
 	}
 	s.policyMu.RLock()
 	defer s.policyMu.RUnlock()
+	if !s.policyHealthy { return nil, fmt.Errorf("authz policy reload required") }
 
 	rules, err := s.enforcer.GetFilteredPolicy(0, normalizedRole)
 	if err != nil {
@@ -323,20 +336,30 @@ func (s *Service) SetAdminRoles(adminID uint, roles []string) error {
 	defer s.policyMu.Unlock()
 	subject := SubjectForAdmin(adminID)
 
-	// Provision all role anchors before clearing existing membership.
-	for _, role := range normalized {
-		if _, err := s.ensureRoleLocked(role); err != nil { return err }
-	}
-	if _, err := s.enforcer.RemoveFilteredNamedGroupingPolicy("g", 0, subject); err != nil {
-		return fmt.Errorf("clear admin roles failed: %w", err)
-	}
-	for _, role := range normalized {
-		if _, err := s.enforcer.AddNamedGroupingPolicy("g", subject, role); err != nil {
-			return fmt.Errorf("assign admin role failed: %w", err)
+	// Use the exact policy-table schema of the initialized GORM adapter.
+	// The adapter's ordinary individual calls auto-save independently.
+	// Persist the complete replacement atomically, then rebuild the
+	// in-memory model from committed storage while enforcement is blocked.
+	if s.db == nil { return fmt.Errorf("authz database unavailable") }
+	txErr := s.db.Transaction(func(tx *gorm.DB) error {
+		for _, role := range normalized {
+			anchor := gormadapter.CasbinRule{Ptype:"g", V0:role, V1:roleAnchor}
+			if err := tx.Table(casbinTableName).Clauses(clause.OnConflict{DoNothing:true}).Create(&anchor).Error; err != nil { return err }
 		}
-	}
-
-	return s.saveAndReload()
+		if err := tx.Table(casbinTableName).Where("ptype = ? AND v0 = ?", "g", subject).Delete(&gormadapter.CasbinRule{}).Error; err != nil { return err }
+		for _, role := range normalized {
+			link := gormadapter.CasbinRule{Ptype:"g", V0:subject, V1:role}
+			if err := tx.Table(casbinTableName).Clauses(clause.OnConflict{DoNothing:true}).Create(&link).Error; err != nil { return err }
+		}
+		return nil
+	}, &sql.TxOptions{Isolation:sql.LevelSerializable})
+	// Reload for both committed and uncertain/error outcomes so a failed
+	// transaction never exposes partial privileges. If reload fails, deny.
+	loadErr := s.enforcer.LoadPolicy()
+	s.policyHealthy = loadErr == nil
+	if loadErr != nil { return fmt.Errorf("reload authz policy failed: %w", loadErr) }
+	if txErr != nil { return fmt.Errorf("replace admin roles transaction failed: %w", txErr) }
+	return nil
 }
 
 // GetAdminRoles 查询管理员角色
@@ -344,6 +367,7 @@ func (s *Service) GetAdminRoles(adminID uint) ([]string, error) {
 	if s == nil || s.enforcer == nil { return nil, fmt.Errorf("authz service unavailable") }
 	s.policyMu.RLock()
 	defer s.policyMu.RUnlock()
+	if !s.policyHealthy { return nil, fmt.Errorf("authz policy reload required") }
 	return s.getAdminRolesLocked(adminID)
 }
 
@@ -379,6 +403,7 @@ func (s *Service) GetAdminPolicies(adminID uint) ([]Policy, error) {
 	}
 	s.policyMu.RLock()
 	defer s.policyMu.RUnlock()
+	if !s.policyHealthy { return nil, fmt.Errorf("authz policy reload required") }
 	subject := SubjectForAdmin(adminID)
 	policyMap := map[string]Policy{}
 
