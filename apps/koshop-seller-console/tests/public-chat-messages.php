@@ -1,8 +1,12 @@
 <?php
+ob_start();
+require_once dirname(__DIR__,3).'/third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/message-page-request.php';
 class CapturedPublicMessagePage extends Exception {}
 class erLhcoreClassModelmsg {
     public static array $rows = [];
+    public static int $queries=0;
     public static function getList(array $query): array {
+        self::$queries++;
         $rows = array_values(array_filter(self::$rows, function($row) use ($query) {
             if (isset($query['filter']['chat_id']) && (int)$row->chat_id !== (int)$query['filter']['chat_id']) return false;
             if (isset($query['filterlt']['id']) && (int)$row->id >= (int)$query['filterlt']['id']) return false;
@@ -168,3 +172,39 @@ if (getenv('KOSHOP_TEST_BUYER_READ_MYSQL') === '1') {
     echo "PASS buyer read cursor MariaDB fixture.\n";
 }
 echo "PASS buyer read cursor storage: monotonic stale pages, exact-byte compare, conflict retry, legacy and invalid JSON.\n";
+
+
+// Exercise the actual seller and buyer route blocks with the same fixture.
+$sellerSource=file_get_contents(dirname(__DIR__,3).'/third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/api.php');
+$sellerStart=strpos($sellerSource,"if (\$action === 'messages') {");
+$sellerEnd=strpos($sellerSource,"if (\$action === 'read') {",$sellerStart);
+publicMessageCheck($sellerStart!==false&&$sellerEnd!==false,'Seller history route present');
+$sellerBranch=substr($sellerSource,$sellerStart,$sellerEnd-$sellerStart);
+function koshopMessageItem($message,$chat): array { return messageItem($message,$chat); }
+function out($payload,$status=null): never {
+    $status=$status??http_response_code();
+    throw new CapturedPublicMessagePage(json_encode(['payload'=>$payload,'status'=>$status],JSON_THROW_ON_ERROR));
+}
+function runSellerMessagePage($branch,$query){
+    $action='messages';$id=7;$c=(object)['id'=>7];
+    $_GET=$query;$_SERVER['REQUEST_METHOD']='GET';http_response_code(200);
+    try{eval($branch);}catch(CapturedPublicMessagePage $r){return json_decode($r->getMessage(),true,flags:JSON_THROW_ON_ERROR);}
+    throw new RuntimeException('No seller page response');
+}
+foreach([
+    ['after_id'=>'1e2'],['after_id'=>'10x'],['after_id'=>['1']],['after_id'=>null],['after_id'=>'01'],['after_id'=>-1],
+    ['after_id'=>' 20'],['after_id'=>"2\n"],['after_id'=>(string)PHP_INT_MAX.'0'],
+    ['before_id'=>'0'],['before_id'=>'1.5'],['before_id'=>false],['limit'=>[]],['limit'=>'1e2'],['limit'=>'bad'],
+] as $malformed){
+    $queries=erLhcoreClassModelmsg::$queries;
+    $buyer=runPublicMessagePage($branch,$malformed);
+    $seller=runSellerMessagePage($sellerBranch,$malformed);
+    publicMessageCheck($buyer['status']===400&&$seller['status']===400,'Malformed history ID or size must be rejected by both actual routes');
+    publicMessageCheck(erLhcoreClassModelmsg::$queries===$queries&&$buyer['readCursor']===0,'Malformed cursor may not query or mark buyer read');
+}
+foreach([['after_id'=>'0','limit'=>'150'],['before_id'=>'156','limit'=>'50'],['after_id'=>'','before_id'=>'','limit'=>'50']] as $valid){
+    $buyer=runPublicMessagePage($branch,$valid);$seller=runSellerMessagePage($sellerBranch,$valid);
+    publicMessageCheck($buyer['status']===200&&$seller['status']===200,'Canonical ID and bounded size preserved');
+    publicMessageCheck(array_column($seller['payload']['items'],'id')===array_column($buyer['payload']['items'],'id'),'Buyer/seller exact history boundaries remain aligned');
+}
+echo "PASS shared strict message page query on actual buyer/seller routes; malformed cursors never fetch or mark read.\n";
