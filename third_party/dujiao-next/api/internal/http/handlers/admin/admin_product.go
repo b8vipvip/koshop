@@ -39,8 +39,23 @@ func (h *Handler) GetAdminProducts(c *gin.Context) {
 		}
 	}
 
+	activeQuery := c.Query("is_active")
+	// Older seller consoles expressed the same filter as a status alias.
+	if activeQuery == "" {
+		switch c.Query("status") {
+		case "on_sale":
+			activeQuery = "true"
+		case "off_sale":
+			activeQuery = "false"
+		}
+	}
+	active, err := parseAdminProductActiveFilter(activeQuery)
+	if err != nil {
+		shared.RespondError(c, response.CodeBadRequest, "error.bad_request", err)
+		return
+	}
 	lowStockThreshold := h.SettingService.GetDashboardLowStockThreshold()
-	products, total, err := h.ProductService.ListAdmin(categoryID, search, fulfillmentType, stockStatus, hasWholesalePrices, lowStockThreshold, page, pageSize)
+	products, total, err := h.ProductService.ListAdminWithActive(categoryID, search, fulfillmentType, stockStatus, hasWholesalePrices, lowStockThreshold, page, pageSize, active)
 	if err != nil {
 		shared.RespondError(c, response.CodeInternal, "error.product_fetch_failed", err)
 		return
@@ -55,6 +70,21 @@ func (h *Handler) GetAdminProducts(c *gin.Context) {
 
 	pagination := response.BuildPagination(page, pageSize, total)
 	response.SuccessWithPage(c, products, pagination)
+}
+
+func parseAdminProductActiveFilter(raw string) (*bool, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "":
+		return nil, nil
+	case "1", "true":
+		value := true
+		return &value, nil
+	case "0", "false":
+		value := false
+		return &value, nil
+	default:
+		return nil, errors.New("invalid is_active filter")
+	}
 }
 
 func parseWholesaleFilter(raw string) (*bool, error) {

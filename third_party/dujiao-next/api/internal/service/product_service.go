@@ -204,7 +204,13 @@ func (s *ProductService) GetPublicBySlug(slug string) (*models.Product, error) {
 
 // ListAdmin 获取后台商品列表
 func (s *ProductService) ListAdmin(categoryID, search, fulfillmentType, stockStatus string, hasWholesalePrices *bool, lowStockThreshold int, page, pageSize int) ([]models.Product, int64, error) {
+	return s.ListAdminWithActive(categoryID, search, fulfillmentType, stockStatus, hasWholesalePrices, lowStockThreshold, page, pageSize, nil)
+}
+
+// ListAdminWithActive filters the product-level status before count and pagination.
+func (s *ProductService) ListAdminWithActive(categoryID, search, fulfillmentType, stockStatus string, hasWholesalePrices *bool, lowStockThreshold int, page, pageSize int, active *bool) ([]models.Product, int64, error) {
 	filter := repository.ProductListFilter{
+		AdminActive:        active,
 		Page:               page,
 		PageSize:           pageSize,
 		CategoryID:         categoryID,
