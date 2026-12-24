@@ -7,6 +7,7 @@ import (
 	"github.com/dujiao-next/internal/repository"
 
 	"github.com/shopspring/decimal"
+	"gorm.io/gorm"
 )
 
 var (
@@ -62,11 +63,6 @@ func (s *MemberLevelService) CreateLevel(level *models.MemberLevel) error {
 	if err := s.ensureActiveSortOrderAvailable(level); err != nil {
 		return err
 	}
-	if level.IsDefault {
-		if err := s.levelRepo.ClearDefault(0); err != nil {
-			return err
-		}
-	}
 	return s.levelRepo.Create(level)
 }
 
@@ -81,12 +77,11 @@ func (s *MemberLevelService) UpdateLevel(level *models.MemberLevel) error {
 	if err := s.ensureActiveSortOrderAvailable(level); err != nil {
 		return err
 	}
-	if level.IsDefault {
-		if err := s.levelRepo.ClearDefault(level.ID); err != nil {
-			return err
-		}
+	if err := s.levelRepo.Update(level); err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) { return ErrMemberLevelNotFound }
+		return err
 	}
-	return s.levelRepo.Update(level)
+	return nil
 }
 
 func (s *MemberLevelService) ensureActiveSortOrderAvailable(level *models.MemberLevel) error {
