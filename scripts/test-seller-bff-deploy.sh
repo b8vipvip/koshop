@@ -99,6 +99,10 @@ fi
     printf '%s' "$fixture_status"
   }
   verify_buyer_chat_header_runtime 'https://chat.fixture.invalid/public' 'https://buyer.fixture.invalid'
+  # A v2 frontend cannot be switched onto a proxy lacking the protocol header.
+  if verify_buyer_chat_header_runtime 'https://chat.fixture.invalid/public' 'https://buyer.fixture.invalid' 2; then exit 1; fi
+  fixture_headers='Content-Type, Authorization, X-Koshop-Chat-Session, X-Koshop-Chat-Pending-Protocol'
+  verify_buyer_chat_header_runtime 'https://chat.fixture.invalid/public' 'https://buyer.fixture.invalid' 2
   fixture_headers='Content-Type, Authorization'
   if verify_buyer_chat_header_runtime 'https://chat.fixture.invalid/public' 'https://buyer.fixture.invalid'; then exit 1; fi
   fixture_headers='Content-Type, Authorization, X-Koshop-Chat-Session'

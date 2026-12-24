@@ -178,3 +178,28 @@ try{
     eval($sendGuard);publicStartGuardCheck($content==='fixture text','Valid text behavior preserved');
 }finally{@unlink($GLOBALS['fixtureBodyPath']);}
 echo "PASS buyer typed text guard before send.\n";
+
+$oldRequired=getenv('KOSHOP_BUYER_PENDING_PROTOCOL_REQUIRED');
+try{
+    foreach(['send','send-card','upload'] as $write){
+        foreach([[],['HTTP_X_KOSHOP_CHAT_PENDING_PROTOCOL'=>['2']],['HTTP_X_KOSHOP_CHAT_PENDING_PROTOCOL'=>'02'],['HTTP_X_KOSHOP_CHAT_PENDING_PROTOCOL'=>'1']] as $headers)
+            publicStartGuardCheck(koshopPublicBuyerPendingProtocolStatus($write,$headers,'2')===426,'Legacy or malformed write token must be rejected at rollout gate');
+        publicStartGuardCheck(koshopPublicBuyerPendingProtocolStatus($write,['HTTP_X_KOSHOP_CHAT_PENDING_PROTOCOL'=>'2'],'2')===200,'Current protocol remains allowed');
+        publicStartGuardCheck(koshopPublicBuyerPendingProtocolStatus($write,[],false)===200,'Unconfigured rollout gate keeps compatibility');
+        publicStartGuardCheck(koshopPublicBuyerPendingProtocolStatus($write,[],'invalid')===503,'Malformed rollout config fails closed');
+    }
+    foreach(['start','messages','context','products','orders','send-status'] as $read)
+        publicStartGuardCheck(koshopPublicBuyerPendingProtocolStatus($read,[],'2')===200,'Read/status/start remain available during upgrade');
+    putenv('KOSHOP_BUYER_PENDING_PROTOCOL_REQUIRED=2');
+    $Params=['action'=>'send'];$_SERVER['REQUEST_METHOD']='POST';
+    unset($_SERVER['HTTP_X_KOSHOP_CHAT_PENDING_PROTOCOL']);
+    try{eval($dispatch);publicStartGuardCheck(false,'Legacy write reached session/ORM boundary');}
+    catch(CapturedInvalidBody $e){publicStartGuardCheck($e->status===426,'Actual dispatch gate rejects old write before session lookup');}
+    $_SERVER['HTTP_X_KOSHOP_CHAT_PENDING_PROTOCOL']='2';eval($dispatch);
+    $Params=['action'=>'send-status'];$_SERVER['REQUEST_METHOD']='GET';unset($_SERVER['HTTP_X_KOSHOP_CHAT_PENDING_PROTOCOL']);eval($dispatch);
+    publicStartGuardCheck(strpos($publicSource,'X-Koshop-Chat-Pending-Protocol')!==false,'Public CORS declares protocol header');
+}finally{
+    if($oldRequired===false)putenv('KOSHOP_BUYER_PENDING_PROTOCOL_REQUIRED');else putenv('KOSHOP_BUYER_PENDING_PROTOCOL_REQUIRED='.$oldRequired);
+    unset($_SERVER['HTTP_X_KOSHOP_CHAT_PENDING_PROTOCOL']);
+}
+echo "PASS buyer pending protocol rollout gate and old status reconciliation.\n";

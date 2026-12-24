@@ -1,6 +1,6 @@
 <?php
 header('Content-Type: application/json; charset=utf-8'); header('Cache-Control: no-store'); require_once __DIR__ . '/identity.php'; require_once __DIR__ . '/rate-limit.php'; require_once __DIR__ . '/order-card.php'; require_once __DIR__ . '/media-upload-reconciliation.php'; require_once __DIR__ . '/public-media-upload.php'; require_once __DIR__ . '/public-request-guard.php'; require_once __DIR__ . '/public-product-policy.php'; require_once __DIR__ . '/public-dujiao-policy.php'; require_once __DIR__ . '/public-idempotency.php'; require_once __DIR__ . '/unread-cache.php'; require_once __DIR__ . '/chat-content-url.php'; require_once __DIR__ . '/message-page-request.php';
-$origin=$_SERVER['HTTP_ORIGIN']??''; if(in_array($origin,array('https://shop.cn12.vip','https://www.shop.cn12.vip'),true)||preg_match('#^https?://localhost(?::\d+)?$#',$origin)){header('Access-Control-Allow-Origin: '.$origin);header('Vary: Origin');} header('Access-Control-Allow-Methods: GET, POST, OPTIONS');header('Access-Control-Allow-Headers: Content-Type, Authorization, X-Koshop-Chat-Session');if(($_SERVER['REQUEST_METHOD']??'')==='OPTIONS'){http_response_code(204);exit;}
+$origin=$_SERVER['HTTP_ORIGIN']??''; if(in_array($origin,array('https://shop.cn12.vip','https://www.shop.cn12.vip'),true)||preg_match('#^https?://localhost(?::\d+)?$#',$origin)){header('Access-Control-Allow-Origin: '.$origin);header('Vary: Origin');} header('Access-Control-Allow-Methods: GET, POST, OPTIONS');header('Access-Control-Allow-Headers: Content-Type, Authorization, X-Koshop-Chat-Session, X-Koshop-Chat-Pending-Protocol');if(($_SERVER['REQUEST_METHOD']??'')==='OPTIONS'){http_response_code(204);exit;}
 function pout($v,$code=200){http_response_code($code);echo json_encode($v,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES);exit;}
 function pbody($maxBytes=16384){
     $raw=file_get_contents('php://input',false,null,0,(int)$maxBytes+1);
@@ -131,7 +131,9 @@ function savePublicCard($c,$id,$payload){$allowed=array('product_card','order_ca
 function koshopPublicAction($Params) {
     return koshopPublicResolveAction($Params, $_SERVER['REQUEST_URI'] ?? '');
 }
-$action=koshopPublicAction($Params);if($action===null)pout(array('ok'=>false,'message'=>'接口不存在'),404);$allowedMethod=koshopPublicAllowedMethod($action);if(($_SERVER['REQUEST_METHOD']??'')!==$allowedMethod){header('Allow: '.$allowedMethod.', OPTIONS');pout(array('ok'=>false,'message'=>'请求方法无效，仅支持 '.$allowedMethod),405);}$id=0;$hash=null;
+$action=koshopPublicAction($Params);if($action===null)pout(array('ok'=>false,'message'=>'接口不存在'),404);$allowedMethod=koshopPublicAllowedMethod($action);if(($_SERVER['REQUEST_METHOD']??'')!==$allowedMethod){header('Allow: '.$allowedMethod.', OPTIONS');pout(array('ok'=>false,'message'=>'请求方法无效，仅支持 '.$allowedMethod),405);}$protocolStatus=koshopPublicBuyerPendingProtocolStatus($action,$_SERVER,getenv('KOSHOP_BUYER_PENDING_PROTOCOL_REQUIRED'));
+if($protocolStatus!==200)pout(array('ok'=>false,'message'=>$protocolStatus===426?'客服页面已升级，请刷新页面后继续发送。':'客服发送协议配置异常，请稍后重试。'),$protocolStatus);
+$id=0;$hash=null;
 if($action!=='start'){
     $id=koshopPublicCanonicalChatId($_GET['id']??null);
     if($id===null)pout(array('ok'=>false,'message'=>'会话无效'),403);

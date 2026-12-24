@@ -432,6 +432,8 @@ const request = async (action: string, options: RequestInit = {}, expected?: any
   }, timeoutMs)
 
   const headers = new Headers(options.headers)
+  if(['send','send-card','upload'].includes(operation))headers.set('X-Koshop-Chat-Pending-Protocol','2')
+  else headers.delete('X-Koshop-Chat-Pending-Protocol')
   if (!(options.body instanceof FormData) && !headers.has('Content-Type')) headers.set('Content-Type','application/json')
   if (auth.token && !headers.has('Authorization')) headers.set('Authorization',`Bearer ${auth.token}`)
   // The chat session credential is separate from the account Authorization.
@@ -486,7 +488,7 @@ const request = async (action: string, options: RequestInit = {}, expected?: any
 function pendingStorage() {
   try { return window.localStorage } catch {
     const unavailable = () => { throw new Error('localStorage is unavailable') }
-    return { get length() { return 0 }, key: unavailable, getItem: unavailable, setItem: unavailable, removeItem: unavailable }
+    return { get length() { return unavailable() }, key: unavailable, getItem: unavailable, setItem: unavailable, removeItem: unavailable }
   }
 }
 
@@ -878,6 +880,12 @@ const send = async (canRebuildSession: boolean | Event = true) => {
       if (!isCurrent()) return
       if (!sameOrigin()) {
         markUncertainTextSession()
+        return
+      }
+      if(error?.status===426){
+        // This version gate never clears the durable token. Reload and check
+        // the status before reusing it; do not create another attempt.
+        status.value=error.message
         return
       }
       if (await reconcilePendingRequest('text', currentPending, {content})) {
