@@ -148,3 +148,51 @@ try {
         runSellerReadStorage($db,$readFixtureBranch);
     }
 } finally {@unlink($GLOBALS['readFixtureInput']);}
+
+class SellerReadTxnFaultDb extends PDO{
+    public string $fault='';
+    public function __construct(){
+        parent::__construct('sqlite::memory:',null,null,[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]);
+        $this->setAttribute(PDO::ATTR_STATEMENT_CLASS,[SellerReadTxnFaultStatement::class,[$this]]);
+    }
+    public function beginTransaction():bool{if($this->fault==='begin-false')return false;return parent::beginTransaction();}
+    public function commit():bool{
+        if($this->fault==='commit-false')return false;
+        if($this->fault==='committed-false'){parent::commit();return false;}
+        return parent::commit();
+    }
+}
+class SellerReadTxnFaultStatement extends PDOStatement{
+    protected function __construct(private SellerReadTxnFaultDb $db){}
+    public function execute(?array $params=null):bool{
+        if($this->db->fault==='latest-false'&&str_starts_with($this->queryString,'SELECT id FROM lh_msg WHERE chat_id=? ORDER BY id DESC'))return false;
+        if($this->db->fault==='own-false'&&str_starts_with($this->queryString,'SELECT id FROM lh_msg WHERE chat_id=? AND id=?'))return false;
+        return parent::execute($params);
+    }
+    private function latestFetchError():bool{return $this->db->fault==='latest-fetch-error'&&str_starts_with($this->queryString,'SELECT id FROM lh_msg WHERE chat_id=? ORDER BY id DESC');}
+    public function fetchColumn(int $column=0):mixed{if($this->latestFetchError())return false;return parent::fetchColumn($column);}
+    public function errorCode():?string{if($this->latestFetchError())return 'HY000';return parent::errorCode();}
+}
+$GLOBALS['readFixtureInput']=tempnam(sys_get_temp_dir(),'koshop-read-transaction-');
+try{
+    foreach(['latest-false','latest-fetch-error','own-false','begin-false','commit-false','committed-false'] as $fault){
+        $tx=new SellerReadTxnFaultDb();ezcDbInstance::$db=$tx;$GLOBALS['readFixtureReady']=true;$GLOBALS['readAccepted']=0;erLhcoreClassChat::$readCalls=0;
+        $tx->exec('CREATE TABLE lh_chat(id INTEGER PRIMARY KEY,user_id INTEGER,dep_id INTEGER,status INTEGER,chat_variables TEXT,user_status INTEGER,has_unread_messages INTEGER,has_unread_op_messages INTEGER,last_msg_id INTEGER)');
+        $tx->exec('CREATE TABLE lh_msg(id INTEGER PRIMARY KEY,chat_id INTEGER)');
+        $tx->prepare('INSERT INTO lh_chat VALUES(7,7,1,1,?,0,1,1,20)')->execute(['{"koshop_seller_read_message_id":5}']);
+        $tx->exec('INSERT INTO lh_msg VALUES(10,7),(20,7)');
+        $chat=new FixtureSellerReadChat();$chat->setState($tx->query('SELECT * FROM lh_chat WHERE id=7')->fetch(PDO::FETCH_ASSOC));
+        $before=$tx->query('SELECT * FROM lh_chat WHERE id=7')->fetch(PDO::FETCH_ASSOC);
+        $tx->fault=$fault;
+        sellerReadLogCheck(runSellerReadFixture($readFixtureBranch,$chat,['messageId'=>10])===503,'Failed read lookup/transaction must not confirm read: '.$fault);
+        $tx->fault='';
+        $after=$tx->query('SELECT * FROM lh_chat WHERE id=7')->fetch(PDO::FETCH_ASSOC);
+        sellerReadLogCheck(!$tx->inTransaction()&&(int)$after['has_unread_messages']===1&&erLhcoreClassChat::$readCalls===0,'Failed latest lookup cannot mark newer messages read');
+        if($fault==='committed-false')sellerReadLogCheck(json_decode($after['chat_variables'],true)['koshop_seller_read_message_id']===10,'Actual commit retains only displayed read cursor');
+        else sellerReadLogCheck($after===$before,'Uncommitted read cannot change state');
+        sellerReadLogCheck(runSellerReadFixture($readFixtureBranch,$chat,['messageId'=>10])===200,'Verified retry succeeds');
+        $row=$tx->query('SELECT * FROM lh_chat WHERE id=7')->fetch(PDO::FETCH_ASSOC);
+        sellerReadLogCheck(json_decode($row['chat_variables'],true)['koshop_seller_read_message_id']===10&&(int)$row['has_unread_messages']===1,'Retry preserves unread newer message');
+    }
+}finally{@unlink($GLOBALS['readFixtureInput']);}
+echo "PASS seller visible read query errors and unconfirmed transaction retain newer unread.\n";
