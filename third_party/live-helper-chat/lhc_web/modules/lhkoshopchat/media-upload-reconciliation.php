@@ -42,7 +42,9 @@ function koshopRegisterMediaUpload(PDO $db, $chatId, $requestId, $fileName, $thu
     $guardHandle = @fopen($guardPath, 'x');
     if ($guardHandle === false) throw new RuntimeException('Unable to create media upload storage guard');
     try {
-        if (fwrite($guardHandle, 'koshop-media-upload:' . $uploadId . "\\n") === false || !fflush($guardHandle)) {
+        $guardContents = 'koshop-media-upload:' . $uploadId . "\\n";
+        // A short write is also a failure: reconciliation requires the exact guard.
+        if (fwrite($guardHandle, $guardContents) !== strlen($guardContents) || !fflush($guardHandle)) {
             throw new RuntimeException('Unable to persist media upload storage guard');
         }
     } catch (Throwable $e) {
@@ -272,8 +274,11 @@ function koshopRemoveAttachedMediaUploadGuard($uploadDir, $uploadId)
     if ($directory === false) return false;
     $guardPath = $directory . DIRECTORY_SEPARATOR . koshopMediaUploadGuardName($uploadId);
     clearstatcache(true, $guardPath);
+    // file_exists() returns false for a dangling symlink. Reject it before
+    // treating a genuinely absent guard as a completed cleanup.
+    if (is_link($guardPath)) return false;
     if (!file_exists($guardPath)) return true;
-    if (is_link($guardPath) || !is_file($guardPath)
+    if (!is_file($guardPath)
         || @file_get_contents($guardPath) !== 'koshop-media-upload:' . $uploadId . "\\n") return false;
     return @unlink($guardPath);
 }
