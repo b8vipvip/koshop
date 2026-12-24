@@ -47,6 +47,7 @@ ezcDbInstance::$db = $db;
 
 if ($mode === 'status-seed') {
     $response = ['ok' => true, 'message' => ['id' => 77, 'content' => 'Committed synthetic reply']];
+    $db->prepare('INSERT INTO lh_msg(id,chat_id,msg,user_id) VALUES(77,?,?,7)')->execute([(int)$case,'Committed synthetic reply']);
     $stmt = $db->prepare('INSERT INTO lh_koshop_message_idempotency (chat_id, action, request_id, payload_hash, message_id, response_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
     $stmt->execute([(int)$case, 'text', 'status-req-000000001', str_repeat('a', 64), 77, json_encode($response, JSON_THROW_ON_ERROR), time(), time()]);
     exit;
@@ -119,6 +120,19 @@ if ($mode === 'authorization') {
     try{koshopExecuteIdempotentSellerReply(200,'card',$cardKey,$cardHash,$cardWriter,koshopSellerReplyAuthorizer($chat,8,['kind'=>'registered','userId'=>'7']));throw new RuntimeException('Wrong buyer scope received cached replay');}
     catch(KoshopIdempotencyException $e){if($e->httpStatus!==403)throw $e;}
     if($cardCalls!==1)throw new RuntimeException('Denied card replay created a message');
+    // Even internally consistent corruption must not cross a conversation or sender boundary.
+    $foreign=$db->prepare('INSERT INTO lh_msg(chat_id,msg,user_id) VALUES(?,?,?)');
+    $corrupt=$db->prepare('UPDATE lh_koshop_message_idempotency SET message_id=?,response_json=? WHERE chat_id=200 AND action=\'card\' AND request_id=?');
+    $db->exec("UPDATE lh_chat SET chat_variables='{\"koshop_user_id\":\"7\",\"koshop_identity_verified\":1}' WHERE id=200");
+    foreach([[201,8],[200,0]] as [$otherChat,$otherUser]){
+        $foreign->execute([$otherChat,'synthetic other',$otherUser]);$wrong=(int)$db->lastInsertId();
+        $corrupt->execute([$wrong,json_encode(['ok'=>true,'message'=>['id'=>$wrong]],JSON_THROW_ON_ERROR),$cardKey]);
+        try{koshopGetSellerReplyStatus(200,'card',$cardKey,8);throw new LogicException('Wrong message was visible');}
+        catch(RuntimeException $e){if($e->getMessage()!=='Stored seller message idempotency response is invalid')throw $e;}
+        try{koshopExecuteIdempotentSellerReply(200,'card',$cardKey,$cardHash,$cardWriter,koshopSellerReplyAuthorizer($chat,8,['kind'=>'registered','userId'=>'7']));throw new LogicException('Wrong message replayed');}
+        catch(RuntimeException $e){if($e->getMessage()!=='Stored seller message idempotency response is invalid')throw $e;}
+        if($cardCalls!==1)throw new RuntimeException('Corrupt ledger must not write again');
+    }
     echo json_encode(['authorized'=>true]);
     exit;
 }
@@ -127,7 +141,7 @@ if ($mode === 'init') {
         throw new RuntimeException('Fixture database must be empty');
     }
     $db->exec(sellerIdempotencySchema($root));
-    $db->exec('CREATE TABLE lh_msg (id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, chat_id BIGINT UNSIGNED NOT NULL, msg TEXT NOT NULL) ENGINE=InnoDB');
+    $db->exec('CREATE TABLE lh_msg (id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, chat_id BIGINT UNSIGNED NOT NULL, msg TEXT NOT NULL, user_id BIGINT UNSIGNED NOT NULL DEFAULT 7) ENGINE=InnoDB');
     exit;
 }
 $chatId = (int)$case;
