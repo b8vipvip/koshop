@@ -72,11 +72,11 @@ export async function readTextWithTimeout(response, maxBytes = DEFAULT_UPSTREAM_
   }
 }
 
-// Go order and owner IDs are uint values, not IEEE-754 numbers. The
+// Go product, order and owner IDs are uint values, not IEEE-754 numbers. The
 // native JSON reviver source preserves the token before rounding. Keep
 // small integer IDs numeric; invalid or out-of-range numeric IDs are
 // explicitly invalid, never replaced with another owner's identity.
-export function nativeOrderIdReviver(key, value, context) {
+export function nativeDujiaoIdReviver(key, value, context) {
   if (!['id', 'ID', 'user_id', 'buyer_id'].includes(key) || typeof value !== 'number') return value
   const source = context?.source
   // Older runtimes without source support retain the existing fail-closed
