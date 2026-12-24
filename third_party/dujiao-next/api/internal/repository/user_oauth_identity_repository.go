@@ -47,7 +47,7 @@ type UserOAuthIdentityRepository interface {
 	UpdateProfileIfCurrent(before, next *models.UserOAuthIdentity) (bool, error)
 	IsCurrent(before *models.UserOAuthIdentity) (bool, error)
 	MoveIfCurrent(before, next *models.UserOAuthIdentity, previous, target *models.User) (bool, error)
-	DeleteIfCurrent(before *models.UserOAuthIdentity) (bool, error)
+	DeleteIfCurrent(before *models.UserOAuthIdentity, user *models.User) (bool, error)
 	DeleteByID(id uint) error
 	WithTx(tx *gorm.DB) *GormUserOAuthIdentityRepository
 }
@@ -241,10 +241,27 @@ func (r *GormUserOAuthIdentityRepository) MoveIfCurrent(before, next *models.Use
 	return err == nil,err
 }
 
-func (r *GormUserOAuthIdentityRepository) DeleteIfCurrent(before *models.UserOAuthIdentity) (bool, error) {
-	if before == nil || before.ID == 0 { return false,nil }
-	result := r.identitySnapshot(before).Delete(&models.UserOAuthIdentity{})
-	return result.RowsAffected == 1,result.Error
+func (r *GormUserOAuthIdentityRepository) DeleteIfCurrent(before *models.UserOAuthIdentity, user *models.User) (bool, error) {
+	if before == nil || user == nil || before.ID == 0 || before.UserID != user.ID || telegramidentity.IsPlaceholderEmail(user.Email) { return false,nil }
+	err := r.db.Transaction(func(tx *gorm.DB) error {
+		result := r.WithTx(tx).identitySnapshot(before).Delete(&models.UserOAuthIdentity{})
+		if result.Error != nil { return result.Error }
+		if result.RowsAffected != 1 { return errOAuthSnapshotChanged }
+		// Existing JWTs cannot distinguish which provider authenticated them.
+		// Revoke the removed provider's existing sessions and in-flight login
+		// challenges by rolling the user's credential generation atomically.
+		now := time.Now()
+		retired := tx.Model(&models.User{}).Where("id = ? AND email = ? AND token_version = ? AND LOWER(TRIM(status)) = ?", user.ID, user.Email, user.TokenVersion, constants.UserStatusActive).Updates(map[string]interface{}{
+			"token_version": gorm.Expr("token_version + 1"),
+			"token_invalid_before": gorm.Expr("CASE WHEN token_invalid_before IS NULL OR token_invalid_before < ? THEN ? ELSE token_invalid_before END", now, now),
+			"updated_at": now,
+		})
+		if retired.Error != nil { return retired.Error }
+		if retired.RowsAffected != 1 { return errOAuthSnapshotChanged }
+		return nil
+	}, &sql.TxOptions{Isolation:sql.LevelSerializable})
+	if errors.Is(err,errOAuthSnapshotChanged) { return false,nil }
+	return err == nil,err
 }
 
 // DeleteByID 删除绑定
