@@ -71,6 +71,7 @@ func (h *Handler) ApproveApiCredential(c *gin.Context) {
 			shared.RespondError(c, response.CodeNotFound, "error.api_credential_not_found", nil)
 			return
 		}
+		if errors.Is(err,service.ErrApiCredentialConflict){shared.RespondError(c,409,"error.api_credential_approve_failed",nil);return}
 		shared.RespondError(c, response.CodeInternal, "error.api_credential_approve_failed", err)
 		return
 	}
@@ -105,6 +106,7 @@ func (h *Handler) RejectApiCredential(c *gin.Context) {
 			shared.RespondError(c, response.CodeNotFound, "error.api_credential_not_found", nil)
 			return
 		}
+		if errors.Is(err,service.ErrApiCredentialConflict){shared.RespondError(c,409,"error.api_credential_reject_failed",nil);return}
 		shared.RespondError(c, response.CodeInternal, "error.api_credential_reject_failed", err)
 		return
 	}
@@ -140,6 +142,7 @@ func (h *Handler) UpdateApiCredentialStatus(c *gin.Context) {
 			shared.RespondError(c, response.CodeBadRequest, "error.api_credential_not_approved", nil)
 			return
 		}
+		if errors.Is(err,service.ErrApiCredentialConflict){shared.RespondError(c,409,"error.api_credential_update_failed",nil);return}
 		shared.RespondError(c, response.CodeInternal, "error.api_credential_update_failed", err)
 		return
 	}

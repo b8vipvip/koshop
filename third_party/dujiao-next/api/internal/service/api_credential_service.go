@@ -17,6 +17,7 @@ var (
 	ErrApiCredentialNotFound     = errors.New("api credential not found")
 	ErrApiCredentialNotApproved  = errors.New("api credential is not approved")
 	ErrApiCredentialPendingExist = errors.New("pending application already exists")
+	ErrApiCredentialConflict = errors.New("api credential changed concurrently")
 )
 
 // ApiCredentialService API 凭证服务
@@ -38,10 +39,11 @@ func (s *ApiCredentialService) Apply(userID uint) (*models.ApiCredential, error)
 
 	if existing != nil {
 		if existing.DeletedAt.Valid {
+            before:=*existing
 			if err := resetApiCredentialForReapply(existing); err != nil {
 				return nil, err
 			}
-			if err := s.credRepo.UpdateAny(existing); err != nil {
+			if err := s.persistCredential(&before,existing,true); err != nil {
 				return nil, err
 			}
 			return existing, nil
@@ -54,10 +56,11 @@ func (s *ApiCredentialService) Apply(userID uint) (*models.ApiCredential, error)
 			return nil, ErrApiCredentialExists
 		case constants.ApiCredentialStatusRejected:
 			// 允许重新申请，并重置旧审批与凭证痕迹。
+            before:=*existing
 			if err := resetApiCredentialForReapply(existing); err != nil {
 				return nil, err
 			}
-			if err := s.credRepo.Update(existing); err != nil {
+			if err := s.persistCredential(&before,existing,false); err != nil {
 				return nil, err
 			}
 			return existing, nil
@@ -116,6 +119,7 @@ func (s *ApiCredentialService) Approve(id uint) (*models.ApiCredential, string, 
 		return nil, "", err
 	}
 
+    before:=*cred
 	now := time.Now()
 	cred.ApiKey = apiKey
 	cred.ApiSecret = apiSecret
@@ -123,8 +127,9 @@ func (s *ApiCredentialService) Approve(id uint) (*models.ApiCredential, string, 
 	cred.ApprovedAt = &now
 	cred.IsActive = true
 	cred.RejectReason = ""
+    cred.LastUsedAt=nil
 
-	if err := s.credRepo.Update(cred); err != nil {
+	if err := s.persistCredential(&before,cred,false); err != nil {
 		return nil, "", err
 	}
 
@@ -141,9 +146,11 @@ func (s *ApiCredentialService) Reject(id uint, reason string) error {
 		return ErrApiCredentialNotFound
 	}
 
+    before:=*cred
 	cred.Status = constants.ApiCredentialStatusRejected
+    cred.IsActive=false
 	cred.RejectReason = reason
-	return s.credRepo.Update(cred)
+	return s.persistCredential(&before,cred,false)
 }
 
 // SetActive 启用/禁用
@@ -159,8 +166,9 @@ func (s *ApiCredentialService) SetActive(id uint, active bool) error {
 		return ErrApiCredentialNotApproved
 	}
 
+    before:=*cred
 	cred.IsActive = active
-	return s.credRepo.Update(cred)
+	return s.persistCredential(&before,cred,false)
 }
 
 // SetActiveByUserID 用户自行启用/禁用
@@ -176,8 +184,9 @@ func (s *ApiCredentialService) SetActiveByUserID(userID uint, active bool) error
 		return ErrApiCredentialNotApproved
 	}
 
+    before:=*cred
 	cred.IsActive = active
-	return s.credRepo.Update(cred)
+	return s.persistCredential(&before,cred,false)
 }
 
 // Regenerate 重新生成 Secret
@@ -198,8 +207,10 @@ func (s *ApiCredentialService) Regenerate(id uint) (string, error) {
 		return "", err
 	}
 
+    before:=*cred
 	cred.ApiSecret = newSecret
-	if err := s.credRepo.Update(cred); err != nil {
+    cred.LastUsedAt=nil
+	if err := s.persistCredential(&before,cred,false); err != nil {
 		return "", err
 	}
 	return newSecret, nil
@@ -243,4 +254,11 @@ func generateRandomHex(byteLen int) (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(b), nil
+}
+
+func (s *ApiCredentialService) persistCredential(before,next *models.ApiCredential,restore bool)error{
+    changed,err:=s.credRepo.UpdateIfCurrent(before,next,restore)
+    if err!=nil{return err}
+    if !changed{return ErrApiCredentialConflict}
+    return nil
 }
