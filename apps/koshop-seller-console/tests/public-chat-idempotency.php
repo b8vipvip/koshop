@@ -514,3 +514,89 @@ echo 'PASS buyer authorization storage failure remains unavailable rather than i
 }
 verifyBuyerAuthorizationFault(new BuyerAuthorizationFaultDb());
 if(getenv('KOSHOP_TEST_BUYER_READ_MYSQL')==='1')verifyBuyerAuthorizationFault(new BuyerAuthorizationFaultDb('mysql:host=127.0.0.1;port=3306;dbname=koshop_bench;charset=utf8mb4','root','root'));
+
+class ezcDbInstance{
+    public static PDO $db;
+    public static function get():PDO{return self::$db;}
+}
+class erLhcoreClassModelmsg{
+    public int $id=0,$chat_id=0,$user_id=0,$time=0;
+    public string $msg='';
+    public function saveThis(){
+        $db=ezcDbInstance::get();
+        $db->prepare('INSERT INTO lh_msg(chat_id,user_id,msg) VALUES(?,?,?)')->execute([$this->chat_id,$this->user_id,$this->msg]);
+        $this->id=(int)$db->lastInsertId();
+    }
+}
+$publicSource=file_get_contents(dirname(__DIR__,3).'/third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/public.php');
+$cardStart=strpos($publicSource,'function savePublicCard(');
+$cardEnd=strpos($publicSource,'function koshopPublicAction(',$cardStart);
+eval(substr($publicSource,$cardStart,$cardEnd-$cardStart));
+function verifyBuyerMessageProjection(PDO $db){
+    ezcDbInstance::$db=$db;
+    $driver=$db->getAttribute(PDO::ATTR_DRIVER_NAME);
+    $auto=$driver==='mysql'?'BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY':'INTEGER PRIMARY KEY AUTOINCREMENT';
+    $engine=$driver==='mysql'?' ENGINE=InnoDB':'';
+    $db->exec('CREATE TEMPORARY TABLE lh_chat(id INTEGER PRIMARY KEY,hash VARCHAR(40),chat_variables TEXT,last_msg_id BIGINT,time BIGINT,user_status INTEGER,status INTEGER,has_unread_messages INTEGER,has_unread_op_messages INTEGER,last_user_msg_time BIGINT,pnd_time BIGINT)'.$engine);
+    $db->exec('CREATE TEMPORARY TABLE lh_msg(id '.$auto.',chat_id INTEGER NOT NULL,user_id INTEGER NOT NULL,msg TEXT NOT NULL)'.$engine);
+    $db->exec('CREATE TEMPORARY TABLE lh_koshop_message_idempotency(id '.$auto.',chat_id INTEGER NOT NULL,action VARCHAR(16) NOT NULL,request_id VARCHAR(128) NOT NULL,payload_hash VARCHAR(64) NOT NULL,message_id INTEGER NOT NULL DEFAULT 0,response_json TEXT,created_at BIGINT NOT NULL,updated_at BIGINT NOT NULL,UNIQUE(chat_id,action,request_id))'.$engine);
+    $fixture=function($fault)use($db){
+        return new class($db,$fault){
+            public int $id=7,$last_msg_id=0,$time=1,$user_status=1,$status=2,$has_unread_messages=0,$has_unread_op_messages=0,$last_user_msg_time=0,$pnd_time=0;
+            public function __construct(private PDO $db,private string $fault){}
+            public function updateThis($params=[]){
+                $columns=$params['update'];
+                if($this->fault==='noop')return;
+                if($this->fault==='partial')$columns=['time'];
+                $sets=[];$values=[];
+                foreach($columns as $column){$sets[]=$column.'=?';$values[]=$this->$column;}
+                $values[]=$this->id;
+                $this->db->prepare('UPDATE lh_chat SET '.implode(',',$sets).' WHERE id=?')->execute($values);
+            }
+        };
+    };
+    $reset=function()use($db){
+        $db->exec('DELETE FROM lh_msg');$db->exec('DELETE FROM lh_koshop_message_idempotency');$db->exec('DELETE FROM lh_chat');
+        $db->exec("INSERT INTO lh_chat VALUES(7,'fixture','{}',0,1,1,2,0,0,0,0)");
+    };
+    $stored=fn()=> $db->query('SELECT last_msg_id,time,user_status,status,has_unread_messages,has_unread_op_messages,last_user_msg_time,pnd_time FROM lh_chat WHERE id=7')->fetch(PDO::FETCH_NUM);
+    // Exercise the actual card creation path: before this fix a sole card
+    // from a closed chat left it closed, unlike an ordinary text send.
+    $reset();$chat=$fixture('');$payload=['koshopType'=>'product_card','productId'=>'42'];
+    $hash=koshopPublicIdempotencyPayloadHash('card',$payload);
+    $sent=koshopPublicIdempotencyExecute($db,7,'card','closed-buyer-card-fixture',$hash,function()use($chat,$payload){
+        $m=savePublicCard($chat,7,$payload);return ['ok'=>true,'message'=>['id'=>$m->id]];
+    });
+    $row=array_map('intval',$stored());
+    publicIdempotencyCheck($row[0]===(int)$sent['message']['id']&&$row[1]>1&&array_slice($row,2,4)===[0,1,1,1]&&$row[6]===$row[1]&&$row[7]===$row[1],'Buyer card-only send must reopen and advance exactly the same native state as text');
+    foreach(['text','card','media'] as $kind){
+        foreach(['noop','partial'] as $fault){
+            $reset();$chat=$fixture($fault);$created=0;
+            $key='buyer-projection-'.$kind.'-'.$fault.'-fixture';
+            $hash=koshopPublicIdempotencyPayloadHash($kind,['kind'=>$kind]);
+            $callback=function()use($db,$kind,&$chat,&$created,$payload){
+                ++$created;
+                if($kind==='card'){$m=savePublicCard($chat,7,$payload);}
+                else {
+                    $m=new erLhcoreClassModelmsg();$m->chat_id=7;$m->time=1000;$m->msg='fixture';$m->saveThis();
+                    koshopPublicPersistBuyerMessageState($db,$chat,$m->id,$m->time);
+                }
+                return ['ok'=>true,'message'=>['id'=>$m->id]];
+            };
+            try{koshopPublicIdempotencyExecute($db,7,$kind,$key,$hash,$callback);throw new RuntimeException('Unverified buyer projection committed');}
+            catch(KoshopPublicIdempotencyException $e){publicIdempotencyCheck($e->httpStatus===503,'Unverified buyer projection must return unavailable');}
+            publicIdempotencyCheck(array_map('intval',$stored())===[0,1,1,2,0,0,0,0]&&!$db->inTransaction(),'Unconfirmed buyer projection rolls back native chat state');
+            publicIdempotencyCheck((int)$db->query('SELECT COUNT(*) FROM lh_msg')->fetchColumn()===0&&(int)$db->query('SELECT COUNT(*) FROM lh_koshop_message_idempotency')->fetchColumn()===0,'Unconfirmed buyer projection rolls back message and ledger');
+            $chat=$fixture('');$retry=koshopPublicIdempotencyExecute($db,7,$kind,$key,$hash,$callback);
+            $row=array_map('intval',$stored());
+            publicIdempotencyCheck($row[0]===(int)$retry['message']['id']&&array_slice($row,2,4)===[0,1,1,1]&&$row[6]===$row[1]&&$row[7]===$row[1],'Verified retry persists native buyer chat state');
+            $replay=koshopPublicIdempotencyExecute($db,7,$kind,$key,$hash,$callback);
+            publicIdempotencyCheck(!empty($replay['idempotentReplay'])&&$created===2&&(int)$db->query('SELECT COUNT(*) FROM lh_msg')->fetchColumn()===1,'Buyer same ID is safe after projection retry');
+        }
+    }
+    echo "PASS buyer text/card/media native projection parity and failed writes roll back ($driver).\n";
+}
+verifyBuyerMessageProjection(new PDO('sqlite::memory:',null,null,[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]));
+if(getenv('KOSHOP_TEST_BUYER_READ_MYSQL')==='1'){
+    verifyBuyerMessageProjection(new PDO('mysql:host=127.0.0.1;port=3306;dbname=koshop_bench;charset=utf8mb4','root','root',[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION,PDO::ATTR_EMULATE_PREPARES=>false]));
+}
