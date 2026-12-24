@@ -70,6 +70,23 @@ $replacement = koshopRateLimitCheck($directory, $cleanupKey, 1, 60, 100000);
 rateCheck(!$replacement['allowed'] && $replacement['count'] === 2,
     'The new path must retain its own counter rather than the unlinked inode.');
 
+
+$firstNetwork = koshopPublicRateLimit($directory, 'send-network-fixture', '198.51.100.10', 10, 60, 'fixture-session', 1, 60, 100);
+$secondNetwork = koshopPublicRateLimit($directory, 'send-network-fixture', '198.51.100.11', 10, 60, 'fixture-session', 1, 60, 101);
+$independentSession = koshopPublicRateLimit($directory, 'send-network-fixture', '198.51.100.11', 10, 60, 'another-session', 1, 60, 101);
+rateCheck($firstNetwork['allowed'] && !$secondNetwork['allowed'] && $secondNetwork['status'] === 429 && $independentSession['allowed'],
+    'A verified session must retain its budget across networks; unrelated sessions remain separate.');
+$nextWindow = koshopPublicRateLimit($directory, 'send-network-fixture', '198.51.100.12', 10, 60, 'fixture-session', 1, 60, 160);
+rateCheck($nextWindow['allowed'], 'The session budget must reset in the next normal window.');
+
+$v6a = koshopPublicClientIp(['REMOTE_ADDR'=>'2001:0DB8:0:0:0:0:0:1'], []);
+$v6b = koshopPublicClientIp(['REMOTE_ADDR'=>'2001:db8::1'], []);
+rateCheck($v6a === $v6b && $v6a === '2001:db8::1', 'Equivalent IPv6 address spellings must resolve identically.');
+$firstV6 = koshopPublicRateLimit($directory, 'ip-normalization-fixture', '2001:0DB8:0:0:0:0:0:1', 1, 60, '', null, null, 100);
+$secondV6 = koshopPublicRateLimit($directory, 'ip-normalization-fixture', '2001:db8::1', 1, 60, '', null, null, 101);
+rateCheck($firstV6['allowed'] && !$secondV6['allowed'] && $secondV6['status'] === 429,
+    'Equivalent IPv6 addresses must retain the same IP-wide budget.');
+
 foreach (glob($directory . '/*') ?: array() as $file) @unlink($file);
 @rmdir($directory);
 
