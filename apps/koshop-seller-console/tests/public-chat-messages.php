@@ -86,3 +86,85 @@ $post = runPublicMessagePage($branch, array(), 'POST');
 publicMessageCheck($post['status'] === 405, 'Public message history must be read-only GET.');
 
 echo "PASS public message history: bounded initial page, older cursor, incremental polling, and monotonic read state.\\n";
+
+
+/* Execute the real read-cursor function on a synthetic SQLite conversation,
+ * separate from the endpoint's pagination spy above. */
+class BuyerReadFixtureDb extends PDO {
+    public bool $interleave = false;
+    public bool $caseOnly = false;
+    public function prepare(string $query, array $options = []): PDOStatement|false {
+        if ($this->interleave && str_starts_with($query, 'UPDATE lh_chat SET chat_variables')) {
+            $this->interleave = false;
+            $current = json_decode($this->query('SELECT chat_variables FROM lh_chat WHERE id=7')->fetchColumn(), true);
+            if ($this->caseOnly) {
+                $current['label'] = 'keep';
+            } else {
+                $current['koshop_seller_read_message_id'] = 88;
+                $current['koshop_starred'] = true;
+            }
+            $write = parent::prepare('UPDATE lh_chat SET chat_variables=? WHERE id=7');
+            $write->execute([json_encode($current)]);
+        }
+        return parent::prepare($query, $options);
+    }
+}
+class ezcDbInstance {
+    public static PDO $db;
+    public static function get(): PDO { return self::$db; }
+}
+function safe($c,$name,$default='') { return $c->$name ?? $default; }
+function vars($c) { return json_decode((string)$c->chat_variables, true) ?: []; }
+function savevars($c,$v) {
+    $c->chat_variables=json_encode($v);
+    $write=ezcDbInstance::get()->prepare('UPDATE lh_chat SET chat_variables=? WHERE id=?');
+    $write->execute([$c->chat_variables,$c->id]);
+}
+$functionStart = strpos($source, 'function markBuyerRead(');
+$functionEnd = strpos($source, 'function readstate(', $functionStart);
+publicMessageCheck($functionStart !== false && $functionEnd !== false, 'Could not locate actual buyer read cursor function.');
+eval(str_replace('function markBuyerRead(', 'function realMarkBuyerRead(', substr($source,$functionStart,$functionEnd-$functionStart)));
+function runBuyerReadStorageFixture(BuyerReadFixtureDb $db): void {
+    ezcDbInstance::$db=$db;
+    $driver=$db->getAttribute(PDO::ATTR_DRIVER_NAME);
+    $db->exec($driver==='mysql'?'CREATE TEMPORARY TABLE lh_chat (id INTEGER PRIMARY KEY, chat_variables LONGTEXT) ENGINE=InnoDB':'CREATE TABLE lh_chat (id INTEGER PRIMARY KEY, chat_variables TEXT)');
+    $seed=$db->prepare('INSERT INTO lh_chat VALUES(?,?)');
+    $seed->execute([7,json_encode(['koshop_buyer_read_message_id'=>20,'koshop_seller_read_message_id'=>77,'label'=>'保留'])]);
+    $stale=(object)['id'=>7,'chat_variables'=>json_encode(['koshop_buyer_read_message_id'=>10,'koshop_seller_read_message_id'=>50])];
+    $stored=static function() use ($db) { return json_decode($db->query('SELECT chat_variables FROM lh_chat WHERE id=7')->fetchColumn(),true); };
+    realMarkBuyerRead($stale,15);
+    publicMessageCheck($stored()['koshop_buyer_read_message_id']===20&&$stored()['koshop_seller_read_message_id']===77&&$stored()['label']==='保留',
+        'A delayed buyer page must not regress the newer cursor or erase unrelated chat variables.');
+    $stale->chat_variables=json_encode(['koshop_buyer_read_message_id'=>10,'koshop_seller_read_message_id'=>50]);
+    $db->interleave=true;
+    realMarkBuyerRead($stale,25);
+    $new=$stored();
+    publicMessageCheck($new['koshop_buyer_read_message_id']===25&&$new['koshop_seller_read_message_id']===88&&$new['koshop_starred']===true&&$new['label']==='保留',
+        'Buyer cursor update must retry a concurrent variable change and preserve both writers.');
+    publicMessageCheck(json_decode($stale->chat_variables,true)===$new,'In-memory response must reflect the actually persisted cursor.');
+    $update=$db->prepare('UPDATE lh_chat SET chat_variables=? WHERE id=7');
+    $new['label']='Keep';
+    $update->execute([json_encode($new)]);
+    $db->caseOnly=true;
+    $db->interleave=true;
+    realMarkBuyerRead($stale,26);
+    publicMessageCheck($stored()['label']==='keep' && $stored()['koshop_buyer_read_message_id']===26,
+        'Exact-byte guard must retain case-only metadata updates under case-insensitive SQL collation.');
+    $update->execute([null]);
+    realMarkBuyerRead($stale,30);
+    publicMessageCheck($stored()['koshop_buyer_read_message_id']===30,'Null legacy variables permit the first cursor.');
+    $update->execute(['{malformed']);
+    try { realMarkBuyerRead($stale,35); publicMessageCheck(false,'Malformed stored JSON must not be overwritten.'); }
+    catch (RuntimeException $error) { publicMessageCheck($db->query('SELECT chat_variables FROM lh_chat WHERE id=7')->fetchColumn()==='{malformed','Invalid variables must be preserved.'); }
+}
+
+runBuyerReadStorageFixture(new BuyerReadFixtureDb('sqlite::memory:',null,null,[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]));
+// Explicit CI-only opt-in; use a connection-scoped temporary table on the
+// disposable workflow service. Never target a user-provided database.
+if (getenv('KOSHOP_TEST_BUYER_READ_MYSQL') === '1') {
+    runBuyerReadStorageFixture(new BuyerReadFixtureDb('mysql:host=127.0.0.1;port=3306;dbname=koshop_bench;charset=utf8mb4','root','root',[
+        PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION, PDO::ATTR_EMULATE_PREPARES=>false,
+    ]));
+    echo "PASS buyer read cursor MariaDB fixture.\n";
+}
+echo "PASS buyer read cursor storage: monotonic stale pages, exact-byte compare, conflict retry, legacy and invalid JSON.\n";
