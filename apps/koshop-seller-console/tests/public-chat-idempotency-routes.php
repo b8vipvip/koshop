@@ -46,7 +46,7 @@ echo "PASS public text, card, media idempotency routes and send-status reconcili
 $productReplay=strpos($public,'koshopPublicReplayCommittedCard(ezcDbInstance::get(),$id,$requestId,$cardIntent,koshopPublicReplyAuthorizer($c,$hash))');
 $productLookup=strpos($public,'$verifiedProduct=publicProductById($productId);',$productReplay);
 $orderReplay=strpos($public,'koshopPublicReplayCommittedCard(ezcDbInstance::get(),$id,$requestId,$cardIntent,koshopPublicReplyAuthorizer($c,$hash,$verifiedUserId))');
-$orderLookup=strpos($public,'$orders=publicOrders($v,$verifiedUserId);$normalized=', $orderReplay);
+$orderLookup=strpos($public,'$selectedOrder=publicOrderById($v,$verifiedUserId,$cardIntent[\'id\']);$normalized=', $orderReplay);
 publicIdempotencyRouteCheck($productReplay!==false&&$productLookup!==false&&$productReplay<$productLookup
     &&$orderReplay!==false&&$orderLookup!==false&&$orderReplay<$orderLookup
     &&strpos($public,'koshopPublicReplyAuthorizer($c,$hash,$verifiedOrderUserId),$cardIntent)')!==false,
