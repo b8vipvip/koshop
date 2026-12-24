@@ -82,13 +82,17 @@ try {
     publicProductCheck(fixtureActualResponse('/orders')===[],'Actual successful empty response remains valid');
     $GLOBALS['fixtureDujiaoResponse']=null;
     publicProductCheck(fixtureActualResponse('/orders')===null,'Incomplete response is unavailable, never a successful empty result');
+    publicProductCheck(fixtureActualResponse('/orders/9',[],true)===null,'Detail timeout must remain unavailable');
+    $GLOBALS['fixtureDujiaoResponse']=['status'=>404,'raw'=>'not found'];
+    publicProductCheck(fixtureActualResponse('/orders/9',[],true)===[]&&fixtureActualResponse('/orders/9')===null,'Only selected detail maps HTTP 404 to absent order');
 } finally {
     if ($oldBase===false) putenv('DUJIAO_API_BASE');else putenv('DUJIAO_API_BASE='.$oldBase);
     if ($oldToken===false) putenv('DUJIAO_ADMIN_TOKEN');else putenv('DUJIAO_ADMIN_TOKEN='.$oldToken);
 }
 $start=strpos($publicSource,'function publicOrders(');$end=strpos($publicSource,'function savePublicCard(',$start);
 function fixturePublicDujiao($path,$query){return $GLOBALS['fixtureOrderList'];}
-eval(str_replace('publicDujiao(','fixturePublicDujiao(',substr($publicSource,$start,$end-$start)));
+function fixturePublicOrderDetail($path,$query,$allow404) { $GLOBALS['fixtureDetailPaths'][]=[$path,$query,$allow404];return $GLOBALS['fixtureOrderDetail']; }
+eval(str_replace(['publicDujiao(','publicDujiaoData('],['fixturePublicDujiao(','fixturePublicOrderDetail('],substr($publicSource,$start,$end-$start)));
 $GLOBALS['fixtureOrderList']=null;
 try{
     publicOrders(['koshop_user_id'=>'42'],'42');
@@ -162,3 +166,30 @@ require_once __DIR__ . '/../../../third_party/live-helper-chat/lhc_web/modules/l
 $card=koshopNormalizePublicOrderCard(['orderId'=>'9007199254740993'],$orders);
 publicProductCheck($card['orderId']==='9007199254740993'&&$card['orderNo']==='KS-B'&&$card['amount']==='2.00','Adjacent large IDs must select the intended verified order, never a rounded neighbor.');
 echo "PASS exact native buyer order identifiers across PHP JSON and card lookup." . PHP_EOL;
+
+
+$ctx=['koshop_user_id'=>'42'];
+$GLOBALS['fixtureOrderDetail']=['id'=>'9999','user_id'=>42,'order_no'=>'ORDER-9999','items'=>[['product_title'=>['zh-CN'=>'fixture']]],'total_amount'=>'9007199254740992.01','status'=>'paid'];
+$GLOBALS['fixtureDetailPaths']=[];
+$selected=publicOrderById($ctx,'42','9999');
+publicProductCheck($selected['id']==='9999'&&$selected['amount']==='9007199254740992.01','Selected older order verified exactly without first-page scan');
+$expectedPath=str_replace(':id','9999',getenv('DUJIAO_ORDER_DETAIL_PATH')?:'/api/v1/admin/orders/:id');
+publicProductCheck($GLOBALS['fixtureDetailPaths']===[[$expectedPath,[],true]],'Exact selected order detail endpoint used');
+$valid=$GLOBALS['fixtureOrderDetail'];
+foreach ([['id'=>'10000'],['user_id'=>43],['user_id'=>null,'user'=>['id'=>42]],['id'=>true],['order_no'=>[]],['status'=>null],['items'=>[]],['total_amount'=>null]] as $override) {
+    $GLOBALS['fixtureOrderDetail']=array_replace($valid,$override);
+    publicProductCheck(publicOrderById($ctx,'42','9999')===null,'Different ID/owner must not produce a selected order');
+}
+$GLOBALS['fixtureOrderDetail']=array_replace($valid,['id'=>'18446744073709551615']);
+publicProductCheck(publicOrderById($ctx,'42','18446744073709551615')['id']==='18446744073709551615','Native uint64 detail preserves exact ID');
+$GLOBALS['fixtureOrderDetail']=$valid;
+$count=count($GLOBALS['fixtureDetailPaths']);
+foreach ([true,[9999],1.5,'01','1e3',"9\n",'18446744073709551616'] as $invalid) publicProductCheck(publicOrderById($ctx,'42',$invalid)===null,'Invalid exact ID must not request upstream detail');
+publicProductCheck(publicOrderById($ctx,'43','9999')===null&&count($GLOBALS['fixtureDetailPaths'])===$count,'Unverified account or malformed ID cannot make an upstream request');
+$GLOBALS['fixtureOrderDetail']=null;
+try{publicOrderById($ctx,'42','9999');throw new RuntimeException('Unavailable upstream should not become denied/empty order');}
+catch(KoshopPublicIdempotencyException $e){publicProductCheck($e->httpStatus===503,'Unavailable detail preserves retryable 503');}
+$GLOBALS['fixtureOrderDetail']=[];
+publicProductCheck(publicOrderById($ctx,'42','9999')===null,'HTTP 404 sentinel remains no matching buyer order');
+publicProductCheck(strpos($publicSource,'$selectedOrder=publicOrderById($v,$verifiedUserId,$cardIntent[\'id\'])')!==false,'Actual card send must verify the selected detail, not a capped list');
+echo "PASS exact selected buyer order detail and owner, missing vs unavailable and native decimal precision.\n";
