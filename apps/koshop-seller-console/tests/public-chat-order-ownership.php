@@ -1,5 +1,6 @@
 <?php
 require_once dirname(__DIR__, 3) . '/third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/identity.php';
+require_once dirname(__DIR__, 3) . '/third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/public-idempotency.php';
 
 function checkOwnership(bool $condition, string $message): void {
     if (!$condition) throw new RuntimeException($message);
@@ -80,3 +81,101 @@ checkOwnership($status===200 && count($buyer)===1 && $buyer[0]['koshop_user_id']
     'A verified buyer must create a chat carrying only the verified identity.');
 
 echo "PASS public chat order ownership: forged IDs denied; only verified matching buyer can access orders.\\n";
+
+// Exercise the real context route with two stale copies of the same session.
+class ezcDbInstance {
+    public static PDO $db;
+    public static function get(): PDO { return self::$db; }
+}
+class FixtureContextChat {
+    public int $id=1;
+    public string $chat_variables;
+    public function __construct(string $raw) { $this->chat_variables=$raw; }
+    public function updateThis(): void {
+        ezcDbInstance::$db->prepare('UPDATE lh_chat SET chat_variables=? WHERE id=1')->execute([$this->chat_variables]);
+    }
+}
+function vars($c) { return json_decode($c->chat_variables,true); }
+function publicProduct($v) { return null; }
+function publicOrders($v,$id) { return [['id'=>$id]]; }
+$oldSave = strpos($publicSource,'function savevars(');
+if ($oldSave !== false) {
+    $saveEnd = strpos($publicSource,' function markBuyerRead',$oldSave);
+    eval(substr($publicSource,$oldSave,$saveEnd-$oldSave));
+}
+$ctxStart = strpos($publicSource,"if(\$action==='context'){");
+$ctxEnd = strpos($publicSource,"if(\$action==='products')",$ctxStart);
+$contextBranch=str_replace('koshopVerifyBuyerIdentity()','fixtureVerifyBuyerIdentity()',substr($publicSource,$ctxStart,$ctxEnd-$ctxStart));
+function runFixtureContext($c,$branch,$buyer) {
+    $action='context';$hash='fixture-hash';$sessionRateKey='fixture';
+    $GLOBALS['fixtureVerifiedIdentity']=['id'=>$buyer];
+    try { eval($branch); } catch (CapturedStartResponse $response) { return $response->payload; }
+    throw new RuntimeException('Expected captured context response');
+}
+$contextDb=new PDO('sqlite::memory:',null,null,[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]);
+ezcDbInstance::$db=$contextDb;
+$contextDb->exec('CREATE TABLE lh_chat (id INTEGER PRIMARY KEY,hash TEXT,chat_variables TEXT,identifier TEXT)');
+$contextRaw='{"koshop_user_id":"","koshop_starred":1}';
+$contextDb->prepare('INSERT INTO lh_chat VALUES(1,?,?,NULL)')->execute(['fixture-hash',$contextRaw]);
+$one=new FixtureContextChat($contextRaw);$two=new FixtureContextChat($contextRaw);
+$r1=runFixtureContext($one,$contextBranch,'42');$r2=runFixtureContext($two,$contextBranch,'43');
+$stored=json_decode($contextDb->query('SELECT chat_variables FROM lh_chat')->fetchColumn(),true);
+checkOwnership($r1['buyer']['id']==='42' && $r2['buyer']['id']==='' && $stored['koshop_user_id']==='42',
+    'Two stale context requests must not rebind the verified first account or query another identity.');
+
+function verifyOrderBinding(PDO $db): void {
+    $db->exec('CREATE TEMPORARY TABLE lh_chat (id INTEGER PRIMARY KEY, hash VARCHAR(80) NOT NULL, chat_variables TEXT, identifier TEXT)');
+    $legacy='koshop:'.base64_encode(json_encode(['koshop_user_id'=>'','koshop_identity_verified'=>0,'keep'=>'legacy']));
+    $insert=$db->prepare('INSERT INTO lh_chat(id,hash,chat_variables,identifier) VALUES(?,?,?,?)');
+    $raw=json_encode(['koshop_user_id'=>'','koshop_starred'=>1,'koshop_buyer_read_message_id'=>32]);
+    $insert->execute([1,'fixture-hash',$raw,$legacy]);
+    $first=(object)['id'=>1,'chat_variables'=>$raw];
+    $stale=(object)['id'=>1,'chat_variables'=>$raw];
+    $result=koshopPublicBindOrderIdentity($db,$first,'fixture-hash',['id'=>'42']);
+    checkOwnership($result['id']==='42' && $result['variables']['koshop_starred']===1, 'Verified first account binds without replacing unrelated fields');
+    $second=koshopPublicBindOrderIdentity($db,$stale,'fixture-hash',['id'=>'43']);
+    checkOwnership($second['id']==='', 'A stale second buyer may not rebind the conversation');
+    $row=$db->query('SELECT chat_variables,identifier FROM lh_chat WHERE id=1')->fetch(PDO::FETCH_ASSOC);
+    $v=json_decode($row['chat_variables'],true);$old=json_decode(base64_decode(substr($row['identifier'],7)),true);
+    checkOwnership($v['koshop_user_id']==='42' && $old['koshop_user_id']==='42' && $old['keep']==='legacy', 'Legacy identity must match the current binding');
+    $v['koshop_buyer_read_message_id']=99;$v['koshop_pinned']=1;
+    $db->prepare('UPDATE lh_chat SET chat_variables=? WHERE id=1')->execute([json_encode($v)]);
+    $count=koshopPublicBindOrderIdentity($db,$first,'fixture-hash',['id'=>'42'],3);
+    checkOwnership($count['variables']['koshop_order_count']===3 && $count['variables']['koshop_buyer_read_message_id']===99
+        && $count['variables']['koshop_pinned']===1, 'Order summary must merge against current chat variables');
+    $denied=koshopPublicBindOrderIdentity($db,$stale,'fixture-hash',['id'=>'43'],8);
+    checkOwnership($denied['id']==='' && $denied['variables']['koshop_order_count']===3, 'Different account cannot update order summary');
+    $guest=koshopPublicBindOrderIdentity($db,$stale,'fixture-hash',null);
+    checkOwnership($guest['id']==='' && $guest['variables']['koshop_user_id']==='42', 'No credentials must not grant or remove verified identity');
+    $insert->execute([2,'fixture-hash',json_encode(['koshop_user_id'=>'42']),'koshop:'.base64_encode(json_encode(['koshop_user_id'=>'43']))]);
+    $conflict=koshopPublicBindOrderIdentity($db,(object)['id'=>2,'chat_variables'=>''],'fixture-hash',['id'=>'42']);
+    checkOwnership($conflict['id']==='', 'Contradictory legacy and current account metadata must deny order access');
+    try {
+        koshopPublicBindOrderIdentity($db,$first,'revoked-hash',['id'=>'42']);
+        throw new RuntimeException('Invalid session must not bind an account');
+    } catch(KoshopPublicIdempotencyException $e) { checkOwnership($e->httpStatus===403,'Invalid session must return 403'); }
+    $locked = new class {
+        public int $id=1;
+        public function setState(array $row): void {}
+    };
+    $db->beginTransaction();
+    try {
+        koshopPublicReplyAuthorizer($locked,'fixture-hash','43')($db);
+        throw new RuntimeException('Order card must recheck the same bound account under the send lock');
+    } catch(KoshopPublicIdempotencyException $e) {
+        checkOwnership($e->httpStatus===403,'Order card for different account must fail closed');
+    } finally { $db->rollBack(); }
+    $db->beginTransaction();
+    try { koshopPublicReplyAuthorizer($locked,'fixture-hash','42')($db); }
+    finally { $db->rollBack(); }
+    echo 'PASS locked order identity binding and stale-context preservation (' . $db->getAttribute(PDO::ATTR_DRIVER_NAME) . ')' . PHP_EOL;
+}
+verifyOrderBinding(new PDO('sqlite::memory:',null,null,[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]));
+if (getenv('KOSHOP_TEST_BUYER_READ_MYSQL') === '1') {
+    // Use only an isolated CI fixture and a connection-local temporary table.
+    $db = new PDO('mysql:host=127.0.0.1;port=3306;dbname=koshop_bench;charset=utf8mb4','root','root',
+        [PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION,PDO::ATTR_EMULATE_PREPARES=>false]);
+    verifyOrderBinding($db);
+}
+checkOwnership(substr_count($publicSource,'koshopPublicBindOrderIdentity(')===5, 'Context, order listing, and order card must bind/check verified identity');
+checkOwnership(strpos($publicSource,'koshopPublicReplyAuthorizer($c,$hash,$verifiedOrderUserId)')!==false, 'Order card must recheck identity before returning cached or new response');
