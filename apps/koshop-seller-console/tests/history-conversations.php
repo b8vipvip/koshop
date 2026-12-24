@@ -178,3 +178,21 @@ historyCheck(array_column($preview['payload']['items'],'id')===[900],'Historical
 $last=$preview['payload']['items'][0];
 historyCheck(strlen($last['lastMessage'])<=2048&&preg_match('//u',$last['lastMessage'])===1&&!empty($last['lastMessageTruncated']),'Historical list likewise bounds the serialized preview');
 echo "PASS read-only history preview cap does not truncate search.\n";
+
+// Optional cross-language acceptance: emit actual PHP route fixtures with
+// their requested cursor. The frontend contract test consumes them without
+// inventing pagination metadata in JavaScript.
+if(in_array('--emit-history-contract',$argv??[],true)){
+    $emptyTerminal=runHistoryPage($branch,['history'=>'1','pageSize'=>50,'filter'=>'all','before_id'=>900]);
+    historyCheck($emptyTerminal['payload']['items']===[]&&$emptyTerminal['payload']['pagination']['scanned']===0&&
+        $emptyTerminal['payload']['pagination']['nextBeforeId']===900&&!$emptyTerminal['payload']['pagination']['hasMore'],
+        'A truly empty terminal scan preserves the requested cursor');
+    $cases=[
+        ['first',0,$first],['second',82,$second],['third',32,$third],['closed',0,$closed],
+        ['search',0,$search],['restrictedNext',72,$restrictedNext],['budget',0,$budget],
+        ['resumed',71,$resumed],['stale',0,$stale],['recovered',121,$recovered],
+        ['legacyInitial',0,$response],['preview',0,$preview],['emptyTerminal',900,$emptyTerminal]
+    ];
+    $result=array_map(static fn($case)=>['name'=>$case[0],'beforeId'=>$case[1],'status'=>$case[2]['status'],'data'=>$case[2]['payload']],$cases);
+    echo "\nKOSHOP_HISTORY_CONTRACT=",json_encode($result,JSON_THROW_ON_ERROR|JSON_UNESCAPED_UNICODE),"\n";
+}
