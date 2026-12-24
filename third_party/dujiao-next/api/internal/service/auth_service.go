@@ -178,11 +178,9 @@ func (s *AuthService) Login(username, password string) (*LoginResult, error) {
 		return nil, err
 	}
 	now := time.Now()
-	admin.LastLoginAt = &now
-	if err := s.adminRepo.Update(admin); err != nil {
+	if err := s.recordAdminLogin(admin, now); err != nil {
 		return nil, err
 	}
-	_ = cache.SetAdminAuthState(context.Background(), cache.BuildAdminAuthState(admin))
 	return &LoginResult{
 		RequiresTOTP: false,
 		Admin:        admin,
@@ -243,16 +241,17 @@ func (s *AuthService) CompleteLoginAfter2FA(adminID uint) (*LoginResult, error) 
 	if admin == nil {
 		return nil, ErrNotFound
 	}
+	if admin.TOTPEnabledAt == nil {
+		return nil, ErrInvalidCredentials
+	}
 	token, expiresAt, err := s.GenerateJWT(admin)
 	if err != nil {
 		return nil, err
 	}
 	now := time.Now()
-	admin.LastLoginAt = &now
-	if err := s.adminRepo.Update(admin); err != nil {
+	if err := s.recordAdminLogin(admin, now); err != nil {
 		return nil, err
 	}
-	_ = cache.SetAdminAuthState(context.Background(), cache.BuildAdminAuthState(admin))
 	return &LoginResult{RequiresTOTP: false, Admin: admin, Token: token, ExpiresAt: expiresAt}, nil
 }
 
@@ -292,5 +291,20 @@ func (s *AuthService) ChangePassword(adminID uint, oldPassword, newPassword stri
 		return err
 	}
 	_ = cache.SetAdminAuthState(context.Background(), cache.BuildAdminAuthState(admin))
+	return nil
+}
+
+// recordAdminLogin never persists a stale full admin snapshot.
+func (s *AuthService) recordAdminLogin(admin *models.Admin, now time.Time) error {
+	ok, err := s.adminRepo.RecordLoginIfCurrent(admin.ID, admin.TokenVersion, admin.TOTPEnabledAt != nil, now)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return ErrInvalidCredentials
+	}
+	if admin.LastLoginAt == nil || admin.LastLoginAt.Before(now) {
+		admin.LastLoginAt = &now
+	}
 	return nil
 }

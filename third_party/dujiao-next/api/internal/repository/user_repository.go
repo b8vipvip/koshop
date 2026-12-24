@@ -20,6 +20,7 @@ type UserRepository interface {
 	ListByIDs(ids []uint) ([]models.User, error)
 	Create(user *models.User) error
 	Update(user *models.User) error
+	RecordLoginIfCurrent(id uint, tokenVersion uint64, totpEnabled bool, at time.Time) (bool, error)
 	IncrementTotalRecharged(userID uint, amount decimal.Decimal) error
 	IncrementTotalSpent(userID uint, amount decimal.Decimal) error
 	UpdateMemberLevelIfCurrent(userID, currentLevelID, nextLevelID uint) (int64, error)
@@ -308,4 +309,21 @@ func (r *GormUserRepository) ClearTOTP(userID uint) error {
 		"token_version":           gorm.Expr("token_version + 1"),
 		"token_invalid_before":    now,
 	}).Error
+}
+
+// RecordLoginIfCurrent records only the login timestamp; a concurrent credential
+// revocation, deletion, disable, or second-factor change invalidates the snapshot.
+func (r *GormUserRepository) RecordLoginIfCurrent(id uint, tokenVersion uint64, totpEnabled bool, at time.Time) (bool, error) {
+	if id == 0 || at.IsZero() {
+		return false, errors.New("invalid login snapshot")
+	}
+	q := r.db.Model(&models.User{}).Where("id = ? AND token_version = ?", id, tokenVersion)
+	q = q.Where("LOWER(status) = ?", constants.UserStatusActive)
+	if totpEnabled {
+		q = q.Where("totp_enabled_at IS NOT NULL")
+	} else {
+		q = q.Where("totp_enabled_at IS NULL")
+	}
+	result := q.UpdateColumn("last_login_at", gorm.Expr("CASE WHEN last_login_at IS NULL OR last_login_at < ? THEN ? ELSE last_login_at END", at, at))
+	return result.RowsAffected == 1, result.Error
 }

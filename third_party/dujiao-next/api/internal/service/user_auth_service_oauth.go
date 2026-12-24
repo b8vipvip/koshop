@@ -6,7 +6,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dujiao-next/internal/cache"
 	"github.com/dujiao-next/internal/constants"
 	"github.com/dujiao-next/internal/models"
 	"github.com/dujiao-next/internal/telegramidentity"
@@ -242,12 +241,9 @@ func (s *UserAuthService) loginWithVerifiedTelegram(verified *TelegramIdentityVe
 	}
 
 	now := time.Now()
-	user.LastLoginAt = &now
-	user.UpdatedAt = now
-	if err := s.userRepo.Update(user); err != nil {
+	if err := s.recordUserLogin(user, now); err != nil {
 		return nil, err
 	}
-	_ = cache.SetUserAuthState(context.Background(), cache.BuildUserAuthState(user))
 	return &UserLoginResult{
 		RequiresTOTP: false,
 		User:         user,
