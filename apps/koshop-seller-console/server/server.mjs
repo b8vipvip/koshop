@@ -16,7 +16,15 @@ import { createLhcOperatorMap, resolveLhcOperatorId } from './lhc-operator-map.m
 import { mapDujiaoResponseStatus, mapUpstreamHttpStatus, safeUpstreamErrorMessage } from './upstream-status.mjs';
 import { normalizeDashboard,normalizeProduct,normalizeOrder,normalizeFinanceItem,summarizeFinancePage,normalizeVerifiedSellerPage,verifiedSellerDetail,listOf,unwrap,safeSettings } from './dujiao-adapter.mjs';
 const env=process.env,host=env.HOST||'127.0.0.1',port=Number(env.PORT||18100),base=env.DUJIAO_API_BASE||'',lhc={base:env.LHC_API_BASE,token:env.LHC_API_TOKEN},healthToken=String(env.SELLER_BFF_HEALTH_TOKEN||''),lhcOperatorMap=createLhcOperatorMap(env.KOSHOP_SELLER_OPERATOR_MAP||''),seller={name:env.SELLER_DISPLAY_NAME||'admin',avatar:env.SELLER_AVATAR_URL||''};
-const boundedNumber=(value,fallback,min,max)=>{const n=Number(value);return Number.isFinite(n)?Math.min(max,Math.max(min,n)):fallback};
+const boundedNumber=(value,fallback,min,max)=>{
+  const clamp=n=>Math.min(max,Math.max(min,n))
+  // Deployment intentionally writes blank optional environment entries.
+  // Blank is absent, not numeric zero; invalid/fractional values use the
+  // documented default, itself clamped to the current dependent bounds.
+  const supplied=typeof value==='number'||typeof value==='string'&&/^[+-]?\d+$/.test(value.trim())
+  const n=supplied?Number(value):NaN
+  return clamp(Number.isSafeInteger(n)?n:fallback)
+};
 const lhcRequestTimeoutMs=boundedNumber(env.LHC_REQUEST_TIMEOUT_MS,15000,1000,300000),lhcUploadTimeoutMs=boundedNumber(env.LHC_UPLOAD_TIMEOUT_MS,65000,lhcRequestTimeoutMs,300000),lhcUploadMaxBytes=boundedNumber(env.LHC_UPLOAD_MAX_BYTES,54*1024*1024,1024,256*1024*1024),jsonBodyMaxBytes=boundedNumber(env.BFF_JSON_MAX_BYTES,1048576,1024,16*1024*1024);
 const upstreamResponseMaxBytes=Math.trunc(boundedNumber(env.SELLER_UPSTREAM_RESPONSE_MAX_BYTES,32*1024*1024,1024,128*1024*1024));
 const sessionFile=env.SELLER_SESSION_FILE||'/var/lib/koshop-seller-bff/sessions.json',sessionTtl=boundedNumber(env.SELLER_SESSION_TTL_SECONDS,604800,60,2592000),cookieName='koshop_seller_session',sessionStore=createJsonFileStore(sessionFile,{fileMode:0o600,directoryMode:0o700}),loginRateLimitStore=createJsonFileStore(env.SELLER_LOGIN_RATE_LIMIT_FILE||`${dirname(sessionFile)}/login-attempts.json`,{fileMode:0o600,directoryMode:0o700}),loginRateLimiter=createLoginRateLimiter({store:loginRateLimitStore,maxAttempts:boundedNumber(env.SELLER_LOGIN_MAX_ATTEMPTS,8,3,20),windowSeconds:boundedNumber(env.SELLER_LOGIN_WINDOW_SECONDS,900,60,3600),blockSeconds:boundedNumber(env.SELLER_LOGIN_BLOCK_SECONDS,900,60,86400)});let sessions=Object.create(null);
