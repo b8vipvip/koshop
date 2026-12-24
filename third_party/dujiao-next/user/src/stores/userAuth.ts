@@ -61,6 +61,19 @@ export const useUserAuthStore = defineStore('user-auth', () => {
         challengeExpiresAt.value = ''
     }
 
+    const invalidAuthReceipt = () => Object.assign(new Error('登录响应不完整，请重试。'), { code: 'INVALID_AUTH_RECEIPT' })
+    const isRecord = (value: unknown): value is Record<string, any> => value !== null && typeof value === 'object' && !Array.isArray(value)
+    const validToken = (value: unknown): value is string =>
+        typeof value === 'string' && value.length > 0 && !/[\s\u0000-\u001f\u007f]/.test(value)
+        && value !== 'undefined' && value !== 'null'
+    const validUser = (value: unknown): value is Record<string, any> => {
+        if (!isRecord(value)) return false
+        const id = value.id
+        if (typeof id === 'number') return Number.isSafeInteger(id) && id > 0
+        return typeof id === 'string' && /^[1-9][0-9]*$/.test(id) && id.length <= 20
+            && (id.length < 20 || id <= '18446744073709551615')
+    }
+
     const setToken = (newToken: string) => {
         token.value = newToken
         localStorage.setItem('user_token', newToken)
@@ -69,6 +82,16 @@ export const useUserAuthStore = defineStore('user-auth', () => {
     const setUser = (newUser: any) => {
         user.value = newUser
         localStorage.setItem('user_profile', JSON.stringify(newUser))
+    }
+
+    // Validate both halves before changing existing credentials or profile.
+    const commitAuthReceipt = (data: unknown) => {
+        if (!isRecord(data) || !validToken(data.token) || !validUser(data.user)
+            || (data.requires_totp !== undefined && data.requires_totp !== false)) {
+            throw invalidAuthReceipt()
+        }
+        setToken(data.token)
+        setUser(data.user)
     }
 
     const clearAuth = () => {
@@ -102,12 +125,12 @@ export const useUserAuthStore = defineStore('user-auth', () => {
         try {
             const response = await userAuthAPI.register(payload)
             operation.assertCurrent()
-            const { token: accessToken, user: userData } = response.data.data
-            if (accessToken) {
-                setToken(accessToken)
-            }
-            if (userData) {
-                setUser(userData)
+            const data = response.data.data
+            if (!isRecord(data)) throw invalidAuthReceipt()
+            // A registration receipt without a session may still be valid,
+            // but its profile must never replace a different active account.
+            if (data.token !== undefined && data.token !== null && data.token !== '') {
+                commitAuthReceipt(data)
             }
             return true
         } catch (error) {
@@ -149,10 +172,7 @@ export const useUserAuthStore = defineStore('user-auth', () => {
                 ...payload,
             })
             operation.assertCurrent()
-            const data = response.data.data || {}
-            const { token: accessToken, user: userData } = data
-            setToken(accessToken)
-            setUser(userData)
+            commitAuthReceipt(response.data.data)
             clearChallengeState()
             return true
         } catch (error) {
@@ -164,15 +184,16 @@ export const useUserAuthStore = defineStore('user-auth', () => {
     }
 
     const handleLoginResponse = (data: any): { requiresTotp: boolean } => {
-        if (data?.requires_totp) {
-            challengeToken.value = data.challenge_token || ''
-            challengeExpiresAt.value = data.challenge_expires_at || ''
+        if (!isRecord(data)) throw invalidAuthReceipt()
+        if (data.requires_totp === true) {
+            if (!validToken(data.challenge_token) || typeof data.challenge_expires_at !== 'string'
+                || !Number.isFinite(Date.parse(data.challenge_expires_at))) throw invalidAuthReceipt()
+            challengeToken.value = data.challenge_token
+            challengeExpiresAt.value = data.challenge_expires_at
             return { requiresTotp: true }
         }
+        commitAuthReceipt(data)
         clearChallengeState()
-        const { token: accessToken, user: userData } = data || {}
-        setToken(accessToken)
-        setUser(userData)
         return { requiresTotp: false }
     }
 

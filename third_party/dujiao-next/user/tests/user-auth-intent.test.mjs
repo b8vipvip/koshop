@@ -21,7 +21,7 @@ function fixture(apiOverrides={}){
 
 test('cancelled or expired 2FA challenge cannot log in when verification settles later',async()=>{
   const verify=deferred()
-  const f=fixture({login:async()=>response({requires_totp:true,challenge_token:'fixture-challenge',challenge_expires_at:'fixture-expiry'}),verify2FA:()=>verify.promise})
+  const f=fixture({login:async()=>response({requires_totp:true,challenge_token:'fixture-challenge',challenge_expires_at:new Date(Date.now()+60000).toISOString()}),verify2FA:()=>verify.promise})
   const s=f.store
   assert.equal((await s.login({})).requiresTotp,true)
   const pending=s.verify2FA({code:'fixture'})
@@ -65,7 +65,7 @@ test('logout clears pending challenge and invalidates delayed auth mutation',asy
 })
 
 test('current 2FA completes normally and releases its challenge without cancelling itself',async()=>{
-  const f=fixture({login:async()=>response({requires_totp:true,challenge_token:'active-challenge',challenge_expires_at:'expiry'})})
+  const f=fixture({login:async()=>response({requires_totp:true,challenge_token:'active-challenge',challenge_expires_at:new Date(Date.now()+60000).toISOString()})})
   const s=f.store
   assert.equal((await s.login({})).requiresTotp,true)
   assert.equal(await s.verify2FA({code:'fixture'}),true)
@@ -89,4 +89,50 @@ test('independent code send cannot release active login loading, stale failure h
   await b
   assert.equal(s.token.value,'current-token')
   assert.equal(s.loading.value,false)
+})
+
+
+test('malformed login success cannot persist phantom bearer or replace an existing valid identity',async()=>{
+  for(const invalid of [null,{}, {token:'undefined',user:{id:1}},{token:'bad token',user:{id:1}},
+    {token:42,user:{id:1}},{token:'fixture-new'},{token:'fixture-new',user:{id:0}},
+    {token:'fixture-new',user:{id:'18446744073709551616'}},{token:'fixture-new',user:[]},
+    {requires_totp:'false',token:'fixture-new',user:{id:1}}]){
+    let count=0
+    const f=fixture({login:async()=>response(++count===1?{token:'valid-token',user:{id:'1'}}:invalid)}),s=f.store
+    await s.login({})
+    await assert.rejects(s.login({}))
+    assert.equal(s.token.value,'valid-token')
+    assert.equal(s.user.value.id,'1')
+    assert.equal(f.storage.getItem('user_token'),'valid-token')
+    assert.deepEqual(JSON.parse(f.storage.getItem('user_profile')),{id:'1'})
+  }
+})
+
+test('2FA requires a real challenge receipt and verification requires a complete identity receipt',async()=>{
+  for(const invalid of [{requires_totp:true},{requires_totp:true,challenge_token:'synthetic',challenge_expires_at:'not-a-date'},
+    {requires_totp:true,challenge_token:[],challenge_expires_at:new Date(Date.now()+60000).toISOString()}]){
+    const f=fixture({login:async()=>response(invalid)})
+    await assert.rejects(f.store.login({}))
+    assert.equal(f.store.challengeToken.value,'')
+    assert.equal(f.store.token.value,'')
+  }
+  const f=fixture({login:async()=>response({requires_totp:true,challenge_token:'valid-challenge',challenge_expires_at:new Date(Date.now()+60000).toISOString()}),
+    verify2FA:async()=>response({token:'fixture-incomplete'})})
+  await f.store.login({})
+  await assert.rejects(f.store.verify2FA({code:'synthetic'}))
+  assert.equal(f.store.token.value,'')
+  assert.equal(f.store.challengeToken.value,'valid-challenge')
+  assert.equal(f.storage.getItem('user_token'),null)
+})
+
+test('tokenless registration does not pair a new profile with an earlier bearer, complete registration works',async()=>{
+  const f=fixture({register:async()=>response({user:{id:'2'}})})
+  await f.store.login({})
+  assert.equal(await f.store.register({}),true)
+  assert.equal(f.store.token.value,'fixture-token')
+  assert.equal(f.store.user.value.id,'1')
+  const valid=fixture({register:async()=>response({token:'registered-token',user:{id:'18446744073709551615'}})})
+  assert.equal(await valid.store.register({}),true)
+  assert.equal(valid.store.token.value,'registered-token')
+  assert.equal(valid.store.user.value.id,'18446744073709551615')
 })
