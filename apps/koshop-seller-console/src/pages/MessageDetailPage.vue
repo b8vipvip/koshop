@@ -262,14 +262,17 @@ const nearBottom = () => document.documentElement.scrollHeight - innerHeight - s
 const scrollBottom = () => nextTick(() => scrollTo(0, document.body.scrollHeight))
 
 async function read(id: string, messageId: any) {
-  if (readOnly.value || !id || messageId === undefined || messageId === lastRead) return
+  const targetId = Number(messageId)
+  if (readOnly.value || !id || !Number.isSafeInteger(targetId) || targetId <= 0 || targetId <= (Number(lastRead) || 0)) return
   const operation = beginOperation(5000)
   try {
     const response = await fetch(`/api/koshop-seller/messages/conversations/${id}/read`, {
       method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ messageId: targetId }),
       signal: operation.controller.signal,
     })
-    if (response.ok && route.value.chatId === id) lastRead = messageId
+    if (response.ok && route.value.chatId === id) lastRead = Math.max(Number(lastRead) || 0, targetId)
   } catch {} finally {
     operation.finish()
   }
