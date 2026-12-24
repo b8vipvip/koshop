@@ -51,7 +51,7 @@
         <p class="text-xs theme-text-muted">{{ t('personalCenter.profile.subtitle') }}</p>
         <button
           type="submit"
-          :disabled="userProfileStore.savingProfile"
+          :disabled="userProfileStore.savingProfile || savingLocal"
           class="inline-flex items-center justify-center rounded-xl theme-btn-primary px-6 py-3 text-sm font-bold transition-colors disabled:cursor-not-allowed disabled:opacity-60"
         >
           {{ userProfileStore.savingProfile ? t('personalCenter.profile.saving') : t('personalCenter.profile.save') }}
@@ -62,13 +62,15 @@
 </template>
 
 <script setup lang="ts">
-import { reactive, ref, watch } from 'vue'
+import { onUnmounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { pageAlertClass, type PageAlert } from '../../utils/alerts'
 import { useUserProfileStore } from '../../stores/userProfile'
+import { useUserAuthStore } from '../../stores/userAuth'
 
 const { t } = useI18n()
 const userProfileStore = useUserProfileStore()
+const userAuthStore = useUserAuthStore()
 
 const profileForm = reactive({
   nickname: '',
@@ -76,34 +78,65 @@ const profileForm = reactive({
 })
 
 const profileAlert = ref<PageAlert | null>(null)
+const savingLocal = ref(false)
+let viewEpoch = 0
+let formEpoch = 0
+let disposed = false
+let activeDraft: { current: () => boolean; form: number } | null = null
+watch(() => [profileForm.nickname, profileForm.locale], () => { formEpoch++ }, { flush: 'sync' })
+const captureProfileView = () => {
+  const epoch = viewEpoch
+  const token = userAuthStore.token
+  return () => !disposed && !!token && token === userAuthStore.token
+    && token === localStorage.getItem('user_token') && epoch === viewEpoch
+}
+const invalidateProfileView = () => {
+  viewEpoch++
+  profileAlert.value = null
+  profileForm.nickname = ''
+  profileForm.locale = 'zh-CN'
+}
+
 
 const handleSaveProfile = async () => {
+  const current = captureProfileView()
+  if (!current() || savingLocal.value || userProfileStore.savingProfile || !userProfileStore.profile) return
   profileAlert.value = null
   const payload = {
     nickname: profileForm.nickname.trim(),
     locale: profileForm.locale,
   }
-  const ok = await userProfileStore.saveProfile(payload)
-  if (!ok) {
-    profileAlert.value = {
-      level: 'error',
-      message: userProfileStore.profileError || t('personalCenter.common.saveFailed'),
+  const draft = { current, form: formEpoch }
+  activeDraft = draft
+  savingLocal.value = true
+  try {
+    const ok = await userProfileStore.saveProfile(payload)
+    if (!current()) return
+    if (!ok) {
+      profileAlert.value = {
+        level: 'error',
+        message: userProfileStore.profileError || t('personalCenter.common.saveFailed'),
+      }
+      return
     }
-    return
-  }
-  profileAlert.value = {
-    level: 'success',
-    message: t('personalCenter.profile.saveSuccess'),
+    profileAlert.value = { level: 'success', message: t('personalCenter.profile.saveSuccess') }
+  } finally {
+    if (activeDraft === draft) activeDraft = null
+    savingLocal.value = false
   }
 }
 
 watch(
   () => userProfileStore.profile,
   (profile) => {
-    if (!profile) return
+    if (!profile) { invalidateProfileView(); return }
+    if (!captureProfileView()()) return
+    if (activeDraft?.current() && activeDraft.form !== formEpoch) return
     profileForm.nickname = profile.nickname || ''
     profileForm.locale = profile.locale || 'zh-CN'
   },
-  { immediate: true }
+  { immediate: true, flush: 'sync' }
 )
+watch(() => userAuthStore.token, invalidateProfileView, { flush: 'sync' })
+onUnmounted(() => { disposed = true; invalidateProfileView() })
 </script>
