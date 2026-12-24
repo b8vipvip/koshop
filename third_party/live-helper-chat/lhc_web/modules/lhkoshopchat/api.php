@@ -643,22 +643,28 @@ function koshopUnreadCounts($chats) {
         $optimizedSql = 'SELECT chat_id, COUNT(*) AS unread_count FROM lh_msg FORCE INDEX (chat_user_id_id) WHERE (' . $plan['where'] . ') GROUP BY chat_id';
         try {
             $stmt = $db->prepare($optimizedSql);
-            $stmt->execute($plan['params']);
+            if ($stmt === false || $stmt->execute($plan['params']) !== true)
+                throw new RuntimeException('Unread count query failed');
         } catch (PDOException $e) {
             if ((int)($e->errorInfo[1] ?? 0) !== 1176) throw $e;
             $missingCompositeIndexFor = $db;
             error_log('[koshopchat] Unread composite index chat_user_id_id is missing; using legacy query until LHC schema update completes.');
             $stmt = $db->prepare($legacySql);
-            $stmt->execute($plan['params']);
+            if ($stmt === false || $stmt->execute($plan['params']) !== true)
+                throw new RuntimeException('Unread count query failed');
         }
     } else {
         // Older schemas and SQLite both use the same predicate without an index hint.
         $stmt = $db->prepare($legacySql);
-        $stmt->execute($plan['params']);
+        if ($stmt === false || $stmt->execute($plan['params']) !== true)
+                throw new RuntimeException('Unread count query failed');
     }
     $counts = array();
-    foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
-        $counts[(int)$row['chat_id']] = (int)$row['unread_count'];
+    $rows=$stmt->fetchAll(PDO::FETCH_ASSOC);
+    if (!is_array($rows)||($stmt->errorCode()!==null&&$stmt->errorCode()!=='00000'))
+        throw new RuntimeException('Unread count fetch failed');
+    foreach ($rows as $row) {
+        $counts[(int)$row['chat_id']] = koshopUnreadCountValue($row['unread_count']??null);
     }
     return $counts;
 }

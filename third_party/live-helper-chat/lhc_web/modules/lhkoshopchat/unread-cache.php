@@ -39,10 +39,26 @@ function koshopBuildUnreadAggregateSql(bool $perChat = false, bool $limitByChatI
         )" . ($groupScope ? ' GROUP BY c.user_id, c.dep_id, c.status' : ($perChat ? ' GROUP BY c.id' : ''));
 }
 
+/** A failed/null/malformed query result is not evidence of zero unread. */
+function koshopUnreadCountValue($value): int
+{
+    if (is_int($value) && $value >= 0) return $value;
+    if (!is_string($value) || preg_match('/^(?:0|[1-9][0-9]*)$/D', $value) !== 1)
+        throw new RuntimeException('Unread count result is unavailable or invalid');
+    $max=(string)PHP_INT_MAX;
+    if (strlen($value)>strlen($max)||(strlen($value)===strlen($max)&&strcmp($value,$max)>0))
+        throw new RuntimeException('Unread count exceeds the native integer range');
+    return (int)$value;
+}
+
 function koshopComputeUnreadAggregate(PDO $db): int
 {
     $statement = $db->query(koshopBuildUnreadAggregateSql());
-    return (int)$statement->fetchColumn();
+    if ($statement === false) throw new RuntimeException('Unread aggregate query failed');
+    $value=$statement->fetchColumn();
+    if ($statement->errorCode() !== null && $statement->errorCode() !== '00000')
+        throw new RuntimeException('Unread aggregate fetch failed');
+    return koshopUnreadCountValue($value);
 }
 
 /**
@@ -62,7 +78,9 @@ function koshopComputeOperatorUnreadAggregate(PDO $db, array $operator, int $ope
         $count = 0;
         while (($row = $statement->fetch(PDO::FETCH_ASSOC)) !== false) {
             if (koshopOperatorContextCanReadChat((object)$row, $operator)) {
-                $count += (int)$row['unread_count'];
+                $part=koshopUnreadCountValue($row['unread_count']??null);
+                if($part>PHP_INT_MAX-$count)return null;
+                $count += $part;
             }
         }
         if ($statement->errorCode() !== '00000') return null;

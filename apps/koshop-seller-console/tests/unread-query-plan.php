@@ -152,3 +152,59 @@ checkPlan(koshopUnreadCounts([$afterSend]) === [1300 => 1],
 checkPlan($migratedMysql->optimizedAttempts === 1 && $migratedMysql->legacyAttempts === 0,
     'The missing-index result must not disable the optimized plan on a different connection.');
 echo "PASS unread index fallback probes once for repeated batches and retains the optimized plan for a migrated connection.\n";
+
+class UnreadScalarFaultDb extends PDO{
+    public function __construct(private PDO $sqlite,private ?string $sql){}
+    public function query(string $query,?int $fetchMode=null,mixed ...$fetchModeArgs):PDOStatement|false{
+        return $this->sql===null?false:$this->sqlite->query($this->sql);
+    }
+}
+foreach(['SELECT 0 WHERE 1=0','SELECT NULL',"SELECT 'invalid'","SELECT '-1'","SELECT '1.5'","SELECT '18446744073709551616'",null] as $sql){
+    $failed=false;
+    try{koshopComputeUnreadAggregate(new UnreadScalarFaultDb($db,$sql));}
+    catch(RuntimeException $e){$failed=true;}
+    checkPlan($failed,'Missing or invalid aggregate cannot publish zero unread');
+}
+foreach(['SELECT 0'=>0,"SELECT '42'"=>42] as $sql=>$expected)
+    checkPlan(koshopComputeUnreadAggregate(new UnreadScalarFaultDb($db,$sql))===$expected,'Verified integer aggregate remains valid');
+
+class UnreadBatchFaultDb extends PDO{
+    public string $fault='';
+    public function __construct(){
+        parent::__construct('sqlite::memory:',null,null,[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]);
+        $this->setAttribute(PDO::ATTR_STATEMENT_CLASS,[UnreadBatchFaultStatement::class,[$this]]);
+    }
+    public function prepare(string $query,array $options=[]):PDOStatement|false{
+        if($this->fault==='prepare-false'&&str_starts_with($query,'SELECT chat_id, COUNT(*)'))return false;
+        return parent::prepare($query,$options);
+    }
+}
+class UnreadBatchFaultStatement extends PDOStatement{
+    protected function __construct(private UnreadBatchFaultDb $db){}
+    private function targeted():bool{return str_starts_with($this->queryString,'SELECT chat_id, COUNT(*)');}
+    public function execute(?array $params=null):bool{
+        if($this->targeted()&&$this->db->fault==='execute-false')return false;
+        return parent::execute($params);
+    }
+    public function fetchAll(int $mode=PDO::FETCH_DEFAULT,mixed ...$args):array{
+        if($this->targeted()&&$this->db->fault==='fetch-error')return [];
+        return parent::fetchAll($mode,...$args);
+    }
+    public function errorCode():?string{
+        if($this->targeted()&&$this->db->fault==='fetch-error')return 'HY000';
+        return parent::errorCode();
+    }
+}
+$batchDb=new UnreadBatchFaultDb();ezcDbInstance::$db=$batchDb;
+$batchDb->exec('CREATE TABLE lh_msg(id INTEGER PRIMARY KEY,chat_id INTEGER,user_id INTEGER,time INTEGER)');
+$batchDb->exec('INSERT INTO lh_msg VALUES(101,7,0,100)');
+$chat=(object)['id'=>7,'user_status'=>0];
+foreach(['execute-false','fetch-error','prepare-false'] as $fault){
+    $batchDb->fault=$fault;$failed=false;
+    try{koshopUnreadCounts([$chat]);}catch(RuntimeException $e){$failed=true;}
+    checkPlan($failed,'Failed unread fallback must not be returned as zero count: '.$fault);
+}
+$batchDb->fault='';
+checkPlan(koshopUnreadCounts([$chat])===[7=>1],'Verified fallback still returns actual unread count');
+checkPlan(koshopUnreadCounts([(object)['id'=>8,'user_status'=>0]])===[],'Verified no unread messages remains an empty count');
+echo "PASS aggregate and fallback distinguish unavailable query from genuine zero unread.\n";
