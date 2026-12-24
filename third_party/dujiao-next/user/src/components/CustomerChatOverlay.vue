@@ -291,6 +291,18 @@ const appendEmoji = (value: string) => {
   more.value = false
 }
 
+// A successful HTTP response alone does not prove a message was committed.
+// Keep the pending request ID until the API returns its explicit success and
+// a structurally valid buyer message (including status reconciliation).
+function isCommittedBuyerMessage(message: any) {
+  if (!message || typeof message !== 'object' || Array.isArray(message)) return false
+  const id = message.id
+  const validId = typeof id === 'number' ? Number.isSafeInteger(id) && id > 0
+    : typeof id === 'string' && /^[1-9][0-9]*$/.test(id) && Number.isSafeInteger(Number(id))
+  return validId && message.sender === 'buyer' && typeof message.content === 'string'
+    && ['text', 'image', 'video', 'product_card', 'order_card'].includes(message.type)
+}
+
 const request = async (action: string, options: RequestInit = {}) => {
   const controller = identityController
   const isCurrent = captureChatOperation(true)
@@ -312,11 +324,20 @@ const request = async (action: string, options: RequestInit = {}) => {
         ...(options.headers || {})
       }
     })
-    const data = await r.json().catch(() => ({ message: '客服接口返回异常' }))
+    const data = await r.json().catch(() => null)
     if (!isCurrent()) throw new DOMException('身份已切换', 'AbortError')
 
-    if (!r.ok || data.ok === false) {
-      const error: any = new Error(data.message || '客服连接失败')
+    const envelope = data && typeof data === 'object' && !Array.isArray(data)
+    if (!r.ok || !envelope || data.ok !== true) {
+      const error: any = new Error(envelope && typeof data.message === 'string' && data.message
+        ? data.message : (r.ok ? '客服接口返回异常' : '客服连接失败'))
+      error.status = r.status
+      throw error
+    }
+    const operation = action.split('?', 1)[0] ?? ''
+    if ((['send', 'upload', 'send-card'].includes(operation) || (operation === 'send-status' && data.status === 'committed'))
+      && !isCommittedBuyerMessage(data.message)) {
+      const error: any = new Error('发送结果尚未确认，请稍后重试')
       error.status = r.status
       throw error
     }
