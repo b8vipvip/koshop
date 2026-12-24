@@ -18,6 +18,15 @@ export function verifiedOrderScope(context) {
   return { allowed: true, userId, guestOrderIds: [] }
 }
 
+// Compare canonical authorization scopes after an external asynchronous lookup.
+export function sameVerifiedOrderScope(before, after) {
+  if (!before?.allowed || !after?.allowed || before.userId !== after.userId) return false
+  if (before.userId) return true
+  const previous = new Set(before.guestOrderIds)
+  const current = new Set(after.guestOrderIds)
+  return previous.size === current.size && [...previous].every(id => current.has(id))
+}
+
 export function filterOwnedOrders(orders, verifiedUserId, guestOrderIds = []) {
   const userId = exactId(verifiedUserId).trim()
   const guestIds = new Set((Array.isArray(guestOrderIds) ? guestOrderIds : []).map(exactId).filter(Boolean))
