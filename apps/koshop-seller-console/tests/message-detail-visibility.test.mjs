@@ -24,6 +24,8 @@ test('hiding the seller chat pauses polling, not an explicit send; route exit an
     removeEventListener: (name, callback) => { if (listeners.get(name) === callback) listeners.delete(name) },
   }
   const window = {
+    addEventListener: (name, callback) => listeners.set(name, callback),
+    removeEventListener: (name, callback) => { if (listeners.get(name) === callback) listeners.delete(name) },
     setTimeout: () => ++seq,
     setInterval: callback => { intervals.set(++seq, callback); return seq },
   }
@@ -42,7 +44,7 @@ test('hiding the seller chat pauses polling, not an explicit send; route exit an
      const more = ref(false), quickPage = ref(false), conversation = ref({}), messages = ref([]);
      const hasOlder = ref(false), loadingOlder = ref(false), error = ref('');
      const conversationLoader = { cancel(){} };
-     function load() {} function pollNewer() {} function appendMessages() {} function saveDraft() {}
+     function load() {} function pollNewer() {} function appendMessages() {} function saveDraft() {} function readPresentedTail() {}
      ${script}
      return () => h('button',{ onClick: () => void send('synthetic', ok => outcomes.push(ok)) },'Send');`)
   let click
@@ -103,13 +105,83 @@ test('explicit seller read sends the displayed message ID and ignores late respo
   const calls=[]
   const route={value:{chatId:'fixture'}}
   const fetch=(url,init)=>new Promise(resolve=>calls.push({url,init,resolve}))
-  const read=new Function('readOnly','route','fetch','beginOperation', 'let lastRead;'+source+';return read')(
+  const read=new Function('readOnly','route','fetch','beginOperation', 'let lastRead;const readInFlight=new Map();'+source+';return read')(
     {value:false},route,fetch,()=>({controller:new AbortController(),finish(){}}))
   const first=read('fixture',10), second=read('fixture',20)
+  await read('fixture',20)
   assert.deepEqual(calls.map(x=>JSON.parse(x.init.body)),[{messageId:10},{messageId:20}])
   calls[1].resolve({ok:true});await second
   calls[0].resolve({ok:true});await first
   await read('fixture',10)
   await read('fixture',20)
   assert.equal(calls.length,2,'Late response cannot regress acknowledged cursor')
+})
+
+test('newly loaded tail is read only after visible presentation, not when browsing history or covered by panels', async () => {
+  const file=fs.readFileSync(new URL('../src/pages/MessageDetailPage.vue',import.meta.url),'utf8')
+  const slice=(start,end)=>file.slice(file.indexOf(start),file.indexOf(end))
+  const script=stripTypeScriptTypes(slice('function appendMessages(', 'async function sendCard(')+slice('const nearBottom', 'async function read('))
+  const calls=[], ticks=[]
+  const document={hidden:false,documentElement:{scrollHeight:2000},body:{scrollHeight:2000}}
+  const route={value:{chatId:'fixture-a'}}
+  const messages={value:[{id:10}]}, error={value:''}, lastMessageId={value:10}
+  const readOnly={value:false}, quickPage={value:false}, picker={value:''}, more={value:false}
+  let tailId='10', tailBottom=550, tailHeight=70, composerTop=600
+  const tail={getAttribute:()=>tailId,getBoundingClientRect:()=>({height:tailHeight,bottom:tailBottom})}
+  const page={querySelector:selector=>({getBoundingClientRect:()=>selector==='.topbar'?{bottom:64}:{top:composerTop}})}
+  const messageStream={value:{lastElementChild:tail,closest:()=>page}}
+  const scrolls=[]
+  const api=new Function('document','route','messages','error','lastMessageId','readOnly','quickPage','picker','more','messageStream','nextTick','read','mergeMessages','latestMessageId','scrollTo', 'let readViewGeneration=0,innerHeight=800,scrollY=0;'+script+';return {appendMessages,readPresentedTail,presentTail,changeView:()=>readViewGeneration++}')(
+    document,route,messages,error,lastMessageId,readOnly,quickPage,picker,more,messageStream,
+    ()=>new Promise(resolve=>ticks.push(resolve)),(id,msg)=>calls.push([id,msg]),(old,incoming)=>[...old,...incoming],incoming=>incoming.at(-1).id,(x,y)=>scrolls.push([x,y]))
+  const settle=async()=>{ticks.splice(0).forEach(resolve=>resolve());await Promise.resolve()}
+  api.appendMessages([{id:11}],false,true)
+  assert.deepEqual(calls,[],'Fetching in history must not acknowledge before rendering')
+  tailId='11';tailBottom=1200
+  await settle()
+  assert.deepEqual(calls,[],'Tail below viewport must remain unread')
+  tailBottom=650;api.readPresentedTail()
+  assert.deepEqual(calls,[],'Fixed composer obscures the tail')
+  tailBottom=550;api.readPresentedTail()
+  assert.deepEqual(calls,[['fixture-a',11]])
+  for(const state of [document,readOnly,quickPage,picker,more]){
+    const key=state===document?'hidden':'value', old=state[key]
+    state[key]=state===picker?'orders':true
+    api.readPresentedTail()
+    state[key]=old
+  }
+  tailHeight=0;api.readPresentedTail();tailHeight=70
+  tailBottom=20;api.readPresentedTail()
+  tailBottom=550;tailId='10';api.readPresentedTail()
+  assert.equal(calls.length,1,'Hidden, obscured, zero-height or stale-rendered tail cannot be read')
+  tailId='11'
+  const oldView=api.presentTail('fixture-a',true)
+  api.changeView()
+  await settle();await oldView
+  assert.deepEqual(scrolls,[],'Old route generation cannot scroll or acknowledge')
+  assert.equal(calls.length,1)
+  const current=api.presentTail('fixture-a',true)
+  await settle();await current
+  assert.deepEqual(scrolls,[[0,2000]])
+  assert.equal(calls.length,2)
+})
+
+test('historical scroll correction cannot move another conversation after rendering', async () => {
+  const file=fs.readFileSync(new URL('../src/pages/MessageDetailPage.vue',import.meta.url),'utf8')
+  const script=stripTypeScriptTypes(file.slice(file.indexOf('async function loadOlder('),file.indexOf('async function send(')))
+  const route={value:{chatId:'a'}},messages={value:[{id:11}]},hasOlder={value:true},loadingOlder={value:false},error={value:'old'}
+  const document={documentElement:{scrollHeight:1000}},scrolls=[]
+  let release, notify
+  const tickReached=new Promise(resolve=>notify=resolve)
+  const nextTick=()=>new Promise(resolve=>{release=resolve;notify()})
+  const api=new Function('route','messages','hasOlder','loadingOlder','error','document','window','clearTimeout','fetch','mergeMessages','nextTick','scrollTo','let olderController,scrollY=100;'+script+';return {loadOlder,cancel:()=>{olderController?.abort();olderController=undefined;loadingOlder.value=false}}')(
+    route,messages,hasOlder,loadingOlder,error,document,{setTimeout:()=>1},()=>{},
+    async()=>({ok:true,json:async()=>({ok:true,items:[{id:10}],pagination:{hasOlder:false}})}),
+    (old,current)=>[...old,...current],nextTick,(x,y)=>scrolls.push([x,y]))
+  const loading=api.loadOlder()
+  await tickReached
+  route.value.chatId='b';api.cancel();document.documentElement.scrollHeight=1800
+  release();await loading
+  assert.deepEqual(scrolls,[],'Old history must not scroll the new conversation')
+  assert.equal(error.value,'old','Old history must not clear the new conversation error')
 })
