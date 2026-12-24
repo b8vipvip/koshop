@@ -50,14 +50,15 @@ class FixtureFileReader extends EventTarget {
 }
 const fixtureHash=(file,signal)=>sha256PublicChatFile(file,signal,{createReader:()=>new FixtureFileReader()})
 
-function fixture({ firstSession = true, secondSession = true, compress = async f => f, hash = fixtureHash, reply, pendingRows = [], sharedStorage } = {}) {
+function fixture({ firstSession = true, secondSession = true, compress = async f => f, hash = fixtureHash, reply, pendingRows = [], sharedStorage, initialBuyerId=101, guestSession } = {}) {
   const source = readFileSync(new URL('../src/components/CustomerChatOverlay.vue', import.meta.url), 'utf8')
   const script = source.split('<script setup lang="ts">')[1].split('</script>')[0]
     .replace(/^import .*$/gm, '')
     .replace('import.meta.env.VITE_PUBLIC_CHAT_API_URL', "'https://example.invalid/chat'")
-  const auth = { isAuthenticated: true, user: { id: 101 }, token: 'fixture-token-a' }
+  const auth = { isAuthenticated: true, user: initialBuyerId===null?null:{ id: initialBuyerId }, token: 'fixture-token-a' }
   const localStorage = sharedStorage || storage()
   const sessionStorage = storage()
+  if(guestSession)sessionStorage.setItem('koshop_public_chat:guest',JSON.stringify(guestSession))
   const publicChatSessionKey = id => id ? 'koshop_public_chat:user:' + id : 'koshop_public_chat:guest'
   if (firstSession && !localStorage.getItem(publicChatSessionKey(101))) localStorage.setItem(publicChatSessionKey(101), JSON.stringify({ id: 1, hash: 'fixture-a' }))
   if (secondSession && !localStorage.getItem(publicChatSessionKey(202))) localStorage.setItem(publicChatSessionKey(202), JSON.stringify({ id: 2, hash: 'fixture-b' }))
@@ -123,7 +124,7 @@ function fixture({ firstSession = true, secondSession = true, compress = async f
     auth.token = 'fixture-token-b'
     onIdentityChange()
   }
-  return { ...component, auth, switchAccount, calls, allocated, cleared, localStorage, timeouts,
+  return { ...component, auth, switchAccount, calls, allocated, cleared, localStorage, sessionStorage, timeouts,
     fireTimeout:delay=>{const item=[...timeouts.values()].find(x=>x.delay===delay);assert.ok(item,'expected bounded request timer: '+delay);item.callback()} }
 }
 
@@ -1031,4 +1032,37 @@ test('closing while the source file read stalls promptly settles the upload',asy
   readResult.resolve(new TextEncoder().encode('fixture').buffer)
   await uploading
  }
+})
+
+
+test('authenticated account with unresolved or invalid profile never reads guest chat or allocates requests',async()=>{
+ const f=fixture()
+ f.sessionStorage.setItem('koshop_public_chat:guest',JSON.stringify({id:91,hash:'guest-fixture-secret'}))
+ for(const invalid of [null,true,'01','0','18446744073709551616',Number.MAX_SAFE_INTEGER+1]){
+  f.switchAccount(invalid)
+  assert.equal(f.session.value,null,'Missing or noncanonical profile cannot restore guest session')
+  await f.start()
+  f.draft.value='fixture text';await f.send()
+  await f.openPicker('orders');await f.loadContext()
+  await f.reconcilePendingRequests()
+  assert.equal(f.calls.length,0,'No guest credential or authenticated request before profile resolves')
+  assert.deepEqual(f.allocated,[])
+  assert.match(f.status.value,/身份尚未确认/)
+  assert.equal(JSON.parse(f.sessionStorage.getItem('koshop_public_chat:guest')).id,91,'Guest session retained untouched')
+ }
+ f.switchAccount(202)
+ assert.equal(f.session.value.id,2)
+ await f.loadContext()
+ assert.equal(f.calls[0].chat,'2')
+ assert.equal(f.calls[0].sessionHeader,'fixture-b')
+ assert.equal(f.calls[0].accountAuth,'Bearer fixture-token-b')
+})
+
+test('authenticated storage with missing profile at mount cannot load a guest chat',async()=>{
+ const f=fixture({initialBuyerId:null,guestSession:{id:91,hash:'guest-fixture-secret'}})
+ assert.equal(f.session.value,null)
+ await f.start()
+ await f.loadContext()
+ assert.equal(f.calls.length,0)
+ assert.match(f.status.value,/身份尚未确认/)
 })

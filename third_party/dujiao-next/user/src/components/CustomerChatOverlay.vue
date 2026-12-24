@@ -199,6 +199,12 @@ let observedRetryWarnings: string[] = []
 let observedRetryScope = ''
 const memoryOnlyRetryWarnings = new Set<string>()
 function refreshUncertainTextNotice() {
+  if(accountIdentityPending()){
+    observedRetryScope=''
+    observedRetryWarnings=[]
+    uncertainTextSessionNotice.value=''
+    return false
+  }
   const scope = sessionStorageKey()
   if (scope !== observedRetryScope) observedRetryWarnings = []
   observedRetryScope = scope
@@ -212,6 +218,7 @@ function refreshUncertainTextNotice() {
   }
 }
 function markUncertainTextSession() {
+  if(accountIdentityPending()){status.value=awaitingAccountIdentity;return}
   // Store only an opaque marker in the existing per-identity storage scope.
   // No message text, account token or session hash is copied into the marker.
   try {
@@ -223,6 +230,7 @@ function markUncertainTextSession() {
   status.value = uncertainTextSessionNotice.value
 }
 function confirmUncertainTextRetry() {
+  if(accountIdentityPending()){status.value=awaitingAccountIdentity;return}
   // Acknowledgement never sends and only removes markers already presented.
   // A marker from another tab created in the meantime remains outstanding.
   if (observedRetryScope !== sessionStorageKey()) {
@@ -241,6 +249,7 @@ function confirmUncertainTextRetry() {
   status.value = uncertainTextSessionNotice.value || '已允许重新发送，请主动点击发送。'
 }
 function onRetryWarningStorage(event: StorageEvent) {
+  if(accountIdentityPending())return
   if (event.key === null || event.key.startsWith(publicChatRetryWarningPrefix(sessionStorageKey()))) refreshUncertainTextNotice()
 }
 const sending = ref(false)
@@ -283,15 +292,24 @@ const baseTools = [
 // open the picker: an empty/sparse first page or transient context failure
 // must not hide the paginated lookup. The server still verifies the
 // current buyer identity and ownership for every requested page/card.
-const canOpenOrderPicker=computed(()=>Boolean(auth.isAuthenticated&&auth.user?.id))
+const canOpenOrderPicker=computed(()=>Boolean(currentUserId()))
 const tools=computed(()=>baseTools.filter(x=>x.name!=='商品'||context.value.product).filter(x=>x.name!=='订单'||canOpenOrderPicker.value))
 const emojis = ['😀','😃','😄','😁','😆','😂','😊','😍','😘','😎','😭','😡','👍','👎','🙏','🎉','❤️']
 
 const camera = ref<HTMLInputElement>()
 const image = ref<HTMLInputElement>()
 const video = ref<HTMLInputElement>()
-const identityKey = computed(() => auth.isAuthenticated && auth.user?.id ? `user:${auth.user.id}` : 'guest')
-const currentUserId = () => auth.isAuthenticated && auth.user?.id ? String(auth.user.id) : ''
+// The token may be restored before a trustworthy profile ID is available.
+// That state is not anonymous; never load or save a guest chat underneath it.
+const currentUserId = () => {
+  if (!auth.isAuthenticated) return ''
+  const raw = auth.user?.id
+  const id = typeof raw==='number' && Number.isSafeInteger(raw) && raw>0 ? String(raw) : typeof raw==='string' ? raw : ''
+  return /^[1-9][0-9]*$/.test(id) && id.length<=20 && (id.length<20 || id<='18446744073709551615') ? id : ''
+}
+const accountIdentityPending = () => auth.isAuthenticated && !currentUserId()
+const awaitingAccountIdentity = '登录身份尚未确认，请稍后重试'
+const identityKey = computed(() => accountIdentityPending() ? 'unverified' : currentUserId() ? `user:${currentUserId()}` : 'guest')
 const sessionStorageKey = () => publicChatSessionKey(currentUserId())
 const sessionStorageForIdentity = () => currentUserId() ? localStorage : sessionStorage
 // Session IDs are used as request and durable idempotency keys. Do not coerce
@@ -304,6 +322,7 @@ function normalizePublicChatSession(value: any): { id: number; hash: string } | 
   return { id, hash:value.hash }
 }
 const readSession = () => {
+  if(accountIdentityPending())return null
   try {
     const saved = sessionStorageForIdentity().getItem(sessionStorageKey())
     const parsed = saved ? JSON.parse(saved) : null
@@ -313,10 +332,11 @@ const readSession = () => {
   }
 }
 const saveSession = () => {
-  if (!session.value) return
+  if (accountIdentityPending()||!session.value) return
   try { sessionStorageForIdentity().setItem(sessionStorageKey(), JSON.stringify(session.value)) } catch {}
 }
 const clearSession = () => {
+  if(accountIdentityPending())return
   try { sessionStorageForIdentity().removeItem(sessionStorageKey()) } catch {}
 }
 const session = ref<{ id: number; hash: string } | null>(readSession())
@@ -342,7 +362,7 @@ function captureChatOperation(requireSameSession = false) {
   const controller = identityController
   const identity = identityKey.value
   const owner = session.value
-  return () => controller === identityController && !controller.signal.aborted
+  return () => !accountIdentityPending() && controller === identityController && !controller.signal.aborted
     && identity === identityKey.value
     && (!requireSameSession || (owner?.id === session.value?.id && owner?.hash === session.value?.hash))
 }
@@ -416,6 +436,7 @@ function isCommittedBuyerMessage(message: any, kind?: string, expected?: any) {
 }
 
 const request = async (action: string, options: RequestInit = {}, expected?: any) => {
+  if(accountIdentityPending())throw Object.assign(new Error(awaitingAccountIdentity),{status:503})
   const controller = identityController
   const isCurrent = captureChatOperation(true)
   const s = session.value
@@ -436,7 +457,7 @@ const request = async (action: string, options: RequestInit = {}, expected?: any
   if(['send','send-card','upload'].includes(operation))headers.set('X-Koshop-Chat-Pending-Protocol','2')
   else headers.delete('X-Koshop-Chat-Pending-Protocol')
   if (!(options.body instanceof FormData) && !headers.has('Content-Type')) headers.set('Content-Type','application/json')
-  if (auth.token && !headers.has('Authorization')) headers.set('Authorization',`Bearer ${auth.token}`)
+  if (auth.isAuthenticated && auth.token && !headers.has('Authorization')) headers.set('Authorization',`Bearer ${auth.token}`)
   // The chat session credential is separate from the account Authorization.
   // Never include it in an access URL or forward it through a redirect.
   url.searchParams.delete('hash')
@@ -494,6 +515,7 @@ function pendingStorage() {
 }
 
 async function pendingRequest(kind: 'text' | 'card' | 'media', payload: unknown) {
+  if(accountIdentityPending())throw new Error(awaitingAccountIdentity)
   if (!session.value) throw new Error('客服连接失败，请稍后重试')
   const chatId=session.value.id
   const isCurrent=captureChatOperation(true)
@@ -542,7 +564,7 @@ async function reconcilePendingRequest(kind: 'text' | 'card' | 'media', pending:
 }
 
 async function reconcilePendingRequests() {
-  if (!session.value) return
+  if (accountIdentityPending()||!session.value) return
   const isCurrent = captureChatOperation(true)
   let pendingRequests:any[]
   try{
@@ -767,6 +789,7 @@ const onVisibilityChange = () => {
 let sessionCreation: { controller: AbortController; identity: string; promise: Promise<void> } | null = null
 
 async function ensureChatSession() {
+  if(accountIdentityPending())throw new Error(awaitingAccountIdentity)
   if (session.value) return
   const controller = identityController
   const identity = identityKey.value
@@ -779,7 +802,7 @@ async function ensureChatSession() {
       method: 'POST',
       body: JSON.stringify({
         name: buyerName.value,
-        avatar: auth.user?.avatar_url || '',
+        avatar: currentUserId()?auth.user?.avatar_url || '':'',
         browserId: browserId(), product: recentProduct(), source: new URLSearchParams(window.location.search).get('chat_source') === 'marketing' ? 'marketing' : 'storefront'
       })
     })
@@ -799,6 +822,7 @@ async function ensureChatSession() {
 }
 
 const start = async () => {
+  if(accountIdentityPending()){status.value=awaitingAccountIdentity;return}
   const isCurrent = captureChatOperation()
   try {
     if (timer.value) clearInterval(timer.value)
@@ -845,6 +869,7 @@ const close = () => {
 }
 
 const send = async (canRebuildSession: boolean | Event = true) => {
+  if(accountIdentityPending()){status.value=awaitingAccountIdentity;return}
   const content = draft.value.trim()
   if (!content || isComposing.value || sending.value) return
   if (!refreshUncertainTextNotice() || uncertainTextSessionNotice.value) {
