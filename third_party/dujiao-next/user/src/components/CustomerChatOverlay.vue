@@ -82,7 +82,7 @@
             </div>
           </div>
 
-          <div v-if="picker" class="mb-2 max-h-72 overflow-y-auto rounded-xl bg-white p-3 shadow"><b>{{picker==='products'?'选择商品':'选择订单'}}</b><button v-for="x in choices" :key="x.id" class="mt-2 block w-full rounded-lg bg-slate-100 p-3 text-left" @click="sendCard(x)" :disabled="sendingCard || (picker==='orders' && x.amount == null)"><b>{{picker==='products'?x.title:x.orderNo}}</b><p>{{picker==='products'?'¥'+x.price:(x.productTitle+' · '+(x.amount == null ? '金额暂不可用' : '¥'+x.amount)+' · '+x.statusText)}}</p></button></div>
+          <div v-if="picker" class="mb-2 max-h-72 overflow-y-auto rounded-xl bg-white p-3 shadow"><b>{{picker==='products'?'选择商品':'选择订单'}}</b><button v-for="x in choices" :key="x.id" class="mt-2 block w-full rounded-lg bg-slate-100 p-3 text-left" @click="sendCard(x)" :disabled="sendingCard || (picker==='orders' && x.amount == null)"><b>{{picker==='products'?x.title:x.orderNo}}</b><p>{{picker==='products'?'¥'+x.price:(x.productTitle+' · '+(x.amount == null ? '金额暂不可用' : '¥'+x.amount)+' · '+x.statusText)}}</p></button><button v-if="picker==='orders' && nextOrderPickerPage!==null" type="button" :disabled="loadingOrderPickerPage || sendingCard" class="mt-2 w-full rounded-lg bg-slate-100 p-2 text-sm" @click="loadMoreOrderChoices">{{ loadingOrderPickerPage?'加载中…':'加载更多订单' }}</button></div>
 
           <div v-if="more" class="mb-2 rounded-xl bg-white p-3 shadow-[0_-2px_12px_rgba(0,0,0,.06)]">
             <div class="grid grid-cols-4 gap-3 text-center">
@@ -251,10 +251,14 @@ const list = ref<HTMLElement | null>(null)
 
 const context = ref<any>({}); const choices=ref<any[]>([]); const picker=ref('')
 let pickerGeneration=0
+const nextOrderPickerPage=ref<number|null>(null)
+const loadingOrderPickerPage=ref(false)
 function resetPicker(){
   pickerGeneration++
   choices.value=[]
   picker.value=''
+  nextOrderPickerPage.value=null
+  loadingOrderPickerPage.value=false
 }
 const baseTools = [
   { name: '拍照', icon: '📷' },
@@ -898,22 +902,54 @@ async function loadContext(){
     if (isCurrent()) context.value = {}
   }
 }
+function validPickerItems(data:any){
+  return Array.isArray(data.items)&&!data.items.some((item:any)=>!item||typeof item!=='object'||Array.isArray(item)||!(typeof item.id==='string'&&item.id.trim()!==''||Number.isSafeInteger(item.id)&&item.id>0))
+}
+function validateOrderPickerPage(data:any,page:number){
+  if(!validPickerItems(data)||data.items.length>30||data.items.some((item:any)=>typeof item.id==='string'?!(/^[1-9]/.test(item.id)&&!/[^0-9]/.test(item.id)&&item.id.length<=20&&(item.id.length<20||item.id<='18446744073709551615')):!Number.isSafeInteger(item.id)||item.id<=0)||data.page!==page||!(data.nextPage===null||Number.isSafeInteger(data.nextPage)&&data.nextPage===page+1))
+    throw new Error('订单列表分页返回异常，请重试')
+  return data
+}
 async function openPicker(kind:string){
   if (!['products','orders'].includes(kind)) return
   resetPicker()
   const generation=pickerGeneration
   const isCurrent = captureChatOperation(true)
   try {
-    const d = await request(kind)
+    const d = await request(kind==='orders'?'orders?page=1':kind)
     if (!isCurrent() || generation!==pickerGeneration) return
-    if (!Array.isArray(d.items) || d.items.some((item:any)=>!item || typeof item!=='object' || Array.isArray(item) || !(typeof item.id==='string' && item.id.trim()!=='' || Number.isSafeInteger(item.id) && item.id>0))) throw new Error('卡片列表返回异常，请重试')
+    if(kind==='orders')validateOrderPickerPage(d,1)
+    else if(!validPickerItems(d))throw new Error('卡片列表返回异常，请重试')
     choices.value = d.items
+    nextOrderPickerPage.value=kind==='orders'?d.nextPage:null
     picker.value = kind
   } catch(error:any) {
     if (isCurrent() && generation===pickerGeneration) {
       resetPicker()
       if (error?.name!=='AbortError') status.value=error?.message||'卡片列表加载失败，请重试'
     }
+  }
+}
+async function loadMoreOrderChoices(){
+  const page=nextOrderPickerPage.value
+  if(picker.value!=='orders'||page===null||loadingOrderPickerPage.value||sendingCard.value)return
+  const generation=pickerGeneration
+  const current=captureChatOperation(true)
+  const isCurrent=()=>current()&&generation===pickerGeneration&&picker.value==='orders'
+  loadingOrderPickerPage.value=true
+  try{
+    const d=await request('orders?page='+page)
+    if(!isCurrent())return
+    validateOrderPickerPage(d,page)
+    const known=new Set(choices.value.map(item=>String(item.id)))
+    const additions:any[]=[]
+    for(const item of d.items){const id=String(item.id);if(!known.has(id)){known.add(id);additions.push(item)}}
+    choices.value=[...choices.value,...additions]
+    nextOrderPickerPage.value=d.nextPage
+  }catch(error:any){
+    if(isCurrent()&&error?.name!=='AbortError')status.value=error?.message||'订单列表加载失败，请重试'
+  }finally{
+    if(isCurrent())loadingOrderPickerPage.value=false
   }
 }
 async function sendCard(x:any){
