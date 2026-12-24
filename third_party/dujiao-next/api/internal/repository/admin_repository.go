@@ -23,7 +23,7 @@ type AdminRepository interface {
 	// TOTP 相关
 	UpdateTOTPPending(adminID uint, encSecret string, expiresAt time.Time) error
 	UpdateTOTPEnabled(adminID uint, encSecret string, enabledAt time.Time, recoveryCodesJSON string) error
-	UpdateRecoveryCodes(adminID uint, recoveryCodesJSON string) error
+	ReplaceRecoveryCodesIfCurrent(adminID uint, expectedJSON string, enabledAt time.Time, tokenVersion uint64, replacementJSON string) (bool, error)
 	ClearTOTP(adminID uint) error
 
 	// 密码重置（CLI 运维场景）
@@ -143,12 +143,16 @@ func (r *GormAdminRepository) UpdateTOTPEnabled(adminID uint, encSecret string, 
 	}).Error
 }
 
-// UpdateRecoveryCodes 替换恢复码 JSON（用于消耗一个码或重新生成）
-func (r *GormAdminRepository) UpdateRecoveryCodes(adminID uint, recoveryCodesJSON string) error {
-	if adminID == 0 {
-		return errors.New("invalid admin id")
+// ReplaceRecoveryCodesIfCurrent atomically replaces the exact recovery-code
+// generation observed by the verifier; obsolete writes cannot resurrect codes.
+func (r *GormAdminRepository) ReplaceRecoveryCodesIfCurrent(adminID uint, expectedJSON string, enabledAt time.Time, tokenVersion uint64, replacementJSON string) (bool, error) {
+	if adminID == 0 || enabledAt.IsZero() {
+		return false, errors.New("invalid admin recovery-code subject")
 	}
-	return r.db.Model(&models.Admin{}).Where("id = ?", adminID).Update("recovery_codes", recoveryCodesJSON).Error
+	result := r.db.Model(&models.Admin{}).
+		Where("id = ? AND totp_enabled_at = ? AND token_version = ? AND recovery_codes = ?", adminID, enabledAt, tokenVersion, expectedJSON).
+		Update("recovery_codes", replacementJSON)
+	return result.RowsAffected == 1, result.Error
 }
 
 // ClearTOTP 清空所有 TOTP 字段，TokenVersion++ 强制下线

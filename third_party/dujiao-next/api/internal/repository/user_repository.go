@@ -30,7 +30,7 @@ type UserRepository interface {
 	// TOTP 相关
 	UpdateTOTPPending(userID uint, encSecret string, expiresAt time.Time) error
 	UpdateTOTPEnabled(userID uint, encSecret string, enabledAt time.Time, recoveryCodesJSON string) error
-	UpdateRecoveryCodes(userID uint, recoveryCodesJSON string) error
+	ReplaceRecoveryCodesIfCurrent(userID uint, expectedJSON string, enabledAt time.Time, tokenVersion uint64, replacementJSON string) (bool, error)
 	ClearTOTP(userID uint) error
 }
 
@@ -281,12 +281,16 @@ func (r *GormUserRepository) UpdateTOTPEnabled(userID uint, encSecret string, en
 	}).Error
 }
 
-// UpdateRecoveryCodes 替换恢复码 JSON
-func (r *GormUserRepository) UpdateRecoveryCodes(userID uint, recoveryCodesJSON string) error {
-	if userID == 0 {
-		return errors.New("invalid user id")
+// ReplaceRecoveryCodesIfCurrent atomically replaces the exact recovery-code
+// generation observed by the verifier; obsolete writes cannot resurrect codes.
+func (r *GormUserRepository) ReplaceRecoveryCodesIfCurrent(userID uint, expectedJSON string, enabledAt time.Time, tokenVersion uint64, replacementJSON string) (bool, error) {
+	if userID == 0 || enabledAt.IsZero() {
+		return false, errors.New("invalid user recovery-code subject")
 	}
-	return r.db.Model(&models.User{}).Where("id = ?", userID).Update("recovery_codes", recoveryCodesJSON).Error
+	result := r.db.Model(&models.User{}).
+		Where("id = ? AND totp_enabled_at = ? AND token_version = ? AND recovery_codes = ?", userID, enabledAt, tokenVersion, expectedJSON).
+		Update("recovery_codes", replacementJSON)
+	return result.RowsAffected == 1, result.Error
 }
 
 // ClearTOTP 清空所有 TOTP 字段，TokenVersion++ 强制下线
