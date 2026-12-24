@@ -3,6 +3,7 @@ import test from 'node:test'
 import { readFileSync } from 'node:fs'
 import { stripTypeScriptTypes } from 'node:module'
 import { getConversationDraft, setConversationDraft } from '../src/utils/conversation-drafts.mjs'
+import { isCommittedSellerMessage } from '../src/utils/seller-send-ack.mjs'
 
 function fixture(action = 'text', draft = '旧回复', cleared = true) {
   const source = readFileSync(new URL('../src/pages/MessageDetailPage.vue', import.meta.url), 'utf8')
@@ -29,12 +30,12 @@ function fixture(action = 'text', draft = '旧回复', cleared = true) {
   }
   const appendMessages = messages => appended.push(...messages)
   const names = ['route', 'readOnly', 'draftsByConversation', 'picker', 'choices', 'fetch',
-    'listPendingIdempotencyKeys', 'clearIdempotencyKeyByRequestId', 'getConversationDraft', 'saveDraft', 'appendMessages']
+    'listPendingIdempotencyKeys', 'clearIdempotencyKeyByRequestId', 'getConversationDraft', 'saveDraft', 'appendMessages', 'isCommittedSellerMessage']
   const reconcile = new Function(...names, implementation + '; return reconcilePendingSends')(
     route, readOnly, draftsByConversation, picker, choices, fetch, listPendingIdempotencyKeys,
-    clearIdempotencyKeyByRequestId, getConversationDraft, saveDraft, appendMessages,
+    clearIdempotencyKeyByRequestId, getConversationDraft, saveDraft, appendMessages, isCommittedSellerMessage,
   )
-  const finish = (message = { id: 1, type: 'text', content: '旧回复' }) => {
+  const finish = (message = { id: 1, sender: 'seller', type: 'text', content: '旧回复' }) => {
     respond({ ok: true, json: async () => ({ ok: true, status: 'committed', message }) })
   }
   return { route, readOnly, picker, choices, appended, removals, reconcile, finish, saveDraft,
@@ -74,7 +75,7 @@ test('a committed card response after switching chats does not touch the new cha
   const view = fixture('card')
   const pending = view.reconcile('chat-a')
   view.route.value = { chatId: 'chat-b' }
-  view.finish({ id: 2, type: 'product_card', content: '[商品] 旧商品' })
+  view.finish({ id: 2, sender: 'seller', type: 'product_card', content: '[商品] 旧商品' })
   await pending
   assert.equal(view.picker.value, 'products')
   assert.deepEqual(view.choices.value, [{ id: 'new-card' }])
@@ -88,7 +89,7 @@ test('background card confirmation does not close a newly opened picker in the s
   const pending = view.reconcile('chat-a')
   view.picker.value = 'orders'
   view.choices.value = [{ id: 'new-order' }]
-  view.finish({ id: 2, type: 'product_card', content: '[商品] 旧商品' })
+  view.finish({ id: 2, sender: 'seller', type: 'product_card', content: '[商品] 旧商品' })
   await pending
   assert.equal(view.picker.value, 'orders')
   assert.deepEqual(view.choices.value, [{ id: 'new-order' }])
@@ -103,4 +104,11 @@ test('a transition to read-only history does not append an in-flight status resu
   await pending
   assert.equal(view.appended.length, 0)
   assert.equal(view.removals.length, 1)
+})
+
+test('committed flag with invalid message does not clear the pending send or draft', async () => {
+  for(const message of [{id:1,type:'text',content:'旧回复'},{id:true,sender:'seller',type:'text',content:'旧回复'},{id:1,sender:'buyer',type:'text',content:'旧回复'}]){
+    const view=fixture(),p=view.reconcile('chat-a');view.finish(message);await p
+    assert.deepEqual(view.removals,[]);assert.deepEqual(view.appended,[]);assert.equal(view.draft('chat-a'),'旧回复')
+  }
 })
