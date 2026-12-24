@@ -14,6 +14,27 @@
  * Unlike request workers, it must never silently use an application fallback:
  * that can point at a different mount from PHP-FPM and strand manifests.
  */
+class KoshopMediaStorageException extends RuntimeException {}
+
+/** Safe error contract: storage problems are not evidence of a missing DB migration. */
+function koshopMediaUploadFailure(Throwable $error, $seller)
+{
+    $storage = $error instanceof KoshopMediaStorageException;
+    if ($storage) {
+        error_log('[koshopchat] Media upload storage unavailable: ' . $error->getMessage());
+        return array('status'=>503,'message'=>$seller
+            ? '媒体存储暂不可用，请检查上传目录及磁盘状态。'
+            : '媒体上传暂不可用，请稍后重试。');
+    }
+    // Do not return or log raw SQL errors, filesystem paths, or credentials.
+    $code = (string)$error->getCode();
+    $state = preg_match('/^[A-Z0-9]{5}$/D',$code)===1 ? $code : 'unknown';
+    error_log('[koshopchat] Media upload manifest unavailable; SQLSTATE=' . $state);
+    return array('status'=>503,'message'=>$seller
+        ? '媒体上传状态存储暂不可用，请检查 LHC 数据库迁移及连接。'
+        : '媒体上传暂不可用，请稍后重试。');
+}
+
 function koshopResolveConfiguredMediaUploadDirectory($configuredDirectory = null)
 {
     if ($configuredDirectory === null) $configuredDirectory = getenv('KOSHOP_UPLOAD_DIR');
@@ -38,9 +59,9 @@ function koshopSyncMediaDirectory($directory, $failureMessage)
     // must sync the directory entry in addition to individual file contents.
     if (PHP_OS_FAMILY === 'Windows') return;
     $handle = @fopen($directory, 'r');
-    if ($handle === false) throw new RuntimeException($failureMessage);
+    if ($handle === false) throw new KoshopMediaStorageException($failureMessage);
     try {
-        if (!@fsync($handle)) throw new RuntimeException($failureMessage);
+        if (!@fsync($handle)) throw new KoshopMediaStorageException($failureMessage);
     } finally {
         fclose($handle);
     }
@@ -54,16 +75,16 @@ function koshopSyncMediaDirectory($directory, $failureMessage)
 function koshopSyncStoredMediaUpload($uploadDir, $fileName, $thumbnailName = null)
 {
     $directory = is_string($uploadDir) && is_dir($uploadDir) ? realpath($uploadDir) : false;
-    if ($directory === false) throw new RuntimeException('Unable to persist uploaded media directory');
-    if (!koshopSafeMediaUploadFilename($fileName)) throw new RuntimeException('Invalid stored media filename');
+    if ($directory === false) throw new KoshopMediaStorageException('Unable to persist uploaded media directory');
+    if (!koshopSafeMediaUploadFilename($fileName)) throw new KoshopMediaStorageException('Invalid stored media filename');
     foreach (array($fileName, $thumbnailName) as $name) {
         if ($name === null) continue;
-        if (!koshopSafeMediaUploadFilename($name)) throw new RuntimeException('Invalid stored media filename');
+        if (!koshopSafeMediaUploadFilename($name)) throw new KoshopMediaStorageException('Invalid stored media filename');
         $path = $directory . DIRECTORY_SEPARATOR . $name;
         clearstatcache(true, $path);
-        if (is_link($path) || !is_file($path)) throw new RuntimeException('Stored media file is unavailable');
+        if (is_link($path) || !is_file($path)) throw new KoshopMediaStorageException('Stored media file is unavailable');
         $handle = @fopen($path, 'rb');
-        if ($handle === false) throw new RuntimeException('Unable to open stored media file for sync');
+        if ($handle === false) throw new KoshopMediaStorageException('Unable to open stored media file for sync');
         try {
             $opened = fstat($handle);
             clearstatcache(true, $path);
@@ -72,7 +93,7 @@ function koshopSyncStoredMediaUpload($uploadDir, $fileName, $thumbnailName = nul
                 || ($opened['mode'] & 0170000) !== 0100000 || ($current['mode'] & 0170000) !== 0100000
                 || $opened['dev'] !== $current['dev'] || $opened['ino'] !== $current['ino']
                 || $opened['size'] <= 0 || !@fsync($handle)) {
-                throw new RuntimeException('Unable to persist uploaded media file');
+                throw new KoshopMediaStorageException('Unable to persist uploaded media file');
             }
         } finally {
             fclose($handle);
@@ -89,19 +110,19 @@ function koshopRegisterMediaUpload(PDO $db, $chatId, $requestId, $fileName, $thu
     $now = $now === null ? time() : (int)$now;
     $uploadId = bin2hex(random_bytes(16));
     $directory = is_string($uploadDir) && is_dir($uploadDir) ? realpath($uploadDir) : false;
-    if ($directory === false) throw new RuntimeException('Media upload storage directory is unavailable');
+    if ($directory === false) throw new KoshopMediaStorageException('Media upload storage directory is unavailable');
     $guardPath = $directory . DIRECTORY_SEPARATOR . koshopMediaUploadGuardName($uploadId);
     $guardHandle = @fopen($guardPath, 'x');
-    if ($guardHandle === false) throw new RuntimeException('Unable to create media upload storage guard');
+    if ($guardHandle === false) throw new KoshopMediaStorageException('Unable to create media upload storage guard');
     try {
         $guardContents = 'koshop-media-upload:' . $uploadId . "\\n";
         // A short write or failed physical sync is a failure. The manifest
         // commits independently before media is moved, so its storage guard
         // must reach durable storage first (not merely PHP's buffered stream).
         if (fwrite($guardHandle, $guardContents) !== strlen($guardContents) || !fflush($guardHandle) || !@fsync($guardHandle)) {
-            throw new RuntimeException('Unable to persist media upload storage guard');
+            throw new KoshopMediaStorageException('Unable to persist media upload storage guard');
         }
-        if (!fclose($guardHandle)) throw new RuntimeException('Unable to persist media upload storage guard');
+        if (!fclose($guardHandle)) throw new KoshopMediaStorageException('Unable to persist media upload storage guard');
         // On the Linux deployment, sync the directory entry as well as the
         // bytes. File fsync alone does not make a newly created name durable.
         // Windows does not expose directory fsync through PHP's file stream.

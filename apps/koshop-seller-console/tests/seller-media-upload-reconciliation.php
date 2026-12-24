@@ -753,3 +753,28 @@ function verifyAttachedPurgeTransactionFailures($dsn,$username=null,$password=nu
 }
 verifyAttachedPurgeTransactionFailures('sqlite::memory:');
 if(getenv('KOSHOP_TEST_BUYER_READ_MYSQL')==='1')verifyAttachedPurgeTransactionFailures('mysql:host=127.0.0.1;port=3306;dbname=koshop_bench;charset=utf8mb4','root','root');
+
+// The actual error class distinguishes storage/physical sync from database
+// manifest errors; neither buyer nor seller response may disclose raw causes.
+$missingDir=sys_get_temp_dir().'/koshop-no-media-'.bin2hex(random_bytes(8));
+$typed=null;
+try{koshopRegisterMediaUpload(new PDO('sqlite::memory:'),7,'storage-unavailable',str_repeat('f',40).'.jpg',null,1000,$missingDir);}
+catch(Throwable $e){$typed=$e;}
+mediaReconcileCheck($typed instanceof KoshopMediaStorageException,'Storage directory failure must be typed separately from database migration');
+$storageSeller=koshopMediaUploadFailure($typed,true);
+$storageBuyer=koshopMediaUploadFailure($typed,false);
+$dbFailure=koshopMediaUploadFailure(new RuntimeException('private fixture database host or path'),true);
+mediaReconcileCheck($storageSeller['status']===503&&strpos($storageSeller['message'],'上传目录')!==false&&strpos($storageSeller['message'],'数据库')===false,
+    'Seller storage failure must not misdiagnose a DB migration');
+mediaReconcileCheck($storageBuyer['status']===503&&strpos($storageBuyer['message'],'上传目录')===false,'Buyer receives a safe retryable storage message');
+mediaReconcileCheck($dbFailure['status']===503&&strpos($dbFailure['message'],'数据库')!==false&&strpos($dbFailure['message'],'private fixture')===false,
+    'Manifest failure must provide safe DB troubleshooting without raw details');
+foreach(['api.php','public.php'] as $route){
+    $source=file_get_contents($lhcRoot.'/modules/lhkoshopchat/'.$route);
+    $manifest=strpos($source,'koshopRegisterMediaUpload(');
+    $sync=strpos($source,'koshopSyncStoredMediaUpload(',$manifest);
+    $registrationFailure=strpos($source,'koshopMediaUploadFailure($e,',$manifest);
+    mediaReconcileCheck($registrationFailure!==false&&$registrationFailure<$sync&&strpos($source,'koshopMediaUploadFailure($e,',$sync)!==false,
+        'Actual '.$route.' maps manifest and payload-storage failures to safe 503 responses');
+}
+echo "PASS media storage and manifest failure classification.\n";

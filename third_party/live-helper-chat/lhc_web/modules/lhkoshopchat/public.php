@@ -263,7 +263,6 @@ if($action==='upload'){
     if(!is_string($fileHash)||$fileHash==='')throw new Exception('无法校验上传文件内容');
 
     $dir=getenv('KOSHOP_UPLOAD_DIR')?:dirname(__DIR__,3).'/var/koshop_uploads';
-    if(!is_dir($dir)&&!mkdir($dir,0750,true)&&!is_dir($dir))throw new Exception('无法创建上传目录');
     $storedName=bin2hex(random_bytes(20)).'.'.$validated['extension'];
     $thumbnailFile=null;
     $thumbnailName=null;
@@ -282,9 +281,11 @@ if($action==='upload'){
 
     $db=ezcDbInstance::get();
     try {
+        if(!is_dir($dir)&&!@mkdir($dir,0750,true)&&!is_dir($dir))throw new KoshopMediaStorageException('Media upload storage directory is unavailable');
         $uploadId=koshopRegisterMediaUpload($db,$id,'buyer-'.bin2hex(random_bytes(16)),$storedName,$thumbnailName,null,$dir);
     } catch(Throwable $e) {
-        throw new Exception('媒体上传回收表不可用，请先将 LHC 数据库升级到 DB_VERSION 357');
+        $failure=koshopMediaUploadFailure($e,false);
+        throw new KoshopPublicIdempotencyException($failure['status'],$failure['message']);
     }
 
     $filePath=rtrim($dir,'/\\\\').'/'.$storedName;
@@ -292,7 +293,7 @@ if($action==='upload'){
     $thumbUrl=$type==='image'?$base.'/'.$storedName:'';
     $movedThumbnailName=null;
     try {
-        if(!move_uploaded_file($f['tmp_name'],$filePath))throw new Exception('保存文件失败');
+        if(!move_uploaded_file($f['tmp_name'],$filePath))throw new KoshopMediaStorageException('Unable to persist uploaded primary media');
         if($thumbnailFile!==null&&$thumbnailName!==null){
             $thumbnailPath=rtrim($dir,'/\\\\').'/'.$thumbnailName;
             if(move_uploaded_file($thumbnailFile['tmp_name'],$thumbnailPath)){
@@ -300,13 +301,17 @@ if($action==='upload'){
                 $movedThumbnailName=$thumbnailName;
             }else{
                 clearstatcache(true,$thumbnailPath);
-                if(is_link($thumbnailPath)||file_exists($thumbnailPath))throw new RuntimeException('Unable to persist uploaded thumbnail');
+                if(is_link($thumbnailPath)||file_exists($thumbnailPath))throw new KoshopMediaStorageException('Unable to persist uploaded thumbnail');
             }
         }
         koshopSyncStoredMediaUpload($dir,$storedName,$movedThumbnailName);
     } catch(Throwable $e) {
         if(!koshopRecoverFailedMediaUpload($db,$dir,$uploadId))
             error_log('[koshopchat] Buyer media storage recovery deferred for manifest '.$uploadId);
+        if($e instanceof KoshopMediaStorageException){
+            $failure=koshopMediaUploadFailure($e,false);
+            throw new KoshopPublicIdempotencyException($failure['status'],$failure['message']);
+        }
         throw $e;
     }
     $payload=array('koshopType'=>$type,'url'=>$base.'/'.$storedName,'thumbnailUrl'=>$thumbUrl,'fileName'=>ptext(basename((string)$f['name']),255),'mimeType'=>$mime,'size'=>(int)$f['size'],'text'=>$type==='image'?'图片':'视频');
