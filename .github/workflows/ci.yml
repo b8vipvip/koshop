@@ -124,6 +124,8 @@ jobs:
           php -l apps/koshop-seller-console/tests/seller-media-upload-reconciliation.php
 
       - name: Run pagination regression
+        env:
+          KOSHOP_TEST_BUYER_READ_MYSQL: '1'
         run: |
           php apps/koshop-seller-console/tests/conversation-pagination-metadata.php
           php apps/koshop-seller-console/tests/message-history-pagination.php
