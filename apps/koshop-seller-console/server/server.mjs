@@ -176,8 +176,11 @@ function mappedLhcOperatorId(username){return resolveLhcOperatorId(lhcOperatorMa
 async function adminLogin(username,password){
   if(!base)throw Object.assign(Error('Dujiao API 地址未配置'),{status:503});
   const r=await fetchWithTimeout(fetch,new URL(paths.login,base),{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({username,password})},10000);
+  if(r.status===401||r.status===403){
+    try{void r.body?.cancel().catch(()=>{})}catch{}
+    throw Object.assign(Error('用户名或密码错误'),{status:401})
+  }
   const data=await readJsonWithTimeout(r,null,upstreamResponseMaxBytes);
-  if(r.status===401||r.status===403)throw Object.assign(Error('用户名或密码错误'),{status:401});
   if(!r.ok){const status=mapUpstreamHttpStatus(r.status);throw Object.assign(Error(safeUpstreamErrorMessage(status,data,'Dujiao Admin 登录服务暂不可用')),{status})}
   if(!data||typeof data!=='object'||Array.isArray(data)||!Object.hasOwn(data,'status_code'))throw Object.assign(Error('Dujiao Admin 登录响应格式无效'),{status:502});
   if(hasTotp(data))throw Object.assign(Error('当前 Dujiao Admin 登录需要二次验证，暂不支持自动登录'),{status:422});
@@ -208,12 +211,27 @@ async function dujiao(req,path,{method='GET',query,body:payload,preserveNativeId
   // Card/product mutations may perform preparatory GETs; preserve their lifecycle.
   const readSignal=method==='GET'&&req.method==='GET'?req.koshopReadAbort:undefined;
   const r=await fetchWithTimeout(fetch,u,{method,...(readSignal?{signal:readSignal}:{}),headers:{accept:'application/json',authorization:`Bearer ${a.token}`,...(payload?{'content-type':'application/json'}:{})},body:payload?JSON.stringify(payload):undefined},10000);
+  // An explicit upstream HTTP 401 already proves credential rejection.
+  // Revoking the exact captured session must not depend on decoding a
+  // potentially stalled/oversized error body. Business-only 401 below
+  // still requires the verified envelope.
+  if(r.status===401){
+    try{void r.body?.cancel().catch(()=>{})}catch{}
+    await revokeSession(a.id,a.session);
+    throw Object.assign(Error('登录已过期，请重新登录'),{status:401})
+  }
+  if(method==='GET'&&req.method==='GET'&&[403,404].includes(r.status)){
+    try{void r.body?.cancel().catch(()=>{})}catch{}
+    if(!isCurrentSellerSession(a))throw Object.assign(Error('登录已过期，请重新登录'),{status:401});
+    const status=mapUpstreamHttpStatus(r.status);
+    throw Object.assign(Error(safeUpstreamErrorMessage(status,null,'Dujiao Admin 接口暂不可用')),{status})
+  }
   const data=await readJsonWithTimeout(r,null,upstreamResponseMaxBytes,preserveNativeIds?nativeDujiaoIdReviver:undefined);
   const value=data?.status_code;
   const validStatus=(typeof value==='number'&&Number.isSafeInteger(value))||(typeof value==='string'&&/^(0|[1-9][0-9]*)$/.test(value)&&Number.isSafeInteger(Number(value)));
   const validEnvelope=Boolean(data&&typeof data==='object'&&!Array.isArray(data)&&Object.hasOwn(data,'status_code')&&validStatus);
   const business=validEnvelope?Number(value):null;
-  if(r.status===401||business===401){
+  if(business===401){
     // Invalidate only the exact session that authorized this request.
     await revokeSession(a.id,a.session)
     throw Object.assign(Error('登录已过期，请重新登录'),{status:401})
