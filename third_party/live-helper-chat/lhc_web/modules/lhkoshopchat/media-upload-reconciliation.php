@@ -21,7 +21,7 @@ function koshopMediaUploadFailure(Throwable $error, $seller)
 {
     $storage = $error instanceof KoshopMediaStorageException;
     if ($storage) {
-        error_log('[koshopchat] Media upload storage unavailable: ' . $error->getMessage());
+        error_log('[koshopchat] Media upload storage unavailable');
         return array('status'=>503,'message'=>$seller
             ? '媒体存储暂不可用，请检查上传目录及磁盘状态。'
             : '媒体上传暂不可用，请稍后重试。');
@@ -332,7 +332,7 @@ function koshopRecoverFailedMediaUpload(PDO $db, $uploadDir, $uploadId)
         return koshopDeleteMediaUploadManifest($db, $uploadId, $directory) === 1;
     } catch (Throwable $cleanupError) {
         // Never replace the original send error or destroy ambiguous media.
-        error_log('[koshopchat] Failed to verify/recover media upload manifest: ' . $cleanupError->getMessage());
+        error_log('[koshopchat] Failed to verify/recover media upload manifest');
         return false;
     } finally {
         if ($locked) {

@@ -202,10 +202,23 @@ try {
         public function inTransaction(): bool { return false; }
         public function getAttribute(int $attribute): mixed { return PDO::ATTR_DRIVER_NAME === $attribute ? 'sqlite' : null; }
         public function prepare(string $query, array $options = array()): PDOStatement|false {
-            throw new PDOException('simulated unavailable manifest state');
+            throw new PDOException('simulated unavailable manifest state: PRIVATE_RECOVERY_FIXTURE');
         }
     };
-    mediaReconcileCheck(!koshopRecoverFailedMediaUpload($unreachableDb, $dir, $ambiguousId), 'An unavailable database must defer media recovery');
+    $recoveryLog = tempnam(sys_get_temp_dir(), 'koshop-media-log-');
+    $previousLog = ini_get('error_log');
+    try {
+        ini_set('error_log', $recoveryLog);
+        mediaReconcileCheck(!koshopRecoverFailedMediaUpload($unreachableDb, $dir, $ambiguousId), 'An unavailable database must defer media recovery');
+        $diagnostic = file_get_contents($recoveryLog);
+        mediaReconcileCheck(strpos($diagnostic, 'Failed to verify/recover media upload manifest') !== false,
+            'Recovery failure must retain an operator diagnostic');
+        mediaReconcileCheck(strpos($diagnostic, 'PRIVATE_RECOVERY_FIXTURE') === false,
+            'Recovery logs must not disclose raw database exception details');
+    } finally {
+        ini_set('error_log', $previousLog);
+        unlink($recoveryLog);
+    }
     mediaReconcileCheck(file_get_contents($dir . '/' . $ambiguousFile) === 'committed content', 'An ambiguous commit must not remove attached media');
     mediaReconcileCheck(is_file($dir . '/' . koshopMediaUploadGuardName($ambiguousId)), 'An ambiguous commit must retain its guard');
     mediaReconcileCheck(koshopRecoverFailedMediaUpload($db, $dir, $ambiguousId), 'Recovered attached state should resolve safely');
@@ -782,6 +795,20 @@ $typed=null;
 try{koshopRegisterMediaUpload(new PDO('sqlite::memory:'),7,'storage-unavailable',str_repeat('f',40).'.jpg',null,1000,$missingDir);}
 catch(Throwable $e){$typed=$e;}
 mediaReconcileCheck($typed instanceof KoshopMediaStorageException,'Storage directory failure must be typed separately from database migration');
+$storageLog=tempnam(sys_get_temp_dir(),'koshop-media-storage-log-');
+$previousLog=ini_get('error_log');
+try {
+    ini_set('error_log',$storageLog);
+    $privateStorage=koshopMediaUploadFailure(new KoshopMediaStorageException('PRIVATE_STORAGE_FIXTURE'),true);
+    $diagnostic=file_get_contents($storageLog);
+    mediaReconcileCheck($privateStorage['status']===503&&strpos($privateStorage['message'],'PRIVATE_STORAGE_FIXTURE')===false,
+        'Storage failure must remain a safe retryable response');
+    mediaReconcileCheck(strpos($diagnostic,'Media upload storage unavailable')!==false&&strpos($diagnostic,'PRIVATE_STORAGE_FIXTURE')===false,
+        'Storage failure diagnostic must not disclose raw exception details');
+} finally {
+    ini_set('error_log',$previousLog);
+    unlink($storageLog);
+}
 $storageSeller=koshopMediaUploadFailure($typed,true);
 $storageBuyer=koshopMediaUploadFailure($typed,false);
 $dbFailure=koshopMediaUploadFailure(new RuntimeException('private fixture database host or path'),true);
