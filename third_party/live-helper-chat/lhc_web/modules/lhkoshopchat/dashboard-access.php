@@ -10,9 +10,11 @@ function koshopCanReadDashboardChat($chat) {
     }
 
     try {
-        return (bool) erLhcoreClassChat::hasAccessToRead($chat);
+        // Native hasAccessToRead returns true/false; a malformed truthy
+        // value must never become an authorization decision.
+        return erLhcoreClassChat::hasAccessToRead($chat) === true;
     } catch (Throwable $e) {
-        error_log('Koshop dashboard chat access check failed: ' . $e->getMessage());
+        error_log('[koshopchat] dashboard chat access check failed');
         return false;
     }
 }

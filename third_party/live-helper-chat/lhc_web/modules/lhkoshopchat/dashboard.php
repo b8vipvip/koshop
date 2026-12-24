@@ -27,6 +27,7 @@ try {
     }
 
     $items = erLhcoreClassModelChat::getList($params);
+    if (!is_array($items)) throw new RuntimeException('Invalid dashboard query result');
 
     foreach ($items as $item) {
         $allow = koshopCanReadDashboardChat($item);
@@ -51,7 +52,12 @@ try {
         $selected = $visible[0];
     }
 } catch (Throwable $e) {
-    $errors[] = $e->getMessage();
+    // A dashboard failure is not a successful partial authorized snapshot.
+    // Native storage exceptions may contain SQL values or private fields.
+    $visible = array();
+    $selected = false;
+    error_log('[koshopchat] dashboard loading failed');
+    $errors[] = '客服工作台暂不可用，请稍后重试。';
 }
 
 $tpl->set('chats', $visible);
