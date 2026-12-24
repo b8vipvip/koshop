@@ -26,7 +26,14 @@ test('context distinguishes stalled body from invalid JSON', { timeout: 12000 },
       expiresAt: Math.floor(Date.now() / 1000) + 3600,
     },
   }))
+  let orderRequests = 0
   const upstream = http.createServer((req, res) => {
+    if (req.url.startsWith('/api/v1/admin/orders')) {
+      orderRequests++
+      res.writeHead(200,{'content-type':'application/json'})
+      res.end(JSON.stringify({status_code:0,data:[{id:101,user_id:7,order_no:'KS-101'},{id:202,user_id:8,order_no:'KS-202'},{id:303,user_id:0,user:{id:7},order_no:'KS-303'}]}))
+      return
+    }
     if (req.url.startsWith('/api/v1/admin/products/')) {
       const id = req.url.split('/').at(-1)
       res.writeHead(id === '106' ? 403 : 200, {'content-type':'application/json'})
@@ -51,6 +58,12 @@ test('context distinguishes stalled body from invalid JSON', { timeout: 12000 },
       res.end('{"ok":false,"message":"fixture logical error"}')
     } else if (req.url.endsWith('/6')) {
       res.end('{"ok":true}')
+    } else if (req.url.endsWith('/7')) {
+      res.end('{"conversation":{"context":{"koshop_user_id":"7","koshop_identity_verified":0,"koshop_guest_order_ids":["101"]}}}')
+    } else if (req.url.endsWith('/8')) {
+      res.end('{"conversation":{"context":{"koshop_user_id":"7","koshop_identity_verified":1}}}')
+    } else if (req.url.endsWith('/9')) {
+      res.end('{"conversation":{"context":{"koshop_user_id":"","koshop_guest_order_ids":["KS-202"]}}}')
     } else {
       res.end('{"conversation":{"context":{"koshop_user_id":"fixture"}}}')
     }
@@ -133,6 +146,19 @@ test('context distinguishes stalled body from invalid JSON', { timeout: 12000 },
     const good = await get(3)
     assert.equal(good.status, 200)
     assert.equal((await good.json()).context.koshop_user_id, 'fixture')
+    const listOrders = id => fetch('http://127.0.0.1:'+bffPort+'/api/koshop-seller/messages/conversations/'+id+'/orders',{
+      headers:{cookie:'koshop_seller_session='+sessionId},signal:AbortSignal.timeout(5000),
+    })
+    const unverified = await listOrders(7)
+    assert.equal(unverified.status,403)
+    assert.equal(orderRequests,0,'unverified buyer must not query upstream orders')
+    const registered = await listOrders(8)
+    assert.equal(registered.status,200)
+    assert.deepEqual((await registered.json()).items.map(item=>String(item.id)),['101'])
+    const guest = await listOrders(9)
+    assert.equal(guest.status,200)
+    assert.deepEqual((await guest.json()).items.map(item=>String(item.id)),['202'])
+    assert.equal(orderRequests,2)
     const stalled = await get(1)
     assert.equal(stalled.status, 504)
     assert.equal((await stalled.json()).message, '上游客服服务响应超时')
