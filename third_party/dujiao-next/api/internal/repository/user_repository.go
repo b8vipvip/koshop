@@ -46,6 +46,7 @@ type UserRepository interface {
 
 	// TOTP 相关
 	UpdateTOTPPending(userID uint, encSecret string, expiresAt time.Time) error
+	UpdateTOTPPendingIfCurrent(id uint, version uint64, previousSecret string, previousExpiry *time.Time, secret string, expiry *time.Time) (bool, error)
 	UpdateTOTPEnabled(userID uint, encSecret string, enabledAt time.Time, recoveryCodesJSON string) error
 	UpdateTOTPEnabledIfCurrent(id uint, tokenVersion uint64, pendingSecret string, pendingExpiry, checkedAt time.Time, encSecret string, enabledAt time.Time, recoveryCodesJSON string) (bool, error)
 	ReplaceRecoveryCodesIfCurrent(userID uint, expectedJSON string, enabledAt time.Time, tokenVersion uint64, replacementJSON string) (bool, error)
@@ -445,4 +446,15 @@ func (r *GormUserRepository) UpdateTOTPEnabledIfCurrent(id uint, tokenVersion ui
 		"token_invalid_before": enabledAt,
 	})
 	return result.RowsAffected == 1, result.Error
+}
+
+// UpdateTOTPPendingIfCurrent replaces or retires only the exact pending
+// setup generation observed by an authenticated, still current request.
+func (r *GormUserRepository) UpdateTOTPPendingIfCurrent(id uint, version uint64, previousSecret string, previousExpiry *time.Time, secret string, expiry *time.Time) (bool,error) {
+    if id == 0 { return false,errors.New("invalid pending setup snapshot") }
+    q:=r.db.Model(&models.User{}).Where("id = ? AND token_version = ? AND totp_enabled_at IS NULL AND COALESCE(totp_pending_secret,'') = ?",id,version,previousSecret)
+    q=q.Where("LOWER(TRIM(status)) = ?",constants.UserStatusActive)
+    if previousExpiry == nil { q=q.Where("totp_pending_expires_at IS NULL") } else { q=q.Where("totp_pending_expires_at = ?",*previousExpiry) }
+    result:=q.Updates(map[string]interface{}{"totp_pending_secret":secret,"totp_pending_expires_at":expiry})
+    return result.RowsAffected==1,result.Error
 }
