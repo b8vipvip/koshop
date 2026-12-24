@@ -37,7 +37,7 @@ test('context distinguishes stalled body from invalid JSON', { timeout: 12000 },
     if (req.url.startsWith('/api/v1/admin/orders')) {
       orderRequests++
       res.writeHead(200,{'content-type':'application/json'})
-      res.end(JSON.stringify({status_code:0,data:[{id:101,user_id:7,order_no:'KS-101'},{id:202,user_id:8,order_no:'KS-202'},{id:303,user_id:0,user:{id:7},order_no:'KS-303'}]}))
+      res.end(JSON.stringify({status_code:0,data:[{id:101,user_id:7,order_no:'KS-101'},{id:202,user_id:8,order_no:'KS-202'},{id:303,user_id:0,user:{id:7},order_no:'KS-303'}].map(order=>({...order,items:[{title:'fixture'}],total_amount:'1.00',status:'paid'}))}))
       return
     }
     if (req.url.startsWith('/api/v1/admin/products/')) {
