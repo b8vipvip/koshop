@@ -33,6 +33,7 @@ const json=(r,s,b,h={})=>{r.writeHead(s,{'content-type':'application/json; chars
 // A failed durable write must not make a revoked in-memory session look
 // successfully logged out on retry while the old record remains on disk.
 const pendingSessionRevocations=new Map();
+const pendingSessionRefreshes=new Map();
 async function saveSessions(){
   const revocations=[...pendingSessionRevocations];
   try{await sessionStore.write(sessions)}
@@ -95,13 +96,38 @@ function assertSellerSessionBinding(req,id){
 function isCurrentSellerSession(found){
   return Boolean(found&&Object.hasOwn(sessions,found.id)&&sessions[found.id]===found.session&&validSellerSession(found.session,Math.floor(Date.now()/1000)));
 }
+async function refreshSellerSessionIfNeeded(id,s,now){
+  const pending=pendingSessionRefreshes.get(id);
+  if(pending?.session===s){await pending.promise;return}
+  const refreshWindow=Math.min(60,Math.max(1,Math.floor(sessionTtl/10)));
+  if(Number(s.expiresAt)-now>=sessionTtl-refreshWindow)return;
+  const oldUpdated=s.updatedAt,oldExpiry=s.expiresAt;
+  const marker={session:s,promise:null};
+  pendingSessionRefreshes.set(id,marker);
+  marker.promise=(async()=>{
+    s.updatedAt=now;s.expiresAt=now+sessionTtl;
+    try{await saveSessions()}
+    catch(error){
+      // A failed write may have replaced the file before failing to flush it.
+      // Restore the previous in-memory expiry and best-effort persist that
+      // correction. Never recreate a concurrently revoked/replaced session.
+      if(Object.hasOwn(sessions,id)&&sessions[id]===s){
+        s.updatedAt=oldUpdated;s.expiresAt=oldExpiry;
+        try{await saveSessions()}catch{/* Subsequent refresh still needs durable success. */}
+      }
+      throw error;
+    }finally{
+      if(pendingSessionRefreshes.get(id)===marker)pendingSessionRefreshes.delete(id);
+    }
+  })();
+  await marker.promise;
+}
 async function currentSession(req){
   const id=sellerSessionCookie(req),now=Math.floor(Date.now()/1000);
   if(!id||!Object.hasOwn(sessions,id))return null;
   const s=sessions[id];
   if(!validSellerSession(s,now)){await revokeSession(id,s);return null}
-  const refreshWindow=Math.min(60,Math.max(1,Math.floor(sessionTtl/10)));
-  if(Number(s.expiresAt)-now<sessionTtl-refreshWindow){s.updatedAt=now;s.expiresAt=now+sessionTtl;await saveSessions()}
+  await refreshSellerSessionIfNeeded(id,s,now);
   const found={id,session:s};
   // The persistence await above can race with logout. Never return a
   // session removed/replaced in memory while its refresh was being saved.
