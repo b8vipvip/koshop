@@ -13,11 +13,12 @@ function koshopPublicAppendUpstreamChunk(&$raw, $chunk, $maxBytes) {
 }
 
 /**
- * Returns only a complete HTTP response. A failed transfer (including an
+ * Returns a complete HTTP response by default. A failed transfer (including an
  * exceeded write budget, timeout or truncated body) is unavailable, never
- * a partial success. Do not follow redirects carrying authorization.
+ * a partial success. The identity verifier can retain definitive denial
+ * status alone, never body bytes. Do not follow redirects carrying authorization.
  */
-function koshopPublicFetchDujiaoResponse($url, $authorization, $timeoutSeconds, $maxBytes) {
+function koshopPublicFetchDujiaoResponse($url, $authorization, $timeoutSeconds, $maxBytes, $preserveIdentityDenial=false) {
     if (!function_exists('curl_init')) return null;
     $ch=curl_init($url);
     if ($ch===false) return null;
@@ -33,8 +34,17 @@ function koshopPublicFetchDujiaoResponse($url, $authorization, $timeoutSeconds, 
                 return koshopPublicAppendUpstreamChunk($raw,$chunk,$maxBytes);
             }
         ));
-        if (!$configured || curl_exec($ch)!==true) return null;
+        if (!$configured) return null;
+        $complete=curl_exec($ch)===true;
         $code=(int)curl_getinfo($ch,CURLINFO_RESPONSE_CODE);
+        if (!$complete) {
+            // Only the identity verifier opts in: a final HTTP authorization
+            // denial is definitive even if its body was truncated or timed
+            // out. Never expose partial bytes or infer a successful identity.
+            if ($preserveIdentityDenial&&in_array($code,array(401,403),true))
+                return array('status'=>$code,'raw'=>'');
+            return null;
+        }
         return array('status'=>$code,'raw'=>$raw);
     } catch (Throwable $e) {
         return null;

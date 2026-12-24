@@ -14,6 +14,40 @@ $valid = json_encode(array('status_code' => 0, 'data' => array('id' => 42)));
 checkOwnership(koshopPublicIdentityIdFromResponse(200, $valid) === '42', 'A valid authenticated /me response must provide the verified user ID.');
 checkOwnership(koshopPublicIdentityIdFromResponse(401, $valid) === null, 'An HTTP 401 response must not establish identity.');
 checkOwnership(koshopPublicIdentityIdFromResponse(200, '{invalid') === null, 'Malformed JSON must not establish identity.');
+
+// Exercise the actual verifier response boundary, not a coerced ID. Explicit
+// denial is different from temporary failures and never grants a guest identity.
+$deniedIdentityResponses=[
+    [['status'=>401,'raw'=>''],401],
+    [['status'=>403,'raw'=>'{truncated'],403],
+    [['status'=>200,'raw'=>'{"status_code":401,"data":{"id":42}}'],401],
+    [['status'=>200,'raw'=>'{"status_code":"403","data":null}'],403],
+    [null,503],
+    [['status'=>503,'raw'=>'{"status_code":401}'],503],
+    [['status'=>200,'raw'=>'{"status_code":"0401","data":null}'],503],
+    [['status'=>200,'raw'=>'{"status_code":0,"data":{"id":true}}'],503],
+    [['status'=>200,'raw'=>'{invalid'],503]
+];
+foreach($deniedIdentityResponses as [$response,$expected]){
+    try{koshopPublicRequireVerifiedIdentityResponse($response);throw new RuntimeException('Denied or unusable identity established a buyer');}
+    catch(KoshopPublicIdempotencyException $e){checkOwnership($e->httpStatus===$expected,'Exact credential denial versus verification unavailable');}
+}
+checkOwnership(koshopPublicRequireVerifiedIdentityResponse(['status'=>200,'raw'=>$valid])===['id'=>'42'],'Actual complete verified response retains canonical ID');
+$previousIdentityBase=getenv('DUJIAO_API_BASE');
+putenv('DUJIAO_API_BASE');
+try{
+    checkOwnership(koshopVerifyBuyerIdentity('')===null,'Credential-free guest remains authorized as guest');
+    checkOwnership(koshopPublicBuyerBearer(" \t ")===''&&koshopPublicBuyerBearer("Bearer\tfixture")==='Bearer fixture','Only HTTP optional whitespace is normalized');
+    foreach(["invalid","Bearer\r\nfixture","Bearer fixture\x00","\x00","\r\n"] as $invalidHeader){
+        try{koshopVerifyBuyerIdentity($invalidHeader);throw new RuntimeException('Invalid header was accepted');}
+        catch(KoshopPublicIdempotencyException $e){checkOwnership($e->httpStatus===401,'Malformed account authorization is rejected before upstream I/O');}
+    }
+    try{koshopVerifyBuyerIdentity('Bearer fixture');throw new RuntimeException('Unavailable verifier was treated as guest');}
+    catch(KoshopPublicIdempotencyException $e){checkOwnership($e->httpStatus===503,'No identity verifier configuration is temporary unavailability');}
+}finally{
+    if($previousIdentityBase===false)putenv('DUJIAO_API_BASE');else putenv('DUJIAO_API_BASE='.$previousIdentityBase);
+}
+
 checkOwnership(koshopPublicIdentityIdFromResponse(200, json_encode(array('status_code' => 401, 'data' => array('id' => 42)))) === null, 'A business-level auth error must not establish identity.');
 checkOwnership(koshopPublicIdentityIdFromResponse(200, json_encode(array('status_code' => 0, 'data' => array()))) === null, 'A response without a user ID must not establish identity.');
 
@@ -56,12 +90,16 @@ class erLhcoreClassModelChat {
     }
 }
 function pout($p, $status=200) { throw new CapturedStartResponse($p, (int)$status); }
-function pbody($maxBytes=16384) { return ['name'=>($GLOBALS['fixtureName']??'fixture'),'source'=>($GLOBALS['fixtureSource']??'storefront'),'product'=>($GLOBALS['fixtureProduct'] ?? [])]; }
+function pbody($maxBytes=16384) { if(isset($GLOBALS['fixtureCardBody']))return $GLOBALS['fixtureCardBody']; return ['name'=>($GLOBALS['fixtureName']??'fixture'),'source'=>($GLOBALS['fixtureSource']??'storefront'),'product'=>($GLOBALS['fixtureProduct'] ?? [])]; }
 function ptext($value,$maxBytes,$fallback='') { return is_scalar($value)?koshopSafeUtf8Cut(trim((string)$value),(int)$maxBytes):$fallback; }
 function purl($value,$allowRelative=true) { return (string)$value; }
 function publicProductById($id) { $GLOBALS['fixtureProductLookups']++; return null; }
 function enforcePublicLimit(...$args) {}
-function fixtureVerifyBuyerIdentity() { return $GLOBALS['fixtureVerifiedIdentity']; }
+function fixtureVerifyBuyerIdentity() {
+    $fixture=$GLOBALS['fixtureVerifiedIdentity'];
+    if(is_array($fixture)&&array_key_exists('fixtureResponse',$fixture))return koshopPublicRequireVerifiedIdentityResponse($fixture['fixtureResponse']);
+    return $fixture;
+}
 
 $publicSource = file_get_contents(dirname(__DIR__, 3) . '/third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/public.php');
 $start = strpos($publicSource, "if(\$action==='start'){");
@@ -95,6 +133,9 @@ function runFixtureStart($startBranch, $auth, $identity) {
             checkOwnership((int)$db->query('SELECT COUNT(*) FROM lh_chat')->fetchColumn()===0,'Rejected startup must not persist a chat');
         }
         return [$result->status, erLhcoreClassModelChat::$saved];
+    } catch(KoshopPublicIdempotencyException $error) {
+        checkOwnership((int)$db->query('SELECT COUNT(*) FROM lh_chat')->fetchColumn()===0,'Rejected identity verifier must not persist a start');
+        return [$error->httpStatus,erLhcoreClassModelChat::$saved];
     }
     throw new RuntimeException('Expected captured response');
 }
@@ -103,6 +144,11 @@ foreach ([['Bearer fixture-valid-looking', null, 503], ['invalid authorization h
     [$actual, $saved] = runFixtureStart($startBranch, $auth, $identity);
     checkOwnership($actual === $status && $saved === [] && $GLOBALS['fixtureProductLookups'] === 0,
         'Credentials supplied without verified identity must not create a guest chat.');
+}
+foreach($deniedIdentityResponses as [$response,$expected]){
+    [$actual,$saved]=runFixtureStart($startBranch,'Bearer fixture-verified',['fixtureResponse'=>$response]);
+    checkOwnership($actual===$expected&&$saved===[]&&$GLOBALS['fixtureProductLookups']===0,
+        'Actual start route credential denial or unavailable verifier cannot persist or fetch guest context');
 }
 foreach ([true, 1.0, ' 1', '01', '1e2', [], '18446744073709551616'] as $invalid) {
     $GLOBALS['fixtureProduct'] = ['id'=>$invalid];
@@ -169,7 +215,7 @@ class FixtureContextChat {
 }
 function vars($c) { return json_decode($c->chat_variables,true); }
 function publicProduct($v) { return null; }
-function publicOrders($v,$id) { return [['id'=>$id]]; }
+function publicOrders($v,$id) { $GLOBALS['fixtureOrderLookups']=($GLOBALS['fixtureOrderLookups']??0)+1;return [['id'=>$id]]; }
 $oldSave = strpos($publicSource,'function savevars(');
 if ($oldSave !== false) {
     $saveEnd = strpos($publicSource,' function markBuyerRead',$oldSave);
@@ -194,6 +240,32 @@ $r1=runFixtureContext($one,$contextBranch,'42');$r2=runFixtureContext($two,$cont
 $stored=json_decode($contextDb->query('SELECT chat_variables FROM lh_chat')->fetchColumn(),true);
 checkOwnership($r1['buyer']['id']==='42' && $r2['buyer']['id']==='' && $stored['koshop_user_id']==='42',
     'Two stale context requests must not rebind the verified first account or query another identity.');
+// Assert the actual context/order/card branches leave the existing durable
+// verified account intact and never query orders when verification failed.
+$ordersStart=strpos($publicSource,"if(\$action==='orders'){");
+$cardStart=strpos($publicSource,"if(\$action==='send-card'){");
+$uploadStart=strpos($publicSource,"if(\$action==='upload'){");
+$actualBuyerBranches=[
+    'context'=>$contextBranch,
+    'orders'=>str_replace('koshopVerifyBuyerIdentity()','fixtureVerifyBuyerIdentity()',substr($publicSource,$ordersStart,$cardStart-$ordersStart)),
+    'send-card'=>str_replace('koshopVerifyBuyerIdentity()','fixtureVerifyBuyerIdentity()',substr($publicSource,$cardStart,$uploadStart-$cardStart))
+];
+$verifiedRaw=$contextDb->query('SELECT chat_variables FROM lh_chat')->fetchColumn();
+foreach($actualBuyerBranches as $action=>$branch){
+    foreach($deniedIdentityResponses as [$response,$expected]){
+        $_GET=[];$_SERVER['REQUEST_METHOD']=$action==='send-card'?'POST':'GET';
+        $c=new FixtureContextChat($verifiedRaw);$hash='fixture-hash';$sessionRateKey='fixture';$id=1;
+        $GLOBALS['fixtureVerifiedIdentity']=['fixtureResponse'=>$response];$GLOBALS['fixtureOrderLookups']=0;
+        $GLOBALS['fixtureCardBody']=['koshopType'=>'order_card','orderId'=>'42','requestId'=>'buyer-denial-fixture-0001'];
+        try{eval($branch);throw new RuntimeException('Unavailable or denied account route did not stop');}
+        catch(KoshopPublicIdempotencyException $e){checkOwnership($e->httpStatus===$expected,'Current actual route preserves auth vs temporary failure: '.$action);}
+        checkOwnership($contextDb->query('SELECT chat_variables FROM lh_chat')->fetchColumn()===$verifiedRaw&&$GLOBALS['fixtureOrderLookups']===0,
+            'Account denial/unavailability must not mutate bound identity or query orders');
+    }
+}
+unset($GLOBALS['fixtureCardBody']);
+echo "PASS verified identity denial/unavailability preserved across actual buyer start/context/orders/order-card routes.\n";
+
 
 function verifyOrderBinding(PDO $db): void {
     $db->exec('CREATE TEMPORARY TABLE lh_chat (id INTEGER PRIMARY KEY, hash VARCHAR(80) NOT NULL, chat_variables TEXT, identifier TEXT)');
