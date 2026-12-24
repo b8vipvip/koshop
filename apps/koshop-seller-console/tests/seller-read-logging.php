@@ -28,4 +28,25 @@ foreach (array(
 sellerReadLogCheck(strpos($read, 'throw $e;') !== false,
     'A failed stable read cursor must remain a failed request, not return false success.');
 
+class SellerReadResponse extends RuntimeException {
+    public int $status;
+    public function __construct(int $status) { $this->status = $status; parent::__construct('captured read response'); }
+}
+function out($payload, $status = 200) { throw new SellerReadResponse((int)$status); }
+function koshopAutoAcceptChat(...$args) { throw new RuntimeException('A non-POST read must not accept a conversation'); }
+function koshopOperatorDisplayName($operatorId) { return 'fixture'; }
+
+$action = 'read';
+$c = (object)array('id' => 1);
+$operatorId = 1;
+foreach (array('GET', 'HEAD', 'PUT', 'DELETE') as $method) {
+    $_SERVER['REQUEST_METHOD'] = $method;
+    try {
+        eval($read);
+        throw new RuntimeException('Non-POST read must return a response');
+    } catch (SellerReadResponse $e) {
+        sellerReadLogCheck($e->status === 405, 'Non-POST read must return HTTP 405');
+    }
+}
+
 echo "PASS seller auto-accept and explicit-read persistence failures are observable.\n";
