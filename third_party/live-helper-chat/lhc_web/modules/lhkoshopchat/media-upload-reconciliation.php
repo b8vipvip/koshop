@@ -46,16 +46,30 @@ function koshopRegisterMediaUpload(PDO $db, $chatId, $requestId, $fileName, $thu
     if ($guardHandle === false) throw new RuntimeException('Unable to create media upload storage guard');
     try {
         $guardContents = 'koshop-media-upload:' . $uploadId . "\\n";
-        // A short write is also a failure: reconciliation requires the exact guard.
-        if (fwrite($guardHandle, $guardContents) !== strlen($guardContents) || !fflush($guardHandle)) {
+        // A short write or failed physical sync is a failure. The manifest
+        // commits independently before media is moved, so its storage guard
+        // must reach durable storage first (not merely PHP's buffered stream).
+        if (fwrite($guardHandle, $guardContents) !== strlen($guardContents) || !fflush($guardHandle) || !@fsync($guardHandle)) {
             throw new RuntimeException('Unable to persist media upload storage guard');
         }
+        if (!fclose($guardHandle)) throw new RuntimeException('Unable to persist media upload storage guard');
+        // On the Linux deployment, sync the directory entry as well as the
+        // bytes. File fsync alone does not make a newly created name durable.
+        // Windows does not expose directory fsync through PHP's file stream.
+        if (PHP_OS_FAMILY !== 'Windows') {
+            $directoryHandle = @fopen($directory, 'r');
+            if ($directoryHandle === false) throw new RuntimeException('Unable to persist media upload storage guard directory');
+            try {
+                if (!@fsync($directoryHandle)) throw new RuntimeException('Unable to persist media upload storage guard directory');
+            } finally {
+                fclose($directoryHandle);
+            }
+        }
     } catch (Throwable $e) {
-        fclose($guardHandle);
+        if (is_resource($guardHandle)) fclose($guardHandle);
         @unlink($guardPath);
         throw $e;
     }
-    fclose($guardHandle);
     $insertAttempted = false;
     try {
         $stmt = $db->prepare(
