@@ -146,36 +146,28 @@ func (s *Service) EnsureRole(role string) (string, error) {
 	return s.ensureRoleLocked(role)
 }
 
-func (s *Service) ensureRoleLocked(role string) (string, error) {
-	normalized, err := NormalizeRole(role)
-	if err != nil {
-		return "", err
-	}
-	if s == nil || s.enforcer == nil {
-		return "", fmt.Errorf("authz service unavailable")
-	}
-	if normalized == roleAnchor {
-		return "", fmt.Errorf("reserved role is not allowed")
-	}
+func (s *Service) ensureRoleLocked(role string)(string,error){
+    normalized,err:=NormalizeRole(role)
+    if err!=nil{return "",err}
+    if normalized==roleAnchor{return "",fmt.Errorf("reserved role is not allowed")}
+    err=s.mutatePolicyLocked(func(tx *gorm.DB)error{
+        anchor:=gormadapter.CasbinRule{Ptype:"g",V0:normalized,V1:roleAnchor}
+        return tx.Table(casbinTableName).Clauses(clause.OnConflict{DoNothing:true}).Create(&anchor).Error
+    })
+    if err!=nil{return "",err}
+    return normalized,nil
+}
 
-	exists, err := s.enforcer.HasNamedGroupingPolicy("g", normalized, roleAnchor)
-	if err != nil {
-		return "", fmt.Errorf("check role failed: %w", err)
-	}
-	if exists {
-		return normalized, nil
-	}
-
-	added, err := s.enforcer.AddNamedGroupingPolicy("g", normalized, roleAnchor)
-	if err != nil {
-		return "", fmt.Errorf("create role failed: %w", err)
-	}
-	if added {
-		if err := s.saveAndReload(); err != nil {
-			return "", err
-		}
-	}
-	return normalized, nil
+// All multi-row role changes commit or roll back together. The in-memory
+// model is always reconstructed from durable storage, including on failure.
+func (s *Service) mutatePolicyLocked(mutation func(*gorm.DB)error)error{
+    if s.db==nil{return fmt.Errorf("authz database unavailable")}
+    txErr:=s.db.Transaction(mutation,&sql.TxOptions{Isolation:sql.LevelSerializable})
+    loadErr:=s.enforcer.LoadPolicy()
+    s.policyHealthy=loadErr==nil
+    if loadErr!=nil{return fmt.Errorf("reload authz policy failed: %w",loadErr)}
+    if txErr!=nil{return fmt.Errorf("authz policy transaction failed: %w",txErr)}
+    return nil
 }
 
 // ListRoles 列出角色
@@ -212,102 +204,52 @@ func (s *Service) ListRoles() ([]string, error) {
 }
 
 // DeleteRole 删除角色及其关联策略
-func (s *Service) DeleteRole(role string) error {
-	normalized, err := NormalizeRole(role)
-	if err != nil {
-		return err
-	}
-	if normalized == roleAnchor {
-		return fmt.Errorf("reserved role is not allowed")
-	}
-	if s == nil || s.enforcer == nil {
-		return fmt.Errorf("authz service unavailable")
-	}
-	s.policyMu.Lock()
-	defer s.policyMu.Unlock()
-	if err := s.ensurePolicyCurrentLocked(); err != nil { return err }
-
-	changed := false
-	if removed, err := s.enforcer.RemoveFilteredPolicy(0, normalized); err != nil {
-		return fmt.Errorf("remove role policy failed: %w", err)
-	} else if removed {
-		changed = true
-	}
-	if removed, err := s.enforcer.RemoveFilteredNamedGroupingPolicy("g", 0, normalized); err != nil {
-		return fmt.Errorf("remove role link failed: %w", err)
-	} else if removed {
-		changed = true
-	}
-	if removed, err := s.enforcer.RemoveFilteredNamedGroupingPolicy("g", 1, normalized); err != nil {
-		return fmt.Errorf("remove role incoming link failed: %w", err)
-	} else if removed {
-		changed = true
-	}
-
-	if changed {
-		if err := s.saveAndReload(); err != nil {
-			return err
-		}
-	}
-	return nil
+func (s *Service) DeleteRole(role string)error{
+    normalized,err:=NormalizeRole(role)
+    if err!=nil{return err}
+    if normalized==roleAnchor{return fmt.Errorf("reserved role is not allowed")}
+    if s==nil||s.enforcer==nil{return fmt.Errorf("authz service unavailable")}
+    s.policyMu.Lock()
+    defer s.policyMu.Unlock()
+    if err:=s.ensurePolicyCurrentLocked();err!=nil{return err}
+    return s.mutatePolicyLocked(func(tx *gorm.DB)error{
+        if err:=tx.Table(casbinTableName).Where("ptype = ? AND v0 = ?","p",normalized).Delete(&gormadapter.CasbinRule{}).Error;err!=nil{return err}
+        return tx.Table(casbinTableName).Where("ptype = ? AND (v0 = ? OR v1 = ?)","g",normalized,normalized).Delete(&gormadapter.CasbinRule{}).Error
+    })
 }
 
-// GrantRolePolicy 为角色授予策略
-func (s *Service) GrantRolePolicy(role, object, action string) error {
-	normalizedObject := NormalizeObject(object)
-	normalizedAction := NormalizeAction(action)
-	if normalizedAction == "" {
-		return fmt.Errorf("action is required")
-	}
-	if s == nil || s.enforcer == nil {
-		return fmt.Errorf("authz service unavailable")
-	}
-	s.policyMu.Lock()
-	defer s.policyMu.Unlock()
-	if err := s.ensurePolicyCurrentLocked(); err != nil { return err }
-	normalizedRole, err := s.ensureRoleLocked(role)
-	if err != nil { return err }
-
-	added, err := s.enforcer.AddPolicy(normalizedRole, normalizedObject, normalizedAction)
-	if err != nil {
-		return fmt.Errorf("grant policy failed: %w", err)
-	}
-	if added {
-		if err := s.saveAndReload(); err != nil {
-			return err
-		}
-	}
-	return nil
+// GrantRolePolicy creates the anchor and the rule in one transaction.
+func (s *Service) GrantRolePolicy(role,object,action string)error{
+    normalizedRole,err:=NormalizeRole(role)
+    if err!=nil{return err}
+    if normalizedRole==roleAnchor{return fmt.Errorf("reserved role is not allowed")}
+    normalizedObject,normalizedAction:=NormalizeObject(object),NormalizeAction(action)
+    if normalizedAction==""{return fmt.Errorf("action is required")}
+    if s==nil||s.enforcer==nil{return fmt.Errorf("authz service unavailable")}
+    s.policyMu.Lock()
+    defer s.policyMu.Unlock()
+    if err:=s.ensurePolicyCurrentLocked();err!=nil{return err}
+    return s.mutatePolicyLocked(func(tx *gorm.DB)error{
+        anchor:=gormadapter.CasbinRule{Ptype:"g",V0:normalizedRole,V1:roleAnchor}
+        if err:=tx.Table(casbinTableName).Clauses(clause.OnConflict{DoNothing:true}).Create(&anchor).Error;err!=nil{return err}
+        rule:=gormadapter.CasbinRule{Ptype:"p",V0:normalizedRole,V1:normalizedObject,V2:normalizedAction}
+        return tx.Table(casbinTableName).Clauses(clause.OnConflict{DoNothing:true}).Create(&rule).Error
+    })
 }
 
-// RevokeRolePolicy 撤销角色策略
-func (s *Service) RevokeRolePolicy(role, object, action string) error {
-	normalizedRole, err := NormalizeRole(role)
-	if err != nil {
-		return err
-	}
-	normalizedObject := NormalizeObject(object)
-	normalizedAction := NormalizeAction(action)
-	if normalizedAction == "" {
-		return fmt.Errorf("action is required")
-	}
-	if s == nil || s.enforcer == nil {
-		return fmt.Errorf("authz service unavailable")
-	}
-	s.policyMu.Lock()
-	defer s.policyMu.Unlock()
-	if err := s.ensurePolicyCurrentLocked(); err != nil { return err }
-
-	removed, err := s.enforcer.RemovePolicy(normalizedRole, normalizedObject, normalizedAction)
-	if err != nil {
-		return fmt.Errorf("revoke policy failed: %w", err)
-	}
-	if removed {
-		if err := s.saveAndReload(); err != nil {
-			return err
-		}
-	}
-	return nil
+// RevokeRolePolicy removes only one exact durable tuple.
+func (s *Service) RevokeRolePolicy(role,object,action string)error{
+    normalizedRole,err:=NormalizeRole(role)
+    if err!=nil{return err}
+    normalizedObject,normalizedAction:=NormalizeObject(object),NormalizeAction(action)
+    if normalizedAction==""{return fmt.Errorf("action is required")}
+    if s==nil||s.enforcer==nil{return fmt.Errorf("authz service unavailable")}
+    s.policyMu.Lock()
+    defer s.policyMu.Unlock()
+    if err:=s.ensurePolicyCurrentLocked();err!=nil{return err}
+    return s.mutatePolicyLocked(func(tx *gorm.DB)error{
+        return tx.Table(casbinTableName).Where("ptype = ? AND v0 = ? AND v1 = ? AND v2 = ? AND v3 = ? AND v4 = ? AND v5 = ?","p",normalizedRole,normalizedObject,normalizedAction,"","","").Delete(&gormadapter.CasbinRule{}).Error
+    })
 }
 
 // GetRolePolicies 查询角色策略
