@@ -10,14 +10,27 @@ import {join} from 'node:path'
 const candidates=[process.env.CHROME_BIN,'google-chrome','google-chrome-stable','chromium','chromium-browser'].filter(Boolean)
 const chrome=candidates.find(command=>spawnSync(command,['--version'],{encoding:'utf8',timeout:5000}).status===0)
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms))
-async function eventually(check,description){
- const deadline=Date.now()+10000
- while(Date.now()<deadline){
-   try{const value=await check();if(value)return value}catch{}
+async function eventually(check,description,{timeoutMs=10000,fatal=()=>null}={}){
+ const deadline=performance.now()+timeoutMs
+ let lastError
+ while(performance.now()<deadline){
+   // A process exit or spawn failure cannot become healthy by polling.
+   const stopped=fatal()
+   if(stopped)throw stopped
+   try{const value=await check();if(value)return value}catch(error){lastError=error}
    await delay(50)
  }
- throw Error('Timed out: '+description)
+ const stopped=fatal()
+ if(stopped)throw stopped
+ throw Error('Timed out: '+description+(lastError?.message?' ('+lastError.message+')':''))
 }
+test('browser readiness distinguishes a fatal process exit from a transient port lookup',async()=>{
+ const fatalError=Error('Chrome exited: synthetic launch failure')
+ await assert.rejects(eventually(async()=>false,'Chrome debugging port',{timeoutMs:100,fatal:()=>fatalError}),
+  error=>error===fatalError)
+ let attempts=0
+ assert.equal(await eventually(async()=>{if(++attempts===1)throw Error('temporary missing port');return 9222},'test fixture',{timeoutMs:1000}),9222)
+})
 async function connectCdp(url){
  const socket=new WebSocket(url)
  await new Promise((resolve,reject)=>{
@@ -61,18 +74,28 @@ test('actual Chromium tabs coordinate buyer pending allocation and clearing',{ti
  server.listen(0,'127.0.0.1');await once(server,'listening')
  const origin='http://127.0.0.1:'+server.address().port
  const profile=await mkdtemp(join(tmpdir(),'koshop-pending-chrome-'))
- let child,stderr='',closed,exited=false
+ let child,stderr='',closed,closedSettled=false,exited=false,launchFailure=null,exitDescription=''
  const tabs=[]
  try{
    child=spawn(chrome,['--headless=new','--no-sandbox','--disable-dev-shm-usage','--disable-background-networking','--no-first-run','--no-default-browser-check','--remote-debugging-port=0','--user-data-dir='+profile,'about:blank'],{stdio:['ignore','ignore','pipe']})
    child.stderr.setEncoding('utf8').on('data',chunk=>{stderr=(stderr+chunk).slice(-3000)})
-   closed=once(child,'exit').then(()=>{exited=true})
+   // Observe both spawn errors and exit; an exit must bypass transient
+   // readiness polling. Keep stderr bounded to this synthetic profile.
+   child.once('error',error=>{launchFailure=error;exited=true})
+   child.once('exit',(code,signal)=>{exited=true;exitDescription='code='+code+' signal='+signal})
+   closed=new Promise(resolve=>child.once('close',()=>{closedSettled=true;resolve()}))
+   const failed=()=>launchFailure
+     ? Error('Chrome launch failed: '+launchFailure.message)
+     : exited?Error('Chrome exited before readiness: '+exitDescription+' '+stderr):null
    const port=await eventually(async()=>{
-     if(exited)throw Error('Chrome exited: '+stderr)
      const file=await readFile(join(profile,'DevToolsActivePort'),'utf8')
      const value=Number(file.split('\n')[0])
-     return value>0?value:0
-   },'Chrome debugging port')
+     if(!Number.isInteger(value)||value<1||value>65535)return 0
+     const response=await fetch('http://127.0.0.1:'+value+'/json/version',{signal:AbortSignal.timeout(500)})
+     if(!response.ok)return 0
+     const info=await response.json()
+     return typeof info.webSocketDebuggerUrl==='string'?value:0
+   },'Chrome debugging port',{timeoutMs:20000,fatal:failed})
    for(let i=0;i<2;i++){
      const response=await fetch('http://127.0.0.1:'+port+'/json/new?'+origin+'/',{method:'PUT'})
      if(!response.ok)throw Error('Could not open isolated Chrome target')
@@ -119,7 +142,8 @@ test('actual Chromium tabs coordinate buyer pending allocation and clearing',{ti
    assert.equal((await b.eval("pendingFixture.listPendingPublicChatRequestsAtomic(localStorage,999,{indexedDB})")).length,0)
  }finally{
    for(const tab of tabs)tab.close()
-   if(child&&!exited){child.kill('SIGTERM');await Promise.race([closed,delay(1500)]);if(!exited){child.kill('SIGKILL');await closed}}
+   if(child&&!exited){child.kill('SIGTERM');await Promise.race([closed,delay(1500)]);if(!exited){child.kill('SIGKILL');await Promise.race([closed,delay(1500)])}}
+   if(closed&&!closedSettled){await Promise.race([closed,delay(1500)]);if(!closedSettled)child.stderr?.destroy()}
    server.closeAllConnections();await new Promise(resolve=>server.close(resolve))
    await rm(profile,{recursive:true,force:true,maxRetries:3})
  }
