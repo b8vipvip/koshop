@@ -25,7 +25,8 @@ function koshopPersistConversationFlag(PDO $db, $chatId, $action, $payload = arr
     $driver = $db->getAttribute(PDO::ATTR_DRIVER_NAME);
     $read = $db->prepare('SELECT chat_variables FROM lh_chat WHERE id = ? LIMIT 1');
     for ($attempt = 0; $attempt < 3; $attempt++) {
-        $read->execute(array((int)$chatId));
+        if ($read === false || $read->execute(array((int)$chatId)) !== true)
+            throw new RuntimeException('Conversation flag state read failed');
         $row = $read->fetch(PDO::FETCH_ASSOC);
         if (!is_array($row)) throw new RuntimeException('Conversation not found while updating flag');
         $raw = $row['chat_variables'];
@@ -40,7 +41,8 @@ function koshopPersistConversationFlag(PDO $db, $chatId, $action, $payload = arr
         $where = $raw === null ? 'chat_variables IS NULL' : ($driver === 'mysql' ? 'BINARY chat_variables = BINARY ?' : 'chat_variables COLLATE BINARY = ?');
         $write = $db->prepare('UPDATE lh_chat SET chat_variables = ? WHERE id = ? AND ' . $where);
         $params = $raw === null ? array($encoded, (int)$chatId) : array($encoded, (int)$chatId, $raw);
-        $write->execute($params);
+        if ($write === false || $write->execute($params) !== true)
+            throw new RuntimeException('Conversation flag write failed');
         if ($write->rowCount() === 1) return $result;
     }
     throw new RuntimeException('Conversation flag changed concurrently; retry');
@@ -49,14 +51,21 @@ function koshopPersistConversationFlag(PDO $db, $chatId, $action, $payload = arr
 /** Hold the fresh conversation authorization lock through the flag update. */
 function koshopPersistAuthorizedConversationFlag(PDO $db, $chatId, $action, $payload, callable $authorize) {
     if ($db->inTransaction()) throw new RuntimeException('Conversation flag transaction state is invalid');
-    $db->beginTransaction();
     try {
+        if ($db->beginTransaction() !== true || !$db->inTransaction())
+            throw new RuntimeException('Conversation flag transaction did not start');
         $authorize($db);
         $result = koshopPersistConversationFlag($db, $chatId, $action, $payload);
-        $db->commit();
+        if ($db->commit() !== true)
+            throw new RuntimeException('Conversation flag commit could not be confirmed');
         return $result;
     } catch (Throwable $e) {
-        if ($db->inTransaction()) $db->rollBack();
+        try {
+            if ($db->inTransaction() && $db->rollBack() !== true)
+                error_log('[koshopchat] Conversation flag rollback could not be confirmed');
+        } catch (Throwable $rollbackError) {
+            error_log('[koshopchat] Conversation flag rollback failed; original error retained');
+        }
         throw $e;
     }
 }
