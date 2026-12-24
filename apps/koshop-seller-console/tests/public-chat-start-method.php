@@ -71,3 +71,21 @@ try {
 }
 
 echo "PASS public chat start method and unknown-route guards." . PHP_EOL;
+
+$headerKey='HTTP_X_KOSHOP_CHAT_SESSION';
+$fixture='synthetic-chat-session';
+publicStartGuardCheck(koshopPublicSessionCredential(array(),array($headerKey=>$fixture))===$fixture,'Header-only session credential is accepted');
+publicStartGuardCheck(koshopPublicSessionCredential(array('hash'=>$fixture),array())===$fixture,'Legacy query remains compatible');
+publicStartGuardCheck(koshopPublicSessionCredential(array('hash'=>$fixture),array($headerKey=>$fixture))===$fixture,'Matching transitional credentials accepted');
+foreach (array(
+    array(array('hash'=>'other'),array($headerKey=>$fixture)),
+    array(array('hash'=>$fixture),array($headerKey=>'')),
+    array(array('hash'=>array($fixture)),array()),
+    array(array(),array($headerKey=>array($fixture))),
+    array(array(),array($headerKey=>"bad\nvalue")),
+    array(array(),array($headerKey=>'one,two')),
+    array(array(),array($headerKey=>str_repeat('x',129)))
+) as [$query,$headers]) publicStartGuardCheck(koshopPublicSessionCredential($query,$headers)===null,'Bad or conflicting supplied credential must fail closed');
+publicStartGuardCheck(koshopPublicSessionCredential(array(),array())===null,'Missing credential must fail closed');
+publicStartGuardCheck(strpos($publicSource,'X-Koshop-Chat-Session')!==false&&strpos($publicSource,'koshopPublicSessionCredential($_GET,$_SERVER)')!==false,'Public endpoint and CORS must consume the header.');
+echo "PASS chat session header, legacy compatibility and conflict rejection." . PHP_EOL;
