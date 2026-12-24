@@ -329,14 +329,14 @@ function koshopPersistSellerReply($c, $m, $kind = 'text', $throwOnFailure = fals
         $c->user_status = 1;
         $c->updateThis(array('update'=>array('last_msg_id','last_op_msg_time','time','user_status')));
     } catch (Throwable $e) {
-        error_log('[koshopchat] Failed to persist seller ' . $kind . ' reply chat state: ' . $e->getMessage());
+        error_log('[koshopchat] Failed to persist seller ' . $kind . ' reply chat state');
         if ($throwOnFailure) throw $e;
     }
 
     try {
         koshopMarkSellerRead($c,$messageId);
     } catch (Throwable $e) {
-        error_log('[koshopchat] Failed to advance seller read cursor after ' . $kind . ' reply: ' . $e->getMessage());
+        error_log('[koshopchat] Failed to advance seller read cursor after ' . $kind . ' reply');
         if ($throwOnFailure) throw $e;
     }
     if ($throwOnFailure) koshopConfirmSellerChatState($c,array('last_msg_id','last_op_msg_time','time','user_status','chat_variables'));
@@ -1352,19 +1352,19 @@ try {
                 try {
                     if (method_exists('erLhcoreClassChat', 'markAsRead')) erLhcoreClassChat::markAsRead($c);
                 } catch (Throwable $e) {
-                    error_log('[koshopchat] LHC markAsRead failed; applying user_status fallback: ' . $e->getMessage());
+                    error_log('[koshopchat] LHC markAsRead failed; applying user_status fallback');
                     try {
                         $c->user_status = 1;
                         $c->updateThis(array('update'=>array('user_status')));
                     } catch (Throwable $fallbackError) {
-                        error_log('[koshopchat] Failed to persist user_status fallback after read: ' . $fallbackError->getMessage());
+                        error_log('[koshopchat] Failed to persist user_status fallback after read');
                     }
                 }
             }
             try {
                 koshopMarkSellerRead($c,$visibleId,$markAll);
             } catch (Throwable $e) {
-                error_log('[koshopchat] Failed to advance seller read cursor on explicit read: ' . $e->getMessage());
+                error_log('[koshopchat] Failed to advance seller read cursor on explicit read');
                 throw $e;
             }
             if ($markAll) {
@@ -1375,7 +1375,7 @@ try {
                     }
                     $c->updateThis(array('update'=>array('user_status','has_unread_messages','has_unread_op_messages')));
                 } catch (Throwable $e) {
-                    error_log('[koshopchat] Failed to persist legacy unread flags after explicit read: ' . $e->getMessage());
+                    error_log('[koshopchat] Failed to persist legacy unread flags after explicit read');
                     throw $e;
                 }
             }
