@@ -3,12 +3,13 @@ import fs from 'node:fs'
 import { stripTypeScriptTypes } from 'node:module'
 import test from 'node:test'
 import { computed, createRenderer, h, onBeforeUnmount, onMounted, ref } from 'vue'
+import {conversationRefreshPlan,canLoadMoreConversations,isConversationScanLimited} from '../src/utils/conversation-list.mjs'
 
 test('hiding the inbox cancels the pending keyword, and returning fetches the current keyword once', async () => {
   const source = fs.readFileSync(new URL('../src/pages/MessagesPage.vue', import.meta.url), 'utf8')
     .split('<script setup lang="ts">')[1].split('</script>')[0].replace(/^import .*$/gm, '')
   const listeners = new Map(), timeouts = new Map(), intervals = new Map(), calls = []
-  let id = 0
+  let id = 0, now = 0
   const document = {
     hidden: false,
     addEventListener(name, handler) { listeners.set(name, handler) },
@@ -24,7 +25,7 @@ test('hiding the inbox cancels the pending keyword, and returning fetches the cu
     return { ok: true, json: async () => ({ ok: true, items: [] }) }
   }
   const setup = new Function('ref', 'computed', 'onMounted', 'onBeforeUnmount', 'h', 'document', 'window',
-    'clearTimeout', 'clearInterval', 'fetch', 'mergeConversationItems',
+    'clearTimeout', 'clearInterval', 'fetch', 'performance', 'conversationRefreshPlan', 'canLoadMoreConversations', 'isConversationScanLimited',
     stripTypeScriptTypes(source) + `\nreturn () => h('input', { onInput: value => { keyword.value = value; scheduleSearch() } })`)
   let input
   const renderer = createRenderer({
@@ -40,7 +41,7 @@ test('hiding the inbox cancels the pending keyword, and returning fetches the cu
     patchProp(_node, key, _prev, value) { if (key === 'onInput') input = value },
   })
   const app = renderer.createApp({ setup: () => setup(ref, computed, onMounted, onBeforeUnmount, h, document, window,
-    handle => timeouts.delete(handle), handle => intervals.delete(handle), fetch, (_items, newer) => newer) })
+    handle => timeouts.delete(handle), handle => intervals.delete(handle), fetch, { now:()=>now }, conversationRefreshPlan, canLoadMoreConversations, isConversationScanLimited) })
   const settle = () => new Promise(setImmediate)
   const visibility = hidden => { document.hidden = hidden; listeners.get('visibilitychange')() }
   app.mount({})
@@ -63,7 +64,11 @@ test('hiding the inbox cancels the pending keyword, and returning fetches the cu
   assert.equal(intervals.size, 1)
   ;[...intervals.values()][0]()
   await settle()
-  assert.deepEqual(calls.at(-1), ['needle', false, '1'])
+  assert.equal(calls.length,2,'broad search must not issue a partial or immediate full poll')
+  now=10000
+  ;[...intervals.values()][0]()
+  await settle()
+  assert.deepEqual(calls.at(-1), ['needle', false, null],'broad search refreshes its full authorized window')
   input('unmount')
   const unmountedCallback = [...timeouts.values()][0]
   app.unmount()
