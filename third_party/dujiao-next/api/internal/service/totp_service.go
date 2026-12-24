@@ -149,9 +149,10 @@ type EnableResult struct {
 }
 
 // Enable 校验首次 code，启用 2FA，生成恢复码
-func (s *TOTPService) Enable(adminID uint, code string) (*EnableResult, error) {
+func (s *TOTPService) Enable(adminID uint, tokenVersion uint64, code string) (*EnableResult, error) {
 	prepared, err := enableTOTPFor(s, totpEnableInput{
 		accountID:         adminID,
+		tokenVersion:      tokenVersion,
 		encKey:            s.encKey,
 		code:              code,
 		recoveryCodeCount: totpRecoveryCodeCount,
@@ -352,6 +353,7 @@ func (s *TOTPService) loadTOTPEnableSubject(adminID uint) (totpEnableSubject, er
 	}
 	return totpEnableSubject{
 		exists:           true,
+		tokenVersion:     admin.TokenVersion,
 		enabledAt:        admin.TOTPEnabledAt,
 		pendingSecret:    admin.TOTPPendingSecret,
 		pendingExpiresAt: admin.TOTPPendingExpiresAt,
@@ -359,7 +361,10 @@ func (s *TOTPService) loadTOTPEnableSubject(adminID uint) (totpEnableSubject, er
 }
 
 func (s *TOTPService) updateTOTPEnabledFromPrepared(adminID uint, result *totpEnableResult) error {
-	return s.adminRepo.UpdateTOTPEnabled(adminID, result.encryptedSecret, result.enabledAt, result.recoveryCodesJSON)
+	changed, err := s.adminRepo.UpdateTOTPEnabledIfCurrent(adminID, result.tokenVersion, result.pendingSecret, result.pendingExpiry, result.checkedAt, result.encryptedSecret, result.enabledAt, result.recoveryCodesJSON)
+	if err != nil { return err }
+	if !changed { return ErrInvalidCredentials }
+	return nil
 }
 
 func (s *TOTPService) clearTOTPEnableFailures(adminID uint) {

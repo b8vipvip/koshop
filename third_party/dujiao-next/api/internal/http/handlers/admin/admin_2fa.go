@@ -65,9 +65,13 @@ func (h *Handler) Enable2FA(c *gin.Context) {
 		shared.RespondBindError(c, err)
 		return
 	}
-	res, err := h.TOTPService.Enable(adminID, req.Code)
+	version, ok := shared.GetAuthTokenVersion(c, "admin_token_version")
+	if !ok { return }
+	res, err := h.TOTPService.Enable(adminID, version, req.Code)
 	if err != nil {
 		switch {
+		case errors.Is(err, service.ErrInvalidCredentials):
+			shared.RespondError(c, response.CodeUnauthorized, "error.token_revoked", nil)
 		case errors.Is(err, service.ErrTOTPAlreadyEnabled):
 			h.writeAdminLoginLog(c, adminID, getAdminUsername(c), constants.AdminLoginEvent2FAEnabled, constants.AdminLoginStatusFailed, constants.AdminLoginFailAlreadyEnabled, nil)
 			shared.RespondError(c, response.CodeBadRequest, "error.totp_already_enabled", nil)
