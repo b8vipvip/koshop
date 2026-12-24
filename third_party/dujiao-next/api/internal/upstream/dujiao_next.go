@@ -7,6 +7,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"image"
+	_ "image/gif"
+	_ "image/jpeg"
+	_ "image/png"
+	"net"
+	"net/netip"
+	"net/url"
+	"strconv"
+	_ "golang.org/x/image/webp"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -21,17 +30,33 @@ import (
 
 // upstreamHTTPError 上游返回非 200 时的结构化错误
 type upstreamHTTPError struct {
-	Status  int
-	Code    string
-	Message string
-	Body    string
+    Status int
+    Code string
 }
 
 func (e *upstreamHTTPError) Error() string {
-	if e.Code != "" {
-		return fmt.Sprintf("upstream responded with status %d (%s): %s", e.Status, e.Code, e.Message)
-	}
-	return fmt.Sprintf("upstream responded with status %d: %s", e.Status, e.Body)
+    if e.Code!="" { return fmt.Sprintf("upstream responded with status %d (%s)",e.Status,e.Code) }
+    return fmt.Sprintf("upstream responded with status %d",e.Status)
+}
+
+const maxUpstreamJSONBytes int64=32<<20
+const maxUpstreamImageBytes int64=16<<20
+const maxUpstreamImagePixels int64=16_000_000
+
+func readBoundedUpstreamBody(resp *http.Response,limit int64)([]byte,error){
+    if resp.ContentLength>limit{return nil,fmt.Errorf("upstream response exceeds size limit")}
+    raw,err:=io.ReadAll(io.LimitReader(resp.Body,limit+1))
+    if err!=nil{return nil,fmt.Errorf("upstream response read failed")}
+    if int64(len(raw))>limit{return nil,fmt.Errorf("upstream response exceeds size limit")}
+    return raw,nil
+}
+
+// No signed request follows a redirect; never forward custom credential
+// headers or silently change the original signed method/destination.
+func noUpstreamRedirect(_ *http.Request,_ []*http.Request)error{return http.ErrUseLastResponse}
+func recognizedUpstreamCode(code string)string{
+    switch code{case "product_deleted","product_not_found","product_unavailable":return code}
+    return ""
 }
 
 // extractUpstreamErrorCode 从错误链中提取 upstreamHTTPError.Code
@@ -99,13 +124,10 @@ func (a *DujiaoNextAdapter) ListCategories(ctx context.Context) (*CategoryListRe
 
 // ListProducts 拉取上游商品列表
 func (a *DujiaoNextAdapter) ListProducts(ctx context.Context, opts ListProductsOpts) (*ProductListResult, error) {
-	path := fmt.Sprintf("/api/v1/upstream/products?page=%d&page_size=%d", opts.Page, opts.PageSize)
-	if opts.UpdatedAfter != nil {
-		path += "&updated_after=" + opts.UpdatedAfter.Format(time.RFC3339)
-	}
-	if opts.IncludeInactive {
-		path += "&include_inactive=true"
-	}
+    query:=url.Values{"page":{strconv.Itoa(opts.Page)},"page_size":{strconv.Itoa(opts.PageSize)}}
+    if opts.UpdatedAfter!=nil{query.Set("updated_after",opts.UpdatedAfter.Format(time.RFC3339))}
+    if opts.IncludeInactive{query.Set("include_inactive","true")}
+    path:="/api/v1/upstream/products?"+query.Encode()
 	var result ProductListResult
 	if err := a.doRequest(ctx, http.MethodGet, path, nil, &result); err != nil {
 		return nil, err
@@ -171,57 +193,70 @@ func (a *DujiaoNextAdapter) CancelOrder(ctx context.Context, orderID uint) error
 }
 
 // DownloadImage 下载图片到本地
-func (a *DujiaoNextAdapter) DownloadImage(ctx context.Context, imageURL string) (string, error) {
-	// 相对路径转绝对 URL
-	fullURL := imageURL
-	if strings.HasPrefix(imageURL, "/") {
-		fullURL = a.baseURL + imageURL
-	}
+// External image hosts are not authorized to resolve to local/private
+// networks. Resolve once and dial the validated address, retaining the URL
+// hostname for the HTTP Host and TLS certificate verification.
+func publicImageAddress(ip netip.Addr)bool{
+    ip=ip.Unmap()
+    if !ip.IsGlobalUnicast()||ip.IsPrivate()||ip.IsLoopback()||ip.IsLinkLocalUnicast(){return false}
+    if ip.Is6()&&!netip.MustParsePrefix("2000::/3").Contains(ip){return false}
+    for _,raw:=range []string{"0.0.0.0/8","100.64.0.0/10","192.0.0.0/24","192.0.2.0/24","192.88.99.0/24","198.18.0.0/15","198.51.100.0/24","203.0.113.0/24","240.0.0.0/4","2001:db8::/32","64:ff9b::/96","64:ff9b:1::/48","2001::/32","2002::/16"}{
+        if netip.MustParsePrefix(raw).Contains(ip){return false}
+    }
+    return true
+}
+func dialPublicImage(ctx context.Context,network,address string)(net.Conn,error){
+    host,port,err:=net.SplitHostPort(address);if err!=nil{return nil,err}
+    ips,err:=net.DefaultResolver.LookupNetIP(ctx,"ip",host);if err!=nil||len(ips)==0{return nil,fmt.Errorf("external image address resolution failed")}
+    for _,ip:=range ips{if !publicImageAddress(ip){return nil,fmt.Errorf("external image address not public")}}
+    dialer:=net.Dialer{Timeout:10*time.Second}
+    for _,ip:=range ips{conn,err:=dialer.DialContext(ctx,network,net.JoinHostPort(ip.String(),port));if err==nil{return conn,nil}}
+    return nil,fmt.Errorf("external image connection failed")
+}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fullURL, nil)
-	if err != nil {
-		return "", fmt.Errorf("create download request: %w", err)
-	}
-
-	resp, err := a.client.Do(req)
-	if err != nil {
-		return "", fmt.Errorf("download image: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("download image: status %d", resp.StatusCode)
-	}
-
-	// 确定文件扩展名
-	ext := filepath.Ext(imageURL)
-	if ext == "" || len(ext) > 6 {
-		ext = ".jpg"
-	}
-	// 去除 query string
-	if idx := strings.Index(ext, "?"); idx > 0 {
-		ext = ext[:idx]
-	}
-
-	filename := uuid.New().String() + ext
-	dir := filepath.Join(a.uploadsDir, "upstream")
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		return "", fmt.Errorf("create uploads dir: %w", err)
-	}
-
-	filePath := filepath.Join(dir, filename)
-	f, err := os.Create(filePath)
-	if err != nil {
-		return "", fmt.Errorf("create file: %w", err)
-	}
-	defer f.Close()
-
-	if _, err := io.Copy(f, resp.Body); err != nil {
-		return "", fmt.Errorf("write file: %w", err)
-	}
-
-	// 返回相对路径
-	return "/uploads/upstream/" + filename, nil
+func (a *DujiaoNextAdapter) DownloadImage(ctx context.Context,imageURL string)(string,error){
+    base,err:=url.Parse(a.baseURL)
+    if err!=nil||base.Host==""||base.User!=nil||(base.Scheme!="http"&&base.Scheme!="https"){return "",fmt.Errorf("invalid upstream image base")}
+    ref,err:=url.Parse(imageURL)
+    if err!=nil||ref.User!=nil{return "",fmt.Errorf("invalid image URL")}
+    target:=base.ResolveReference(ref)
+    if target.Host==""||target.User!=nil||(target.Scheme!="http"&&target.Scheme!="https"){return "",fmt.Errorf("invalid image destination")}
+    client:=*a.client
+    client.CheckRedirect=noUpstreamRedirect
+    sameOrigin:=strings.EqualFold(target.Scheme,base.Scheme)&&strings.EqualFold(target.Host,base.Host)
+    if !sameOrigin{
+        // Explicit admin-configured origin may be private. Untrusted image
+        // metadata may use public HTTPS only, with DNS/IP validation and
+        // without environment proxies or redirects.
+        if target.Scheme!="https"||(target.Port()!=""&&target.Port()!="443"){return "",fmt.Errorf("external image must use public HTTPS")}
+        transport:=&http.Transport{DialContext:dialPublicImage,TLSHandshakeTimeout:10*time.Second,ResponseHeaderTimeout:15*time.Second,IdleConnTimeout:15*time.Second}
+        defer transport.CloseIdleConnections()
+        client.Transport=transport
+    }
+    req,err:=http.NewRequestWithContext(ctx,http.MethodGet,target.String(),nil)
+    if err!=nil{return "",fmt.Errorf("create image request failed")}
+    resp,err:=client.Do(req)
+    if err!=nil{return "",fmt.Errorf("download image failed")}
+    defer resp.Body.Close()
+    if resp.StatusCode!=http.StatusOK{return "",fmt.Errorf("download image: status %d",resp.StatusCode)}
+    raw,err:=readBoundedUpstreamBody(resp,maxUpstreamImageBytes);if err!=nil{return "",err}
+    cfg,kind,err:=image.DecodeConfig(bytes.NewReader(raw))
+    if err!=nil||cfg.Width<=0||cfg.Height<=0||int64(cfg.Width)>maxUpstreamImagePixels/int64(cfg.Height){return "",fmt.Errorf("invalid or oversized raster image")}
+    var ext string
+    switch kind{case "jpeg":ext=".jpg";case "png":ext=".png";case "gif":ext=".gif";case "webp":ext=".webp";default:return "",fmt.Errorf("unsupported raster image")}
+    if _,decoded,err:=image.Decode(bytes.NewReader(raw));err!=nil||decoded!=kind{return "",fmt.Errorf("incomplete raster image")}
+    filename:=uuid.New().String()+ext
+    dir:=filepath.Join(a.uploadsDir,"upstream")
+    if err:=os.MkdirAll(dir,0755);err!=nil{return "",fmt.Errorf("create uploads dir failed")}
+    f,err:=os.CreateTemp(dir,".image-*");if err!=nil{return "",fmt.Errorf("create temporary image failed")}
+    temp:=f.Name()
+    defer os.Remove(temp)
+    if _,err:=f.Write(raw);err!=nil{_ = f.Close();return "",fmt.Errorf("write image failed")}
+    if err:=f.Chmod(0644);err!=nil{_ = f.Close();return "",fmt.Errorf("set image permissions failed")}
+    if err:=f.Sync();err!=nil{_ = f.Close();return "",fmt.Errorf("sync image failed")}
+    if err:=f.Close();err!=nil{return "",fmt.Errorf("close image failed")}
+    if err:=os.Rename(temp,filepath.Join(dir,filename));err!=nil{return "",fmt.Errorf("publish image failed")}
+    return "/uploads/upstream/"+filename,nil
 }
 
 // doRequest 发送签名请求
@@ -262,38 +297,30 @@ func (a *DujiaoNextAdapter) doRequest(ctx context.Context, method, path string, 
 		req.Header.Set("Content-Type", "application/json")
 	}
 
-	resp, err := a.client.Do(req)
+    client:=*a.client
+    client.CheckRedirect=noUpstreamRedirect
+	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("send request: %w", err)
+        if ctx.Err()!=nil{return ctx.Err()}
+		return fmt.Errorf("send upstream request failed")
 	}
 	defer resp.Body.Close()
 
-	respBody, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return fmt.Errorf("read response: %w", err)
-	}
+	respBody, err := readBoundedUpstreamBody(resp,maxUpstreamJSONBytes)
+	if err != nil { return err }
 
 	if resp.StatusCode != http.StatusOK {
-		logger.Warnw("upstream_request_error",
-			"method", method, "path", path,
-			"status", resp.StatusCode, "body", string(respBody))
-		// 尝试解析结构化错误响应
+		logger.Warnw("upstream_request_error","method",method,"status",resp.StatusCode)
 		var errPayload struct {
-			ErrorCode    string `json:"error_code"`
-			ErrorMessage string `json:"error_message"`
+			ErrorCode string `json:"error_code"`
 		}
 		_ = json.Unmarshal(respBody, &errPayload)
-		return &upstreamHTTPError{
-			Status:  resp.StatusCode,
-			Code:    errPayload.ErrorCode,
-			Message: errPayload.ErrorMessage,
-			Body:    string(respBody),
-		}
+		return &upstreamHTTPError{Status:resp.StatusCode,Code:recognizedUpstreamCode(errPayload.ErrorCode)}
 	}
 
 	if result != nil {
 		if err := json.Unmarshal(respBody, result); err != nil {
-			return fmt.Errorf("unmarshal response: %w", err)
+			return fmt.Errorf("invalid upstream response")
 		}
 	}
 
