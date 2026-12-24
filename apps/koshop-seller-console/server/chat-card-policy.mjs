@@ -25,7 +25,10 @@ export function filterOwnedOrders(orders, verifiedUserId, guestOrderIds = []) {
     if (!order || typeof order !== 'object' || !exactId(order.id)) return false
     if (userId) {
       // An explicitly present owner cannot be overridden by a nested fallback.
-      const ownerId = exactId(order.user_id ?? order.user?.id ?? order.buyer_id)
+      const nested = order.user
+      const owner = Object.hasOwn(order, 'user_id') ? order.user_id
+        : nested && typeof nested === 'object' && Object.hasOwn(nested, 'id') ? nested.id : order.buyer_id
+      const ownerId = exactId(owner)
       return ownerId === userId
     }
     return guestIds.has(exactId(order.id)) || guestIds.has(exactId(order.order_no))

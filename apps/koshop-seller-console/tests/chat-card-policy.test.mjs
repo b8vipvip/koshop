@@ -96,3 +96,18 @@ test('registered order list and card lookup share verified ownership with no gue
   assert.deepEqual(guest.guestOrderIds,['KS-101'])
   assert.deepEqual(filterOwnedOrders(orders,guest.userId,guest.guestOrderIds).map(x=>x.id),[101])
 })
+
+test('explicit null owner or nested ID cannot be substituted by another ownership field', () => {
+  const fixtures=[
+    {id:1,user_id:null,user:{id:7},buyer_id:7},
+    {id:2,user_id:undefined,user:{id:7}},
+    {id:3,user_id:'',user:{id:7}},
+    {id:4,user:{id:null},buyer_id:7},
+    {id:5,user:{id:7}},
+    {id:6,buyer_id:7},
+    {id:7,user_id:7,user:{id:8}},
+    {id:8,user_id:8,user:{id:7}},
+  ]
+  assert.deepEqual(filterOwnedOrders(fixtures,'7').map(x=>x.id),[5,6,7])
+  for(const id of [1,2,3,4,8])assert.equal(findOwnedOrder(fixtures,id,'7'),null)
+})
