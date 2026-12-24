@@ -44,6 +44,7 @@ type UserOAuthIdentityRepository interface {
 	ListByUserID(userID uint) ([]models.UserOAuthIdentity, error)
 	ListTelegramUsers(filter TelegramUserListFilter) ([]TelegramUserListItem, int64, error)
 	Create(identity *models.UserOAuthIdentity) error
+	CreateForCurrentUser(identity *models.UserOAuthIdentity, user *models.User) error
 	UpdateProfileIfCurrent(before, next *models.UserOAuthIdentity) (bool, error)
 	IsCurrent(before *models.UserOAuthIdentity) (bool, error)
 	MoveIfCurrent(before, next *models.UserOAuthIdentity, previous, target *models.User) (bool, error)
@@ -93,14 +94,11 @@ func (r *GormUserOAuthIdentityRepository) GetByUserProvider(userID uint, provide
 	if userID == 0 || provider == "" {
 		return nil, nil
 	}
-	var identity models.UserOAuthIdentity
-	if err := r.db.Where("user_id = ? AND provider = ?", userID, provider).First(&identity).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	return &identity, nil
+	var identities []models.UserOAuthIdentity
+	if err := r.db.Where("user_id = ? AND provider = ?", userID, provider).Limit(2).Find(&identities).Error; err != nil { return nil, err }
+	if len(identities) == 0 { return nil, nil }
+	if len(identities) != 1 { return nil, ErrOAuthUserProviderConflict }
+	return &identities[0], nil
 }
 
 // ListByUserID 查询用户全部第三方绑定。
@@ -179,6 +177,25 @@ func (r *GormUserOAuthIdentityRepository) Create(identity *models.UserOAuthIdent
 		return nil
 	}
 	return r.db.Create(identity).Error
+}
+
+var ErrOAuthUserProviderConflict = errors.New("OAuth account already has a provider binding")
+
+// CreateForCurrentUser checks the current account and the user/provider
+// predicate in a serializable transaction. Ordinary Create is retained for
+// fixtures/imports; authenticated binding paths must use this method.
+func (r *GormUserOAuthIdentityRepository) CreateForCurrentUser(identity *models.UserOAuthIdentity, user *models.User) error {
+    if identity == nil || user == nil || user.ID == 0 || identity.UserID != user.ID || identity.Provider != strings.ToLower(strings.TrimSpace(identity.Provider)) || identity.Provider == "" || strings.TrimSpace(identity.ProviderUserID) == "" {
+        return errors.New("invalid OAuth creation snapshot")
+    }
+    return r.db.Transaction(func(tx *gorm.DB) error {
+        var count int64
+        if err := tx.Model(&models.User{}).Where("id = ? AND email = ? AND token_version = ? AND LOWER(TRIM(status)) = ?", user.ID,user.Email,user.TokenVersion,constants.UserStatusActive).Count(&count).Error; err != nil { return err }
+        if count != 1 { return errOAuthSnapshotChanged }
+        if err := tx.Model(&models.UserOAuthIdentity{}).Where("user_id = ? AND provider = ?",user.ID,identity.Provider).Count(&count).Error;err != nil { return err }
+        if count != 0 { return ErrOAuthUserProviderConflict }
+        return tx.Create(identity).Error
+    }, &sql.TxOptions{Isolation:sql.LevelSerializable})
 }
 
 // identitySnapshot scopes a write to one observed ownership generation.
