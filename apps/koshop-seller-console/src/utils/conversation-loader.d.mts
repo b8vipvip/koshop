@@ -16,3 +16,5 @@ export function createConversationLoader(
 ): ConversationLoader
 
 export function validateSellerMessagePage(data: unknown,options?: {mode?: 'latest'|'older'|'newer';limit?: number;cursor?: number}): {items: any[]; pagination: Record<string,unknown>}
+
+export function isSellerConversationReadDenied(status: unknown): boolean

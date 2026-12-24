@@ -23,6 +23,9 @@ export function validateSellerMessagePage(data,{mode='latest',limit=50,cursor=0}
   }
   return {items:data.items,pagination:p}
 }
+export function isSellerConversationReadDenied(status){
+  return status===401||status===403||status===404
+}
 export function createConversationLoader(fetchImpl = (...args) => fetch(...args), {timeoutMs=20000} = {}) {
   let activeRequest
 
@@ -44,11 +47,21 @@ export function createConversationLoader(fetchImpl = (...args) => fetch(...args)
 
     try {
       const work=(async()=>{
-        const [conversationResponse, messagesResponse] = await Promise.all([
-          fetchImpl(`/api/koshop-seller/messages/conversations/${encodeURIComponent(chatId)}`, options),
-          fetchImpl(`/api/koshop-seller/messages/conversations/${encodeURIComponent(chatId)}/messages?limit=50`, options),
+        const read=async url=>{
+          const response=await fetchImpl(url,options)
+          // A definitive read denial is meaningful from its status alone.
+          // Don't wait for the denied body or the sibling request to finish.
+          if(!response.ok&&isSellerConversationReadDenied(response.status)){
+            throw Object.assign(new Error('当前客服无权查看此会话'),{status:response.status})
+          }
+          return {response,data:await response.json()}
+        }
+        const [conversationResult,messagesResult]=await Promise.all([
+          read(`/api/koshop-seller/messages/conversations/${encodeURIComponent(chatId)}`),
+          read(`/api/koshop-seller/messages/conversations/${encodeURIComponent(chatId)}/messages?limit=50`),
         ])
-        const [conversationData, messagesData] = await Promise.all([conversationResponse.json(),messagesResponse.json()])
+        const {response:conversationResponse,data:conversationData}=conversationResult
+        const {response:messagesResponse,data:messagesData}=messagesResult
         return {conversationResponse,messagesResponse,conversationData,messagesData}
       })()
       const {conversationResponse,messagesResponse,conversationData,messagesData}=await Promise.race([work,abortPromise])
