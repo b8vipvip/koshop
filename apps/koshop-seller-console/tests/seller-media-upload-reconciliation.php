@@ -398,3 +398,37 @@ if(getenv('KOSHOP_TEST_BUYER_READ_MYSQL')==='1'){
         PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION,PDO::ATTR_EMULATE_PREPARES=>false
     ]));
 }
+
+require_once $lhcRoot . '/modules/lhkoshopchat/media-upload-validation.php';
+$uploadProbeCalls=0;
+$probe=function($path)use(&$uploadProbeCalls){$uploadProbeCalls++;return false;};
+foreach([null,[],['error'=>[0]],['error'=>'0'],['error'=>0,'size'=>[1],'name'=>'x','tmp_name'=>'fixture'],
+         ['error'=>0,'size'=>1,'name'=>['x'],'tmp_name'=>'fixture'],['error'=>0,'size'=>1,'name'=>'x','tmp_name'=>['fixture']]] as $invalid){
+    $result=koshopValidateMediaUploadPart($invalid,'image',$probe);
+    mediaReconcileCheck(!$result['ok']&&$result['status']===422,'Malformed multipart shape must fail before file probing');
+}
+mediaReconcileCheck($uploadProbeCalls===0,'Invalid shape cannot invoke upload/file probe');
+mediaReconcileCheck(koshopValidateMediaUploadPart(['error'=>UPLOAD_ERR_INI_SIZE],'video',$probe)['status']===413,'PHP upload-size error maps to 413');
+$fixture=tempnam(sys_get_temp_dir(),'koshop-media-validation-');
+try{
+    $png=base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX1sAAAAASUVORK5CYII=');
+    file_put_contents($fixture,$png);
+    $part=['error'=>UPLOAD_ERR_OK,'name'=>'fixture.png','tmp_name'=>$fixture,'size'=>strlen($png)];
+    $checked=function($path)use($fixture){return $path===$fixture;};
+    // Actual production check never mistakes a normal local file for a PHP upload.
+    mediaReconcileCheck(koshopValidateMediaUploadPart($part,'image')['status']===422,'Non-uploaded local file must be rejected');
+    $valid=koshopValidateMediaUploadPart($part,'image',$checked);
+    mediaReconcileCheck($valid['ok']&&$valid['mime']==='image/png'&&$valid['extension']==='png','Valid MIME/actual byte count is preserved');
+    mediaReconcileCheck(koshopValidateMediaUploadPart(array_replace($part,['size'=>strlen($png)+1]),'image',$checked)['status']===422,'Reported/actual size mismatch fails');
+    mediaReconcileCheck(koshopValidateMediaUploadPart(array_replace($part,['size'=>10485761]),'image',$probe)['status']===413,'Oversize request rejected before expensive file work');
+    mediaReconcileCheck(koshopValidateMediaUploadPart($part,'video',$checked)['status']===422,'Declared video cannot masquerade as PNG');
+    mediaReconcileCheck(koshopValidateMediaUploadPart($part,'thumbnail',$checked)['status']===422,'Unsupported optional thumbnail is not accepted');
+}finally{@unlink($fixture);}
+foreach(['api.php','public.php'] as $route){
+ $source=file_get_contents($lhcRoot.'/modules/lhkoshopchat/'.$route);
+ $check=strpos($source,'koshopValidateMediaUploadPart($_FILES[\'file\']');
+ $hash=strpos($source,"hash_file('sha256',", $check);
+ $manifest=strpos($source,'koshopRegisterMediaUpload(', $check);
+ mediaReconcileCheck($check!==false&&$hash>$check&&$manifest>$hash,'Actual '.$route.' validates before hashing and manifest creation');
+}
+echo "PASS multipart shape, actual uploaded file/size/MIME and controlled failure before durable manifest.\n";
