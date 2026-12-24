@@ -219,13 +219,14 @@ $sellerStart=strpos($sellerSource,"if (\$action === 'messages') {");
 $sellerEnd=strpos($sellerSource,"if (\$action === 'read') {",$sellerStart);
 publicMessageCheck($sellerStart!==false&&$sellerEnd!==false,'Seller history route present');
 $sellerBranch=substr($sellerSource,$sellerStart,$sellerEnd-$sellerStart);
+function koshopSellerRequireCurrentReadChat($id,$operatorId){return (object)['id'=>$id];}
 function koshopMessageItem($message,$chat): array { return messageItem($message,$chat); }
 function out($payload,$status=null): never {
     $status=$status??http_response_code();
     throw new CapturedPublicMessagePage(json_encode(['payload'=>$payload,'status'=>$status],JSON_THROW_ON_ERROR));
 }
 function runSellerMessagePage($branch,$query){
-    $action='messages';$id=7;$c=(object)['id'=>7];
+    $action='messages';$id=7;$operatorId=1;$c=(object)['id'=>7];
     $_GET=$query;$_SERVER['REQUEST_METHOD']='GET';http_response_code(200);
     try{eval($branch);}catch(CapturedPublicMessagePage $r){return json_decode($r->getMessage(),true,flags:JSON_THROW_ON_ERROR);}
     throw new RuntimeException('No seller page response');

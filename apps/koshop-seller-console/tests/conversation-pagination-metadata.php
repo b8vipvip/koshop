@@ -49,7 +49,7 @@ require_once dirname($argv[1] ?? __DIR__.'/../../../third_party/live-helper-chat
 require_once dirname($argv[1] ?? __DIR__.'/../../../third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/api.php').'/conversation-filters.php';
 require_once dirname($argv[1] ?? __DIR__.'/../../../third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/api.php').'/message-page-request.php';
 $a=strpos($source, "    if (\$action === 'conversations') {");
-$b=strpos($source, '$c = erLhcoreClassModelChat::fetch($id);', $a);
+$b=strpos($source, '$c = koshopSellerRequireCurrentReadChat($id,$operatorId);', $a);
 check($a!==false && $b!==false,'Could not find endpoint branch');
 $source=substr($source,$a,$b-$a);
 for($i=1;$i<=201;$i++) erLhcoreClassModelChat::$rows[]=(object)['id'=>$i,'time'=>$i,'last_msg_id'=>$i===71?9999:$i,'latestMessageTime'=>$i===71?999:$i,'status'=>$i<=70?2:1,'user_id'=>0,'dep_id'=>0];

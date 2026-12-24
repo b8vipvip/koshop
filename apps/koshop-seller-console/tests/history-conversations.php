@@ -51,7 +51,7 @@ function historyCheck(bool $condition, string $message): void {
 
 $source = file_get_contents(dirname(__DIR__, 3) . '/third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/api.php');
 $start = strpos($source, 'if ($action === \'conversations\') {');
-$end = strpos($source, "\n\n    " . '$c = erLhcoreClassModelChat::fetch($id);', $start);
+$end = strpos($source, "\n\n    " . '$c = koshopSellerRequireCurrentReadChat($id,$operatorId);', $start);
 historyCheck($start !== false && $end !== false, 'Could not locate conversations endpoint.');
 $branch = substr($source, $start, $end - $start);
 
