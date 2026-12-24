@@ -155,7 +155,7 @@ func TestRegenerateRecoveryCodes(t *testing.T) {
 	now := time.Now().Add(31 * time.Second)
 	newCode, _ := totp.GenerateCode(setupRes.Secret, now)
 	svc.now = func() time.Time { return now }
-	regen, err := svc.RegenerateRecoveryCodes(admin.ID, newCode)
+	regen, err := svc.RegenerateRecoveryCodes(admin.ID, currentAdminChallengeVersion(t, repo, admin.ID), newCode)
 	if err != nil {
 		t.Fatalf("regenerate: %v", err)
 	}
@@ -178,7 +178,7 @@ func TestDisableWithCode(t *testing.T) {
 		t.Fatalf("enable: %v", err)
 	}
 	good, _ := totp.GenerateCode(setupRes.Secret, time.Now())
-	if err := svc.Disable(admin.ID, good, false); err != nil {
+	if err := svc.Disable(admin.ID, currentAdminChallengeVersion(t, repo, admin.ID), good, false); err != nil {
 		t.Fatalf("disable: %v", err)
 	}
 	st, _ := svc.GetStatus(admin.ID)
@@ -193,7 +193,7 @@ func TestDisableWithRecoveryCode(t *testing.T) {
 	setupRes, _ := svc.Setup(admin.ID, currentAdminChallengeVersion(t, repo, admin.ID))
 	code, _ := totp.GenerateCode(setupRes.Secret, time.Now())
 	enableRes, _ := svc.Enable(admin.ID, currentAdminChallengeVersion(t, repo, admin.ID), code)
-	if err := svc.Disable(admin.ID, enableRes.RecoveryCodes[0], true); err != nil {
+	if err := svc.Disable(admin.ID, currentAdminChallengeVersion(t, repo, admin.ID), enableRes.RecoveryCodes[0], true); err != nil {
 		t.Fatalf("disable with recovery: %v", err)
 	}
 }
