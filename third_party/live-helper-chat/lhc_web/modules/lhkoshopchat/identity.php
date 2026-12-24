@@ -72,3 +72,15 @@ function koshopPublicOrderUserId($variables, $identity) {
 
     return $verifiedId;
 }
+
+/**
+ * A guest may start without credentials. If credentials were supplied, never
+ * silently create an unbound guest conversation when identity verification
+ * fails (including an unavailable identity service).
+ */
+function koshopPublicStartIdentityStatus($authorization, $identity) {
+    if ($authorization === null || (is_string($authorization) && trim($authorization) === '')) return 200;
+    if (!is_string($authorization) || !preg_match('/^Bearer\s+([^\s]+)$/', trim($authorization))) return 401;
+    $id = is_array($identity) ? ($identity['id'] ?? null) : null;
+    return (is_string($id) || is_int($id)) && preg_match('/^[1-9][0-9]*$/D', (string)$id) === 1 ? 200 : 503;
+}
