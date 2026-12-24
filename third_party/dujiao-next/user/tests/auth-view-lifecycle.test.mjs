@@ -4,6 +4,7 @@ import { stripTypeScriptTypes } from 'node:module'
 import test from 'node:test'
 import { computed, reactive, ref, watch } from 'vue'
 import { safeAuthRedirect, safeAuthorizationUrl } from '../src/utils/authNavigation.mjs'
+import { rememberTelegramOidcIntent, consumeTelegramOidcIntent } from '../src/utils/telegramOidcIntent.mjs'
 
 function deferred(){let resolve;const promise=new Promise(yes=>{resolve=yes});return {promise,resolve}}
 function loginFixture(opts={}){
@@ -22,7 +23,7 @@ function loginFixture(opts={}){
   userAuthStore,userAuthAPI:{telegramOidcStart:async()=>({data:{data:{auth_url:'https://fixture.invalid/authorize?state=synthetic'}}}),...opts.api},
   appStore:{loadConfig:opts.loadConfig|| (async()=>{})},localStorage:{getItem:()=>null},sessionStorage:{setItem:(...x)=>calls.session.push(x),removeItem:k=>calls.session.push([k])},
   window:win,document:{createElement:()=>({attrs:{},setAttribute(k,v){this.attrs[k]=v}})},router:{push:async x=>calls.routes.push(x),replace:async x=>calls.routes.push(x)},
-  route:{query:{},path:'/auth/login'},safeAuthRedirect,safeAuthorizationUrl,debounceAsync:fn=>Object.assign(fn,{cancel(){}}),
+  route:{query:{},path:'/auth/login'},safeAuthRedirect,safeAuthorizationUrl,rememberTelegramOidcIntent,debounceAsync:fn=>Object.assign(fn,{cancel(){}}),
   email:ref('synthetic@example.invalid'),password:ref('synthetic'),rememberMe:ref(false),error:ref(''),info:ref(''),step:ref('password'),totpMode:ref('code'),
   totpCode:ref(''),recoveryCode:ref(''),challengeRemainingSeconds:ref(0),challengeTimer:null,formValidation:{validateAll:()=>true},
   captchaPayload:ref({}),turnstileToken:ref(''),imageCaptchaRef:ref(null),turnstileRef:ref(null),captchaProvider:ref('none'),loginCaptchaEnabled:ref(false),
@@ -36,11 +37,16 @@ function callbackFixture(intent, opts={}){
  const text=s.slice(s.indexOf('const loading ='),s.indexOf('</script>'))
  let mount,unmount=()=>{}
  const calls={routes:[],clears:0,bind:0,login:0}
- const store=reactive({token:intent==='bind'?'a':'',challengeToken:'',clearChallenge:()=>{calls.clears++},telegramOidcLogin:async()=>{calls.login++;return {requiresTotp:false}},...opts.store})
+ const store=reactive({token:intent==='bind'?'a':'',user:intent==='bind'?{id:1}:null,challengeToken:'',clearChallenge:()=>{calls.clears++},telegramOidcLogin:async()=>{calls.login++;return {requiresTotp:false}},...opts.store})
+ const state='A'.repeat(43)
+ const entries=new Map()
+ const sessionStorage={getItem:k=>entries.get(k)||null,setItem:(k,v)=>entries.set(k,v),removeItem:k=>entries.delete(k)}
+ if(!opts.noRecord)rememberTelegramOidcIntent(sessionStorage,'https://oauth.telegram.org/auth?state='+state,intent,intent==='bind'?'1':'',opts.redirect||'')
+ if(opts.legacyBind)sessionStorage.setItem('tg_oidc_intent','bind')
  const args={ref,onMounted:fn=>{mount=fn},onBeforeUnmount:fn=>{unmount=fn},userAuthStore:store,
   userProfileAPI:{telegramOidcBindCallback:async()=>{calls.bind++},...opts.api},
-  localStorage:{getItem:()=>store.token||null},sessionStorage:{getItem:k=>k==='tg_oidc_intent'?intent:opts.redirect||'',removeItem(){}},
-  route:reactive({query:{code:'synthetic-code',state:'synthetic-state'}}),router:{replace:async x=>calls.routes.push(x)},t:key=>key,safeAuthRedirect}
+  localStorage:{getItem:()=>store.token||null},sessionStorage,
+  route:reactive({query:{code:'synthetic-code',state:opts.mismatch?'B'.repeat(43):state}}),router:{replace:async x=>calls.routes.push(x)},t:key=>key,safeAuthRedirect,consumeTelegramOidcIntent}
  const f=new Function(...Object.keys(args),stripTypeScriptTypes(text)+'\nreturn {loading,errMsg}')(...Object.values(args))
  return {...f,store,calls,mount:()=>mount(),unmount:()=>unmount(),route:args.route}
 }
@@ -95,4 +101,27 @@ test('navigation accepts internal application paths and HTTPS provider URLs only
  for(const bad of ['//fixture.invalid','/\\fixture.invalid','/%2Ffixture.invalid','/%5Cfixture.invalid','https://fixture.invalid','/a\n'])assert.equal(safeAuthRedirect(bad),'/me/orders')
  assert.equal(safeAuthorizationUrl('https://fixture.invalid/?state=x'),'https://fixture.invalid/?state=x')
  for(const bad of ['http://fixture.invalid','https://user@fixture.invalid','javascript:alert(1)','//fixture.invalid'])assert.equal(safeAuthorizationUrl(bad),'')
+})
+
+test('callback without matching browser state never dispatches an auth or bind request',async()=>{
+ for(const intent of ['login','bind']){
+  for(const opts of [{noRecord:true},{mismatch:true}]){
+   const f=callbackFixture(intent,opts);await f.mount()
+   assert.equal(f.calls.login,0);assert.equal(f.calls.bind,0);assert.equal(f.loading.value,false)
+  }
+ }
+})
+test('bind callback from different browser account never dispatches',async()=>{
+ const f=callbackFixture('bind',{legacyBind:true});f.store.user={id:2};await f.mount()
+ assert.equal(f.calls.bind,0);assert.equal(f.loading.value,false)
+})
+
+test('current OIDC login start records matching browser state before navigating',async()=>{
+ const state='D'.repeat(43)
+ const f=loginFixture({api:{telegramOidcStart:async()=>({data:{data:{auth_url:'https://oauth.telegram.org/auth?state='+state}}})}})
+ await f.mount();await f.startTelegramOidc()
+ assert.equal(f.window.location.href,'https://oauth.telegram.org/auth?state='+state)
+ const entry=f.calls.session.find(x=>x[0]==='tg_oidc_v2_intent')
+ const record=JSON.parse(entry[1]);assert.equal(record.state,state);assert.equal(record.kind,'login')
+ f.unmount()
 })
