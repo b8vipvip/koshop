@@ -74,6 +74,9 @@ assert_seller_bff_runtime_paths() {
 verify_buyer_chat_header_runtime() {
   local url="$1"
   local origin="$2"
+  local protocol="${3:-0}"
+  local requested_headers='Content-Type, Authorization, X-Koshop-Chat-Session'
+  if [[ "$protocol" == 2 ]]; then requested_headers+=', X-Koshop-Chat-Pending-Protocol'; elif [[ "$protocol" != 0 ]]; then return 1; fi
   local headers status
   if [[ ! "$url" =~ ^https?://[^[:space:]]+$ || "$url" == *'@'* || "$url" == *'?'* || "$url" == *'#'* ||
         ! "$origin" =~ ^https?://[A-Za-z0-9.-]+(:[0-9]+)?$ ]]; then
@@ -83,14 +86,14 @@ verify_buyer_chat_header_runtime() {
   headers=$(mktemp) || return 1
   if ! status=$(curl --fail --silent --show-error --max-time 15 --proto '=http,https' \
       --request OPTIONS --header "Origin: $origin" --header 'Access-Control-Request-Method: POST' \
-      --header 'Access-Control-Request-Headers: Content-Type, Authorization, X-Koshop-Chat-Session' \
+      --header "Access-Control-Request-Headers: $requested_headers" \
       --dump-header "$headers" --output /dev/null --write-out '%{http_code}' -- "$url"); then
     rm -f "$headers"
     echo "Buyer chat runtime preflight failed; existing buyer frontend remains active." >&2
     return 1
   fi
-  if [[ "$status" != 204 ]] || ! awk -v expected="$origin" '
-    /^HTTP\// { allowed_origin=""; content_type=authorization=session_header=post_method=0; next }
+  if [[ "$status" != 204 ]] || ! awk -v expected="$origin" -v require_protocol="$protocol" '
+    /^HTTP\// { allowed_origin=""; content_type=authorization=session_header=protocol_header=post_method=0; next }
     {
       line=$0; sub(/\r$/,"",line); pos=index(line,":")
       if(!pos)next
@@ -108,10 +111,11 @@ verify_buyer_chat_header_runtime() {
           if(parts[i]=="content-type")content_type=1
           if(parts[i]=="authorization")authorization=1
           if(parts[i]=="x-koshop-chat-session")session_header=1
+          if(parts[i]=="x-koshop-chat-pending-protocol")protocol_header=1
         }
       }
     }
-    END { exit !(allowed_origin==expected && content_type && authorization && session_header && post_method) }
+    END { exit !(allowed_origin==expected && content_type && authorization && session_header && post_method && (require_protocol!="2" || protocol_header)) }
   ' "$headers"; then
     rm -f "$headers"
     echo "Buyer chat runtime has not confirmed the new header/origin; existing buyer frontend remains active." >&2
