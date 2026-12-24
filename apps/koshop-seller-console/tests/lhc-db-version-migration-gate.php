@@ -21,7 +21,7 @@ function assertMigrationGate($condition, $message) {
     }
 }
 
-$marker = "UPDATE `lh_chat_config` SET value = '358' WHERE `identifier` = 'version_updates' LIMIT 1;";
+$marker = "UPDATE `lh_chat_config` SET value = '359' WHERE `identifier` = 'version_updates' LIMIT 1;";
 $migrations = array(
     'lh_koshop_media_uploads' => array('error' => true, 'queries' => array('CREATE TABLE migration_table')),
     'update_queries' => array('error' => true, 'queries' => array('ALTER TABLE migration_table ADD COLUMN x INT', $marker)),
@@ -168,3 +168,24 @@ if(getenv('KOSHOP_TEST_INDEX_MYSQL')==='1'){
     echo "PASS actual MariaDB cache, ledger and media column metadata." . PHP_EOL;
 }
 echo "PASS existing KoShop table column, engine and primary key guard." . PHP_EOL;
+
+class RequestCollationFixtureDb {
+    public $rows=array(),$queries=array();
+    public function query($sql){$this->queries[]=$sql;return new class($this->rows){private $rows;public function __construct($rows){$this->rows=$rows;}public function fetchAll($mode){return $this->rows;}};}
+}
+$collationFixture=new RequestCollationFixtureDb();
+$validColumn=['Field'=>'request_id','Type'=>'varchar(128)','Null'=>'NO','Extra'=>'','Collation'=>'utf8mb4_unicode_ci'];
+$collationFixture->rows=[$validColumn];
+foreach(['lh_koshop_message_idempotency','lh_koshop_media_uploads'] as $table){
+    $pending=erLhcoreClassUpdate::koshopRequestIdCollationMigration($collationFixture,$table);
+    assertMigrationGate($pending['error']&&count($pending['queries'])===1&&strpos($pending['queries'][0],'COLLATE utf8mb4_bin')!==false,'Old same-charset collation must queue explicit migration');
+}
+foreach([[],[$validColumn,$validColumn],[array_replace($validColumn,['Collation'=>'latin1_swedish_ci'])],[array_replace($validColumn,['Type'=>'text'])],[array_replace($validColumn,['Default'=>'custom'])],[array_replace($validColumn,['Comment'=>'operator-owned'])]] as $invalid){
+    $collationFixture->rows=$invalid;
+    $conflict=erLhcoreClassUpdate::koshopRequestIdCollationMigration($collationFixture,'lh_koshop_message_idempotency');
+    assertMigrationGate($conflict['error']&&$conflict['queries']===[],'Ambiguous or incompatible column requires manual review, not conversion');
+}
+$collationFixture->rows=[array_replace($validColumn,['Collation'=>'utf8mb4_bin'])];
+assertMigrationGate(!erLhcoreClassUpdate::koshopRequestIdCollationMigration($collationFixture,'lh_koshop_message_idempotency')['error'],'Exact collation needs no query');
+assertMigrationGate(erLhcoreClassUpdate::DB_VERSION===359,'Exact-token schema contract requires DB359');
+echo "PASS exact request-token collation migration metadata guard.\n";
