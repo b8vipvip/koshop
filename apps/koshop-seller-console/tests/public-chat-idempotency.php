@@ -610,13 +610,15 @@ class BuyerSessionFaultDb extends PDO{
     public function beginTransaction():bool{if($this->fault==='begin-false')return false;return parent::beginTransaction();}
     public function commit():bool{if($this->fault==='commit-false')return false;if($this->fault==='committed-false'){parent::commit();return false;}return parent::commit();}
 }
-$startTail=strpos($publicSource,'pout(koshopPublicCreateSession(');
+$startTail=strpos($publicSource,'$response=koshopPublicCreateSession(');
+if($startTail===false)$startTail=strpos($publicSource,'pout(koshopPublicCreateSession(');
 if($startTail===false)$startTail=strpos($publicSource,'$c->identifier=\'koshop:\'.base64_encode');
 $startTailEnd=strpos($publicSource,'}', $startTail);
 publicIdempotencyCheck($startTail!==false&&$startTailEnd>$startTail,'Actual startup persistence/response tail exists');
 $startTailCode=substr($publicSource,$startTail,$startTailEnd-$startTail);
 function runBuyerStartPersistence($tail,$chat,$identity){
     $c=$chat;
+    $verifiedUserId=$identity['koshop_user_id']??'';
     try{eval($tail);}
     catch(BuyerStartFixtureResult $r){return ['status'=>$r->status,'payload'=>$r->payload];}
     catch(KoshopPublicIdempotencyException $e){return ['status'=>$e->httpStatus,'payload'=>['ok'=>false]];}
@@ -668,6 +670,7 @@ function verifyBuyerStartPersistence(BuyerSessionFaultDb $db,string $tail){
     $id=$reply['payload']['session']['id']??0;
     $session=$reply['payload']['session']['hash']??null;
     publicIdempotencyCheck($reply['status']===200&&$id>0&&$id!==$oldId&&$session===$chat->hash,'Only the exact new committed session succeeds');
+    publicIdempotencyCheck(($reply['payload']['verifiedBuyerId']??null)===$identity['koshop_user_id'],'Verified account receipt must match the exact committed session');
     $row=$db->query('SELECT hash,chat_variables FROM lh_chat WHERE id='.(int)$id)->fetch(PDO::FETCH_ASSOC);
     publicIdempotencyCheck($row['hash']===$session&&json_decode($row['chat_variables'],true)===$identity&&!$db->inTransaction(),'Session response matches persisted identity and committed row');
     echo "PASS buyer startup verifies exact persisted session and transaction ($driver).\n";

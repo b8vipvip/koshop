@@ -90,12 +90,13 @@ class erLhcoreClassModelChat {
     }
 }
 function pout($p, $status=200) { throw new CapturedStartResponse($p, (int)$status); }
-function pbody($maxBytes=16384) { if(isset($GLOBALS['fixtureCardBody']))return $GLOBALS['fixtureCardBody']; return ['name'=>($GLOBALS['fixtureName']??'fixture'),'source'=>($GLOBALS['fixtureSource']??'storefront'),'product'=>($GLOBALS['fixtureProduct'] ?? [])]; }
+function pbody($maxBytes=16384) { if(isset($GLOBALS['fixtureCardBody']))return $GLOBALS['fixtureCardBody']; $body=['name'=>($GLOBALS['fixtureName']??'fixture'),'source'=>($GLOBALS['fixtureSource']??'storefront'),'product'=>($GLOBALS['fixtureProduct'] ?? [])];if(array_key_exists('fixtureExpectedBuyerId',$GLOBALS))$body['expectedBuyerId']=$GLOBALS['fixtureExpectedBuyerId'];return $body; }
 function ptext($value,$maxBytes,$fallback='') { return is_scalar($value)?koshopSafeUtf8Cut(trim((string)$value),(int)$maxBytes):$fallback; }
 function purl($value,$allowRelative=true) { return (string)$value; }
 function publicProductById($id) { $GLOBALS['fixtureProductLookups']++; return null; }
 function enforcePublicLimit(...$args) {}
 function fixtureVerifyBuyerIdentity() {
+    $GLOBALS['fixtureVerifyCalls']=($GLOBALS['fixtureVerifyCalls']??0)+1;
     $fixture=$GLOBALS['fixtureVerifiedIdentity'];
     if(is_array($fixture)&&array_key_exists('fixtureResponse',$fixture))return koshopPublicRequireVerifiedIdentityResponse($fixture['fixtureResponse']);
     return $fixture;
@@ -129,6 +130,8 @@ function runFixtureStart($startBranch, $auth, $identity) {
             $read->execute([$session['id']??0]);$row=$read->fetch(PDO::FETCH_ASSOC);
             checkOwnership(is_array($row)&&$row['hash']===$session['hash']&&json_decode($row['chat_variables'],true)===erLhcoreClassModelChat::$saved[0]&&!$db->inTransaction(),
                 'Actual start route must return the committed native session identity');
+            checkOwnership(($result->payload['verifiedBuyerId']??null)===erLhcoreClassModelChat::$saved[0]['koshop_user_id'],
+                'Start receipt must confirm exact verified account of committed session, including guest');
         }else{
             checkOwnership((int)$db->query('SELECT COUNT(*) FROM lh_chat')->fetchColumn()===0,'Rejected startup must not persist a chat');
         }
@@ -165,6 +168,18 @@ checkOwnership($status === 200 && count($guest)===1 && $guest[0]['koshop_user_id
 [$status, $buyer] = runFixtureStart($startBranch, 'Bearer fixture-verified', ['id'=>'42']);
 checkOwnership($status===200 && count($buyer)===1 && $buyer[0]['koshop_user_id']==='42' && $buyer[0]['koshop_identity_verified']===1,
     'A verified buyer must create a chat carrying only the verified identity.');
+foreach(['43','042',false,null] as $wrongBuyer){
+    $GLOBALS['fixtureExpectedBuyerId']=$wrongBuyer;
+    [$status,$saved]=runFixtureStart($startBranch,'Bearer fixture-verified',['id'=>'42']);
+    checkOwnership($status===403&&$saved===[]&&$GLOBALS['fixtureProductLookups']===0,'Mismatched/invalid asserted profile must not create a server session');
+}
+$GLOBALS['fixtureExpectedBuyerId']='42';
+[$status,$saved]=runFixtureStart($startBranch,'Bearer fixture-verified',['id'=>'42']);
+checkOwnership($status===200&&$saved[0]['koshop_user_id']==='42','Matching expected buyer remains backward-compatible');
+[$status,$saved]=runFixtureStart($startBranch,null,null);
+checkOwnership($status===403&&$saved===[],'Expected account without credential cannot create a guest chat');
+unset($GLOBALS['fixtureExpectedBuyerId']);
+
 
 echo "PASS public chat order ownership: forged IDs denied; only verified matching buyer can access orders.\\n";
 
@@ -281,6 +296,46 @@ foreach($actualBuyerBranches as $action=>$branch){
 }
 unset($GLOBALS['fixtureCardBody']);
 echo "PASS verified identity denial/unavailability and mismatch preserved across actual buyer start/context/orders/order-card routes.\n";
+
+// The actual lightweight account gate must not depend on product/order
+// services. It exposes only the verified account ID for this exact chat.
+foreach([
+    ['1',['id'=>'42'],'42',200],
+    ['1',['id'=>'43'],'42',403],
+    ['1',null,'42',401],
+    ['1',['fixtureResponse'=>null],'42',503],
+    ['1',['id'=>'42'],null,400],
+    ['1',['id'=>'42'],'042',400],
+    ['0',['id'=>'42'],'42',400],
+    [['1'],['id'=>'42'],'42',400],
+] as [$flag,$fixture,$asserted,$expected]){
+    $_GET=['identity_only'=>$flag];$_SERVER['REQUEST_METHOD']='GET';$action='context';$hash='fixture-hash';$sessionRateKey='fixture';$id=1;
+    if($asserted===null)unset($_SERVER['HTTP_X_KOSHOP_EXPECTED_BUYER_ID']);else $_SERVER['HTTP_X_KOSHOP_EXPECTED_BUYER_ID']=$asserted;
+    $c=new FixtureContextChat($verifiedRaw);$GLOBALS['fixtureVerifiedIdentity']=$fixture;
+    $GLOBALS['fixtureOrderLookups']=0;$GLOBALS['fixtureVerifyCalls']=0;
+    try{eval($contextBranch);throw new RuntimeException('Identity-only gate did not return');}
+    catch(CapturedStartResponse $e){
+        checkOwnership($e->status===$expected,'Actual identity-only route status');
+        if($expected===200)checkOwnership($e->payload===['ok'=>true,'identityVerified'=>true,'buyer'=>['id'=>'42']],'Identity gate exposes no buyer metadata/order summary');
+        else checkOwnership(!isset($e->payload['buyer'])&&!isset($e->payload['product']),'Denied identity gate exposes no metadata');
+    }catch(KoshopPublicIdempotencyException $e){checkOwnership($e->httpStatus===$expected,'Unavailable identity-only verification remains unavailable');}
+    checkOwnership($GLOBALS['fixtureOrderLookups']===0&&$contextDb->query('SELECT chat_variables FROM lh_chat')->fetchColumn()===$verifiedRaw,
+        'Identity-only route cannot query order metadata or replace bound account');
+    if($expected===400)checkOwnership($GLOBALS['fixtureVerifyCalls']===0,'Invalid identity-only flag must not contact provider');
+}
+// Check the expected local profile against the provider before a formerly
+// unbound chat can be attributed to a different real account.
+$unboundRaw='{"koshop_user_id":"","koshop_starred":1}';
+$contextDb->prepare('INSERT INTO lh_chat VALUES(2,?,?,NULL)')->execute(['unbound-fixture',$unboundRaw]);
+$_GET=['identity_only'=>'1'];$_SERVER['HTTP_X_KOSHOP_EXPECTED_BUYER_ID']='42';
+$action='context';$c=new FixtureContextChat($unboundRaw);$c->id=2;$hash='unbound-fixture';$sessionRateKey='fixture';$id=2;
+$GLOBALS['fixtureVerifiedIdentity']=['id'=>'43'];
+try{eval($contextBranch);throw new RuntimeException('Wrong asserted profile bound a previously unbound chat');}
+catch(CapturedStartResponse $e){checkOwnership($e->status===403&&($e->payload['code']??null)==='CHAT_IDENTITY_MISMATCH','Provider/profile mismatch must precede session binding');}
+checkOwnership($contextDb->query('SELECT chat_variables FROM lh_chat WHERE id=2')->fetchColumn()===$unboundRaw,'Unmatched account must not bind an unbound chat');
+$_GET=[];unset($_SERVER['HTTP_X_KOSHOP_EXPECTED_BUYER_ID']);
+echo "PASS actual buyer identity-only gate with no unrelated order metadata dependency.\n";
+
 
 
 function verifyOrderBinding(PDO $db): void {

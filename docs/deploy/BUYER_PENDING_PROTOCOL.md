@@ -40,3 +40,31 @@ remain available when the write gate is enabled (their existing authorization
 and read/binding semantics are unchanged). Do not treat synthetic CI as a
 production rollout. Record the actual server gate, frontend asset version,
 browser/account and results in the release evidence.
+
+## Authenticated buyer chat identity gate
+
+Deploy the matching LHC public API before the buyer storefront. A current
+authenticated storefront verifies the exact account/chat pairing before
+restoring history, querying or sending messages, and before allocating or
+reconciling pending send tokens. For a restored session,
+`GET context?identity_only=1` uses the expected account ID in
+`X-Koshop-Expected-Buyer-Id` as a refusal check before binding and returns
+only the confirmed buyer ID and `identityVerified: true`; it must not query order or product summaries.
+The client coalesces concurrent checks and retains the verified scope in
+memory only for the same account profile, auth token, chat credential and
+live view. Never store a new token copy in chat storage. A matching new-chat
+start receipt confirms `verifiedBuyerId` and can avoid the extra round trip.
+The optional `expectedBuyerId` on start is a refusal check against the
+verified provider identity, never an assertion of authorization.
+
+A missing/unconfirmed profile, a mismatched account, or unavailable
+verification must not fall back to guest storage or start a replacement
+chat. Retain unresolved pending IDs and the previous saved session; retry
+identity verification when available. Normal anonymous chat remains
+supported, and successful identity verification is independent of later
+order-summary availability. Mixed old-server/current-client rollout fails
+closed if the required verification marker or authenticated start receipt
+is absent; publish matched frontend/backend assets and follow the existing
+rollback instructions. The current gate protects the storefront workflow;
+it does not replace the separate server-side chat-session credential or
+establish a new server-wide token authorization protocol.

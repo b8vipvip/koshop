@@ -50,7 +50,7 @@ class FixtureFileReader extends EventTarget {
 }
 const fixtureHash=(file,signal)=>sha256PublicChatFile(file,signal,{createReader:()=>new FixtureFileReader()})
 
-function fixture({ firstSession = true, secondSession = true, compress = async f => f, hash = fixtureHash, reply, pendingRows = [], sharedStorage, initialBuyerId=101, guestSession } = {}) {
+function fixture({ firstSession = true, secondSession = true, compress = async f => f, hash = fixtureHash, reply, verifyReply, pendingRows = [], sharedStorage, initialBuyerId=101, guestSession } = {}) {
   const source = readFileSync(new URL('../src/components/CustomerChatOverlay.vue', import.meta.url), 'utf8')
   const script = source.split('<script setup lang="ts">')[1].split('</script>')[0]
     .replace(/^import .*$/gm, '')
@@ -64,6 +64,9 @@ function fixture({ firstSession = true, secondSession = true, compress = async f
   if (secondSession && !localStorage.getItem(publicChatSessionKey(202))) localStorage.setItem(publicChatSessionKey(202), JSON.stringify({ id: 2, hash: 'fixture-b' }))
   localStorage.setItem('koshop_browser_id', 'fixture-browser')
   const calls = []
+  // Verification traces are separate so existing assertions on business
+  // mutations/history still measure those exact requests.
+  const verificationCalls = []
   const allocated = []
   const cleared = []
   let onIdentityChange
@@ -103,12 +106,23 @@ function fixture({ firstSession = true, secondSession = true, compress = async f
     document: { hidden: false, body: { style: {} } },
     fetch: async (url, options) => {
       const call = { action: url.pathname.split('/').at(-1), chat: url.searchParams.get('id'), requestId: url.searchParams.get('requestId'), body: options.body, signal: options.signal, queryHash:url.searchParams.get('hash'),afterId:url.searchParams.get('after_id'),beforeId:url.searchParams.get('before_id'),page:url.searchParams.get('page'),limit:url.searchParams.get('limit'),sessionHeader:new Headers(options.headers).get('X-Koshop-Chat-Session'),accountAuth:new Headers(options.headers).get('Authorization'),pendingProtocol:new Headers(options.headers).get('X-Koshop-Chat-Pending-Protocol'),redirect:options.redirect }
+      if(call.action==='context'&&url.searchParams.get('identity_only')==='1'){
+        call.expectedBuyerId=new Headers(options.headers).get('X-Koshop-Expected-Buyer-Id')
+        verificationCalls.push(call)
+        const result=verifyReply?await verifyReply(call):{ok:true,identityVerified:true,buyer:{id:String(auth.user?.id)}}
+        const status=result?.fixtureHttpStatus??200
+        return {ok:status>=200&&status<300,status,json:async()=>result}
+      }
       calls.push(call)
       const sent=typeof call.body==='string'?JSON.parse(call.body):null
       const media=call.action==='upload'?call.body?.get('file'):null
       const type=call.action==='upload'?call.body.get('type'):call.action==='send-card'?sent?.koshopType:'text'
       const message={id:900,sender:'buyer',type,content:call.action==='send'?sent?.content:'synthetic',...(media?{url:'/fixture.png',fileName:media.name,size:media.size}:{}),...(call.action==='send-card'?{card:sent}:{})}
-      const data = reply ? await reply(call) : call.action==='messages'?historyPage([]):{ ok: true, message }
+      let data = reply ? await reply(call) : call.action==='messages'?historyPage([]):{ ok: true, message }
+      // Current server start receipts confirm the verified account. Fixtures
+      // may explicitly exercise missing/wrong receipt fields.
+      if(call.action==='start'&&data?.ok===true&&data.session&&!Object.hasOwn(data,'verifiedBuyerId')&&!data.fixtureMissingVerifiedBuyerId)
+        data={...data,verifiedBuyerId:sent?.expectedBuyerId??''}
       const status = data?.fixtureHttpStatus ?? 200
       return { ok: status >= 200 && status < 300, status, json: async () => {
         if (data?.fixtureMalformedJson) throw new SyntaxError('synthetic invalid JSON')
@@ -124,7 +138,8 @@ function fixture({ firstSession = true, secondSession = true, compress = async f
     auth.token = 'fixture-token-b'
     onIdentityChange()
   }
-  return { ...component, auth, switchAccount, calls, allocated, cleared, localStorage, sessionStorage, timeouts,
+  function switchToken(token) {auth.token=token;onIdentityChange()}
+  return { ...component, auth, switchAccount, switchToken, calls, verificationCalls, allocated, cleared, localStorage, sessionStorage, timeouts,
     fireTimeout:delay=>{const item=[...timeouts.values()].find(x=>x.delay===delay);assert.ok(item,'expected bounded request timer: '+delay);item.callback()} }
 }
 
@@ -1045,7 +1060,7 @@ test('authenticated account with unresolved or invalid profile never reads guest
   f.draft.value='fixture text';await f.send()
   await f.openPicker('orders');await f.loadContext()
   await f.reconcilePendingRequests()
-  assert.equal(f.calls.length,0,'No guest credential or authenticated request before profile resolves')
+  assert.equal(f.calls.length+f.verificationCalls.length,0,'No guest credential or authenticated request before profile resolves')
   assert.deepEqual(f.allocated,[])
   assert.match(f.status.value,/身份尚未确认/)
   assert.equal(JSON.parse(f.sessionStorage.getItem('koshop_public_chat:guest')).id,91,'Guest session retained untouched')
@@ -1123,4 +1138,93 @@ test('late mismatch from prior buyer cannot quarantine the current account',asyn
  assert.equal(f.context.value.buyer.id,'202')
  await f.load()
  assert.ok(f.calls.some(c=>c.chat==='2'&&c.action==='messages'))
+})
+
+
+test('authenticated chat waits for one coalesced lightweight identity gate before history and pending allocation',async()=>{
+ const gate=deferred()
+ const f=fixture({verifyReply:()=>gate.promise})
+ const loading=f.load();f.draft.value='verified text';const sending=f.send()
+ assert.equal(f.verificationCalls.length,1)
+ assert.equal(f.verificationCalls[0].expectedBuyerId,'101')
+ assert.deepEqual(f.calls,[])
+ assert.deepEqual(f.allocated,[])
+ gate.resolve({ok:true,identityVerified:true,buyer:{id:'101'}})
+ await Promise.all([loading,sending])
+ assert.equal(f.verificationCalls.length,1)
+ assert.ok(f.calls.some(c=>c.action==='messages'))
+ assert.ok(f.calls.some(c=>c.action==='send'))
+ assert.equal(f.allocated.length,1)
+})
+
+test('temporary identity gate failure preserves saved session but blocks initial history and sends',async()=>{
+ let available=false
+ const f=fixture({verifyReply:()=>available?{ok:true,identityVerified:true,buyer:{id:'101'}}:{ok:false,fixtureHttpStatus:503,message:'fixture unavailable'}})
+ await f.start()
+ f.draft.value='do not submit';await f.send()
+ assert.deepEqual(f.calls,[])
+ assert.deepEqual(f.allocated,[])
+ assert.equal(f.session.value.id,1)
+ assert.equal(JSON.parse(f.localStorage.getItem('koshop_public_chat:user:101')).id,1)
+ available=true
+ await f.start()
+ assert.ok(f.calls.some(c=>c.action==='messages'))
+})
+
+test('valid-looking profile cannot read or send with a different verified token account',async()=>{
+ const f=fixture({verifyReply:()=>({ok:true,identityVerified:true,buyer:{id:'202'}})})
+ await f.start()
+ f.draft.value='do not submit';await f.send()
+ assert.deepEqual(f.calls,[])
+ assert.deepEqual(f.allocated,[])
+ assert.match(f.status.value,/身份与客服会话不匹配/)
+ assert.equal(f.session.value.id,1)
+})
+
+test('token change for same profile invalidates current verification and discards late old gate',async()=>{
+ const old=deferred()
+ const f=fixture({verifyReply:call=>call.accountAuth==='Bearer fixture-token-a'?old.promise:{ok:true,identityVerified:true,buyer:{id:'101'}}})
+ const oldLoad=f.load()
+ assert.equal(f.verificationCalls.length,1)
+ f.switchToken('fixture-token-rotated')
+ const fresh=f.load()
+ await fresh
+ old.resolve({ok:true,identityVerified:true,buyer:{id:'202'}})
+ await oldLoad
+ assert.equal(f.verificationCalls.length,2)
+ assert.equal(f.calls.filter(c=>c.action==='messages').length,1)
+ assert.equal(f.calls[0].accountAuth,'Bearer fixture-token-rotated')
+ assert.doesNotMatch(f.status.value,/身份与客服会话不匹配/)
+})
+
+
+test('new authenticated chat must have a matching start receipt before session persistence or history',async()=>{
+ for(const result of [
+   {ok:true,session:{id:77,hash:'new-fixture'},verifiedBuyerId:'202'},
+   {ok:true,session:{id:77,hash:'new-fixture'},fixtureMissingVerifiedBuyerId:true},
+ ]){
+  const f=fixture({firstSession:false,reply:call=>call.action==='start'?result:historyPage([])})
+  await f.start()
+  assert.equal(JSON.parse(f.calls[0].body).expectedBuyerId,'101')
+  assert.deepEqual(f.calls.map(c=>c.action),['start'])
+  assert.equal(f.session.value,null)
+  assert.equal(f.localStorage.getItem('koshop_public_chat:user:101'),null)
+  assert.deepEqual(f.verificationCalls,[])
+ }
+ const good=fixture({firstSession:false,reply:call=>call.action==='start'?{ok:true,session:{id:78,hash:'valid-fixture'},verifiedBuyerId:'101'}:call.action==='messages'?historyPage([]):{ok:true,buyer:{id:'101'}}})
+ await good.start()
+ assert.equal(good.session.value.id,78)
+ assert.equal(JSON.parse(good.localStorage.getItem('koshop_public_chat:user:101')).id,78)
+ assert.equal(good.verificationCalls.length,0,'Verified current start receipt avoids repeating identity I/O')
+})
+
+
+test('credential-free guest chat keeps its separate session and does not call account verification',async()=>{
+ const f=fixture({initialBuyerId:null,guestSession:{id:91,hash:'guest-fixture'}})
+ f.auth.isAuthenticated=false
+ f.switchToken('')
+ await f.start()
+ assert.equal(f.session.value.id,91)
+ assert.deepEqual(f.verificationCalls,[])
+ assert.ok(f.calls.some(c=>c.action==='messages'&&c.chat==='91'&&c.sessionHeader==='guest-fixture'&&!c.accountAuth))
 })
