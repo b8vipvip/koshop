@@ -111,3 +111,15 @@ test('explicit null owner or nested ID cannot be substituted by another ownershi
   assert.deepEqual(filterOwnedOrders(fixtures,'7').map(x=>x.id),[5,6,7])
   for(const id of [1,2,3,4,8])assert.equal(findOwnedOrder(fixtures,id,'7'),null)
 })
+
+test('order ownership and selected card IDs use exact native positive uint64',()=>{
+ const max='18446744073709551615',overflow='18446744073709551616'
+ const rows=[{id:max,user_id:max,order_no:'MAX'},{id:'8',user_id:overflow,order_no:'OVER'},{id:'01',user_id:max,order_no:'ALIAS'}]
+ assert.deepEqual(verifiedOrderScope({koshop_user_id:overflow,koshop_identity_verified:1,koshop_guest_order_ids:['MAX']}),{allowed:false,userId:'',guestOrderIds:[]})
+ assert.deepEqual(filterOwnedOrders(rows,max).map(row=>row.id),[max])
+ assert.deepEqual(filterOwnedOrders(rows,overflow,['MAX']),[])
+ assert.equal(findOwnedOrder(rows,' '+max,max),null)
+ assert.equal(findOwnedOrder(rows,max,max)?.id,max)
+ assert.equal(buildVerifiedProductCard({productId:' 9'},{id:9,title:'fixture'}),null)
+ assert.equal(buildVerifiedOrderCard({orderId:' 101'},{id:101,orderNo:'fixture',productTitle:'fixture',amount:'1.00',statusText:'paid'}),null)
+})
