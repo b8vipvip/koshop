@@ -51,6 +51,7 @@ type UserRepository interface {
 	UpdateTOTPEnabledIfCurrent(id uint, tokenVersion uint64, pendingSecret string, pendingExpiry, checkedAt time.Time, encSecret string, enabledAt time.Time, recoveryCodesJSON string) (bool, error)
 	ReplaceRecoveryCodesIfCurrent(userID uint, expectedJSON string, enabledAt time.Time, tokenVersion uint64, replacementJSON string) (bool, error)
 	ClearTOTP(userID uint) error
+	ClearTOTPIfCurrent(id uint, version uint64, enabledAt time.Time, secret string) (bool,error)
 }
 
 // GormUserRepository GORM 实现
@@ -456,5 +457,20 @@ func (r *GormUserRepository) UpdateTOTPPendingIfCurrent(id uint, version uint64,
     q=q.Where("LOWER(TRIM(status)) = ?",constants.UserStatusActive)
     if previousExpiry == nil { q=q.Where("totp_pending_expires_at IS NULL") } else { q=q.Where("totp_pending_expires_at = ?",*previousExpiry) }
     result:=q.Updates(map[string]interface{}{"totp_pending_secret":secret,"totp_pending_expires_at":expiry})
+    return result.RowsAffected==1,result.Error
+}
+
+// ClearTOTPIfCurrent is the self-service disable boundary. A valid code from
+// an old enrollment must never clear a replacement enrollment.
+func (r *GormUserRepository) ClearTOTPIfCurrent(id uint,version uint64,enabledAt time.Time,secret string)(bool,error){
+    if id==0||enabledAt.IsZero()||secret==""{return false,errors.New("invalid active TOTP snapshot")}
+    now:=time.Now()
+    q:=r.db.Model(&models.User{}).Where("id = ? AND token_version = ? AND totp_enabled_at = ? AND totp_secret = ?",id,version,enabledAt,secret)
+    q=q.Where("LOWER(TRIM(status)) = ?",constants.UserStatusActive)
+    result:=q.Updates(map[string]interface{}{
+        "totp_secret":"","totp_enabled_at":nil,"totp_pending_secret":"","totp_pending_expires_at":nil,"recovery_codes":"",
+        "token_version":gorm.Expr("token_version + 1"),
+        "token_invalid_before":gorm.Expr("CASE WHEN token_invalid_before IS NULL OR token_invalid_before < ? THEN ? ELSE token_invalid_before END",now,now),
+    })
     return result.RowsAffected==1,result.Error
 }
