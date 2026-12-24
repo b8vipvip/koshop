@@ -340,3 +340,10 @@ $caseDb->exec("UPDATE lh_chat SET hash='rotated' WHERE id=7");
 try{koshopPublicReplayCommittedCard($caseDb,7,$cardAlias,$caseIntent,$caseAuth);throw new RuntimeException('Rotated session learned token collision');}
 catch(KoshopPublicIdempotencyException $e){publicIdempotencyCheck($e->httpStatus===403,'Card preflight authorization precedes token comparison');}
 echo "PASS exact buyer card preflight token and current session protection.\n";
+foreach ([true,null,0,-1,1.0,' 42','042','+42','1e2','sku-42',"42\n",'18446744073709551616'] as $invalid){
+    foreach (['product_card'=>'productId','order_card'=>'orderId'] as $type=>$field)
+        publicIdempotencyCheck(koshopPublicCardIntent(['koshopType'=>$type,$field=>$invalid])===null,'Malformed native card ID cannot normalize to selected intent');
+}
+foreach (['product_card'=>'productId','order_card'=>'orderId'] as $type=>$field)
+    publicIdempotencyCheck(koshopPublicCardIntent(['koshopType'=>$type,$field=>'18446744073709551615'])===['type'=>$type,'id'=>'18446744073709551615'],'Exact native uint64 intent remains valid');
+echo "PASS strict native card intent.\n";
