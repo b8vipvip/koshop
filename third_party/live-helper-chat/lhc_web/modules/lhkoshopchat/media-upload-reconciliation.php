@@ -34,6 +34,9 @@ function koshopMediaUploadGuardName($uploadId)
 
 function koshopRegisterMediaUpload(PDO $db, $chatId, $requestId, $fileName, $thumbnailName = null, $now = null, $uploadDir = null)
 {
+    // A manifest must be durable before caller moves any uploaded files.
+    // Never create a guard or insert into a caller-owned transaction.
+    if ($db->inTransaction()) throw new RuntimeException('Media manifest requires an independent committed insert');
     $now = $now === null ? time() : (int)$now;
     $uploadId = bin2hex(random_bytes(16));
     $directory = is_string($uploadDir) && is_dir($uploadDir) ? realpath($uploadDir) : false;
@@ -53,13 +56,16 @@ function koshopRegisterMediaUpload(PDO $db, $chatId, $requestId, $fileName, $thu
         throw $e;
     }
     fclose($guardHandle);
+    $insertAttempted = false;
     try {
         $stmt = $db->prepare(
             'INSERT INTO lh_koshop_media_uploads ' .
             '(upload_id, chat_id, request_id, file_name, thumbnail_name, state, created_at, updated_at) ' .
             'VALUES (:upload_id, :chat_id, :request_id, :file_name, :thumbnail_name, 0, :created_at, :updated_at)'
         );
-        $stmt->execute(array(
+        if ($stmt === false) throw new RuntimeException('Unable to prepare media upload manifest');
+        $insertAttempted = true;
+        if ($stmt->execute(array(
             ':upload_id' => $uploadId,
             ':chat_id' => (int)$chatId,
             ':request_id' => (string)$requestId,
@@ -67,9 +73,33 @@ function koshopRegisterMediaUpload(PDO $db, $chatId, $requestId, $fileName, $thu
             ':thumbnail_name' => $thumbnailName !== null ? (string)$thumbnailName : null,
             ':created_at' => $now,
             ':updated_at' => $now,
-        ));
+        )) !== true || $stmt->rowCount() !== 1 || $db->inTransaction()) {
+            throw new RuntimeException('Media upload manifest insert was not confirmed durable');
+        }
     } catch (Throwable $e) {
-        @unlink($guardPath);
+        // Preparation failure did not attempt an insert. Once execute was
+        // attempted, a lost acknowledgment is ambiguous: keep the guard
+        // unless a successful authoritative lookup proves no row exists.
+        $removeGuard = !$insertAttempted;
+        if ($insertAttempted) {
+            try {
+                if (!$db->inTransaction()) {
+                    $lookup = $db->prepare('SELECT upload_id FROM lh_koshop_media_uploads WHERE upload_id = ? LIMIT 1');
+                    if ($lookup !== false && $lookup->execute(array($uploadId)) === true) {
+                        $row = $lookup->fetch(PDO::FETCH_ASSOC);
+                        $removeGuard = $row === false && $lookup->errorCode() === '00000';
+                    }
+                }
+            } catch (Throwable $lookupError) {
+                // Retain the guard and any committed row for later recovery.
+            }
+        }
+        if ($removeGuard) {
+            if (!koshopRemoveMediaUploadGuard($directory, $uploadId))
+                error_log('[koshopchat] Failed media manifest guard cleanup deferred: ' . $uploadId);
+        } else {
+            error_log('[koshopchat] Media manifest insert unconfirmed; guard retained: ' . $uploadId);
+        }
         throw $e;
     }
     return $uploadId;
