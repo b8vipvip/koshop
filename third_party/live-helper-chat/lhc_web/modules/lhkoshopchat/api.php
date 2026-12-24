@@ -222,49 +222,47 @@ function koshopMessageSender($m) {
  * 卖家后台打开/读取/发送消息时，自动把会话切换为 Active。
  */
 function koshopAutoAcceptChat($c, $sellerName = 'admin', $operatorId = 0) {
+    // Every caller has a fresh, locked chat in the send/read transaction.
+    // Failure to persist acceptance must abort that transaction before any
+    // message or read acknowledgement can be committed.
+    $db=ezcDbInstance::get();
+    $chatId=koshopOperatorNonNegativeId($c->id??null);
+    $operator=koshopOperatorNonNegativeId($operatorId);
+    $status=koshopOperatorNonNegativeId($c->status??null);
+    $owner=koshopOperatorNonNegativeId($c->user_id??null);
+    $informed=koshopOperatorNonNegativeId($c->support_informed??null);
+    if(!$db->inTransaction()||!$chatId||!$operator||$status===null||$owner===null||$informed===null)
+        throw new KoshopIdempotencyException(503,'接待状态暂不可用，请稍后重试。');
+    $expectedStatus=$status===0?1:$status;
+    $expectedOwner=$owner===0?$operator:$owner;
+    $columns=array();
+    if($status!==$expectedStatus){$c->status=$expectedStatus;$columns[]='status';}
+    if($owner!==$expectedOwner){
+        $c->user_id=$expectedOwner;
+        // Native LHC's user is a virtual model property, not a name column.
+        // Forget a cached old owner without replacing the model with text.
+        unset($c->user);
+        $columns[]='user_id';
+    }
+    if($informed!==1){$c->support_informed=1;$columns[]='support_informed';}
+    if(!$columns)return;
     try {
-        $changed = false;
-
-        if ((int)koshopSafeProp($c, 'status', 0) === 0) {
-            $c->status = 1; // 0 Pending, 1 Active, 2 Closed
-            $changed = true;
-        }
-
-        if ((int)koshopSafeProp($c, 'user_id', 0) === 0 && (int)$operatorId > 0) {
-            $c->user_id = (int)$operatorId;
-            $changed = true;
-        }
-
-        try {
-            $c->user = $sellerName;
-            $changed = true;
-        } catch (Throwable $e) {}
-
-        try {
-            if ((int)koshopSafeProp($c, 'accept_time', 0) === 0) {
-                $c->accept_time = time();
-                $changed = true;
-            }
-        } catch (Throwable $e) {}
-
-        try {
-            $c->support_informed = 1;
-            $changed = true;
-        } catch (Throwable $e) {}
-
-        if ($changed) {
-            try {
-                $c->updateThis();
-            } catch (Throwable $e) {
-                try {
-                    $c->saveThis();
-                } catch (Throwable $fallbackError) {
-                    error_log('[koshopchat] Failed to persist auto-accepted chat state; updateThis: ' . $e->getMessage() . '; saveThis: ' . $fallbackError->getMessage());
-                }
-            }
-        }
-    } catch (Throwable $e) {
-        error_log('[koshopchat] Failed to auto-accept queued chat: ' . $e->getMessage());
+        // Do not fall back to a broad save or silently discard storage errors.
+        // Native updateThis is void, so confirm the actual selected columns
+        // from the same PDO transaction before continuing.
+        if($c->updateThis(array('update'=>$columns))===false)
+            throw new RuntimeException('Could not update accepted chat');
+        $stmt=$db->prepare('SELECT status,user_id,support_informed FROM lh_chat WHERE id=? LIMIT 1');
+        if(!$stmt||$stmt->execute(array($chatId))!==true)throw new RuntimeException('Could not verify accepted chat');
+        $row=$stmt->fetch(PDO::FETCH_ASSOC);
+        if(!is_array($row)||($stmt->errorCode()!==null&&$stmt->errorCode()!=='00000')
+            ||koshopOperatorNonNegativeId($row['status']??null)!==$expectedStatus
+            ||koshopOperatorNonNegativeId($row['user_id']??null)!==$expectedOwner
+            ||koshopOperatorNonNegativeId($row['support_informed']??null)!==1)
+            throw new RuntimeException('Accepted chat state not persisted');
+    }catch(Throwable $e){
+        error_log('[koshopchat] Could not persist or verify seller chat acceptance');
+        throw new KoshopIdempotencyException(503,'接待状态暂不可用，请稍后重试。');
     }
 }
 
