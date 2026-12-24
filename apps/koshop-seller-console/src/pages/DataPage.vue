@@ -64,7 +64,7 @@
             <small>{{recordSub(x)}}</small>
           </div>
           <div>
-            <b>{{kind==='finance'?financeRecordMoney(x):kind==='products'?summaryMoney(x.price):'¥'+(x.payAmount || x.amount || '0.00')}}</b>
+            <b>{{kind==='finance'?financeRecordMoney(x):kind==='products'?summaryMoney(x.price):financeRecordMoney({amount:x.amount,currency:x.currency})}}</b>
             <span>{{x.statusText}}</span>
             <small>{{x.createdAt}}</small>
           </div>
@@ -102,15 +102,17 @@ const totalPages=computed(()=>Math.max(1,Math.ceil((Number(pagination.value.tota
 const keyword=ref('')
 const status=ref('')
 
-const statuses=[
+const statuses=computed(()=>props.kind==='orders'?[
   ['待付款','pending_payment'],
-  ['待发货','pending_delivery'],
+  ['已支付','paid'],
+  ['发货中','fulfilling'],
+  ['部分发货','partially_delivered'],
   ['已发货','delivered'],
   ['已完成','completed'],
-  ['已关闭','closed'],
-  ['上架','on_sale'],
-  ['下架','off_sale']
-]
+  ['已关闭','canceled'],
+  ['部分退款','partially_refunded'],
+  ['已退款','refunded']
+]:props.kind==='products'?[['上架','on_sale'],['下架','off_sale']]:[])
 
 const empty=props.kind==='orders'?'暂无订单':props.kind==='products'?'暂无商品':'暂无财务记录'
 const placeholder=computed(()=>props.kind==='products'?'搜索商品名称':props.kind==='orders'?'搜索订单号、买家或商品':'搜索订单号')
@@ -145,7 +147,9 @@ const detailRows=computed(()=>{
         buyerName:'买家',
         buyerContact:'联系方式',
         productTitle:'商品',
-        payAmount:'支付金额',
+        amount:'订单金额',
+        payAmount:'原支付金额',
+        refundedAmount:'已退款金额',
         statusText:'状态',
         deliveryStatus:'发货状态',
         createdAt:'创建时间',
@@ -154,7 +158,7 @@ const detailRows=computed(()=>{
       }
 
   return Object.entries(map)
-    .map(([key,label])=>({key,label,value:key==='stock'?stockLabel(d[key]):formatValue(d[key])}))
+    .map(([key,label])=>({key,label,value:key==='stock'?stockLabel(d[key]):props.kind==='orders'&&['amount','payAmount','refundedAmount'].includes(key)?financeRecordMoney({amount:d[key],currency:d.currency}):formatValue(d[key])}))
     .filter(x=>x.value!==''&&x.value!==undefined&&x.value!==null)
 })
 
