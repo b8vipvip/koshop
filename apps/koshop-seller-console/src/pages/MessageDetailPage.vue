@@ -155,6 +155,7 @@ async function loadChoices() {
   const controller = new AbortController()
   choicesController = controller
   const sequence = ++choicesSequence
+  choices.value = []
   const timeout = window.setTimeout(() => controller.abort(), 10000)
   const query = kind === 'products' && keyword.value.trim()
     ? '?keyword=' + encodeURIComponent(keyword.value.trim())
@@ -165,8 +166,9 @@ async function loadChoices() {
     })
     const data = await response.json().catch(() => ({}))
     if (controller.signal.aborted || sequence !== choicesSequence || route.value.chatId !== id || picker.value !== kind) return
-    if (!response.ok || !data.ok) throw new Error(data.message || '列表加载失败')
-    choices.value = data.items || []
+    if (!response.ok || data.ok!==true) throw new Error(data.message || '列表加载失败')
+    if (!Array.isArray(data.items) || data.items.some((item:any)=>!item || typeof item!=='object' || Array.isArray(item) || !(typeof item.id==='string' && item.id.trim()!=='' || Number.isSafeInteger(item.id) && item.id>0))) throw new Error('卡片列表返回异常，请重试')
+    choices.value = data.items
     error.value = ''
   } catch (e: any) {
     if (e?.name !== 'AbortError' && sequence === choicesSequence && route.value.chatId === id) {
@@ -193,7 +195,10 @@ function appendMessages(incoming: any[], forceScroll = false, advanceCursor = fa
 
 async function sendCard(item: any) {
   const id = route.value.chatId
-  if (!id || sendingCard.value) return
+  if (!id || sendingCard.value || readOnly.value || !['products','orders'].includes(picker.value)) return
+  const viewOwner=readViewGeneration
+  const pickerOwner=choicesSequence
+  const isCurrent=()=>route.value.chatId===id && readViewGeneration===viewOwner && !readOnly.value
   sendingCard.value = true
   const operation = beginOperation(15000)
   let responseStatus: number | undefined
@@ -245,10 +250,20 @@ async function sendCard(item: any) {
       throw new Error('发送结果尚未确认')
     }
     clearIdempotencyKey(id, 'card', requestPayload, requestId)
-    if (route.value.chatId === id) {
-      picker.value = ''
-      choices.value = []
-      if (data.message) appendMessages([data.message], true, false)
+    if (isCurrent()) {
+      const newerPicker=choicesSequence!==pickerOwner
+      if (!newerPicker) {
+        choicesSequence++
+        choicesController?.abort()
+        choicesController=undefined
+        picker.value = ''
+        choices.value = []
+      }
+      if (data.message) {
+        const newerPickerError=newerPicker?error.value:undefined
+        appendMessages([data.message], true, false)
+        if (newerPickerError!==undefined) error.value=newerPickerError
+      }
     }
   } catch (e: any) {
     const blockedBeforeSend = !requestId && e?.code === 'IDEMPOTENCY_STORAGE_UNAVAILABLE'
@@ -256,7 +271,7 @@ async function sendCard(item: any) {
     if (!uncertain && e?.name !== 'AbortError') {
       if (requestId) clearIdempotencyKey(id, 'card', requestPayload, requestId)
     }
-    if (route.value.chatId === id) {
+    if (isCurrent()) {
       if (uncertain) {
         error.value = uncertainMessageRequestText('卡片发送')
         void reconcilePendingSends(id, 3)
