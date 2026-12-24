@@ -43,6 +43,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { walletAPI } from '../../api'
 import { useAppStore } from '../../stores/app'
+import { useUserAuthStore } from '../../stores/userAuth'
 import type { PageAlert } from '../../utils/alerts'
 import { amountToCents, basisPointsToPercent, calculateFeeCents, centsToAmount, rateToBasisPoints } from '../../utils/money'
 import WalletBalanceCard from '../../components/wallet/WalletBalanceCard.vue'
@@ -53,6 +54,7 @@ const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
 const appStore = useAppStore()
+const userAuthStore = useUserAuthStore()
 
 const loading = ref(true)
 const recharging = ref(false)
@@ -76,6 +78,39 @@ const rechargeForm = reactive({
   channelId: 0,
   remark: '',
 })
+
+let walletEpoch = 0
+let rechargeFormEpoch = 0
+watch(() => [rechargeForm.amount, rechargeForm.channelId, rechargeForm.remark], () => { rechargeFormEpoch++ }, { flush: 'sync' })
+let walletDisposed = false
+let walletMounted = false
+let balanceOwner: symbol | null = null
+let transactionsOwner: symbol | null = null
+const captureWalletView = () => {
+  const epoch = walletEpoch
+  const token = userAuthStore.token
+  return () => !walletDisposed && !!token && token === userAuthStore.token
+    && token === localStorage.getItem('user_token') && epoch === walletEpoch
+}
+const invalidateWalletView = () => {
+  walletEpoch++
+  balanceOwner = null
+  transactionsOwner = null
+  channelFetchSeq.value++
+  if (channelFetchTimer.value !== null) window.clearTimeout(channelFetchTimer.value)
+  channelFetchTimer.value = null
+  channelLoading.value = false
+  channelsResolvedAmount.value = ''
+  channels.value = []
+  wallet.value = null
+  transactions.value = []
+  pagination.value = { page: 1, page_size: 20, total: 0, total_page: 1 }
+  loading.value = false
+  walletAlert.value = null
+  rechargeForm.amount = ''
+  rechargeForm.channelId = 0
+  rechargeForm.remark = ''
+}
 
 const hasChannels = computed(() => {
   const amount = rechargeForm.amount.trim()
@@ -191,10 +226,12 @@ const selectedChannelAmountHint = computed(() => {
 })
 
 const loadPaymentChannels = async (seq: number, amount: string) => {
-  if (seq !== channelFetchSeq.value) return
+  const current = captureWalletView()
+  const owns = () => current() && seq === channelFetchSeq.value && rechargeForm.amount.trim() === amount
+  if (!owns()) return
   const amountCents = amountToCents(amount)
   if (!amount || amountCents === null || amountCents <= 0) {
-    if (seq !== channelFetchSeq.value) return
+    if (!owns()) return
     channels.value = []
     channelsResolvedAmount.value = ''
     return
@@ -202,14 +239,14 @@ const loadPaymentChannels = async (seq: number, amount: string) => {
 
   try {
     const response = await walletAPI.getPaymentChannels(amount)
-    if (seq !== channelFetchSeq.value) return
+    if (!owns()) return
     const list = Array.isArray(response.data.data) ? response.data.data : []
     channels.value = normalizeChannels(list, amountCents)
   } catch {
-    if (seq !== channelFetchSeq.value) return
+    if (!owns()) return
     channels.value = []
   } finally {
-    if (seq === channelFetchSeq.value) {
+    if (owns()) {
       channelsResolvedAmount.value = amount
       channelLoading.value = false
     }
@@ -217,6 +254,7 @@ const loadPaymentChannels = async (seq: number, amount: string) => {
 }
 
 const scheduleLoadPaymentChannels = () => {
+  if (!captureWalletView()()) return
   const amount = rechargeForm.amount.trim()
   const amountCents = amountToCents(amount)
   if (!amount || amountCents === null || amountCents <= 0) {
@@ -274,27 +312,42 @@ const selectedChannelFeeAmountDisplay = computed(() => {
 const balanceDisplay = computed(() => formatMoney(wallet.value?.balance, String(appStore.config?.currency || 'CNY')))
 
 const loadWallet = async () => {
-  const response = await walletAPI.account()
-  wallet.value = response.data.data
+  const scope = captureWalletView()
+  if (!scope()) return
+  const owner = Symbol()
+  balanceOwner = owner
+  try {
+    const response = await walletAPI.account()
+    if (scope() && balanceOwner === owner) wallet.value = response.data.data
+  } catch (error) {
+    if (scope() && balanceOwner === owner) throw error
+  } finally {
+    if (balanceOwner === owner) balanceOwner = null
+  }
 }
 
 const loadTransactions = async (page = 1) => {
+  const scope = captureWalletView()
+  if (!scope()) return
+  const owner = Symbol()
+  transactionsOwner = owner
+  const current = () => scope() && transactionsOwner === owner
   loading.value = true
   try {
-    const response = await walletAPI.transactions({
-      page,
-      page_size: pagination.value.page_size,
-    })
+    const response = await walletAPI.transactions({ page, page_size: pagination.value.page_size })
+    if (!current()) return
     transactions.value = response.data.data || []
     pagination.value = response.data.pagination || pagination.value
   } catch {
-    transactions.value = []
+    if (current()) transactions.value = []
   } finally {
-    loading.value = false
+    if (current()) { transactionsOwner = null; loading.value = false }
   }
 }
 
 const handleRecharge = async () => {
+  const current = captureWalletView()
+  if (!current() || recharging.value) return
   walletAlert.value = null
   const amount = rechargeForm.amount.trim()
   const amountCents = amountToCents(amount)
@@ -305,7 +358,8 @@ const handleRecharge = async () => {
     }
     return
   }
-  if (!Number.isFinite(rechargeForm.channelId) || rechargeForm.channelId <= 0) {
+  if (channelLoading.value || channelsResolvedAmount.value !== amount || !selectedChannel.value
+    || !Number.isSafeInteger(rechargeForm.channelId) || rechargeForm.channelId <= 0) {
     walletAlert.value = {
       level: 'warning',
       message: t('personalCenter.wallet.errors.channelRequired'),
@@ -320,13 +374,21 @@ const handleRecharge = async () => {
     return
   }
 
+  const channelId = rechargeForm.channelId
+  const remark = rechargeForm.remark
+  const formEpoch = rechargeFormEpoch
   recharging.value = true
   try {
     const response = await walletAPI.recharge({
       amount,
-      channel_id: rechargeForm.channelId,
-      remark: rechargeForm.remark.trim() || undefined,
+      channel_id: channelId,
+      remark: remark.trim() || undefined,
     })
+    if (!current()) return
+    if (formEpoch !== rechargeFormEpoch || amount !== rechargeForm.amount.trim() || channelId !== rechargeForm.channelId || remark !== rechargeForm.remark) {
+      walletAlert.value = { level: 'success', message: t('personalCenter.wallet.createPaymentSuccess') }
+      return
+    }
     const payload = response.data.data || {}
     const rechargeNo = payload?.recharge?.recharge_no || payload?.recharge_no || ''
     rechargeForm.amount = ''
@@ -340,7 +402,7 @@ const handleRecharge = async () => {
       }
     }
   } catch (err: any) {
-    walletAlert.value = {
+    if (current()) walletAlert.value = {
       level: 'error',
       message: err?.message || t('personalCenter.wallet.errors.rechargeFailed'),
     }
@@ -355,10 +417,13 @@ const changePage = (page: number) => {
 }
 
 const refreshCurrentPage = async () => {
-  await Promise.all([
-    loadWallet(),
-    loadTransactions(pagination.value.page),
-  ])
+  const current = captureWalletView()
+  if (!current()) return
+  try {
+    await Promise.all([loadWallet(), loadTransactions(pagination.value.page)])
+  } catch (err: any) {
+    if (current()) walletAlert.value = { level: 'error', message: err?.message || t('personalCenter.wallet.errors.loadFailed') }
+  }
 }
 
 // 支付网关回调可能带 recharge_no 回到 /me/wallet，重定向到充值详情页
@@ -372,19 +437,22 @@ const redirectRechargeReturn = () => {
   }
 }
 
-const initialize = async () => {
+const initialize = async (allowReturnRedirect = true) => {
+  const current = captureWalletView()
+  if (!current()) return
   walletAlert.value = null
   try {
     if (!appStore.config) {
       await appStore.loadConfig()
     }
+    if (!current()) return
     await Promise.all([
       loadWallet(),
       loadTransactions(),
     ])
-    redirectRechargeReturn()
+    if (current() && allowReturnRedirect) redirectRechargeReturn()
   } catch (err: any) {
-    walletAlert.value = {
+    if (current()) walletAlert.value = {
       level: 'error',
       message: err?.message || t('personalCenter.wallet.errors.loadFailed'),
     }
@@ -414,11 +482,20 @@ watch(
   { immediate: true }
 )
 
+watch(() => userAuthStore.token, () => {
+  invalidateWalletView()
+  if (walletMounted) void initialize(false)
+}, { flush: 'sync' })
+
 onMounted(() => {
+  walletMounted = true
   void initialize()
 })
 
 onUnmounted(() => {
+  walletDisposed = true
+  walletMounted = false
+  invalidateWalletView()
   channelFetchSeq.value += 1
   if (channelFetchTimer.value) {
     window.clearTimeout(channelFetchTimer.value)
