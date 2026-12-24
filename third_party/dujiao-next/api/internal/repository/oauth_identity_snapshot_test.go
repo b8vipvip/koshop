@@ -1,6 +1,8 @@
 package repository
 
 import (
+	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -62,4 +64,36 @@ func TestOAuthUnbindRetiresCredentialVersionAndRemovesOnlyCurrentBinding(t *test
 	if err!=nil||current!=nil{t.Fatal("identity not removed")}
 	var currentUser models.User
 	if err:=db.First(&currentUser,user.ID).Error;err!=nil||currentUser.TokenVersion!=user.TokenVersion+1{t.Fatal("unbind did not retire previous credentials")}
+}
+
+func TestOAuthCreateRejectsStaleAccountAndMultipleProviderBindings(t *testing.T) {
+    repo,db:=setupOAuthSnapshotTest(t)
+    user:=&models.User{Email:"create-oauth@example.invalid",PasswordHash:"synthetic",Status:constants.UserStatusActive}
+    if err:=db.Create(user).Error;err!=nil{t.Fatal(err)}
+    if err:=db.Model(&models.User{}).Where("id = ?",user.ID).Update("token_version",user.TokenVersion+1).Error;err!=nil{t.Fatal(err)}
+    first:=&models.UserOAuthIdentity{UserID:user.ID,Provider:"telegram",ProviderUserID:"fixture-first"}
+    if err:=repo.CreateForCurrentUser(first,user); !errors.Is(err,errOAuthSnapshotChanged) { t.Fatalf("stale creation result: %v",err) }
+    if err:=db.First(user,user.ID).Error;err!=nil{t.Fatal(err)}
+    if err:=repo.CreateForCurrentUser(first,user);err!=nil{t.Fatal(err)}
+    second:=&models.UserOAuthIdentity{UserID:user.ID,Provider:"telegram",ProviderUserID:"fixture-second"}
+    if err:=repo.CreateForCurrentUser(second,user); !errors.Is(err,ErrOAuthUserProviderConflict){t.Fatal("second binding accepted")}
+    // Legacy duplicates are not silently resolved by picking an arbitrary row.
+    if err:=repo.Create(second);err!=nil{t.Fatal(err)}
+    if selected,err:=repo.GetByUserProvider(user.ID,"telegram");selected!=nil||!errors.Is(err,ErrOAuthUserProviderConflict){t.Fatal("ambiguous legacy mapping returned")}
+}
+
+func TestOAuthCreateConcurrentUserProviderSingleWinner(t *testing.T) {
+    repo,db:=setupOAuthSnapshotTest(t)
+    user:=&models.User{Email:"create-oauth-race@example.invalid",PasswordHash:"synthetic",Status:constants.UserStatusActive}
+    if err:=db.Create(user).Error;err!=nil{t.Fatal(err)}
+    start:=make(chan struct{});results:=make(chan error,2)
+    var ready sync.WaitGroup;ready.Add(2)
+    for _,name:=range []string{"fixture-a","fixture-b"}{
+        go func(name string){ready.Done();<-start;results<-repo.CreateForCurrentUser(&models.UserOAuthIdentity{UserID:user.ID,Provider:"telegram",ProviderUserID:name},user)}(name)
+    }
+    ready.Wait();close(start)
+    winners:=0
+    for i:=0;i<2;i++{if err:=<-results;err==nil{winners++}else if !errors.Is(err,ErrOAuthUserProviderConflict){t.Fatal(err)}}
+    var count int64
+    if err:=db.Model(&models.UserOAuthIdentity{}).Where("user_id = ?",user.ID).Count(&count).Error;err!=nil||count!=1||winners!=1{t.Fatalf("winners=%d rows=%d err=%v",winners,count,err)}
 }
