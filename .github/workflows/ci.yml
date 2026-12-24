@@ -337,6 +337,16 @@ jobs:
     name: Dujiao-Next API tests
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379/tcp
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
 
     steps:
       - name: Checkout
@@ -349,6 +359,14 @@ jobs:
           cache: true
           cache-dependency-path: third_party/dujiao-next/api/go.sum
 
+      - name: Verify one-time cache claims against Redis
+        working-directory: third_party/dujiao-next/api
+        env:
+          KOSHOP_TEST_REDIS_ADDR: 127.0.0.1:${{ job.services.redis.ports[6379] }}
+        run: go test -count=1 -v -run '^TestTakeStringConcurrentRedis$' ./internal/cache
+
       - name: Run API tests
         working-directory: third_party/dujiao-next/api
+        env:
+          KOSHOP_TEST_REDIS_ADDR: 127.0.0.1:${{ job.services.redis.ports[6379] }}
         run: go test ./...

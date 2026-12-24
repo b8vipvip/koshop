@@ -101,6 +101,27 @@ func GetString(ctx context.Context, key string) (string, error) {
 	return val, err
 }
 
+// TakeString 原子读取并删除一次性缓存记录。使用单条 Lua 命令兼容
+// 还不支持 GETDEL 的 Redis 版本；绝不能降级为分离的 GET 与 DEL。
+func TakeString(ctx context.Context, key string) (string, bool, error) {
+	if !Enabled() {
+		return "", false, nil
+	}
+	const take = `local value = redis.call("GET", KEYS[1]); if value then redis.call("DEL", KEYS[1]) end; return value`
+	result, err := redisClient.Eval(ctx, take, []string{buildKey(key)}).Result()
+	if errors.Is(err, redis.Nil) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	value, ok := result.(string)
+	if !ok {
+		return "", false, fmt.Errorf("unexpected one-time cache response type %T", result)
+	}
+	return value, true, nil
+}
+
 // SetString 写入字符串缓存
 func SetString(ctx context.Context, key string, value string, ttl time.Duration) error {
 	if !Enabled() {
