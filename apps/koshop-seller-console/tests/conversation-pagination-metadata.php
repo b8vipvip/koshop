@@ -65,6 +65,15 @@ $later=runPage($source,5);
 check($later['pagination']['candidateLimit']===150 && $later['pagination']['availableTotal']===131
     && $later['pagination']['truncated']===false && count($later['items'])===11,'Requested depth expands the bounded scan');
 check(runPage($source,6)['items']===[],'Beyond the matching range must be empty');
+$expanded=runPage($source,1,'online',false,200);
+check(count($expanded['items'])===131&&$expanded['pagination']['pageSize']===200&&$expanded['pagination']['candidateLimit']===200,
+    'Explicit UI expansion to 200 must return all 131 authorized items');
+$poll=runPage($source,1,'online',true,500);
+check(count($poll['items'])===100&&$poll['pagination']['pageSize']===100&&$poll['pagination']['candidateLimit']===100,
+    'Background poll remains at 100 even when caller requests 500');
+$full=runPage($source,1,'online',false,9999);
+check(count($full['items'])===131&&$full['pagination']['pageSize']===500&&$full['pagination']['candidateLimit']===500,
+    'Explicit expansion has a hard 500-row cap');
 echo "PASS exact endpoint branch: filtered count 70; open total 131, initial 100-candidate cap flagged; later pages expand the bounded scan.\n";
 
 foreach ([['page'=>'1.5'],['page'=>'1e2'],['page'=>['1']],['page'=>null],['page'=>'01'],
