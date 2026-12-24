@@ -16,6 +16,7 @@
     <ConversationList
       :items="items"
       :active-id="String(route.chatId || '')"
+      :flag-pending="flagPending"
       @toggle-star="toggleFlag($event,'star')"
       @toggle-pin="toggleFlag($event,'pin')"
     />
@@ -62,6 +63,8 @@ let timer: number | undefined
 let searchTimer: number | undefined
 let active: AbortController | undefined
 const flagControllers = new Set<AbortController>()
+const flagRequests = new Map<string,AbortController>()
+const flagPending = ref<Record<string,boolean>>({})
 let activeKey = ''
 let activeIsPoll = false
 let searchVersion = 0
@@ -210,24 +213,67 @@ async function loadMore() {
 }
 
 async function toggleFlag(chat: any, kind: 'star' | 'pin') {
-  const key = kind === 'star' ? 'isStarred' : 'isPinned'
-  const controller = new AbortController()
+  const rawId=chat?.id
+  const id=typeof rawId==='string'&&/^[1-9][0-9]*$/.test(rawId)?Number(rawId):rawId
+  if (!Number.isSafeInteger(id)||id<=0||document.hidden||!['star','pin'].includes(kind)) return
+  const key=kind==='star'?'isStarred':'isPinned'
+  const requestKey=`${id}:${kind}`
+  if (flagRequests.has(requestKey)) return
+  const intended=!Boolean(chat[key])
+  const version=searchVersion
+  const controller=new AbortController()
+  flagRequests.set(requestKey,controller)
   flagControllers.add(controller)
+  flagPending.value={...flagPending.value,[requestKey]:true}
+  const ownsFlag=()=>flagRequests.get(requestKey)===controller
+  const viewCurrent=()=>ownsFlag()&&searchVersion===version&&!document.hidden
+  let timedOut=false
+  let onAbort:()=>void
+  const interrupted=new Promise<never>((_,reject)=>{
+    onAbort=()=>reject(new DOMException('会话标记请求已取消','AbortError'))
+    controller.signal.addEventListener('abort',onAbort,{once:true})
+  })
+  const deadline=window.setTimeout(()=>{timedOut=true;controller.abort()},15000)
   try {
-    const response = await fetch(`/api/koshop-seller/messages/conversations/${chat.id}/${kind}`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ value: !chat[key] }),
-      signal: controller.signal,
-    })
-    const data = await response.json().catch(() => ({}))
-    if (controller.signal.aborted) return
-    if (!response.ok || !data.ok) throw new Error(data.message || '更新会话标记失败')
-    await load(false)
-  } catch (error: any) {
-    if (error?.name !== 'AbortError' && !controller.signal.aborted) tip.value = error.message || '更新会话标记失败'
-  } finally {
+    const work=(async()=>{
+      const response=await fetch(`/api/koshop-seller/messages/conversations/${id}/${kind}`,{
+        method:'POST',
+        headers:{'content-type':'application/json'},
+        body:JSON.stringify({value:intended}),
+        signal:controller.signal,
+      })
+      if(controller.signal.aborted||!ownsFlag()){
+        void response.body?.cancel().catch(()=>{})
+        return {response,data:{}}
+      }
+      return {response,data:await response.json().catch(()=>({}))}
+    })()
+    const {response,data}=await Promise.race([work,interrupted])
+    clearTimeout(deadline)
+    if(controller.signal.aborted||!ownsFlag())return
+    if(!response.ok){
+      throw new Error(response.status>=500?'会话标记结果未确认，请刷新后核对。':(data.message||'更新会话标记失败'))
+    }
+    if(data?.ok!==true||data.value!==intended)throw new Error('会话标记结果未确认，请刷新后核对。')
+    if(viewCurrent()){
+      // A confirmed explicit value can update just this row while the full
+      // authorized list is refreshed. Never replay a toggle automatically.
+      items.value=items.value.map(item=>Number(item.id)===id?{...item,[key]:intended}:item)
+      // An explicit expansion is already refreshing the selected view.
+      if(!active||activeIsPoll)await load(false)
+    }
+  }catch(error:any){
+    if(viewCurrent()&&(timedOut||error?.name!=='AbortError')){
+      tip.value=timedOut?'会话标记结果未确认，请刷新后核对。':(error.message||'更新会话标记失败')
+    }
+  }finally{
+    clearTimeout(deadline)
+    controller.signal.removeEventListener('abort',onAbort!)
     flagControllers.delete(controller)
+    if(ownsFlag()){
+      flagRequests.delete(requestKey)
+      const next={...flagPending.value};delete next[requestKey];flagPending.value=next
+    }
   }
 }
 
@@ -238,6 +284,8 @@ function stop() {
   active = undefined
   for (const controller of flagControllers) controller.abort()
   flagControllers.clear()
+  flagRequests.clear()
+  flagPending.value={}
   activeKey = ''
   activeIsPoll = false
   loading.value = false
