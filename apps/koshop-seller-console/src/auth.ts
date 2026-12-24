@@ -74,7 +74,7 @@ export function acceptLogin(user:any,binding?:unknown){
 }
 
 function withCredentials(init?:RequestInit):RequestInit{
-  return {credentials:'include',...(init||{})}
+  return {credentials:'include',...(init||{}),redirect:'error'}
 }
 function withSessionBinding(input:RequestInfo|URL,init?:RequestInit):RequestInit{
   if(!sessionBinding)return withCredentials(init)
@@ -133,11 +133,11 @@ window.fetch=async(input,init)=>{
   return response
 }
 
-export async function checkAuth(){
+export async function checkAuth(expected?:{username:string;binding?:unknown}){
   const generation=authGeneration, sequence=++authCheckSequence
   let user:any=null,binding:string|null=null
   try{
-    const r=await originalFetch('/api/koshop-seller/auth/me',withCredentials())
+    const r=await originalFetch('/api/koshop-seller/auth/me',withCredentials({signal:AbortSignal.timeout(15000)}))
     const j=await r.json().catch(()=>({}))
     if(r.ok&&j?.ok===true&&validSellerUser(j.user)&&(!Object.hasOwn(j,'sessionBinding')||validSessionBinding(j.sessionBinding))){
       user=j.user
@@ -151,12 +151,36 @@ export async function checkAuth(){
 
   // An older auth/me response must not replace a newer session or result.
   if(synchronizeExternalAuth())return false
-  if(sequence!==authCheckSequence||generation!==authGeneration)return Boolean(currentUser.value)
+  if(sequence!==authCheckSequence||generation!==authGeneration)return expected?false:Boolean(currentUser.value)
+  if(expected&&(!user||user.username!==expected.username||(expected.binding!==undefined&&binding!==expected.binding))){
+    replaceAuthenticatedUser(null,true)
+    authMessage.value='登录账户或会话与请求不匹配，请重新登录'
+    if(location.pathname!=='/login')navigate('/login')
+    return false
+  }
   replaceAuthenticatedUser(user,binding!==sessionBinding)
   sessionBinding=binding
   if(!currentUser.value&&location.pathname!='/login')navigate('/login')
   if(currentUser.value&&location.pathname==='/login')navigate('/')
   return Boolean(currentUser.value)
+}
+
+// A login response does not authorize the page until the shared cookie
+// has been verified against that exact user and, when supplied, binding.
+export function captureSellerLoginAttempt(){
+  synchronizeExternalAuth()
+  const generation=authGeneration
+  return ()=>!synchronizeExternalAuth()&&generation===authGeneration
+}
+export async function confirmSellerLogin(user:any,binding:unknown,isCurrent:()=>boolean){
+  if(!validSellerUser(user)||(binding!==undefined&&!validSessionBinding(binding))||!isCurrent())return false
+  if(!await checkAuth({username:user.username,binding}))return false
+  if(synchronizeExternalAuth()||currentUser.value?.username!==user.username||(binding!==undefined&&sessionBinding!==binding))return false
+  logoutGeneration=null
+  logoutPending.value=false
+  logoutError.value=''
+  publishAuthChange()
+  return true
 }
 
 export async function logout(){

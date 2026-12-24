@@ -10,7 +10,7 @@ function authFixture(storage){
   const window={fetch:(url,init)=>new Promise((resolve,reject)=>calls.push({url,init,resolve,reject})),localStorage:storage,addEventListener:(type,fn)=>{listeners[type]=fn}}
   const location={pathname:'/',origin:'https://seller.fixture.invalid'}
   const auth=new Function('ref','navigate','window','location',code+
-    ';return {currentUser,authReady,authMessage,logoutPending:typeof logoutPending==="undefined"?{value:false}:logoutPending,logoutError:typeof logoutError==="undefined"?{value:""}:logoutError,checkAuth,logout,accept:typeof acceptLogin==="function"?acceptLogin:user=>{currentUser.value=user}}')(
+    ';return {currentUser,authReady,authMessage,logoutPending:typeof logoutPending==="undefined"?{value:false}:logoutPending,logoutError:typeof logoutError==="undefined"?{value:""}:logoutError,checkAuth,logout,captureSellerLoginAttempt:typeof captureSellerLoginAttempt==="function"?captureSellerLoginAttempt:()=>()=>true,confirmSellerLogin:typeof confirmSellerLogin==="function"?confirmSellerLogin:async(user,binding)=>{acceptLogin(user,binding);return checkAuth()},accept:typeof acceptLogin==="function"?acceptLogin:user=>{currentUser.value=user}}')(
     value=>({value}),path=>{navigation.push(path);location.pathname=path},window,location)
   return {...auth,window,location,calls,navigation,storageEvent:key=>listeners.storage?.({key})}
 }
@@ -53,12 +53,14 @@ test('login submit blocks a second form submission and does not navigate after f
   const calls=[],navigation=[]
   const state={username:{value:'fixture'},password:{value:'synthetic'},loading:{value:false},message:{value:''},authMessage:{value:''},currentUser:{value:null}}
   const fetch=(url,init)=>new Promise(resolve=>calls.push({url,init,resolve}))
-  const acceptLogin=user=>{if(!user?.username)return false;state.currentUser.value=user;return true}
-  const checkAuth=async()=>false
-  const submit=new Function('username','password','loading','message','authMessage','currentUser','acceptLogin','checkAuth','navigate','fetch',code+';return submit')(
-    state.username,state.password,state.loading,state.message,state.authMessage,state.currentUser,acceptLogin,checkAuth,path=>navigation.push(path),fetch)
+  const captureSellerLoginAttempt=()=>()=>true
+  const confirmSellerLogin=async()=>false
+  const submit=new Function('username','password','loading','message','authMessage','captureSellerLoginAttempt','confirmSellerLogin','acceptLogin','checkAuth','fetch',code+';return submit')(
+    state.username,state.password,state.loading,state.message,state.authMessage,captureSellerLoginAttempt,confirmSellerLogin,()=>true,async()=>false,fetch)
   const first=submit(),second=submit()
   assert.equal(calls.length,1)
+  assert.equal(calls[0].init.redirect,'error')
+  assert.ok(calls[0].init.signal instanceof AbortSignal)
   calls[0].resolve({ok:true,json:async()=>({ok:true,user:{username:'fixture'}})})
   await Promise.all([first,second])
   assert.equal(state.message.value,'登录状态验证失败，请重试')
@@ -282,4 +284,37 @@ test('global wrapper leaves unrelated or normalized-outside routes credential po
  const escaped=f.window.fetch('/api/koshop-seller/../external')
  assert.equal(f.calls[1].init,undefined)
  f.calls[1].resolve(response(200,null));await escaped
+})
+
+
+test('login confirmation requires exact cookie user and binding before accepting or publishing newer identity',async()=>{
+ const f=authFixture();f.location.pathname='/login'
+ const attempt=f.captureSellerLoginAttempt()
+ const mismatch=f.confirmSellerLogin({username:'fixture'},bindingA,attempt)
+ assert.equal(f.calls[0].url,'/api/koshop-seller/auth/me')
+ assert.equal(f.calls[0].init.redirect,'error');assert.ok(f.calls[0].init.signal instanceof AbortSignal)
+ f.calls[0].resolve(boundResponse({username:'fixture'},bindingB))
+ assert.equal(await mismatch,false);assert.equal(f.currentUser.value,null);assert.equal(f.location.pathname,'/login')
+ const valid=f.confirmSellerLogin({username:'fixture'},bindingA,f.captureSellerLoginAttempt())
+ f.calls[1].resolve(boundResponse({username:'fixture'},bindingA))
+ assert.equal(await valid,true);assert.equal(f.currentUser.value.username,'fixture');assert.equal(f.location.pathname,'/')
+})
+
+test('late login response from an obsolete generation cannot supersede newer seller login',async()=>{
+ const f=authFixture(),old=f.captureSellerLoginAttempt()
+ f.accept({username:'newer'},bindingB)
+ const pending=f.confirmSellerLogin({username:'old'},bindingA,old)
+ if(f.calls.length)f.calls[0].resolve(boundResponse({username:'old'},bindingA))
+ assert.equal(await pending,false)
+ assert.equal(f.calls.length,0);assert.equal(f.currentUser.value.username,'newer')
+})
+
+test('seller auth and legacy protected requests reject redirects while unrelated requests remain untouched',async()=>{
+ const f=authFixture();f.accept({username:'legacy'})
+ const legacy=f.window.fetch('/api/koshop-seller/messages')
+ assert.equal(f.calls[0].init.redirect,'error');f.calls[0].resolve(response(200,null));await legacy
+ const logout=f.logout();assert.equal(f.calls[1].init.redirect,'error');assert.ok(f.calls[1].init.signal instanceof AbortSignal)
+ f.calls[1].resolve(response(200,null));await logout
+ const remote=f.window.fetch('https://outside.invalid/example',{redirect:'follow',credentials:'omit'})
+ assert.equal(f.calls[2].init.redirect,'follow');f.calls[2].resolve(response(200,null));await remote
 })
