@@ -8,7 +8,7 @@ class EvidenceFakeStatement{
     public function fetchAll($mode){return $mode===PDO::FETCH_COLUMN?array_map(static fn($row)=>reset($row),$this->rows):$this->rows;}
 }
 class EvidenceFixtureDb{
-    public $queries=array(),$badIndex=false,$badEngine=false,$badVersion=false,$missingSeed=false;
+    public $queries=array(),$badIndex=false,$badEngine=false,$badVersion=false,$missingSeed=false,$badCollation=false;
     public function query($sql){
         $this->queries[]=$sql;
         if(strpos($sql,'SHOW TABLE STATUS')===0){
@@ -20,6 +20,9 @@ class EvidenceFixtureDb{
                 'Field'=>$name,'Type'=>$spec[0],'Null'=>$spec[1]?'YES':'NO','Extra'=>!empty($spec[2])?'auto_increment':'','Default'=>!empty($spec[3])?'0':null);
             return new EvidenceFakeStatement($rows);
         }
+        if(preg_match('/^SHOW FULL COLUMNS FROM `([^\x60]+)`$/',$sql,$match)){
+            return new EvidenceFakeStatement(array(array('Field'=>'request_id','Type'=>'varchar(128)','Null'=>'NO','Extra'=>'','Collation'=>$this->badCollation?'utf8mb4_unicode_ci':'utf8mb4_bin')));
+        }
         if(preg_match('/^SHOW INDEX FROM `([^\x60]+)`$/',$sql,$match)){
             $indexes=array('PRIMARY'=>array('id'));
             if($match[1]==='lh_msg')$indexes['chat_user_id_id']= $this->badIndex?array('id','chat_id','user_id'):array('chat_id','user_id','id');
@@ -30,7 +33,7 @@ class EvidenceFixtureDb{
                 'Non_unique'=>in_array($name,array('PRIMARY','chat_action_request','upload_id'),true)?0:1,'Index_type'=>'BTREE','Sub_part'=>null);
             return new EvidenceFakeStatement($rows);
         }
-        if(strpos($sql,'SELECT value FROM lh_chat_config')===0)return new EvidenceFakeStatement(array(array('value'=>$this->badVersion?'357':'358')));
+        if(strpos($sql,'SELECT value FROM lh_chat_config')===0)return new EvidenceFakeStatement(array(array('value'=>$this->badVersion?'357':'359')));
         if(strpos($sql,'SELECT id,unread_count,')===0)return new EvidenceFakeStatement($this->missingSeed?array():array(array('id'=>1,'unread_count'=>0,'refreshed_at'=>0,'refresh_count'=>0,'generation'=>0)));
         if(strpos($sql,'SELECT DATABASE()')===0)return new EvidenceFakeStatement(array(array('dbname'=>'private-fixture-db','dbhost'=>'private-fixture-host','dbport'=>3306)));
         throw new RuntimeException('unexpected query');
@@ -44,9 +47,9 @@ checkSchemaEvidence(koshopVerifyLhcReleaseSchema($db,$key)['connectionComparison
 checkSchemaEvidence(koshopVerifyLhcReleaseSchema($db,str_repeat('b',32))['connectionComparisonFingerprint']!==$report['connectionComparisonFingerprint'],'Different comparison keys must not imply parity.');
 checkSchemaEvidence(koshopVerifyLhcReleaseSchema($db)['connectionComparisonFingerprint']===null,'No fingerprint without private comparison key.');
 checkSchemaEvidence(strpos(json_encode($report),'private-fixture')===false,'Report must not disclose database identity.');
-$db->badIndex=true;$db->badEngine=true;$db->badVersion=true;$db->missingSeed=true;
+$db->badIndex=true;$db->badEngine=true;$db->badVersion=true;$db->missingSeed=true;$db->badCollation=true;
 $bad=koshopVerifyLhcReleaseSchema($db);
-checkSchemaEvidence(!$bad['passed']&&!$bad['checks']['indexes_lh_msg']&&!$bad['checks']['engine_lh_chat']&&!$bad['checks']['db_version_marker']&&!$bad['checks']['unread_cache_singleton'],'Missing or conflicting evidence must fail closed.');
+checkSchemaEvidence(!$bad['passed']&&!$bad['checks']['indexes_lh_msg']&&!$bad['checks']['engine_lh_chat']&&!$bad['checks']['db_version_marker']&&!$bad['checks']['unread_cache_singleton']&&!$bad['checks']['request_token_collation_lh_koshop_message_idempotency']&&!$bad['checks']['request_token_collation_lh_koshop_media_uploads'],'Missing or conflicting evidence must fail closed.');
 checkSchemaEvidence(!array_filter($db->queries,static fn($sql)=>strpos($sql,'SELECT ')!==0&&strpos($sql,'SHOW ')!==0),'Checker must contain only metadata or fixed readonly SELECT operations.');
 echo "PASS read-only and redacted LHC schema evidence fixture.\n";
 
@@ -60,11 +63,27 @@ if(getenv('KOSHOP_TEST_SCHEMA_MYSQL')==='1'&&getenv('GITHUB_ACTIONS')==='true'){
         $db->exec('CREATE TABLE lh_chat(id BIGINT UNSIGNED PRIMARY KEY) ENGINE=InnoDB');
         $db->exec('CREATE TABLE lh_msg(id BIGINT UNSIGNED PRIMARY KEY,chat_id BIGINT UNSIGNED,user_id INT,KEY chat_user_id_id(chat_id,user_id,id)) ENGINE=InnoDB');
         $db->exec('CREATE TABLE lh_chat_config(identifier VARCHAR(64),value VARCHAR(64)) ENGINE=InnoDB');
-        $db->exec("INSERT INTO lh_chat_config VALUES ('version_updates','358')");
-        $db->exec('CREATE TABLE lh_koshop_message_idempotency(id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,chat_id BIGINT UNSIGNED NOT NULL,action VARCHAR(16) NOT NULL,request_id VARCHAR(128) NOT NULL,payload_hash CHAR(64) NOT NULL,message_id BIGINT UNSIGNED NOT NULL DEFAULT 0,response_json LONGTEXT DEFAULT NULL,created_at BIGINT UNSIGNED NOT NULL,updated_at BIGINT UNSIGNED NOT NULL,PRIMARY KEY(id),UNIQUE KEY chat_action_request(chat_id,action,request_id),KEY created_at(created_at),KEY message_id(message_id)) ENGINE=InnoDB');
-        $db->exec('CREATE TABLE lh_koshop_media_uploads(id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,upload_id CHAR(32) NOT NULL,chat_id BIGINT UNSIGNED NOT NULL,request_id VARCHAR(128) NOT NULL,file_name VARCHAR(255) NOT NULL,thumbnail_name VARCHAR(255) DEFAULT NULL,state TINYINT UNSIGNED NOT NULL DEFAULT 0,created_at BIGINT UNSIGNED NOT NULL,updated_at BIGINT UNSIGNED NOT NULL,PRIMARY KEY(id),UNIQUE KEY upload_id(upload_id),KEY state_created(state,created_at),KEY state_updated(state,updated_at,id),KEY chat_request(chat_id,request_id)) ENGINE=InnoDB');
+        $db->exec("INSERT INTO lh_chat_config VALUES ('version_updates','359')");
+        $db->exec('CREATE TABLE lh_koshop_message_idempotency(id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,chat_id BIGINT UNSIGNED NOT NULL,action VARCHAR(16) NOT NULL,request_id VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,payload_hash CHAR(64) NOT NULL,message_id BIGINT UNSIGNED NOT NULL DEFAULT 0,response_json LONGTEXT DEFAULT NULL,created_at BIGINT UNSIGNED NOT NULL,updated_at BIGINT UNSIGNED NOT NULL,PRIMARY KEY(id),UNIQUE KEY chat_action_request(chat_id,action,request_id),KEY created_at(created_at),KEY message_id(message_id)) ENGINE=InnoDB');
+        $db->exec('CREATE TABLE lh_koshop_media_uploads(id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,upload_id CHAR(32) NOT NULL,chat_id BIGINT UNSIGNED NOT NULL,request_id VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,file_name VARCHAR(255) NOT NULL,thumbnail_name VARCHAR(255) DEFAULT NULL,state TINYINT UNSIGNED NOT NULL DEFAULT 0,created_at BIGINT UNSIGNED NOT NULL,updated_at BIGINT UNSIGNED NOT NULL,PRIMARY KEY(id),UNIQUE KEY upload_id(upload_id),KEY state_created(state,created_at),KEY state_updated(state,updated_at,id),KEY chat_request(chat_id,request_id)) ENGINE=InnoDB');
         $db->exec('CREATE TABLE lh_koshop_unread_cache(id TINYINT UNSIGNED NOT NULL,unread_count BIGINT UNSIGNED NOT NULL DEFAULT 0,refreshed_at BIGINT UNSIGNED NOT NULL DEFAULT 0,refresh_count BIGINT UNSIGNED NOT NULL DEFAULT 0,generation BIGINT UNSIGNED NOT NULL DEFAULT 0,PRIMARY KEY(id)) ENGINE=InnoDB');
         $db->exec('INSERT INTO lh_koshop_unread_cache(id) VALUES(1)');
+        // An actual legacy case-insensitive schema must fail release evidence
+        // until both request-token columns are updated. Preserve legacy row.
+        $legacy=koshopVerifyLhcReleaseSchema($db,$key);
+        checkSchemaEvidence(!$legacy['passed']&&!$legacy['checks']['request_token_collation_lh_koshop_message_idempotency']&&!$legacy['checks']['request_token_collation_lh_koshop_media_uploads'],'Legacy collation must fail even if version marker says ready');
+        $db->exec("INSERT INTO lh_koshop_message_idempotency(chat_id,action,request_id,payload_hash,created_at,updated_at) VALUES(1,'text','Case-fixture-request-01',REPEAT('a',64),1,1)");
+        $db->exec("INSERT INTO lh_koshop_media_uploads(upload_id,chat_id,request_id,file_name,created_at,updated_at) VALUES(REPEAT('a',32),1,'Case-fixture-request-01','fixture.png',1,1)");
+        foreach(array('lh_koshop_message_idempotency','lh_koshop_media_uploads') as $table){
+            $pending=erLhcoreClassUpdate::koshopRequestIdCollationMigration($db,$table);
+            checkSchemaEvidence($pending['error']&&count($pending['queries'])===1,'Same-charset collation migration is explicit');
+            $db->exec($pending['queries'][0]);
+            checkSchemaEvidence(!erLhcoreClassUpdate::koshopRequestIdCollationMigration($db,$table)['error'],'Migrated collation passes');
+            checkSchemaEvidence((int)$db->query("SELECT COUNT(*) FROM `".$table."` WHERE request_id='Case-fixture-request-01'")->fetchColumn()===1,'Legacy exact token preserved');
+            checkSchemaEvidence((int)$db->query("SELECT COUNT(*) FROM `".$table."` WHERE request_id='case-fixture-request-01'")->fetchColumn()===0,'Alias cannot match legacy token');
+        }
+        $db->exec("INSERT INTO lh_koshop_message_idempotency(chat_id,action,request_id,payload_hash,created_at,updated_at) VALUES(1,'text','case-fixture-request-01',REPEAT('a',64),1,1)");
+        checkSchemaEvidence((int)$db->query('SELECT COUNT(*) FROM lh_koshop_message_idempotency')->fetchColumn()===2,'Binary collation permits two intentionally distinct request IDs');
         $fixture=koshopVerifyLhcReleaseSchema($db,$key);
         checkSchemaEvidence($fixture['passed']===true,'Actual ephemeral MariaDB correct schema must pass: '.json_encode($fixture['checks']));
         checkSchemaEvidence(strpos(json_encode($fixture),$name)===false,'Actual database name not printed.');
