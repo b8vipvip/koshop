@@ -665,7 +665,12 @@ func sendSMTPData(client *smtp.Client, host, addr, from string, to []string, msg
 	if err := w.Close(); err != nil {
 		return err
 	}
-	return quitSMTPClient(client, host, addr)
+	// A positive reply to DATA is the acceptance boundary. A later QUIT
+	// failure cannot undo delivery and must not cause a duplicate retry.
+	if err := quitSMTPClient(client, host, addr); err != nil {
+		logger.Debugw("smtp_quit_after_data_accepted", "host", host, "addr", addr)
+	}
+	return nil
 }
 
 // quitSMTPClient 优先执行 SMTP QUIT；仅在 QUIT 失败时补偿 Close 回收连接。
