@@ -142,8 +142,11 @@ function koshopPublicReplyAuthorizer($chat, $sessionHash, $verifiedOrderUserId =
         if (!$db->inTransaction()) throw new KoshopPublicIdempotencyException(503, '消息发送事务状态异常，请稍后重试。');
         $lock = $db->getAttribute(PDO::ATTR_DRIVER_NAME) === 'mysql' ? ' FOR UPDATE' : '';
         $stmt = $db->prepare('SELECT * FROM lh_chat WHERE id = ? LIMIT 1' . $lock);
-        $stmt->execute(array((int)$chat->id));
+        if ($stmt === false || $stmt->execute(array((int)$chat->id)) !== true)
+            throw new KoshopPublicIdempotencyException(503,'会话授权暂不可用，请稍后重试。');
         $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        if ($row === false && $stmt->errorCode() !== null && $stmt->errorCode() !== '00000')
+            throw new KoshopPublicIdempotencyException(503,'会话授权暂不可用，请稍后重试。');
         if (!is_array($row) || !is_string($sessionHash) || $sessionHash === ''
             || !hash_equals((string)($row['hash'] ?? ''), $sessionHash)) {
             throw new KoshopPublicIdempotencyException(403, '会话无效');
