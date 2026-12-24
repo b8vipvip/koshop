@@ -1,4 +1,5 @@
 <?php
+require_once __DIR__ . '/public-upstream-budget.php';
 
 /**
  * Extract a verified buyer ID from the authenticated Dujiao /api/v1/me response.
@@ -38,22 +39,9 @@ function koshopVerifyBuyerIdentity($authorization = null) {
         return null;
     }
 
-    $ch = curl_init($base . '/api/v1/me');
-    if ($ch === false) {
-        return null;
-    }
-
-    curl_setopt_array($ch, array(
-        CURLOPT_RETURNTRANSFER => true,
-        CURLOPT_CONNECTTIMEOUT => 3,
-        CURLOPT_TIMEOUT => 5,
-        CURLOPT_HTTPHEADER => array('Accept: application/json', 'Authorization: ' . trim($authorization)),
-    ));
-    $raw = curl_exec($ch);
-    $httpCode = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
-    curl_close($ch);
-
-    $id = koshopPublicIdentityIdFromResponse($httpCode, $raw);
+    $response=koshopPublicFetchDujiaoResponse($base . '/api/v1/me',trim($authorization),5,KOSHOP_PUBLIC_PROFILE_RESPONSE_MAX_BYTES);
+    if ($response===null) return null;
+    $id = koshopPublicIdentityIdFromResponse($response['status'], $response['raw']);
     return $id === null ? null : array('id' => $id);
 }
 

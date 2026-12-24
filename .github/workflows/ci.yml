@@ -74,7 +74,7 @@ jobs:
         with:
           php-version: ${{ matrix.php-version }}
           coverage: none
-          extensions: pdo_sqlite,pdo_mysql
+          extensions: pdo_sqlite,pdo_mysql,curl
 
       - name: PHP syntax check
         run: |
@@ -145,6 +145,7 @@ jobs:
           php apps/koshop-seller-console/tests/public-buyer-unread-cache-invalidation.php
           php apps/koshop-seller-console/tests/public-chat-idempotency-routes.php
           php apps/koshop-seller-console/tests/public-buyer-product-card-policy.php
+          php apps/koshop-seller-console/tests/public-upstream-budget.php
           php apps/koshop-seller-console/tests/public-order-card.php
           php apps/koshop-seller-console/tests/unread-query-plan.php
           php apps/koshop-seller-console/tests/seller-send-read-cursor.php
