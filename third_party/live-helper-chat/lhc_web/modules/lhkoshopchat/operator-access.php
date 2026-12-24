@@ -138,7 +138,9 @@ function koshopBuildOperatorChatScope($operatorContext, $operatorId, $alias = ''
     $prefix = $alias === '' ? '' : $alias . '.';
     $owner = $prefix . 'user_id'; $department = $prefix . 'dep_id'; $status = $prefix . 'status';
     $operatorId = (int)$operatorId;
-    $parts = array();
+    // Match the canonical fail-closed metadata boundary for native numeric
+    // columns, including NULL/negative rows in grouped/scoped SQL reads.
+    $parts = array($owner.' >= 0',$department.' >= 0',$status.' >= 0');
     $params = array();
     $allDepartments = !empty($operatorContext['all_departments']);
     $allowRemote = !empty($operatorContext['allow_open_remote']);
@@ -178,9 +180,9 @@ function koshopBuildOperatorChatScope($operatorContext, $operatorId, $alias = ''
     return array('where' => implode(' AND ', $parts), 'params' => $params);
 }
 
-function koshopGetOperatorChatBatch($operatorId, $beforeId = null, $limit = 500) {
+function koshopGetOperatorChatBatchPage($operatorId, $beforeId = null, $limit = 500) {
     $operatorContext = koshopLoadOperatorContext($operatorId);
-    if ($operatorContext === null) return array();
+    if ($operatorContext === null) return array('chats'=>array(),'rawCount'=>0,'nextBeforeId'=>null,'hasMore'=>false);
     $scope = koshopBuildOperatorChatScope($operatorContext, $operatorId);
     $where = $scope['where'];
     $params = $scope['params'];
@@ -195,9 +197,19 @@ function koshopGetOperatorChatBatch($operatorId, $beforeId = null, $limit = 500)
         throw new RuntimeException('Could not load operator-scoped unread chat batch');
     }
     $chats = array_map(function ($row) { return (object)$row; }, $stmt->fetchAll(PDO::FETCH_ASSOC));
-    // Keep the canonical policy as a second, fail-closed check if LHC semantics
-    // evolve independently from the SQL scope builder.
-    return koshopFilterChatsForOperator($chats, $operatorId);
+    // Authorization may remove rows from a complete raw batch (including
+    // malformed legacy authority metadata). Advance by the raw database
+    // boundary, never by the last visible row or visible batch count.
+    $rawCount=count($chats);
+    $last=$rawCount?end($chats):null;
+    $cursor=$last?koshopOperatorNonNegativeId($last->id??null):null;
+    if($rawCount&&(!$cursor||($beforeId!==null&&(int)$beforeId>0&&$cursor>=(int)$beforeId)))
+        throw new RuntimeException('Operator unread scan cursor did not advance');
+    return array('chats'=>koshopFilterChatsForOperator($chats,$operatorId),
+        'rawCount'=>$rawCount,'nextBeforeId'=>$cursor,'hasMore'=>$rawCount===$limit);
+}
+function koshopGetOperatorChatBatch($operatorId,$beforeId=null,$limit=500){
+    return koshopGetOperatorChatBatchPage($operatorId,$beforeId,$limit)['chats'];
 }
 
 function koshopFilterChatsForOperator($chats, $operatorId) {
