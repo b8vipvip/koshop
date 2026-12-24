@@ -34,7 +34,20 @@ const json=(r,s,b,h={})=>{r.writeHead(s,{'content-type':'application/json; chars
 // successfully logged out on retry while the old record remains on disk.
 const pendingSessionRevocations=new Map();
 const pendingSessionRefreshes=new Map();
+// An expired cookie normally never reaches the server again. Prune abandoned
+// records on every existing durable write (no background timer or extra I/O).
+// Use the same revocation acknowledgement path; a failed write must not
+// resurrect a pruned identity in the running process or claim durability.
+function pruneExpiredSellerSessions(now){
+  for(const [id,s] of Object.entries(sessions)){
+    if(!validSellerSession(s,now)){
+      delete sessions[id];
+      pendingSessionRevocations.set(id,Symbol());
+    }
+  }
+}
 async function saveSessions(){
+  pruneExpiredSellerSessions(Math.floor(Date.now()/1000));
   const revocations=[...pendingSessionRevocations];
   try{await sessionStore.write(sessions)}
   catch(error){throw Object.assign(Error('会话状态保存失败，请稍后重试'),{status:503,cause:error})}
