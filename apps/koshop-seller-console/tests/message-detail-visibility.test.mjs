@@ -4,6 +4,7 @@ import { stripTypeScriptTypes } from 'node:module'
 import test from 'node:test'
 import { computed, createRenderer, h, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { clearIdempotencyKey, getOrCreateIdempotencyKey, isUncertainMessageRequest, uncertainMessageRequestText } from '../src/utils/message-request-outcome.mjs'
+import { isCommittedSellerMessage } from '../src/utils/seller-send-ack.mjs'
 
 test('hiding the seller chat pauses polling, not an explicit send; route exit and unmount still abort it', async () => {
   const file = fs.readFileSync(new URL('../src/pages/MessageDetailPage.vue', import.meta.url), 'utf8')
@@ -39,7 +40,7 @@ test('hiding the seller chat pauses polling, not an explicit send; route exit an
   const durableKey = (chatId, action, payload) => getOrCreateIdempotencyKey(chatId, action, payload, storage)
   const clearKey = (chatId, action, payload, requestId) => clearIdempotencyKey(chatId, action, payload, requestId, storage)
   const bind = new Function('ref', 'computed', 'watch', 'onMounted', 'onBeforeUnmount',
-    'route', 'document', 'window', 'clearInterval', 'clearTimeout', 'fetch', 'outcomes', 'isUncertainMessageRequest', 'uncertainMessageRequestText', 'getOrCreateIdempotencyKey', 'clearIdempotencyKey', 'listPendingIdempotencyKeys', 'clearIdempotencyKeyByRequestId', 'h',
+    'route', 'document', 'window', 'clearInterval', 'clearTimeout', 'fetch', 'outcomes', 'isUncertainMessageRequest', 'uncertainMessageRequestText', 'getOrCreateIdempotencyKey', 'clearIdempotencyKey', 'listPendingIdempotencyKeys', 'clearIdempotencyKeyByRequestId', 'isCommittedSellerMessage', 'h',
     `const readOnly = computed(() => route.value.readOnly), picker = ref(''), choices = ref([]), keyword = ref('');
      const more = ref(false), quickPage = ref(false), conversation = ref({}), messages = ref([]);
      const hasOlder = ref(false), loadingOlder = ref(false), error = ref('');
@@ -61,7 +62,7 @@ test('hiding the seller chat pauses polling, not an explicit send; route exit an
     patchProp(_node, key, _prev, value) { if (key === 'onClick') click = value },
   })
   const app = renderer.createApp({ setup: () => bind(ref, computed, watch, onMounted, onBeforeUnmount,
-    route, document, window, id => intervals.delete(id), () => {}, fetch, outcomes, isUncertainMessageRequest, uncertainMessageRequestText, durableKey, clearKey, () => [], () => false, h) })
+    route, document, window, id => intervals.delete(id), () => {}, fetch, outcomes, isUncertainMessageRequest, uncertainMessageRequestText, durableKey, clearKey, () => [], () => false, isCommittedSellerMessage, h) })
   const visibility = hidden => { document.hidden = hidden; listeners.get('visibilitychange')() }
   const settle = () => new Promise(setImmediate)
   app.mount({})
@@ -75,7 +76,7 @@ test('hiding the seller chat pauses polling, not an explicit send; route exit an
   assert.equal(intervals.size, 1)
   assert.equal(calls[0].init.signal.aborted, false)
   assert.equal(calls.length, 1)
-  calls[0].resolve({ ok: true, json: async () => ({ ok: true }) })
+  calls[0].resolve({ ok: true, json: async () => ({ ok: true, message: { id: 1, sender: 'seller', type: 'text', content: 'synthetic' } }) })
   await settle()
   assert.deepEqual(outcomes, [true])
 

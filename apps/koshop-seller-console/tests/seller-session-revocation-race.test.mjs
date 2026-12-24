@@ -1,0 +1,67 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import test from 'node:test'
+
+function deferred() {
+  let resolve
+  const promise = new Promise(done => { resolve = done })
+  return { promise, resolve }
+}
+function fixture({ expiresAt = 1030, delayedRefresh = true } = {}) {
+  const source = readFileSync(new URL('../server/server.mjs', import.meta.url), 'utf8')
+  const start = source.includes('function isCurrentSellerSession(')
+    ? source.indexOf('function isCurrentSellerSession(') : source.indexOf('async function currentSession(')
+  const sessionCode = source.slice(start, source.indexOf('const secure=', start))
+  const authStart = source.indexOf('async function auth(req)')
+  const authCode = source.slice(authStart, source.indexOf('async function dujiao(', authStart))
+  const sessions = Object.create(null)
+  sessions['fixture-id'] = { username:'synthetic', dujiaoToken:'fixture-token', expiresAt }
+  const first = deferred()
+  const snapshots = []
+  const saveSessions = () => {
+    snapshots.push(Object.fromEntries(Object.entries(sessions).map(([k,v])=>[k,{...v}])))
+    return delayedRefresh && snapshots.length === 1 ? first.promise : Promise.resolve()
+  }
+  const Date = { now: () => 1000 * 1000 }
+  const validSellerSession = (s, now) => Boolean(s && s.expiresAt > now)
+  const sellerSessionCookie = req => req.id
+  const impl = new Function('sessions','Date','sessionTtl','validSellerSession','sellerSessionCookie','saveSessions',
+    sessionCode+authCode+';return { currentSession, auth, expire }')(
+    sessions, Date, 1000, validSellerSession, sellerSessionCookie, saveSessions)
+  return { ...impl, sessions, snapshots, release: first.resolve, req:{id:'fixture-id'} }
+}
+
+test('a refresh awaiting persistence cannot authorize after concurrent logout revokes that session', async () => {
+  const f=fixture()
+  const result=f.auth(f.req)
+  assert.equal(f.snapshots.length,1,'Refresh is blocked on first persistence')
+  const loggingOut=f.expire(f.req)
+  await loggingOut
+  assert.equal(Object.hasOwn(f.sessions,'fixture-id'),false)
+  f.release()
+  await assert.rejects(result, error=>error.status===401)
+  assert.equal(f.snapshots.length,2)
+  assert.deepEqual(Object.keys(f.snapshots[1]),[])
+})
+
+test('logout itself directly revokes without first refreshing a nearly expired session', async () => {
+  const f=fixture({delayedRefresh:false})
+  await f.expire(f.req)
+  assert.deepEqual(f.snapshots,[{}],'Only the revoked state should be persisted')
+  assert.equal(await f.currentSession(f.req),null)
+})
+
+test('a session revoked before the auth continuation is no longer returned', async () => {
+  const f=fixture({expiresAt:1950,delayedRefresh:false})
+  const pending=f.auth(f.req)
+  delete f.sessions['fixture-id']
+  await assert.rejects(pending, error=>error.status===401)
+})
+
+test('valid session refresh still persists and returns the current record', async () => {
+  const f=fixture({delayedRefresh:false})
+  const found=await f.auth(f.req)
+  assert.equal(found.session.username,'synthetic')
+  assert.equal(found.session.expiresAt,2000)
+  assert.equal(f.snapshots.length,1)
+})
