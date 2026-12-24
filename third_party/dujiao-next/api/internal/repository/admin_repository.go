@@ -13,6 +13,7 @@ import (
 type AdminRepository interface {
 	GetByUsername(username string) (*models.Admin, error)
 	GetByID(id uint) (*models.Admin, error)
+	GetAuthByID(id uint) (*models.Admin, error)
 	List() ([]models.Admin, error)
 	Count() (int64, error)
 	Create(admin *models.Admin) error
@@ -61,6 +62,20 @@ func (r *GormAdminRepository) GetByID(id uint) (*models.Admin, error) {
 		return nil, err
 	}
 	return &admin, nil
+}
+
+// GetAuthByID reads only authorization fields from the authoritative row.
+// This partial model must not be used for profile updates.
+func (r *GormAdminRepository) GetAuthByID(id uint) (*models.Admin, error) {
+	var row models.Admin
+	err := r.db.Select("id", "username", "token_version", "token_invalid_before", "is_super").First(&row, id).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &row, nil
 }
 
 // List 获取管理员列表

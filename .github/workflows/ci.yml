@@ -365,6 +365,12 @@ jobs:
           KOSHOP_TEST_REDIS_ADDR: 127.0.0.1:${{ job.services.redis.ports[6379] }}
         run: go test -count=1 -v -run '^TestTakeStringConcurrentRedis$' ./internal/cache
 
+      - name: Verify database authority despite obsolete auth cache
+        working-directory: third_party/dujiao-next/api
+        env:
+          KOSHOP_TEST_REDIS_ADDR: 127.0.0.1:${{ job.services.redis.ports[6379] }}
+        run: go test -count=1 -v -run '^Test(UserJWTMiddlewareRejectsObsoleteActiveCacheAfterDisable|AdminJWTMiddlewareDoesNotRestoreObsoleteSuperPermission)$' ./internal/router
+
       - name: Run API tests
         working-directory: third_party/dujiao-next/api
         env:
