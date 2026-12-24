@@ -190,3 +190,12 @@ if (getenv('KOSHOP_TEST_BUYER_READ_MYSQL') === '1') {
 }
 checkOwnership(substr_count($publicSource,'koshopPublicBindOrderIdentity(')===5, 'Context, order listing, and order card must bind/check verified identity');
 checkOwnership(strpos($publicSource,'koshopPublicReplyAuthorizer($c,$hash,$verifiedOrderUserId)')!==false, 'Order card must recheck identity before returning cached or new response');
+
+foreach ([null,'',false,42.0,' 42','042','18446744073709551616'] as $invalid){
+    $raw=json_encode(['status_code'=>0,'data'=>['id'=>$invalid,'user'=>['id'=>'42']]],JSON_PRESERVE_ZERO_FRACTION);
+    checkOwnership(koshopPublicIdentityIdFromResponse(200,$raw)===null,'Explicit invalid authoritative buyer ID cannot fall back to nested identity');
+}
+checkOwnership(koshopPublicIdentityIdFromResponse(200,'{"status_code":0,"data":{"id":18446744073709551615}}')==='18446744073709551615','Exact maximum native identity remains valid');
+checkOwnership(koshopPublicIdentityIdFromResponse(200,'{"status_code":0,"data":{"id":18446744073709551616}}')===null,'Overflow native identity fails closed');
+checkOwnership(koshopPublicCanonicalIdentity('18446744073709551616')===null,'Legacy identity overflow cannot bind order scope');
+echo "PASS exact native buyer identity and no explicit-id fallback.\n";
