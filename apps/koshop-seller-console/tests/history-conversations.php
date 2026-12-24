@@ -1,5 +1,6 @@
 <?php
 require_once dirname(__DIR__, 3) . '/third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/conversation-filters.php';
+require_once dirname(__DIR__, 3) . '/third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/message-page-request.php';
 
 class CapturedHistoryPage extends Exception {}
 class erLhcoreClassModelChat {
@@ -129,3 +130,17 @@ historyCheck(array_column($resumed['payload']['items'], 'id') === range(120, 71)
     'The scan-budget cursor must allow the next request to reach older authorized history.');
 
 echo "PASS read-only conversation history: cursor paging, no overlap, filters, search and bounded scan.\\n";
+
+foreach ([
+    ['before_id'=>'30.9'],['before_id'=>'3e1'],['before_id'=>['30']],['before_id'=>true],['before_id'=>null],
+    ['before_id'=>'030'],['before_id'=>' 30'],['before_id'=>"30\n"],['before_id'=>(string)PHP_INT_MAX.'0'],
+    ['pageSize'=>'2.5'],['pageSize'=>['30']],['pageSize'=>null],['history'=>['1']],['tab'=>['reception']],['keyword'=>['fixture']]
+] as $invalid) {
+    $response=runHistoryPage($branch,array_replace(['history'=>'1','pageSize'=>30,'filter'=>'all'],$invalid));
+    historyCheck($response['status']===400&&erLhcoreClassModelChat::$queries===[],'Malformed history query must fail before ORM: '.json_encode($invalid));
+}
+foreach ([0,'0',''] as $initial) {
+    $response=runHistoryPage($branch,['history'=>'1','pageSize'=>'50','filter'=>'all','before_id'=>$initial]);
+    historyCheck($response['status']===200,'Legacy explicit initial cursor remains compatible');
+}
+echo "PASS history cursor and query validation before ORM.\n";
