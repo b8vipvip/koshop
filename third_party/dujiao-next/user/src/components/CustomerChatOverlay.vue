@@ -59,6 +59,10 @@
         </main>
 
         <footer class="border-t border-slate-300 bg-white px-3 py-2 pb-[max(10px,env(safe-area-inset-bottom))]">
+          <div v-if="uncertainTextSessionNotice" role="alert" class="mb-2 rounded-lg border border-amber-200 bg-amber-50 p-2 text-sm text-amber-900">
+            <p>{{ uncertainTextSessionNotice }}</p>
+            <button type="button" class="mt-1 font-medium underline" @click="confirmUncertainTextRetry">我已核对，允许重新发送</button>
+          </div>
           <div class="mb-2 flex gap-3 overflow-x-auto whitespace-nowrap text-sm">
             <button v-for="x in ['评价客服','猜你喜欢','店铺上新']" :key="x" class="rounded-md bg-white px-1 py-1" @click="soon">{{x}}</button>
           </div>
@@ -183,6 +187,16 @@ const isComposing = ref(false)
 const chatViewportHeight = ref('100dvh')
 const messages = ref<Message[]>([])
 const status = ref('正在连接店铺客服…')
+const uncertainTextSessionNotice = ref('')
+function markUncertainTextSession() {
+  uncertainTextSessionNotice.value = '原会话已失效或切换，上一条发送结果无法确认。请核对是否已发送后再继续。'
+  status.value = uncertainTextSessionNotice.value
+}
+function confirmUncertainTextRetry() {
+  // Explicit acknowledgement only clears the warning; it never sends.
+  uncertainTextSessionNotice.value = ''
+  status.value = '已允许重新发送，请主动点击发送。'
+}
 const sending = ref(false)
 const sendingCard = ref(false)
 const sendingUpload = ref(false)
@@ -645,14 +659,21 @@ const close = () => {
 const send = async (canRebuildSession: boolean | Event = true) => {
   const content = draft.value.trim()
   if (!content || isComposing.value || sending.value) return
+  if (uncertainTextSessionNotice.value) {
+    status.value = uncertainTextSessionNotice.value
+    return
+  }
   const isCurrent = captureChatOperation()
   sending.value = true
   let pending: { key: string; requestId: string } | null = null
+  let origin: { id: number; hash: string } | null = null
+  const sameOrigin = () => Boolean(origin && session.value?.id === origin.id && session.value?.hash === origin.hash)
 
   try {
     if (!session.value) await start()
     if (!isCurrent()) return
     if (!session.value) throw new Error('客服连接失败，请稍后重试')
+    origin = { ...session.value }
     const currentPending = pendingRequest('text', { content })
     pending = currentPending
 
@@ -665,24 +686,37 @@ const send = async (canRebuildSession: boolean | Event = true) => {
       data = await postMessage()
     } catch (error: any) {
       if (!isCurrent()) return
-      const invalidSession = error?.status === 403 || String(error?.message).includes('会话无效')
-      if (canRebuildSession !== false && invalidSession) {
-        clearSession()
-        session.value = null
-        messagesLoaded = false
-        messageCursor = 0
-        await start()
-        if (!isCurrent()) return
-        if (!session.value) throw error
-        data = await postMessage()
-      } else if (await reconcilePendingRequest('text', currentPending)) {
+      if (!sameOrigin()) {
+        markUncertainTextSession()
+        return
+      }
+      if (await reconcilePendingRequest('text', currentPending)) {
         if (!isCurrent()) return
         if (draft.value.trim() === content) draft.value = ''
         status.value = '店铺客服在线，您可以直接留言'
         return
-      } else {
-        throw error
       }
+      if (!isCurrent()) return
+      if (!sameOrigin()) {
+        markUncertainTextSession()
+        return
+      }
+      const invalidSession = error?.status === 403 && error?.message === '会话无效'
+      if (canRebuildSession !== false && invalidSession) {
+        // This request ID is scoped to the old chat on the server. Even if
+        // the old session is invalid now, a previous attempt may have committed.
+        // Recover the conversation only, never replay the uncertain send into it.
+        clearSession()
+        session.value = null
+        messages.value = []
+        messagesLoaded = false
+        hasOlderMessages.value = false
+        messageCursor = 0
+        await start()
+        if (isCurrent()) markUncertainTextSession()
+        return
+      }
+      throw error
     }
 
     if (!isCurrent()) return
@@ -695,6 +729,10 @@ const send = async (canRebuildSession: boolean | Event = true) => {
     await scroll()
   } catch (e: any) {
     if (!isCurrent()) return
+    if (pending && !sameOrigin()) {
+      markUncertainTextSession()
+      return
+    }
     if (e?.code === 'IDEMPOTENCY_STORAGE_UNAVAILABLE') {
       status.value = e.message
     } else if (e?.name !== 'AbortError') {
@@ -780,6 +818,7 @@ watch(identityKey, () => {
   identityController = new AbortController()
   stopPolling()
   session.value = readSession()
+  uncertainTextSessionNotice.value = ''
   draft.value = ''
   isComposing.value = false
   emoji.value = false
