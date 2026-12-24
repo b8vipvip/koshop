@@ -1,4 +1,4 @@
-# Read-only LHC DB358 release evidence
+# Read-only LHC DB359 release evidence
 
 Use this operator-only helper after approving the KoShop test environment and
 verifying the deployed release SHA. It complements the database updater UI;
@@ -27,11 +27,19 @@ database and have permission for SHOW metadata and the fixed read-only checks.
 
 It verifies the required DB_VERSION marker exactly once, InnoDB base chat,
 message and config tables, full KoShop-owned table column/engine/primary
-contracts, exact full BTREE unread/idempotency/media indexes, and the internal
+contracts, exact full BTREE unread/idempotency/media indexes, exact `utf8mb4_bin` request-token collation in both ledger and media manifests, and the internal
 unread cache singleton. A missing, malformed or unreadable check is false.
 Report only the aggregate JSON check names and booleans. A false result requires
 operator investigation; do not run schema repairs automatically or advance
 the version marker manually.
+
+DB359 rebuilds the indexed `request_id` columns of the ledger and media
+manifest with a case-sensitive collation in an approved maintenance window.
+Take and verify a backup first, pause sends/cleanup during the two-table
+migration, then verify both exact collations before resuming traffic. Do not
+reverse the collation in place after case-distinct new keys have been accepted;
+that could introduce uniqueness conflicts. Use the documented, approved
+backup/restore or forward-repair procedure instead.
 
 ## Compare actual PHP-FPM and CLI connection
 

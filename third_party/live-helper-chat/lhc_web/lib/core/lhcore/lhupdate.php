@@ -2,7 +2,7 @@
 
 class erLhcoreClassUpdate
 {
-    const DB_VERSION = 358;
+    const DB_VERSION = 359;
     const LHC_RELEASE = 486;
 
 	public static function doTablesUpdate($definition){
@@ -190,6 +190,34 @@ class erLhcoreClassUpdate
         return $specs[$table] ?? array();
     }
 
+    // A request token is an opaque, case-sensitive value. Changing only
+    // utf8mb4 collation preserves existing bytes while relaxing equality.
+    public static function koshopRequestIdCollationMigration($db,$table) {
+        if (!in_array($table,array('lh_koshop_message_idempotency','lh_koshop_media_uploads'),true))
+            return array('error'=>true,'status'=>'Unrecognized Koshop request-token table','queries'=>array());
+        $conflict=array('error'=>true,'status'=>'Koshop request-token column metadata requires manual review: '.$table,'queries'=>array());
+        try {
+            $rows=$db->query('SHOW FULL COLUMNS FROM `'.$table.'`')->fetchAll(PDO::FETCH_ASSOC);
+            $matches=array();
+            foreach($rows as $row){
+                $row=array_change_key_case($row,CASE_LOWER);
+                if(($row['field']??null)==='request_id')$matches[]=$row;
+            }
+            if(count($matches)!==1)return $conflict;
+            $column=$matches[0];
+            if (strtolower((string)($column['type']??''))!=='varchar(128)'||
+                strtoupper((string)($column['null']??''))!=='NO'||(string)($column['extra']??'')!==''||
+                ($column['default']??null)!==null||(string)($column['comment']??'')!=='')return $conflict;
+            $collation=strtolower((string)($column['collation']??''));
+            if($collation==='utf8mb4_bin')return array('error'=>false,'status'=>'Exact request-token collation ready','queries'=>array());
+            // Only same-charset collation changes are automatic. Do not
+            // guess how to convert an operator-customized encoding/type.
+            if(!preg_match('/^utf8mb4_[a-z0-9_]+$/D',$collation))return $conflict;
+            return array('error'=>true,'status'=>'Koshop exact request-token collation migration required: '.$table,
+                'queries'=>array('ALTER TABLE `'.$table.'` MODIFY COLUMN `request_id` VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL;'));
+        }catch(Throwable $e){return $conflict;}
+    }
+
     public static function verifyKoshopExistingTable($db, $table, &$tablesStatus) {
         $required = self::koshopTableColumnContract($table);
         if (!$required) return false; // never interpolate arbitrary table input
@@ -276,6 +304,10 @@ class erLhcoreClassUpdate
         }
 
 		foreach ($definition['tables'] as $table => $tableDefinition) {
+            // KoShop-owned tables are reconciled by the explicit contracts and
+            // migrations below. A remote generic definition must not revert
+            // the request-token collation or drop owned columns/indexes.
+            if (self::koshopTableColumnContract($table)) continue;
 
 		    if (!isset( $tablesStatus[$table])) {
                 $tablesStatus[$table] = array('error' => false, 'status' => '', 'queries' => array());
@@ -500,10 +532,12 @@ class erLhcoreClassUpdate
                 'error' => true,
                 'status' => 'Koshop seller message idempotency table was not found',
                 'queries' => array(
-                    "CREATE TABLE IF NOT EXISTS `lh_koshop_message_idempotency` (\n  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,\n  `chat_id` bigint(20) unsigned NOT NULL,\n  `action` varchar(16) NOT NULL,\n  `request_id` varchar(128) NOT NULL,\n  `payload_hash` char(64) NOT NULL,\n  `message_id` bigint(20) unsigned NOT NULL DEFAULT 0,\n  `response_json` longtext DEFAULT NULL,\n  `created_at` bigint(20) unsigned NOT NULL,\n  `updated_at` bigint(20) unsigned NOT NULL,\n  PRIMARY KEY (`id`),\n  UNIQUE KEY `chat_action_request` (`chat_id`, `action`, `request_id`),\n  KEY `created_at` (`created_at`),\n  KEY `message_id` (`message_id`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;"
+                    "CREATE TABLE IF NOT EXISTS `lh_koshop_message_idempotency` (\n  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,\n  `chat_id` bigint(20) unsigned NOT NULL,\n  `action` varchar(16) NOT NULL,\n  `request_id` varchar(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,\n  `payload_hash` char(64) NOT NULL,\n  `message_id` bigint(20) unsigned NOT NULL DEFAULT 0,\n  `response_json` longtext DEFAULT NULL,\n  `created_at` bigint(20) unsigned NOT NULL,\n  `updated_at` bigint(20) unsigned NOT NULL,\n  PRIMARY KEY (`id`),\n  UNIQUE KEY `chat_action_request` (`chat_id`, `action`, `request_id`),\n  KEY `created_at` (`created_at`),\n  KEY `message_id` (`message_id`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;"
                 )
             );
         } elseif (self::verifyKoshopExistingTable($db, 'lh_koshop_message_idempotency', $tablesStatus)) {
+            $collation=self::koshopRequestIdCollationMigration($db,'lh_koshop_message_idempotency');
+            if($collation['error'])$tablesStatus['koshop_request_id_collation_idempotency']=$collation;
             $stmt = $db->query('SHOW INDEX FROM `lh_koshop_message_idempotency`');
             $reconciliation = self::reconcileIndexDefinitions($stmt->fetchAll(PDO::FETCH_ASSOC), array(
                 'chat_action_request' => array('columns' => array('chat_id', 'action', 'request_id'), 'unique' => true, 'sql' => "ALTER TABLE `lh_koshop_message_idempotency` ADD UNIQUE KEY `chat_action_request` (`chat_id`, `action`, `request_id`);"),
@@ -585,7 +619,7 @@ class erLhcoreClassUpdate
   `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
   `upload_id` char(32) NOT NULL,
   `chat_id` bigint(20) unsigned NOT NULL,
-  `request_id` varchar(128) NOT NULL,
+  `request_id` varchar(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
   `file_name` varchar(255) NOT NULL,
   `thumbnail_name` varchar(255) DEFAULT NULL,
   `state` tinyint(3) unsigned NOT NULL DEFAULT 0,
@@ -605,6 +639,8 @@ class erLhcoreClassUpdate
         // Attached upload manifests are metadata-only retention records. Add an
         // index for bounded state=1 purge without scanning the full manifest.
         if ($mediaUploadTableReady && self::verifyKoshopExistingTable($db, 'lh_koshop_media_uploads', $tablesStatus)) {
+            $collation=self::koshopRequestIdCollationMigration($db,'lh_koshop_media_uploads');
+            if($collation['error'])$tablesStatus['koshop_request_id_collation_media']=$collation;
             $stmt = $db->query('SHOW INDEX FROM `lh_koshop_media_uploads`');
             $reconciliation = self::reconcileIndexDefinitions($stmt->fetchAll(PDO::FETCH_ASSOC), array(
                 'upload_id' => array('columns' => array('upload_id'), 'unique' => true, 'sql' => "ALTER TABLE `lh_koshop_media_uploads` ADD UNIQUE KEY `upload_id` (`upload_id`);"),

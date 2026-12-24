@@ -12,8 +12,8 @@ Do not create a release tag until every production gate below has evidence attac
 
 - [ ] All required GitHub CI checks pass on the exact tagged commit.
 - [ ] Production database backup is complete and restore has been rehearsed.
-- [ ] LHC database updater reports no pending required migrations or blocking index conflicts; stored DB_VERSION is 358. Capture the [read-only schema evidence](deploy/LHC_SCHEMA_ACCEPTANCE.md) from the actual authorized runtime.
-- [ ] Idempotency ledger has the exact unique key `(chat_id, action, request_id)`; media manifest and unread cache tables/indexes match the deployment guide.
+- [ ] LHC database updater reports no pending required migrations or blocking index conflicts; stored DB_VERSION is 359. Capture the [read-only schema evidence](deploy/LHC_SCHEMA_ACCEPTANCE.md) from the actual authorized runtime.
+- [ ] Ledger and media request-token columns use `utf8mb4_bin` (DB359, schedule the index rebuild during an approved maintenance window after backup). Idempotency ledger has the exact unique key `(chat_id, action, request_id)`; media manifest and unread cache tables/indexes match the deployment guide.
 - [ ] PHP-FPM and CLI use the intended same LHC database; PHP-FPM and media reconciliation CLI resolve the upload directory to the same real path and mount. Capture the [read-only mount comparison](deploy/LHC_SCHEMA_ACCEPTANCE.md#compare-actual-upload-directory-and-mount) independently in both runtimes.
 - [ ] Real shop text, card, image and video sends pass; a committed send with a lost HTTP response retries using the same request ID and produces exactly one message.
 - [ ] Media reconciliation has been manually exercised with a controlled stale fixture; attached and recent media remain intact. The timer stays disabled until manual verification passes.
