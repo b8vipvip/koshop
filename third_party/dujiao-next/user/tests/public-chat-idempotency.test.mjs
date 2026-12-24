@@ -513,3 +513,17 @@ test('expiry pruning uses authoritative transaction and does not delete legacy s
   assert.ok(storage.getItem(old.key),'Legacy shadow is never destructively pruned')
   assert.deepEqual(await listPendingPublicChatRequestsAtomic(storage,7,{indexedDB,now:()=>2}),[],'Empty authoritative state cannot re-import legacy shadow')
 })
+
+test('first durable transaction fails closed when legacy storage cannot be inspected',async()=>{
+ const indexedDB=fixtureIndexedDb()
+ const missingLegacy={getItem:()=>null,setItem(){},removeItem(){}}
+ let allocated=0;const create=()=>`request-${++allocated}-fixture`
+ await assert.rejects(getPendingPublicChatRequestAtomic(missingLegacy,17,'text',{content:'fixture'},create,{indexedDB}),e=>e.code==='IDEMPOTENCY_STORAGE_UNAVAILABLE')
+ assert.equal(allocated,0)
+ const realLegacy=memoryStorage()
+ const saved=await getPendingPublicChatRequestAtomic(realLegacy,17,'text',{content:'fixture'},create,{indexedDB})
+ assert.equal(allocated,1)
+ const restored=await getPendingPublicChatRequestAtomic(missingLegacy,17,'text',{content:'fixture'},create,{indexedDB})
+ assert.deepEqual(restored,saved,'Initialized authority does not re-read inaccessible legacy state')
+ assert.equal(allocated,1)
+})
