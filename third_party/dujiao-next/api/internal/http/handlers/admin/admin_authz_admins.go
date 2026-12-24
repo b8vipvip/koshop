@@ -279,25 +279,33 @@ func (h *Handler) DeleteAuthzAdmin(c *gin.Context) {
 		return
 	}
 
-	count, err := h.AdminRepo.Count()
-	if err != nil {
-		shared.RespondError(c, response.CodeInternal, "error.admin_delete_failed", err)
+	deleted, err := h.AdminRepo.DeleteAuthzIfCurrent(c.GetUint("admin_id"), adminID, admin.TokenVersion, admin.Username, admin.IsSuper)
+	switch {
+	case errors.Is(err, repository.ErrAdminDeleteSelf):
+		shared.RespondError(c, response.CodeBadRequest, "error.admin_delete_self_forbidden", nil)
 		return
-	}
-	if count <= 1 {
+	case errors.Is(err, repository.ErrAdminIdentityProtected):
+		shared.RespondError(c, response.CodeBadRequest, "error.admin_delete_protected", nil)
+		return
+	case errors.Is(err, repository.ErrAdminDeleteLast):
 		shared.RespondError(c, response.CodeBadRequest, "error.admin_delete_last_forbidden", nil)
 		return
-	}
-
-	if err := h.AuthzService.SetAdminRoles(adminID, []string{}); err != nil {
+	case err != nil:
 		shared.RespondError(c, response.CodeInternal, "error.admin_delete_failed", err)
 		return
-	}
-	if err := h.AdminRepo.Delete(adminID); err != nil {
-		shared.RespondError(c, response.CodeInternal, "error.admin_delete_failed", err)
+	case !deleted:
+		shared.RespondError(c, response.CodeBadRequest, "error.admin_delete_failed", nil)
 		return
 	}
 	_ = cache.DelAdminAuthState(c.Request.Context(), adminID)
+
+	// The authoritative account must be removed first. A stale delete
+	// request must not strip roles from an account it did not delete.
+	roleCleanupOK := true
+	if err := h.AuthzService.SetAdminRoles(adminID, []string{}); err != nil {
+		roleCleanupOK = false
+		logger.Warnw("admin_authz_deleted_role_cleanup_failed", "target_admin_id", adminID, "error", err)
+	}
 
 	h.recordAuthzAudit(c, service.AuthzAuditRecordInput{
 		OperatorAdminID:  c.GetUint("admin_id"),
@@ -309,6 +317,7 @@ func (h *Handler) DeleteAuthzAdmin(c *gin.Context) {
 		Detail: models.JSON{
 			"target_admin_id": adminID,
 			"target_username": admin.Username,
+			"role_cleanup_succeeded": roleCleanupOK,
 		},
 	})
 
@@ -318,6 +327,10 @@ func (h *Handler) DeleteAuthzAdmin(c *gin.Context) {
 		"target_username", admin.Username,
 	)
 
+	if !roleCleanupOK {
+		response.Success(c, gin.H{"deleted": true, "role_cleanup_pending": true})
+		return
+	}
 	response.Success(c, nil)
 }
 
