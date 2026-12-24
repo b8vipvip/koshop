@@ -322,12 +322,16 @@ if ($mode === 'scoped-worker') {
     $operatorId=($worker%16)+1;
     $operator=array('id'=>$operatorId,'all_departments'=>0,'departments'=>array($operatorId%4+1),
         'allow_open_remote'=>$operatorId%2===0,'allow_open_closed'=>$operatorId%3===0);
-    // Every original mixed-cursor fixture has one unread buyer message; use
-    // the canonical PHP policy over known fixture tuples as independent count.
+    // Mixed cursors preserve an average of one unread buyer message per
+    // chat, not one in every chat: mod 4 = 0 has zero, mod 4 = 3 has two,
+    // and the message-ID/timestamp branches have one. Count from the known
+    // seed independently of the grouped SQL and the candidate scope.
     $expected=0;
     for($id=1;$id<=$chatCount;$id++){
         $tuple=(object)array('user_id'=>$id%5===0?0:$id%16+1,'dep_id'=>$id%5,'status'=>$id%7===0?2:($id%11===0?4:1));
-        if(koshopOperatorContextCanReadChat($tuple,$operator)) $expected++;
+        if(koshopOperatorContextCanReadChat($tuple,$operator)) {
+            $expected += $id % 4 === 0 ? 0 : ($id % 4 === 3 ? 2 : 1);
+        }
     }
     $samples=array();
     for($i=0;$i<$iterations;$i++){
