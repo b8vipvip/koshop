@@ -97,9 +97,13 @@ function koshopPublicBindOrderIdentity(PDO $db, $chat, $sessionHash, $identity, 
     $verified = koshopPublicCanonicalIdentity($identity['id'] ?? null);
     $driver = $db->getAttribute(PDO::ATTR_DRIVER_NAME);
     $read = $db->prepare('SELECT * FROM lh_chat WHERE id = ? LIMIT 1');
+    if ($read === false) throw new KoshopPublicIdempotencyException(503,'会话身份暂不可用，请稍后重试。');
     for ($attempt = 0; $attempt < 3; $attempt++) {
-        $read->execute(array((int)$chat->id));
+        if ($read->execute(array((int)$chat->id)) !== true)
+            throw new KoshopPublicIdempotencyException(503,'会话身份暂不可用，请稍后重试。');
         $row = $read->fetch(PDO::FETCH_ASSOC);
+        if ($row === false && $read->errorCode() !== null && $read->errorCode() !== '00000')
+            throw new KoshopPublicIdempotencyException(503,'会话身份暂不可用，请稍后重试。');
         if (!is_array($row) || !is_string($sessionHash) || $sessionHash === ''
             || !hash_equals((string)($row['hash'] ?? ''), $sessionHash)) {
             throw new KoshopPublicIdempotencyException(403, '会话无效');
@@ -146,7 +150,8 @@ function koshopPublicBindOrderIdentity(PDO $db, $chat, $sessionHash, $identity, 
             }
         }
         $write = $db->prepare('UPDATE lh_chat SET ' . implode(', ', $sets) . ' WHERE ' . implode(' AND ', $where));
-        $write->execute($params);
+        if ($write === false || $write->execute($params) !== true)
+            throw new KoshopPublicIdempotencyException(503,'会话身份保存暂不可用，请稍后重试。');
         if ($write->rowCount() === 1) {
             $chat->chat_variables = $encoded;
             if ($newIdentifier !== null) $chat->identifier = $newIdentifier;
@@ -164,6 +169,6 @@ function koshopPublicBindOrderIdentity(PDO $db, $chat, $sessionHash, $identity, 
 function koshopPublicStartIdentityStatus($authorization, $identity) {
     if ($authorization === null || (is_string($authorization) && trim($authorization) === '')) return 200;
     if (!is_string($authorization) || !preg_match('/^Bearer\s+([^\s]+)$/', trim($authorization))) return 401;
-    $id = is_array($identity) ? ($identity['id'] ?? null) : null;
-    return (is_string($id) || is_int($id)) && preg_match('/^[1-9][0-9]*$/D', (string)$id) === 1 ? 200 : 503;
+    $id=koshopPublicCanonicalIdentity(is_array($identity)?($identity['id']??null):null);
+    return $id!==null&&$id!==''?200:503;
 }

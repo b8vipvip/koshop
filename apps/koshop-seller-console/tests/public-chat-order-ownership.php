@@ -245,3 +245,52 @@ checkOwnership(koshopPublicIdentityIdFromResponse(200,'{"status_code":0,"data":{
 checkOwnership(koshopPublicIdentityIdFromResponse(200,'{"status_code":0,"data":{"id":18446744073709551616}}')===null,'Overflow native identity fails closed');
 checkOwnership(koshopPublicCanonicalIdentity('18446744073709551616')===null,'Legacy identity overflow cannot bind order scope');
 echo "PASS exact native buyer identity and no explicit-id fallback.\n";
+
+class BuyerIdentityFaultDb extends PDO{
+    public string $fault='';
+    public function __construct(){
+        parent::__construct('sqlite::memory:',null,null,[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]);
+        $this->setAttribute(PDO::ATTR_STATEMENT_CLASS,[BuyerIdentityFaultStatement::class,[$this]]);
+    }
+    public function prepare(string $query,array $options=[]):PDOStatement|false{
+        if($this->fault==='prepare-false'&&str_starts_with($query,'SELECT * FROM lh_chat'))return false;
+        return parent::prepare($query,$options);
+    }
+}
+class BuyerIdentityFaultStatement extends PDOStatement{
+    protected function __construct(private BuyerIdentityFaultDb $db){}
+    public function execute(?array $params=null):bool{
+        if($this->db->fault==='read-false'&&str_starts_with($this->queryString,'SELECT * FROM lh_chat'))return false;
+        if($this->db->fault==='write-false'&&str_starts_with($this->queryString,'UPDATE lh_chat SET'))return false;
+        return parent::execute($params);
+    }
+    public function fetch(int $mode=PDO::FETCH_DEFAULT,int $cursorOrientation=PDO::FETCH_ORI_NEXT,int $cursorOffset=0):mixed{
+        if($this->db->fault==='fetch-error'&&str_starts_with($this->queryString,'SELECT * FROM lh_chat'))return false;
+        return parent::fetch($mode,$cursorOrientation,$cursorOffset);
+    }
+    public function errorCode():?string{
+        if($this->db->fault==='fetch-error'&&str_starts_with($this->queryString,'SELECT * FROM lh_chat'))return 'HY000';
+        return parent::errorCode();
+    }
+}
+$identityDb=new BuyerIdentityFaultDb();
+$identityDb->exec('CREATE TABLE lh_chat(id INTEGER PRIMARY KEY,hash TEXT,chat_variables TEXT)');
+$initial='{"koshop_user_id":"","koshop_identity_verified":0,"label":"preserved"}';
+$identityDb->prepare('INSERT INTO lh_chat VALUES(7,?,?)')->execute(['fixture-identity',$initial]);
+$identityChat=(object)['id'=>7,'chat_variables'=>$initial];
+foreach(['read-false','fetch-error','prepare-false','write-false'] as $fault){
+    $identityDb->fault=$fault;
+    try{koshopPublicBindOrderIdentity($identityDb,$identityChat,'fixture-identity',['id'=>'42']);throw new RuntimeException('Unverified identity SQL operation returned success');}
+    catch(KoshopPublicIdempotencyException $e){checkOwnership($e->httpStatus===503,'Identity storage failure must not masquerade as invalid credentials or binding success');}
+    $identityDb->fault='';
+    checkOwnership($identityDb->query('SELECT chat_variables FROM lh_chat WHERE id=7')->fetchColumn()===$initial,'Failed binding must preserve durable identity and metadata');
+}
+$bound=koshopPublicBindOrderIdentity($identityDb,$identityChat,'fixture-identity',['id'=>'42']);
+checkOwnership($bound['id']==='42'&&$bound['variables']['label']==='preserved','Verified retry binds once and preserves metadata');
+try{koshopPublicBindOrderIdentity($identityDb,$identityChat,'wrong-fixture',['id'=>'42']);throw new RuntimeException('Wrong verified hash accepted');}
+catch(KoshopPublicIdempotencyException $e){checkOwnership($e->httpStatus===403,'Actual invalid credential remains distinct from storage failure');}
+foreach(['18446744073709551616','99999999999999999999999999',true,0,'01'] as $invalid){
+    checkOwnership(koshopPublicStartIdentityStatus('Bearer synthetic',['id'=>$invalid])===503,'Invalid native identity cannot authorize start');
+}
+checkOwnership(koshopPublicStartIdentityStatus('Bearer synthetic',['id'=>'18446744073709551615'])===200,'Valid exact uint64 start identity remains compatible');
+echo "PASS identity storage failures and exact native start identity.\n";
