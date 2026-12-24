@@ -279,10 +279,11 @@ async function quickRepliesApi(req,res,u){
  const root='/api/koshop-seller/quick-replies',p=u.pathname;
  if(p!==root&&!p.startsWith(root+'/'))return false;
  if(!sellerDispatchAllowed(req))return revokedSellerResponse(res);
+ const requireCurrentSession=()=>{if(!sellerDispatchAllowed(req))throw Object.assign(Error('登录已过期，请重新登录'),{status:401})};
  try{
   if(p===root){
    if(req.method==='GET'){const items=await quickReplies.list(u.searchParams.get('keyword')||'');if(!sellerDispatchAllowed(req))return revokedSellerResponse(res);return json(res,200,{ok:true,items})}
-   if(req.method==='POST'){const b=await body(req);if(!sellerDispatchAllowed(req))return revokedSellerResponse(res);const item=await quickReplies.create(b?.content);return json(res,201,{ok:true,item})}
+   if(req.method==='POST'){const b=await body(req);if(!sellerDispatchAllowed(req))return revokedSellerResponse(res);const item=await quickReplies.create(b?.content,requireCurrentSession);return json(res,201,{ok:true,item})}
    return json(res,405,{ok:false,message:'请求方法不支持'});
   }
   if(p===root+'/export'&&req.method==='GET'){
@@ -291,14 +292,14 @@ async function quickRepliesApi(req,res,u){
    return json(res,200,{version:1,items},{'content-disposition':'attachment; filename="koshop-quick-replies.json"'});
   }
   if(p===root+'/import'&&req.method==='POST'){
-   const b=await body(req);if(!sellerDispatchAllowed(req))return revokedSellerResponse(res);const items=await quickReplies.replace(Array.isArray(b)?b:b?.items);
+   const b=await body(req);if(!sellerDispatchAllowed(req))return revokedSellerResponse(res);const items=await quickReplies.replace(Array.isArray(b)?b:b?.items,requireCurrentSession);
    return json(res,200,{ok:true,items});
   }
   const m=p.match(/^\/api\/koshop-seller\/quick-replies\/([^/]+)$/);
   if(m){
    const id=decodeURIComponent(m[1]);
-   if(req.method==='PUT'){const b=await body(req);if(!sellerDispatchAllowed(req))return revokedSellerResponse(res);const item=await quickReplies.update(id,b?.content);return json(res,200,{ok:true,item})}
-   if(req.method==='DELETE'){await quickReplies.remove(id);return json(res,200,{ok:true})}
+   if(req.method==='PUT'){const b=await body(req);if(!sellerDispatchAllowed(req))return revokedSellerResponse(res);const item=await quickReplies.update(id,b?.content,requireCurrentSession);return json(res,200,{ok:true,item})}
+   if(req.method==='DELETE'){await quickReplies.remove(id,requireCurrentSession);return json(res,200,{ok:true})}
    return json(res,405,{ok:false,message:'请求方法不支持'});
   }
   return false;
