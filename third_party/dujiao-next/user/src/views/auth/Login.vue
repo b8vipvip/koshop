@@ -256,7 +256,7 @@
             <button
               type="button"
               class="inline-flex w-full items-center justify-center rounded-xl border theme-btn-secondary px-4 py-3 text-sm font-semibold"
-              @click="startTelegramOidc"
+              @click="startTelegramOidc" :disabled="oidcStarting || userAuthStore.loading"
             >
               {{ t('auth.login.telegramOidcButton') }}
             </button>
@@ -302,11 +302,11 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useUserAuthStore } from '../../stores/userAuth'
 import { useI18n } from 'vue-i18n'
-import { debounceAsync } from '../../utils/debounce'
+import { safeAuthRedirect, safeAuthorizationUrl } from '../../utils/authNavigation.mjs'
 import { useAppStore } from '../../stores/app'
 import { useTelegramMiniAppStore } from '../../stores/telegramMiniApp'
 import { buildTelegramMiniAppEntryLink, isTelegramUrlEnvironment, openTelegramCompatibleLink } from '../../utils/telegramMiniApp'
@@ -373,7 +373,19 @@ const showTelegramOidc = computed(() => telegramLoginMode.value === 'oidc' && te
 const showMiniAppLoginHint = computed(() => isTelegramMiniApp.value)
 const telegramMiniAppEntryLink = computed(() => buildTelegramMiniAppEntryLink(telegramBotUsername.value, telegramMiniAppURL.value))
 const showTelegramMiniAppEntry = computed(() => !isTelegramMiniApp.value && telegramMiniAppEntryLink.value !== '')
-const telegramCallbackName = '__dujiaoUserTelegramLogin'
+let telegramCallbackName: string | null = null
+let viewMounted = false
+let viewDisposed = false
+let loginEpoch = 0
+let ownsCredential = false
+const oidcStarting = ref(false)
+const beginCredentialView = () => {
+  if (!viewMounted || viewDisposed || userAuthStore.loading || userAuthStore.token) return null
+  const epoch = ++loginEpoch
+  ownsCredential = true
+  return () => !viewDisposed && viewMounted && loginEpoch === epoch
+}
+
 const miniAppLoginAttempted = ref(false)
 const attemptingMiniAppLogin = ref(false)
 
@@ -400,8 +412,7 @@ const handleCaptchaConfigStale = async () => {
 }
 
 const redirectAfterLogin = () => {
-  const redirect = typeof route.query.redirect === 'string' ? route.query.redirect : '/me/orders'
-  return router.push(redirect)
+  return router.push(safeAuthRedirect(route.query.redirect))
 }
 
 const openTelegramMiniAppEntry = () => {
@@ -410,6 +421,7 @@ const openTelegramMiniAppEntry = () => {
 }
 
 const performLogin = async () => {
+  if (!viewMounted || viewDisposed || userAuthStore.loading || step.value !== 'password') return
   error.value = ''
   if (!formValidation.validateAll({ email: email.value, password: password.value })) return
 
@@ -427,6 +439,8 @@ const performLogin = async () => {
     }
   }
 
+  const current = beginCredentialView()
+  if (!current) return
   try {
     const result = await userAuthStore.login({
       email: email.value,
@@ -434,13 +448,14 @@ const performLogin = async () => {
       remember_me: rememberMe.value,
       captcha_payload: getCaptchaPayload(),
     })
+    if (!current()) return
     if (result && result.requiresTotp) {
       enter2FAStep()
       return
     }
     await redirectAfterLogin()
   } catch (err: any) {
-    if (err?.code === 'STALE_AUTH_INTENT') return
+    if (!current() || err?.code === 'STALE_AUTH_INTENT') return
     error.value = err.message || t('auth.login.error')
     if (captchaProvider.value === 'image') {
       imageCaptchaRef.value?.refresh()
@@ -452,7 +467,7 @@ const performLogin = async () => {
   }
 }
 
-const handleLogin = debounceAsync(performLogin, 200)
+const handleLogin = performLogin
 
 const stopChallengeCountdown = () => {
   if (challengeTimer) {
@@ -479,10 +494,11 @@ const startChallengeCountdown = () => {
     }
   }
   tick()
-  challengeTimer = setInterval(tick, 1000)
+  if (step.value === 'totp' && challengeRemainingSeconds.value > 0) challengeTimer = setInterval(tick, 1000)
 }
 
 const cancel2FA = () => {
+  loginEpoch++
   stopChallengeCountdown()
   userAuthStore.clearChallenge()
   step.value = 'password'
@@ -492,19 +508,24 @@ const cancel2FA = () => {
 }
 
 const performVerify2FA = async () => {
+  if (!viewMounted || viewDisposed || userAuthStore.loading || step.value !== 'totp') return
   error.value = ''
+  if (!userAuthStore.challengeToken) return
   if (totpMode.value === 'code') {
     const code = totpCode.value.trim()
     if (code === '') {
       error.value = t('auth.login.totp.codeRequired')
       return
     }
+    const current = beginCredentialView()
+    if (!current) return
     try {
       await userAuthStore.verify2FA({ code })
+      if (!current()) return
       stopChallengeCountdown()
       await redirectAfterLogin()
     } catch (err: any) {
-      if (err?.code === 'STALE_AUTH_INTENT') return
+      if (!current() || err?.code === 'STALE_AUTH_INTENT') return
       error.value = err.message || t('auth.login.totp.verifyFailed')
       totpCode.value = ''
     }
@@ -515,24 +536,27 @@ const performVerify2FA = async () => {
     error.value = t('auth.login.totp.recoveryRequired')
     return
   }
+  const current = beginCredentialView()
+  if (!current) return
   try {
     await userAuthStore.verify2FA({ recovery_code: rc })
+    if (!current()) return
     stopChallengeCountdown()
     await redirectAfterLogin()
   } catch (err: any) {
-    if (err?.code === 'STALE_AUTH_INTENT') return
+    if (!current() || err?.code === 'STALE_AUTH_INTENT') return
     error.value = err.message || t('auth.login.totp.verifyFailed')
     recoveryCode.value = ''
   }
 }
 
-const handleVerify2FA = debounceAsync(performVerify2FA, 200)
+const handleVerify2FA = performVerify2FA
 
 const buildTelegramPayload = (raw: any): TelegramAuthPayload | null => {
   const id = Number(raw?.id)
   const authDate = Number(raw?.auth_date)
   const hash = String(raw?.hash || '').trim()
-  if (!Number.isFinite(id) || id <= 0 || !Number.isFinite(authDate) || authDate <= 0 || hash === '') {
+  if (!Number.isSafeInteger(id) || id <= 0 || !Number.isSafeInteger(authDate) || authDate <= 0 || hash === '') {
     return null
   }
   return {
@@ -555,43 +579,50 @@ const enter2FAStep = () => {
 }
 
 const handleTelegramAuth = async (raw: any) => {
+  if (!viewMounted || viewDisposed || userAuthStore.loading || step.value !== 'password') return
   error.value = ''
   const payload = buildTelegramPayload(raw)
   if (!payload) {
     error.value = t('auth.login.telegramInvalidPayload')
     return
   }
+  const current = beginCredentialView()
+  if (!current) return
   try {
     const result = await userAuthStore.telegramLogin(payload)
+    if (!current()) return
     if (result && result.requiresTotp) {
       enter2FAStep()
       return
     }
     await redirectAfterLogin()
   } catch (err: any) {
-    if (err?.code === 'STALE_AUTH_INTENT') return
+    if (!current() || err?.code === 'STALE_AUTH_INTENT') return
     error.value = err.message || t('auth.login.telegramLoginFailed')
   }
 }
 
 const tryTelegramMiniAppLogin = async () => {
-  if (!isTelegramMiniApp.value || miniAppInitData.value === '' || miniAppLoginAttempted.value || attemptingMiniAppLogin.value) {
+  if (!viewMounted || viewDisposed || step.value !== 'password' || !isTelegramMiniApp.value || miniAppInitData.value === '' || miniAppLoginAttempted.value || attemptingMiniAppLogin.value) {
     return
   }
 
+  const current = beginCredentialView()
+  if (!current) return
   miniAppLoginAttempted.value = true
   attemptingMiniAppLogin.value = true
   error.value = ''
 
   try {
     const result = await userAuthStore.telegramMiniAppLogin(miniAppInitData.value)
+    if (!current()) return
     if (result && result.requiresTotp) {
       enter2FAStep()
       return
     }
     await redirectAfterLogin()
   } catch (err: any) {
-    if (err?.code === 'STALE_AUTH_INTENT') return
+    if (!current() || err?.code === 'STALE_AUTH_INTENT') return
     error.value = err.message || t('auth.login.telegramLoginFailed')
   } finally {
     attemptingMiniAppLogin.value = false
@@ -599,35 +630,42 @@ const tryTelegramMiniAppLogin = async () => {
 }
 
 const clearTelegramWidget = () => {
+  if (telegramCallbackName) delete (window as Window & Record<string, any>)[telegramCallbackName]
+  telegramCallbackName = null
   if (telegramWidgetRef.value) {
     telegramWidgetRef.value.innerHTML = ''
   }
 }
 
 const startTelegramOidc = async () => {
+  if (!viewMounted || viewDisposed || oidcStarting.value || userAuthStore.loading || userAuthStore.token || step.value !== 'password') return
+  const epoch = ++loginEpoch
+  const stored = localStorage.getItem('user_token')
+  const current = () => viewMounted && !viewDisposed && epoch === loginEpoch && !userAuthStore.token
+    && localStorage.getItem('user_token') === stored
+  const redirect = safeAuthRedirect(route.query.redirect, '')
+  oidcStarting.value = true
   error.value = ''
   try {
-    sessionStorage.removeItem('tg_oidc_intent')
-    const redirect = typeof route.query.redirect === 'string' ? route.query.redirect : ''
-    if (redirect) {
-      sessionStorage.setItem('tg_oidc_redirect', redirect)
-    } else {
-      sessionStorage.removeItem('tg_oidc_redirect')
-    }
     const res = await userAuthAPI.telegramOidcStart()
-    const url = String(res?.data?.data?.auth_url || '')
+    if (!current()) return
+    const url = safeAuthorizationUrl(res?.data?.data?.auth_url)
     if (!url) {
       error.value = t('auth.login.telegramLoginFailed')
       return
     }
+    // Do not overwrite another flow's metadata before this start succeeds.
+    sessionStorage.removeItem('tg_oidc_intent')
+    if (redirect) sessionStorage.setItem('tg_oidc_redirect', redirect)
+    else sessionStorage.removeItem('tg_oidc_redirect')
     window.location.href = url
   } catch (err: any) {
-    error.value = err?.message || t('auth.login.telegramLoginFailed')
-  }
+    if (current()) error.value = err?.message || t('auth.login.telegramLoginFailed')
+  } finally { oidcStarting.value = false }
 }
 
 const renderTelegramWidget = () => {
-  if (telegramLoginMode.value === 'oidc') {
+  if (!viewMounted || viewDisposed || telegramLoginMode.value === 'oidc') {
     clearTelegramWidget()
     return
   }
@@ -636,6 +674,10 @@ const renderTelegramWidget = () => {
     return
   }
   clearTelegramWidget()
+  const callback = '__dujiaoUserTelegramLogin_' + (globalThis.crypto?.randomUUID?.() || (Date.now() + '_' + Math.random().toString(36).slice(2))).replace(/-/g, '')
+  telegramCallbackName = callback
+  const owns = () => viewMounted && !viewDisposed && telegramCallbackName === callback && showTelegramWidget.value && step.value === 'password'
+  ;(window as Window & Record<string, any>)[callback] = (raw: any) => { if (owns()) void handleTelegramAuth(raw) }
   const script = document.createElement('script')
   script.async = true
   script.src = 'https://telegram.org/js/telegram-widget.js?22'
@@ -643,17 +685,18 @@ const renderTelegramWidget = () => {
   script.setAttribute('data-size', 'large')
   script.setAttribute('data-userpic', 'false')
   script.setAttribute('data-request-access', 'write')
-  script.setAttribute('data-onauth', `${telegramCallbackName}(user)`)
+  script.setAttribute('data-onauth', `${callback}(user)`)
   script.onerror = () => {
+    if (!owns()) return
     error.value = t('auth.login.telegramWidgetLoadFailed')
   }
   telegramWidgetRef.value.appendChild(script)
 }
 
 onMounted(async () => {
+  viewMounted = true
   await appStore.loadConfig(true)
-  const win = window as Window & Record<string, any>
-  win[telegramCallbackName] = handleTelegramAuth
+  if (!viewMounted || viewDisposed) return
   renderTelegramWidget()
 
   if (route.query.tg2fa === '1' && userAuthStore.challengeToken) {
@@ -682,10 +725,15 @@ watch([isTelegramMiniApp, miniAppInitData], () => {
   void tryTelegramMiniAppLogin()
 })
 
-onUnmounted(() => {
-  const win = window as Window & Record<string, any>
-  delete win[telegramCallbackName]
+onBeforeUnmount(() => {
+  viewDisposed = true
+  viewMounted = false
+  loginEpoch++
+  if (ownsCredential || step.value === 'totp') userAuthStore.clearChallenge()
   clearTelegramWidget()
   stopChallengeCountdown()
+  password.value = ''
+  totpCode.value = ''
+  recoveryCode.value = ''
 })
 </script>
