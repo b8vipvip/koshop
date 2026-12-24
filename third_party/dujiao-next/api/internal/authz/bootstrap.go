@@ -227,6 +227,8 @@ func (s *Service) BootstrapBuiltinRoles() error {
 	if s == nil || s.enforcer == nil {
 		return fmt.Errorf("authz service unavailable")
 	}
+	s.policyMu.Lock()
+	defer s.policyMu.Unlock()
 
 	changed := false
 	for _, seed := range BuiltinRoleSeeds() {
