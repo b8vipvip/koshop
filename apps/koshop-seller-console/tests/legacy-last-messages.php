@@ -36,12 +36,12 @@ class erLhcoreClassModelmsg {
         if (isset($options['filterin']['id'])) {
             ++self::$cached;
             $ids = $options['filterin']['id'];
-            $sql = 'SELECT id, chat_id, msg, time FROM lh_msg WHERE id IN (' .
+            $sql = 'SELECT id, chat_id, msg, time, meta_msg FROM lh_msg WHERE id IN (' .
                 implode(',', array_fill(0, count($ids), '?')) . ')';
         } else {
             ++self::$individual;
             $ids = [$options['filter']['chat_id']];
-            $sql = 'SELECT id, chat_id, msg, time FROM lh_msg WHERE chat_id = ? ORDER BY id DESC LIMIT 1';
+            $sql = 'SELECT id, chat_id, msg, time, meta_msg FROM lh_msg WHERE chat_id = ? ORDER BY id DESC LIMIT 1';
         }
         $stmt = ezcDbInstance::get()->prepare($sql);
         $stmt->execute($ids);
@@ -72,7 +72,7 @@ $dsn = getenv('KOSHOP_FIXTURE_DSN') ?: 'sqlite::memory:';
 $db = new FixtureDb($dsn, getenv('KOSHOP_FIXTURE_USER') ?: null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
 if (str_starts_with($dsn, 'mysql:')) $db->setAttribute(PDO::ATTR_EMULATE_PREPARES, false);
 ezcDbInstance::$db = $db;
-$db->exec('CREATE TEMPORARY TABLE lh_msg (id INTEGER PRIMARY KEY, chat_id INTEGER NOT NULL, msg VARCHAR(80) NOT NULL, time INTEGER NOT NULL)');
+$db->exec('CREATE TEMPORARY TABLE lh_msg (id INTEGER PRIMARY KEY, chat_id INTEGER NOT NULL, msg VARCHAR(80) NOT NULL, time INTEGER NOT NULL, meta_msg VARCHAR(100) NOT NULL DEFAULT \'\')');
 $db->exec('CREATE INDEX fixture_chat_id ON lh_msg (chat_id)');
 $insert = $db->prepare('INSERT INTO lh_msg (id, chat_id, msg, time) VALUES (?,?,?,?)');
 $chats = $expected = [];
@@ -101,3 +101,12 @@ expect(koshopChatItems(array_slice($chats, 0, 12)), array_slice($expected, 0, 12
 expect($db->aggregateFallbacks, 1, 'A failed optimized batch must use one grouped fallback query.');
 expect(erLhcoreClassModelmsg::$individual, 0, 'A batch failure must never degrade into per-conversation queries.');
 echo "PASS bounded latest-message lookup: cached, stale, missing, latest ID, chunking and batch-error fallback.\n";
+
+$marker='{"koshopMessageKind":"text"}';
+$stmt=$db->prepare('UPDATE lh_msg SET meta_msg=? WHERE chat_id=2 AND id=5');
+$stmt->execute([$marker]);
+$db->failBatch=false;
+expect(koshopLegacyLastMessages([2])[2]->meta_msg??null,$marker,'Optimized preview batch must preserve trusted message kind');
+$db->failBatch=true;
+expect(koshopLegacyLastMessages([2])[2]->meta_msg??null,$marker,'Grouped fallback must preserve trusted message kind');
+echo "PASS preview metadata in optimized and fallback queries.\\n";
