@@ -19,7 +19,7 @@ function validPendingRecord(record, now = Date.now()) {
   return Boolean(record && typeof record === 'object'
     && typeof record.requestId === 'string' && record.requestId
     && typeof record.signature === 'string' && record.signature
-    && Number.isFinite(Number(record.createdAt))
+    && Number.isSafeInteger(record.createdAt) && record.createdAt > 0
     && now - Number(record.createdAt) <= MAX_PENDING_AGE_MS)
 }
 
@@ -27,7 +27,7 @@ function readStoredRecord(storage, key, now = Date.now()) {
   try {
     const value = JSON.parse(storage.getItem(key) || 'null')
     if (!validPendingRecord(value, now)) return null
-    return { key, ...value }
+    return { ...value, key }
   } catch {
     return null
   }
@@ -98,38 +98,72 @@ export function readPendingPublicChatRequest(storage, chatId, kind, payload, now
     .at(-1) || null
 }
 
+function pendingStorageError(message = '浏览器无法安全保存发送凭证，请允许本站使用本地存储后重试。') {
+  const error = new Error(message)
+  error.code = 'IDEMPOTENCY_STORAGE_UNAVAILABLE'
+  return error
+}
+
+// Sending is stricter than background status enumeration. A failed read or
+// unrecognized existing record is not evidence that no request was sent.
+function readPendingForSend(storage, key, signature, legacy, now) {
+  let raw, value
+  try {
+    raw = storage.getItem(key)
+    if (raw === null) return { raw, record: null }
+    value = JSON.parse(raw)
+  } catch {
+    throw pendingStorageError('无法读取上一次发送凭证，请勿重复发送。')
+  }
+  const recognized = value && typeof value === 'object' && !Array.isArray(value)
+    && typeof value.requestId === 'string' && value.requestId
+    && typeof value.signature === 'string' && value.signature
+    && Number.isSafeInteger(value.createdAt) && value.createdAt > 0
+  if (!recognized || (!legacy && value.signature !== signature)) {
+    throw pendingStorageError('上一次发送凭证格式异常，请勿重复发送。')
+  }
+  return { raw, record: value.signature === signature && validPendingRecord(value, now) ? { ...value, key } : null }
+}
+
 export function getPendingPublicChatRequest(storage, chatId, kind, payload, createId, now = Date.now()) {
   const signature = payloadFingerprint(payload)
-  const existing = readPendingPublicChatRequest(storage, chatId, kind, payload, now)
+  const key = publicChatPendingKey(chatId, kind, signature)
+  const legacyKey = publicChatPendingKey(chatId, kind)
+  const keyed = readPendingForSend(storage, key, signature, false, now)
+  const legacy = keyed.record ? null : readPendingForSend(storage, legacyKey, signature, true, now)
+  const existing = keyed.record || legacy?.record
   if (existing) {
     // A clock rollback does not prove that the previous send failed. Retain
     // its ID for status reconciliation and do not issue another send yet.
-    if (now < Number(existing.createdAt)) {
-      const error = new Error('系统时间发生回退，上一条发送尚未确认，请校准时间或等待发送结果后重试。')
-      error.code = 'IDEMPOTENCY_STORAGE_UNAVAILABLE'
-      throw error
+    if (now < existing.createdAt) {
+      throw pendingStorageError('系统时间发生回退，上一条发送尚未确认，请校准时间或等待发送结果后重试。')
     }
     return { key: existing.key, requestId: existing.requestId }
   }
 
-  const key = publicChatPendingKey(chatId, kind, signature)
-  const requestId = createId()
-  const serialized = JSON.stringify({ requestId, signature, createdAt: now })
+  let requestId, serialized
   try {
+    // Storage has no compare-and-swap operation; refuse known concurrent
+    // changes before allocating a new ID rather than replacing their record.
+    if (storage.getItem(key) !== keyed.raw || storage.getItem(legacyKey) !== legacy.raw) {
+      throw pendingStorageError('另一个页面已更新发送凭证，请重新确认发送状态。')
+    }
+    requestId = createId()
+    serialized = JSON.stringify({ requestId, signature, createdAt: now })
     storage.setItem(key, serialized)
     const persisted = readStoredRecord(storage, key, now)
     if (!persisted || persisted.requestId !== requestId || persisted.signature !== signature) {
       throw new Error('Pending request storage did not persist the new request ID')
     }
-  } catch {
-    // setItem may fail before writing. Remove only our own partial write;
-    // an older or concurrently refreshed record at this key must survive.
+  } catch (error) {
+    // Restore only our own partial write, never another tab's record.
     try {
-      if (storage.getItem(key) === serialized) storage.removeItem(key)
+      if (serialized !== undefined && storage.getItem(key) === serialized) {
+        if (keyed.raw === null) storage.removeItem(key)
+        else storage.setItem(key, keyed.raw)
+      }
     } catch {}
-    const error = new Error('浏览器无法安全保存发送凭证，请允许本站使用本地存储后重试。')
-    error.code = 'IDEMPOTENCY_STORAGE_UNAVAILABLE'
-    throw error
+    throw error?.code === 'IDEMPOTENCY_STORAGE_UNAVAILABLE' ? error : pendingStorageError()
   }
   return { key, requestId }
 }
