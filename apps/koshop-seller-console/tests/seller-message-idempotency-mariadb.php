@@ -100,6 +100,25 @@ if ($mode === 'authorization') {
     catch(RuntimeException $e){if($e->getMessage()!=='Stored seller message idempotency response is invalid')throw $e;}
     $cached->execute([json_encode($sent,JSON_THROW_ON_ERROR)]);
     if(koshopGetSellerReplyStatus(200,'text','seller-transfer-auth-0001',8)['message']['id']!==$sent['message']['id'])throw new RuntimeException('Restored seller status failed');
+    $variablesStart=strpos($source,'function koshopSafeProp(');
+    $variablesEnd=strpos($source,'function ',strpos($source,'function koshopChatVariables(')+strlen('function '));
+    eval(substr($source,$variablesStart,$variablesEnd-$variablesStart));
+    $db->exec("UPDATE lh_chat SET user_id=8,status=1,chat_variables='{\"koshop_user_id\":\"7\",\"koshop_identity_verified\":1}' WHERE id=200");
+    $cardCalls=0;$cardKey='seller-maria-order-scope-001';$cardHash=koshopSellerReplyPayloadHash('card',['orderId'=>'fixture']);
+    $cardWriter=function()use($db,&$cardCalls){
+        $cardCalls++;
+        $db->exec("INSERT INTO lh_msg(chat_id,msg) VALUES(200,'synthetic locked card')");
+        return ['ok'=>true,'message'=>['id'=>(int)$db->lastInsertId()]];
+    };
+    try{koshopExecuteIdempotentSellerReply(200,'card',$cardKey,$cardHash,$cardWriter,koshopSellerReplyAuthorizer($chat,8,['kind'=>'registered','userId'=>'42']));throw new RuntimeException('Wrong locked buyer was allowed');}
+    catch(KoshopIdempotencyException $e){if($e->httpStatus!==403)throw $e;}
+    if($cardCalls!==0)throw new RuntimeException('Denied card wrote a message');
+    $sentCard=koshopExecuteIdempotentSellerReply(200,'card',$cardKey,$cardHash,$cardWriter,koshopSellerReplyAuthorizer($chat,8,['kind'=>'registered','userId'=>'7']));
+    if($sentCard['ok']!==true||$cardCalls!==1)throw new RuntimeException('Current buyer scope could not send');
+    $db->exec("UPDATE lh_chat SET chat_variables='{\"koshop_user_id\":\"8\",\"koshop_identity_verified\":1}' WHERE id=200");
+    try{koshopExecuteIdempotentSellerReply(200,'card',$cardKey,$cardHash,$cardWriter,koshopSellerReplyAuthorizer($chat,8,['kind'=>'registered','userId'=>'7']));throw new RuntimeException('Wrong buyer scope received cached replay');}
+    catch(KoshopIdempotencyException $e){if($e->httpStatus!==403)throw $e;}
+    if($cardCalls!==1)throw new RuntimeException('Denied card replay created a message');
     echo json_encode(['authorized'=>true]);
     exit;
 }
