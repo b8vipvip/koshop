@@ -21,6 +21,7 @@ type UserRepository interface {
 	Create(user *models.User) error
 	Update(user *models.User) error
 	RecordLoginIfCurrent(id uint, tokenVersion uint64, totpEnabled bool, at time.Time) (bool, error)
+	UpdatePasswordIfCurrent(id uint, tokenVersion uint64, email, passwordHash string, at time.Time) (bool, error)
 	IncrementTotalRecharged(userID uint, amount decimal.Decimal) error
 	IncrementTotalSpent(userID uint, amount decimal.Decimal) error
 	UpdateMemberLevelIfCurrent(userID, currentLevelID, nextLevelID uint) (int64, error)
@@ -325,5 +326,23 @@ func (r *GormUserRepository) RecordLoginIfCurrent(id uint, tokenVersion uint64, 
 		q = q.Where("totp_enabled_at IS NULL")
 	}
 	result := q.UpdateColumn("last_login_at", gorm.Expr("CASE WHEN last_login_at IS NULL OR last_login_at < ? THEN ? ELSE last_login_at END", at, at))
+	return result.RowsAffected == 1, result.Error
+}
+
+// UpdatePasswordIfCurrent rotates credentials only for the verified account
+// snapshot. Never overwrite other fields or restore a concurrently retired version.
+func (r *GormUserRepository) UpdatePasswordIfCurrent(id uint, tokenVersion uint64, email, passwordHash string, at time.Time) (bool, error) {
+	if id == 0 || email == "" || passwordHash == "" || at.IsZero() {
+		return false, errors.New("invalid password update snapshot")
+	}
+	result := r.db.Model(&models.User{}).
+		Where("id = ? AND token_version = ? AND email = ?", id, tokenVersion, email).
+		Updates(map[string]interface{}{
+			"password_hash": passwordHash,
+			"password_setup_required": false,
+			"token_version": gorm.Expr("token_version + 1"),
+			"token_invalid_before": gorm.Expr("CASE WHEN token_invalid_before IS NULL OR token_invalid_before < ? THEN ? ELSE token_invalid_before END", at, at),
+			"updated_at": at,
+		})
 	return result.RowsAffected == 1, result.Error
 }
