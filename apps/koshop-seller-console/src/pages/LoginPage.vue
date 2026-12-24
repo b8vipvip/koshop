@@ -14,8 +14,7 @@
 
 <script setup lang="ts">
 import {ref} from 'vue'
-import {authMessage,checkAuth,currentUser} from '../auth'
-import {navigate} from '../router'
+import {authMessage,checkAuth,acceptLogin} from '../auth'
 
 const username=ref('')
 const password=ref('')
@@ -23,6 +22,7 @@ const loading=ref(false)
 const message=ref(authMessage.value)
 
 async function submit(){
+  if(loading.value)return
   message.value=''
   if(!username.value||!password.value){
     message.value='请输入用户名和密码'
@@ -40,12 +40,11 @@ async function submit(){
     const j=await r.json()
     if(!r.ok||!j.ok)throw Error(j.message)
 
-    currentUser.value=j.user
+    acceptLogin(j.user)
     authMessage.value=''
     password.value=''
 
-    await checkAuth()
-    navigate('/')
+    if(!await checkAuth())message.value='登录状态验证失败，请重试'
   }catch(e:any){
     message.value=e.message||'登录失败'
   }finally{

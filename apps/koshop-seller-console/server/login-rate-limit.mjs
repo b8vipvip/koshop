@@ -2,15 +2,39 @@ import { createHash } from 'node:crypto'
 import { isIP } from 'node:net'
 
 
-export function resolveLoginClientIp(headers = {}, remoteAddress = '') {
-  for (const name of ['x-real-ip', 'cf-connecting-ip']) {
-    const raw = headers[name]
-    const candidate = Array.isArray(raw) ? raw[0] : raw
-    const value = String(candidate || '').split(',')[0].trim()
-    if (isIP(value)) return value
+function canonicalLoginIp(value) {
+  if (typeof value !== 'string') return ''
+  const candidate = value.trim()
+  const version = isIP(candidate)
+  if (version === 4) return candidate
+  if (version !== 6 || candidate.includes('%')) return ''
+  try {
+    const address = new URL(`http://[${candidate}]/`).hostname.slice(1, -1)
+    // Node may present an IPv4 TCP peer as an IPv4-mapped IPv6 address.
+    const mapped = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(address)
+    if (mapped) {
+      const high = parseInt(mapped[1], 16), low = parseInt(mapped[2], 16)
+      return [high >> 8, high & 255, low >> 8, low & 255].join('.')
+    }
+    return address
+  } catch { return '' }
+}
+
+export function resolveLoginClientIp(headers = {}, remoteAddress = '', trustedProxyIps = '') {
+  const remote = canonicalLoginIp(remoteAddress)
+  // The default installation listens on loopback behind a local proxy.
+  // Forwarded headers from direct non-proxy peers are never authoritative.
+  const configured = Array.isArray(trustedProxyIps) ? trustedProxyIps : String(trustedProxyIps || '').split(',')
+  const trusted = remote === '::1' || remote.startsWith('127.') || (remote && configured.some(value => canonicalLoginIp(value) === remote))
+  if (trusted) {
+    for (const name of ['x-real-ip', 'cf-connecting-ip']) {
+      const raw = headers[name]
+      const candidate = Array.isArray(raw) ? (raw.length === 1 ? raw[0] : '') : raw
+      const value = canonicalLoginIp(candidate)
+      if (value) return value
+    }
   }
-  const remote = String(remoteAddress || '').trim()
-  return isIP(remote) ? remote : 'unknown'
+  return remote || 'unknown'
 }
 
 const digest = value => createHash('sha256').update(String(value)).digest('hex')
@@ -32,7 +56,7 @@ export function createLoginRateLimiter({
   let loading = null
 
   const accountKey = username => `account:${digest(String(username || '').trim().toLowerCase())}`
-  const ipKey = ip => `ip:${digest(String(ip || '').trim())}`
+  const ipKey = ip => `ip:${digest(canonicalLoginIp(ip) || 'unknown')}`
 
   function prune(nowSeconds) {
     for (const [key, entry] of Object.entries(entries)) {
