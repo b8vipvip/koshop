@@ -538,3 +538,48 @@ test('confirmed import with a failed reload is distinguished from an unknown imp
  assert.match(view.notice.value,/暂时不可用/)
  assert.equal(view.writes.length,1)
 })
+
+test('reopened editor cannot send a second update while the same phrase save is unresolved',async()=>{
+ const view=fixture()
+ view.begin({id:'same',content:'first'})
+ const first=view.save()
+ view.editing.value=null
+ view.begin({id:'same',content:'second'})
+ await Promise.race([view.save(),new Promise(resolve=>setImmediate(resolve))])
+ assert.equal(view.writes.length,1)
+ assert.equal(view.editing.value.content,'second')
+ assert.match(view.editError.value,/进行中/)
+ view.writes[0].resolve()
+ await first
+ assert.equal(view.editing.value.content,'second')
+ const second=view.save()
+ assert.equal(view.writes.length,2)
+ assert.equal(JSON.parse(view.writes[1].options.body).content,'second')
+ view.writes[1].resolve()
+ await second
+ assert.equal(view.editing.value,null)
+})
+
+test('a save and delete of the same phrase cannot overlap, while other IDs remain independent',async()=>{
+ const view=fixture()
+ view.begin({id:'a',content:'draft'})
+ const first=view.save()
+ await Promise.race([view.remove('a'),new Promise(resolve=>setImmediate(resolve))])
+ assert.equal(view.confirmations.length,0)
+ assert.equal(view.writes.length,1)
+ const other=view.remove('b')
+ assert.equal(view.writes.length,2)
+ view.writes[1].resolve()
+ await other
+ view.writes[0].resolve()
+ await first
+ const deleting=view.remove('a')
+ view.begin({id:'a',content:'new draft'})
+ await Promise.race([view.save(),new Promise(resolve=>setImmediate(resolve))])
+ assert.equal(view.writes.length,3)
+ assert.equal(view.editing.value.content,'new draft')
+ assert.match(view.editError.value,/进行中/)
+ view.writes[2].resolve()
+ await deleting
+ assert.equal(view.editing.value.content,'new draft')
+})

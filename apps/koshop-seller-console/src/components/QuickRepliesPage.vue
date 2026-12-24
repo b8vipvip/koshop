@@ -1,4 +1,4 @@
-<template><section class="quick-replies-page"><header><button @click="$emit('close')"><ArrowLeft/></button><strong>快捷短语</strong><span/><button :disabled="importing || activeWrites>0" :aria-busy="importing" @click="picker?.click()">{{importing?'导入中…':'导入'}}</button><button :disabled="exporting" :aria-busy="exporting" @click="exportReplies">{{exporting?'导出中…':'导出'}}</button></header><div class="quick-search"><Search/><input v-model="keyword" placeholder="搜索快捷短语" @input="scheduleLoad"></div><div class="quick-toolbar"><button class="primary" @click="begin()"><Plus/>新增短语</button><span>{{replies.length}} 条</span></div><p v-if="notice" class="quick-notice">{{notice}}</p><div class="quick-list"><article v-for="q in replies" :key="q.id" @click="$emit('select',q.content)"><p>{{q.content}}</p><div><button @click.stop="begin(q)"><Pencil/></button><button class="danger" :disabled="importing || deleting.has(q.id)" :aria-busy="deleting.has(q.id)" @click.stop="remove(q.id)"><Trash2/></button></div></article><p v-if="!replies.length" class="empty">没有匹配的快捷短语</p></div><div v-if="editing" class="quick-editor-mask"><form class="quick-editor" @submit.prevent="save"><h3>{{editing.id?'编辑短语':'新增短语'}}</h3><textarea v-model="editing.content" rows="6" placeholder="短语内容" autofocus/><p v-if="editError" class="error">{{editError}}</p><footer><button type="button" @click="editing=null">取消</button><button class="primary" :disabled="importing">保存</button></footer></form></div><input ref="picker" :disabled="importing" hidden type="file" accept="application/json,.json" @change="importReplies"></section></template>
+<template><section class="quick-replies-page"><header><button @click="$emit('close')"><ArrowLeft/></button><strong>快捷短语</strong><span/><button :disabled="importing || activeWrites>0" :aria-busy="importing" @click="picker?.click()">{{importing?'导入中…':'导入'}}</button><button :disabled="exporting" :aria-busy="exporting" @click="exportReplies">{{exporting?'导出中…':'导出'}}</button></header><div class="quick-search"><Search/><input v-model="keyword" placeholder="搜索快捷短语" @input="scheduleLoad"></div><div class="quick-toolbar"><button class="primary" @click="begin()"><Plus/>新增短语</button><span>{{replies.length}} 条</span></div><p v-if="notice" class="quick-notice">{{notice}}</p><div class="quick-list"><article v-for="q in replies" :key="q.id" @click="$emit('select',q.content)"><p>{{q.content}}</p><div><button @click.stop="begin(q)"><Pencil/></button><button class="danger" :disabled="importing || phraseBusy(q.id)" :aria-busy="phraseBusy(q.id)" @click.stop="remove(q.id)"><Trash2/></button></div></article><p v-if="!replies.length" class="empty">没有匹配的快捷短语</p></div><div v-if="editing" class="quick-editor-mask"><form class="quick-editor" @submit.prevent="save"><h3>{{editing.id?'编辑短语':'新增短语'}}</h3><textarea v-model="editing.content" rows="6" placeholder="短语内容" autofocus/><p v-if="editError" class="error">{{editError}}</p><footer><button type="button" @click="editing=null">取消</button><button class="primary" :disabled="importing || phraseBusy(editing.id || editing.pendingCreate?.id)" :aria-busy="phraseBusy(editing.id || editing.pendingCreate?.id)">保存</button></footer></form></div><input ref="picker" :disabled="importing" hidden type="file" accept="application/json,.json" @change="importReplies"></section></template>
 <script setup lang="ts">import{onBeforeUnmount,onMounted,ref}from'vue';import{ArrowLeft,Search,Plus,Pencil,Trash2}from'lucide-vue-next';import{QUICK_REPLIES_IMPORT_MAX_BYTES,QUICK_REPLIES_MAX_ITEMS,QUICK_REPLIES_MAX_CONTENT_LENGTH,QUICK_REPLIES_MAX_ID_LENGTH}from'../../server/quick-replies-contract.mjs';defineEmits(['close','select']);const replies=ref<any[]>([]),keyword=ref(''),editing=ref<any>(null),editError=ref(''),notice=ref(''),picker=ref<HTMLInputElement>(),importing=ref(false),activeWrites=ref(0);let disposed=false;async function api(url:string,options?:RequestInit){const r=await fetch(url,options);if((options?.method==='DELETE'||url.endsWith('/import'))&&(r.status===401||r.status===403)){discardResponse(r);throw Object.assign(Error(r.status===401?'登录已过期，请重新登录':'没有操作快捷短语的权限'),{status:r.status})}const j=await r.json().catch(()=>({}));if(!r.ok||j?.ok!==true)throw Object.assign(Error(typeof j?.message==='string'&&j.message?j.message:'操作失败'),{status:r.status});return j}let searchTimer:number|undefined,searchSequence=0
 let listController:AbortController|undefined,exportController:AbortController|undefined,importController:AbortController|undefined
 let importDispatched=false
@@ -60,6 +60,8 @@ async function load(sequence=++searchSequence){
   }
 }
 function encodedReplyId(id:string){if(typeof id!=='string'||!id||id==='.'||id==='..')throw Error('快捷短语 ID 无效');return encodeURIComponent(id)}function begin(q?:any){editError.value='';editing.value={id:q?.id,content:q?.content||''}}const savesInFlight = new WeakSet<object>()
+const savingIds=ref(new Set<string>()),deleting=ref(new Set<string>())
+function phraseBusy(id?:string){return !!id&&(savingIds.value.has(id)||deleting.value.has(id))}
 async function save() {
   const editor = editing.value
   if (!editor || disposed || savesInFlight.has(editor)) return
@@ -75,6 +77,7 @@ async function save() {
   // If a prior create result is uncertain, reconcile the exact original
   // content/ID first. Editing the text does not silently start another create.
   const intended=editingExisting?{id:editor.id,content:draft}:editor.pendingCreate
+  if(phraseBusy(intended.id))return editError.value='此短语的其他操作仍在进行中，请等待完成。'
   const controller=new AbortController()
   let timedOut=false,onAbort:()=>void
   const interrupted=new Promise<never>((_,reject)=>{
@@ -83,6 +86,7 @@ async function save() {
   })
   const deadline=window.setTimeout(()=>{timedOut=true;controller.abort()},15000)
   savesInFlight.add(editor)
+  savingIds.value.add(intended.id)
   activeWrites.value++
   editError.value=''
   try {
@@ -112,12 +116,13 @@ async function save() {
     clearTimeout(deadline)
     controller.signal.removeEventListener('abort',onAbort!)
     savesInFlight.delete(editor)
+    savingIds.value.delete(intended.id)
     activeWrites.value--
   }
 }
-const deleting=ref(new Set<string>())
 async function remove(id:string){
   if(disposed||importing.value||deleting.value.has(id))return
+  if(savingIds.value.has(id)){notice.value='短语保存仍在进行中，请等待完成后删除。';return}
   let url
   try{url='/api/koshop-seller/quick-replies/'+encodedReplyId(id)}catch(e:any){notice.value=e.message;return}
   if(!confirm('确定删除这条快捷短语吗？'))return
