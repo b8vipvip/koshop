@@ -287,3 +287,7 @@ func TestMemberLevelServiceUpdateLevelRejectsActiveSortOrderConflict(t *testing.
 func (r *concurrentUserRepository) RecordLoginIfCurrent(id uint, tokenVersion uint64, totpEnabled bool, at time.Time) (bool, error) {
 	return r.base.RecordLoginIfCurrent(id, tokenVersion, totpEnabled, at)
 }
+
+func (r *concurrentUserRepository) UpdatePasswordIfCurrent(id uint, tokenVersion uint64, email, passwordHash string, at time.Time) (bool, error) {
+	return r.base.UpdatePasswordIfCurrent(id, tokenVersion, email, passwordHash, at)
+}
