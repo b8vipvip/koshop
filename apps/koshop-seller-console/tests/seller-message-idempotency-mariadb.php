@@ -94,6 +94,12 @@ if ($mode === 'authorization') {
     }
     if(koshopGetSellerReplyStatus(200,'text','seller-transfer-auth-0001',8)['status']!=='committed'
         || koshopGetSellerReplyStatus(200,'text','seller-transfer-auth-missing',8)['status']!=='not_found')throw new RuntimeException('Current operator status lookup failed');
+    $cached=$db->prepare("UPDATE lh_koshop_message_idempotency SET response_json=? WHERE chat_id=200 AND request_id='seller-transfer-auth-0001'");
+    $cached->execute([json_encode(['ok'=>true,'message'=>['id'=>$sent['message']['id']+1000]],JSON_THROW_ON_ERROR)]);
+    try{koshopGetSellerReplyStatus(200,'text','seller-transfer-auth-0001',8);throw new RuntimeException('Corrupt status unexpectedly returned');}
+    catch(RuntimeException $e){if($e->getMessage()!=='Stored seller message idempotency response is invalid')throw $e;}
+    $cached->execute([json_encode($sent,JSON_THROW_ON_ERROR)]);
+    if(koshopGetSellerReplyStatus(200,'text','seller-transfer-auth-0001',8)['message']['id']!==$sent['message']['id'])throw new RuntimeException('Restored seller status failed');
     echo json_encode(['authorized'=>true]);
     exit;
 }

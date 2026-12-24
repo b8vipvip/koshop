@@ -158,3 +158,39 @@ $current=koshopPublicIdempotencyStatus($db,200,'text',$key,'new-hash');
 publicIdempotencyCheck($current['status']==='committed' && $current['message']['id']===200,'Current session may reconcile its own committed message');
 publicIdempotencyCheck(koshopPublicIdempotencyStatus($db,200,'text','buyer-rotated-session-missing','new-hash')['status']==='not_found','Current session receives not found normally');
 echo "PASS current buyer session authorization for committed and missing status.\n";
+
+$corruptWriterCalls=0;
+$badResponses=[
+    '{"ok":true,"message":{"id":999}}',
+    '{"ok":"true","message":{"id":101}}',
+    '{"ok":true,"message":{"id":"0101"}}',
+    '{"ok":true,"message":{"id":true}}',
+    '{"ok":true,"message":{"id":101.0}}',
+    '{"ok":true,"message":{"id":"9999999999999999999999999999"}}',
+];
+$updateCached=$db->prepare("UPDATE lh_koshop_message_idempotency SET response_json=? WHERE chat_id=7 AND action='public_text' AND request_id='request-id-00000001'");
+foreach($badResponses as $bad){
+    $updateCached->execute([$bad]);
+    foreach([
+        fn()=>koshopPublicIdempotencyStatus($db,7,'text','request-id-00000001'),
+        function()use($db,$hash,&$corruptWriterCalls){
+            return koshopPublicIdempotencyExecute($db,7,'text','request-id-00000001',$hash,function()use(&$corruptWriterCalls){$corruptWriterCalls++;return ['ok'=>true,'message'=>['id'=>999]];});
+        }
+    ] as $lookup){
+        try{$lookup();throw new RuntimeException('Invalid ledger was accepted');}
+        catch(RuntimeException $e){publicIdempotencyCheck($e->getMessage()==='Stored public message idempotency response is invalid','Corrupt response must fail closed without replay');}
+    }
+    publicIdempotencyCheck($db->query("SELECT response_json FROM lh_koshop_message_idempotency WHERE chat_id=7 AND request_id='request-id-00000001' AND action='public_text'")->fetchColumn()===$bad,'Corrupt reservation remains untouched');
+}
+publicIdempotencyCheck($corruptWriterCalls===0,'Never run writer on corrupt replay');
+$legacy=$first;$legacy['message']['id']='101';
+$updateCached->execute([json_encode($legacy,JSON_THROW_ON_ERROR)]);
+publicIdempotencyCheck(koshopPublicIdempotencyStatus($db,7,'text','request-id-00000001')['message']['id']==='101','Canonical legacy decimal string ID equals stored numeric ID');
+$updateCached->execute([json_encode($first,JSON_THROW_ON_ERROR)]);
+publicIdempotencyCheck(koshopPublicIdempotencyStatus($db,7,'text','request-id-00000001')['message']['id']===101,'Restored valid ledger response accepted');
+try{
+    koshopPublicIdempotencyExecute($db,7,'text','invalid-new-result-001',$hash,fn()=>['ok'=>1,'message'=>['id'=>101]]);
+    throw new RuntimeException('Invalid newly created message accepted');
+}catch(RuntimeException $e){publicIdempotencyCheck($e->getMessage()==='Public message creation did not return a persisted message','Nonboolean success must fail closed');}
+publicIdempotencyCheck(koshopPublicIdempotencyStatus($db,7,'text','invalid-new-result-001')['status']==='not_found','Invalid newly created result must roll back reservation');
+echo "PASS public cached response identity and strict success validation.\n";
