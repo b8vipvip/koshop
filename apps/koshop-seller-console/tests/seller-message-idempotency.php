@@ -398,3 +398,45 @@ try{
 }catch(RuntimeException $e){idempotencyCheck($e->getMessage()==='Seller message creation did not return a persisted message','Wrong message ownership must roll back');}
 idempotencyCheck((int)$db->query('SELECT COUNT(*) FROM lh_msg')->fetchColumn()===$before,'Foreign write must roll back');
 echo "PASS seller ledger rejects foreign, buyer and missing message rows without replaying or losing pending IDs.\\n";
+
+
+$db->exec("UPDATE lh_chat SET user_id=8,status=1,chat_variables='{\"koshop_user_id\":\"7\",\"koshop_identity_verified\":1}' WHERE id=200");
+$originalCard=['koshopType'=>'product_card','productId'=>'42','title'=>'Original','price'=>'1.00'];
+$changedCard=['koshopType'=>'product_card','productId'=>'42','title'=>'Changed','price'=>'2.00'];
+$intent=['type'=>'product_card','id'=>'42'];$key='seller-stable-card-0001';
+$auth=koshopSellerReplyAuthorizer($stale,8);$cardWrites=0;
+$make=function($payload)use($db,&$cardWrites) {
+    return function()use($payload,$db,&$cardWrites){
+        $cardWrites++;
+        $db->prepare('INSERT INTO lh_msg(chat_id,msg,user_id) VALUES(200,?,8)')->execute([json_encode($payload)]);
+        return ['ok'=>true,'message'=>['id'=>(int)$db->lastInsertId(),'sender'=>'seller','type'=>$payload['koshopType'],'card'=>$payload]];
+    };
+};
+$firstCard=koshopExecuteIdempotentSellerReply(200,'card',$key,koshopSellerReplyPayloadHash('card',$originalCard),$make($originalCard),$auth);
+$replayCard=koshopExecuteIdempotentSellerReply(200,'card',$key,koshopSellerReplyPayloadHash('card',$changedCard),$make($changedCard),$auth,$intent);
+idempotencyCheck(!empty($replayCard['idempotentReplay'])&&$replayCard['message']===$firstCard['message']&&$cardWrites===1,'Seller retry of same selected card must return original despite metadata changes');
+foreach ([['type'=>'product_card','id'=>'43'],['type'=>'order_card','id'=>'42']] as $different) {
+    try{
+        koshopExecuteIdempotentSellerReply(200,'card',$key,koshopSellerReplyPayloadHash('card',$changedCard),$make($changedCard),$auth,$different);
+        throw new RuntimeException('Different card selection accepted');
+    }catch(KoshopIdempotencyException $e){idempotencyCheck($e->httpStatus===409,'Different selected item remains a conflict');}
+}
+$intentional=koshopExecuteIdempotentSellerReply(200,'card','seller-stable-card-0002',koshopSellerReplyPayloadHash('card',$changedCard),$make($changedCard),$auth,$intent);
+idempotencyCheck($cardWrites===2&&$intentional['message']['card']===$changedCard,'Intentional different ID creates current card');
+$db->exec("UPDATE lh_chat SET user_id=9 WHERE id=200");
+try{koshopExecuteIdempotentSellerReply(200,'card',$key,koshopSellerReplyPayloadHash('card',$changedCard),$make($changedCard),$auth,$intent);throw new RuntimeException('Transferred operator replayed card');}
+catch(KoshopIdempotencyException $e){idempotencyCheck(in_array($e->httpStatus,[403,404],true),'Transferred operator must be denied');}
+$db->exec("UPDATE lh_chat SET user_id=8,status=1 WHERE id=200");
+$orderCard=['koshopType'=>'order_card','orderId'=>'7','orderNo'=>'fixture','amount'=>'10.00','statusText'=>'待发货'];
+$changedOrder=$orderCard;$changedOrder['statusText']='已发货';
+$orderIntent=['type'=>'order_card','id'=>'7'];$orderKey='seller-stable-order-0001';
+$orderAuth=koshopSellerReplyAuthorizer($stale,8,['kind'=>'registered','userId'=>'7']);
+$order=koshopExecuteIdempotentSellerReply(200,'card',$orderKey,koshopSellerReplyPayloadHash('card',$orderCard),$make($orderCard),$orderAuth,$orderIntent);
+$retryOrder=koshopExecuteIdempotentSellerReply(200,'card',$orderKey,koshopSellerReplyPayloadHash('card',$changedOrder),$make($changedOrder),$orderAuth,$orderIntent);
+idempotencyCheck($retryOrder['message']===$order['message']&&$cardWrites===3,'Order status change still returns original card');
+$db->exec("UPDATE lh_chat SET chat_variables='{\"koshop_user_id\":\"8\",\"koshop_identity_verified\":1}' WHERE id=200");
+try{koshopExecuteIdempotentSellerReply(200,'card',$orderKey,koshopSellerReplyPayloadHash('card',$changedOrder),$make($changedOrder),$orderAuth,$orderIntent);throw new RuntimeException('Wrong order buyer replay accepted');}
+catch(KoshopIdempotencyException $e){idempotencyCheck($e->httpStatus===403,'Changed order scope still denies replay');}
+idempotencyCheck($cardWrites===3,'Wrong selection or authority never writes another card');
+idempotencyCheck(strpos($source,'koshopSellerReplyAuthorizer($c, $operatorId, $orderProof),$cardIntent)')!==false,'Production card route must pass selected intent and existing locked authorization together');
+echo "PASS seller card selected intent replay across mutable metadata and current operator/buyer scope.\n";
