@@ -541,3 +541,49 @@ foreach(['begin-false','commit-false','committed-false','rollback-throw','rollba
 }
 ezcDbInstance::$db=$db;
 echo "PASS seller false begin/commit, ambiguous commit replay, rollback failure and exact retry.\n";
+
+class SellerStatusFaultDb extends PDO {
+    public string $fault='';
+    public function __construct(){
+        parent::__construct('sqlite::memory:',null,null,[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]);
+        $this->setAttribute(PDO::ATTR_STATEMENT_CLASS,[SellerStatusFaultStatement::class,[$this]]);
+    }
+    public function prepare(string $query,array $options=[]):PDOStatement|false{
+        if($this->fault==='prepare-false'&&str_starts_with($query,'SELECT')&&strpos($query,'lh_koshop_message_idempotency')!==false)return false;
+        return parent::prepare($query,$options);
+    }
+}
+class SellerStatusFaultStatement extends PDOStatement{
+    protected function __construct(private SellerStatusFaultDb $db){}
+    private function targeted():bool{return str_starts_with($this->queryString,'SELECT')&&strpos($this->queryString,'lh_koshop_message_idempotency')!==false;}
+    public function execute(?array $params=null):bool{
+        if($this->targeted()&&$this->db->fault==='execute-false')return false;
+        return parent::execute($params);
+    }
+    public function fetch(int $mode=PDO::FETCH_DEFAULT,int $orientation=PDO::FETCH_ORI_NEXT,int $offset=0):mixed{
+        if($this->targeted()&&$this->db->fault==='fetch-error')return false;
+        return parent::fetch($mode,$orientation,$offset);
+    }
+    public function errorCode():?string{
+        if($this->targeted()&&$this->db->fault==='fetch-error')return 'HY000';
+        return parent::errorCode();
+    }
+}
+
+$statusDb=new SellerStatusFaultDb();ezcDbInstance::$db=$statusDb;
+$statusDb->exec('CREATE TABLE lh_chat(id INTEGER PRIMARY KEY,user_id INTEGER NOT NULL,dep_id INTEGER NOT NULL,status INTEGER NOT NULL)');
+$statusDb->exec('CREATE TABLE lh_msg(id INTEGER PRIMARY KEY,chat_id INTEGER NOT NULL,user_id INTEGER NOT NULL,msg TEXT NOT NULL)');
+$statusDb->exec('CREATE TABLE lh_koshop_message_idempotency(id INTEGER PRIMARY KEY AUTOINCREMENT,chat_id INTEGER NOT NULL,action TEXT NOT NULL,request_id TEXT NOT NULL,payload_hash TEXT NOT NULL,message_id INTEGER NOT NULL DEFAULT 0,response_json TEXT,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL,UNIQUE(chat_id,action,request_id))');
+$statusDb->exec('INSERT INTO lh_chat VALUES(7,8,1,1)');
+$statusKey='seller-status-missing-fixture';
+foreach(['execute-false','fetch-error','prepare-false'] as $fault){
+    $statusDb->fault=$fault;
+    foreach([null,8] as $operatorId){
+        try{koshopGetSellerReplyStatus(7,'text',$statusKey,$operatorId);throw new RuntimeException('Unverified seller status returned as missing');}
+        catch(KoshopIdempotencyException $e){idempotencyCheck($e->httpStatus===503,'Failed status query must not report a missing or unauthorized message');}
+    }
+}
+$statusDb->fault='';
+idempotencyCheck(koshopGetSellerReplyStatus(7,'text',$statusKey,8)['status']==='not_found','Verified missing seller status remains distinct');
+ezcDbInstance::$db=$db;
+echo "PASS seller ledger status prepare/execute/fetch failures remain unavailable.\n";
