@@ -277,12 +277,20 @@ const identityKey = computed(() => auth.isAuthenticated && auth.user?.id ? `user
 const currentUserId = () => auth.isAuthenticated && auth.user?.id ? String(auth.user.id) : ''
 const sessionStorageKey = () => publicChatSessionKey(currentUserId())
 const sessionStorageForIdentity = () => currentUserId() ? localStorage : sessionStorage
+// Session IDs are used as request and durable idempotency keys. Do not coerce
+// fractions, objects or out-of-range integers into another conversation.
+function normalizePublicChatSession(value: any): { id: number; hash: string } | null {
+  if (!value || typeof value!=='object' || Array.isArray(value)) return null
+  const rawId=value.id
+  const id=typeof rawId==='number'?rawId:typeof rawId==='string'&&String(Number(rawId))===rawId?Number(rawId):NaN
+  if (!Number.isSafeInteger(id)||id<=0||typeof value.hash!=='string'||value.hash.length<1||value.hash.length>128||/[^\x21-\x7e]/.test(value.hash)||value.hash.includes(',')) return null
+  return { id, hash:value.hash }
+}
 const readSession = () => {
   try {
     const saved = sessionStorageForIdentity().getItem(sessionStorageKey())
     const parsed = saved ? JSON.parse(saved) : null
-    if (!parsed || !Number.isFinite(Number(parsed.id)) || Number(parsed.id) <= 0 || typeof parsed.hash !== 'string' || !parsed.hash) return null
-    return { id: Number(parsed.id), hash: parsed.hash }
+    return normalizePublicChatSession(parsed)
   } catch {
     return null
   }
@@ -421,7 +429,8 @@ const request = async (action: string, options: RequestInit = {}, expected?: any
   try {
     const r = await fetch(url, {
       ...options,
-      ...(s && operation!=='start'?{redirect:'error'}:{}),
+      // Start is a mutating authenticated request too, never follow redirects.
+      redirect:'error',
       signal: requestController.signal,
       headers
     })
@@ -719,8 +728,9 @@ async function ensureChatSession() {
       })
     })
     if (!isCurrent()) return
-    if (!data.session?.id || !data.session?.hash) throw new Error('客服接口未返回有效会话')
-    session.value = data.session
+    const verifiedSession=normalizePublicChatSession(data.session)
+    if (!verifiedSession) throw new Error('客服接口未返回有效会话')
+    session.value = verifiedSession
     saveSession()
   })()
   sessionCreation = { controller, identity, promise }
