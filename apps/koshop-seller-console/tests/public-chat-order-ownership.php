@@ -12,6 +12,19 @@ checkOwnership(koshopPublicIdentityIdFromResponse(200, '{invalid') === null, 'Ma
 checkOwnership(koshopPublicIdentityIdFromResponse(200, json_encode(array('status_code' => 401, 'data' => array('id' => 42)))) === null, 'A business-level auth error must not establish identity.');
 checkOwnership(koshopPublicIdentityIdFromResponse(200, json_encode(array('status_code' => 0, 'data' => array()))) === null, 'A response without a user ID must not establish identity.');
 
+foreach (array(null, false, 0.5, 'error', '0abc', array()) as $invalidStatus) {
+    checkOwnership(koshopPublicIdentityIdFromResponse(200, json_encode(array('status_code' => $invalidStatus, 'data' => array('id' => 42)))) === null,
+        'Only a canonical successful business status may establish identity');
+}
+foreach (array(42.9, '4.2e1', '042', true, '-42', '42.0', array('42')) as $invalidId) {
+    checkOwnership(koshopPublicIdentityIdFromResponse(200, json_encode(array('status_code' => 0, 'data' => array('id' => $invalidId)))) === null,
+        'An invalid decimal identifier must not be converted into a different buyer');
+}
+checkOwnership(koshopPublicIdentityIdFromResponse(200, '{"status_code":"0","data":{"user":{"id":"42"}}}') === '42',
+    'Canonical string status and nested decimal user ID remain supported');
+checkOwnership(koshopPublicIdentityIdFromResponse(200, '{"status_code":0,"data":{"id":9223372036854775808}}') === '9223372036854775808',
+    'A large integer ID must preserve the exact value rather than overflow');
+
 $forged = array('koshop_user_id' => '999', 'koshop_guest_order_ids' => array('order-secret'));
 checkOwnership(koshopPublicOrderUserId($forged, null) === '', 'Client-supplied user ID and guest order IDs must never grant access.');
 checkOwnership(koshopPublicOrderUserId($forged, array('id' => '42')) === '', 'A token for a different account must not read this chat order set.');

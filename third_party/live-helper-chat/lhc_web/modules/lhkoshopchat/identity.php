@@ -9,18 +9,20 @@ function koshopPublicIdentityIdFromResponse($httpCode, $raw) {
         return null;
     }
 
-    $data = json_decode($raw, true);
-    if (!is_array($data) || !array_key_exists('status_code', $data) || (int)$data['status_code'] !== 0) {
+    $data = json_decode($raw, true, 512, JSON_BIGINT_AS_STRING);
+    if (!is_array($data) || !array_key_exists('status_code', $data) || !in_array($data['status_code'], array(0, '0'), true)) {
         return null;
     }
 
     $profile = $data['data'] ?? array();
     $id = is_array($profile) ? ($profile['id'] ?? ($profile['user']['id'] ?? null)) : null;
-    if (!is_numeric($id) || (int)$id <= 0) {
+    // Preserve the exact positive decimal identifier; numeric casts can turn
+    // fractions, exponents or an out-of-range integer into a different buyer.
+    if ((!is_string($id) && !is_int($id)) || preg_match('/^[1-9][0-9]*$/D', (string)$id) !== 1) {
         return null;
     }
 
-    return (string)(int)$id;
+    return (string)$id;
 }
 
 function koshopVerifyBuyerIdentity($authorization = null) {
