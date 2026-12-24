@@ -543,30 +543,50 @@ const onVisibilityChange = () => {
   }
 }
 
+// Opening the panel, clicking send while it opens and a session recovery
+// may all need a session. Only one POST may create a chat for this context.
+let sessionCreation: { controller: AbortController; identity: string; promise: Promise<void> } | null = null
+
+async function ensureChatSession() {
+  if (session.value) return
+  const controller = identityController
+  const identity = identityKey.value
+  if (sessionCreation?.controller === controller && sessionCreation.identity === identity) {
+    return sessionCreation.promise
+  }
+  const isCurrent = captureChatOperation(true)
+  const promise = (async () => {
+    const data = await request('start', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: buyerName.value,
+        avatar: auth.user?.avatar_url || '',
+        browserId: browserId(), product: recentProduct(), source: new URLSearchParams(window.location.search).get('chat_source') === 'marketing' ? 'marketing' : 'storefront'
+      })
+    })
+    if (!isCurrent()) return
+    if (!data.session?.id || !data.session?.hash) throw new Error('客服接口未返回有效会话')
+    session.value = data.session
+    saveSession()
+  })()
+  sessionCreation = { controller, identity, promise }
+  try {
+    await promise
+  } finally {
+    // An earlier account's completion must not release a newer flight.
+    if (sessionCreation?.promise === promise) sessionCreation = null
+  }
+}
+
 const start = async () => {
   const isCurrent = captureChatOperation()
   try {
     if (timer.value) clearInterval(timer.value)
 
     if (!session.value) session.value = readSession()
+    if (!session.value) await ensureChatSession()
 
-    if (!session.value) {
-      const data = await request('start', {
-        method: 'POST',
-        body: JSON.stringify({
-          name: buyerName.value,
-          avatar: auth.user?.avatar_url || '',
-          browserId: browserId(), product: recentProduct(), source: new URLSearchParams(window.location.search).get('chat_source') === 'marketing' ? 'marketing' : 'storefront'
-        })
-      })
-
-      if (!isCurrent()) return
-      if (!data.session?.id || !data.session?.hash) throw new Error('客服接口未返回有效会话')
-      session.value = data.session
-      saveSession()
-    }
-
-    if (!isCurrent()) return
+    if (!isCurrent() || !session.value) return
     await loadContext()
     if (!isCurrent()) return
     await load()
