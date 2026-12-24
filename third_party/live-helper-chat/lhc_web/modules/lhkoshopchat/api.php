@@ -97,6 +97,51 @@ function koshopChatVariables($c) {
     return $v;
 }
 
+/**
+ * The public buyer session hash is a bearer credential, not a seller-facing
+ * identifier. Keep only the display fields and proof required by BFF order
+ * scope; never expose raw LHC variables or the buyer's browser identifier.
+ */
+function koshopSellerConversationContext($c) {
+    $vars = koshopChatVariables($c);
+    $context = array();
+    $hash = (string)koshopSafeProp($c, 'hash', '');
+    foreach (array('koshop_buyer_name', 'koshop_buyer_avatar', 'koshop_source',
+        'koshop_last_product_id', 'koshop_last_product_title', 'koshop_last_product_price',
+        'koshop_last_product_cover', 'koshop_last_product_url', 'koshop_order_count') as $key) {
+        $value = $vars[$key] ?? null;
+        if ((is_string($value) && strlen($value) <= 4096 && ($hash === '' || $value !== $hash))
+            || is_int($value) || (is_float($value) && is_finite($value))) {
+            $context[$key] = $value;
+        }
+    }
+    $raw = $vars['koshop_user_id'] ?? null;
+    $context['koshop_identity_verified'] = 0;
+    $context['koshop_guest_order_ids'] = array();
+    if ($raw === null || $raw === '') {
+        $context['koshop_user_id'] = '';
+        $ids = $vars['koshop_guest_order_ids'] ?? null;
+        if (is_array($ids) && array_is_list($ids)) {
+            foreach ($ids as $value) {
+                if ((is_string($value) || is_int($value)) && (string)$value !== ''
+                    && strlen((string)$value) <= 128 && ($hash === '' || (string)$value !== $hash)) {
+                    $context['koshop_guest_order_ids'][] = (string)$value;
+                }
+            }
+        }
+    } elseif ((is_string($raw) || is_int($raw)) && preg_match('/^[1-9][0-9]*$/D', (string)$raw) === 1 && ($hash === '' || (string)$raw !== $hash)) {
+        $context['koshop_user_id'] = (string)$raw;
+        if (in_array($vars['koshop_identity_verified'] ?? null, array(1, '1'), true)) {
+            $context['koshop_identity_verified'] = 1;
+        }
+    } else {
+        // A malformed non-guest identity must remain denied, not become a
+        // guest with unrelated order IDs after sanitization.
+        $context['koshop_user_id'] = 'invalid';
+    }
+    return $context;
+}
+
 function koshopBuyerName($c) {
     $v = koshopChatVariables($c);
     $name = trim((string)($v['koshop_buyer_name'] ?? ''));
@@ -794,8 +839,8 @@ try {
                 'avatar' => koshopBuyerAvatar($c),
                 'status' => (int)koshopSafeProp($c, 'status', 0) === 2 ? 'closed' : ((int)koshopSafeProp($c, 'status', 0) === 0 ? 'pending' : 'active'),
                 
-                'buyerId' => koshopSafeProp($c, 'hash', ''),
-                'source' => 'Live Helper Chat', 'context' => koshopChatVariables($c)
+                'buyerId' => 'chat:' . (int)$id,
+                'source' => 'Live Helper Chat', 'context' => koshopSellerConversationContext($c)
             )
         ));
     }
