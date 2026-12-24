@@ -121,3 +121,19 @@ test('history cursor mode and monotonic IDs must agree; older/newer page contrac
  assert.throws(()=>validateSellerMessagePage({...newer,items:[{id:9},{id:8}]},{mode:'newer',limit:2,cursor:7}))
  assert.throws(()=>validateSellerMessagePage({...newer,pagination:{...newer.pagination,nextAfterId:10}},{mode:'newer',limit:2,cursor:7}))
 })
+
+test('confirmed read denial wins before body decode or a stalled sibling; transient errors are not denial',async()=>{
+ for(const status of [401,403,404]){
+  let siblingSignal
+  const loader=createConversationLoader(async (url,options)=>{
+   if(url.includes('/messages?'))return {ok:false,status,json:()=>new Promise(()=>{})}
+   siblingSignal=options.signal
+   return new Promise(()=>{})
+  },{timeoutMs:100})
+  await assert.rejects(loader.load('101'),error=>error.status===status)
+  assert.equal(siblingSignal.aborted,true)
+ }
+ const loader=createConversationLoader(async url=>url.includes('/messages?')
+  ?{ok:false,status:503,json:async()=>({ok:false})}:response(conversation(101,'fixture')))
+ await assert.rejects(loader.load('101'),error=>![401,403,404].includes(error.status))
+})

@@ -54,7 +54,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, nextTick, watch } from 'vue'
 import { route, navigate } from '../router'
 import { formatBeijingDateTime } from '../utils/time'
-import { createConversationLoader, validateSellerMessagePage } from '../utils/conversation-loader.mjs'
+import { createConversationLoader, validateSellerMessagePage, isSellerConversationReadDenied } from '../utils/conversation-loader.mjs'
 import { mergeMessages, latestMessageId } from '../utils/message-history.mjs'
 import { resolveChatAction } from '../utils/chatActionPolicy.mjs'
 import { getConversationDraft, loadConversationDrafts, persistConversationDrafts, setConversationDraft } from '../utils/conversation-drafts.mjs'
@@ -397,7 +397,10 @@ async function load(force = false) {
     error.value = ''
     void presentTail(String(id), shouldScroll)
   } catch (e: any) {
-    if (isCurrent()) error.value = e.message || '消息加载失败'
+    if (isCurrent()) {
+      if (isSellerConversationReadDenied(e?.status)) closeDeniedRead()
+      else error.value = e.message || '消息加载失败'
+    }
   }
 }
 
@@ -422,6 +425,11 @@ async function pollNewer() {
     const response = await fetch(`/api/koshop-seller/messages/conversations/${id}/messages?${query}`, {
       signal: controller.signal,
     })
+    if (!isOwner() || controller.signal.aborted) return
+    if (!response.ok && isSellerConversationReadDenied(response.status)) {
+      closeDeniedRead()
+      return
+    }
     const data = await response.json().catch(() => ({}))
     if (!isOwner() || controller.signal.aborted) return
     if (!response.ok) throw new Error(data.message || '消息同步失败')
@@ -456,6 +464,11 @@ async function loadOlder() {
     const response = await fetch(`/api/koshop-seller/messages/conversations/${id}/messages?${query}`, {
       signal: controller.signal,
     })
+    if (!isOwner() || controller.signal.aborted) return
+    if (!response.ok && isSellerConversationReadDenied(response.status)) {
+      closeDeniedRead()
+      return
+    }
     const data = await response.json().catch(() => ({}))
     if (!isOwner() || controller.signal.aborted) return
     if (!response.ok) throw new Error(data.message || '历史消息加载失败')
@@ -477,6 +490,33 @@ async function loadOlder() {
       loadingOlder.value = false
     }
   }
+}
+
+// A definitive denial of a direct conversation/history read means this
+// view no longer belongs to the seller. Detach it before older requests
+// or previously dispatched send callbacks can restore visible content.
+// Keep durable drafts and pending idempotency keys for later reconciliation.
+function closeDeniedRead() {
+  readViewGeneration++
+  readInFlight.clear()
+  stop()
+  conversationLoader.cancel()
+  conversation.value = {}
+  messages.value = []
+  picker.value = ''
+  choices.value = []
+  nextChoicePage.value = null
+  keyword.value = ''
+  quickPage.value = false
+  more.value = false
+  hasOlder.value = false
+  loadingOlder.value = false
+  initialLoaded.value = false
+  lastMessageId.value = 0
+  oldestFetchedMessageId = null
+  lastRead = undefined
+  error.value = '当前客服无权查看此会话'
+  navigate(readOnly.value ? '/messages/history' : '/messages')
 }
 
 async function send(content: string, complete: (success: boolean) => void = () => {}) {
