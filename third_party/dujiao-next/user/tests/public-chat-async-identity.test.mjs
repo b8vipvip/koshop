@@ -64,14 +64,15 @@ function fixture({ firstSession = true, secondSession = true, compress = async f
       const call = { action: url.pathname.split('/').at(-1), chat: url.searchParams.get('id'), requestId: url.searchParams.get('requestId'), body: options.body }
       calls.push(call)
       const data = reply ? await reply(call) : { ok: true, message: { id: 900, sender: 'buyer', type: call.action === 'upload' ? 'image' : 'text', content: 'synthetic' } }
-      return { ok: true, status: 200, json: async () => {
+      const status = data?.fixtureHttpStatus ?? 200
+      return { ok: status >= 200 && status < 300, status, json: async () => {
         if (data?.fixtureMalformedJson) throw new SyntaxError('synthetic invalid JSON')
         return data
       } }
     },
   }
   const component = new Function(...Object.keys(deps), stripTypeScriptTypes(script) +
-    '\nreturn { session, draft, isComposing, sendingUpload, sending, messages, status, upload, send, sendCard, picker, reconcilePendingRequests, more, emoji, close, start }')(...Object.values(deps))
+    '\nreturn { session, draft, isComposing, sendingUpload, sending, messages, status, upload, send, sendCard, picker, reconcilePendingRequests, more, emoji, close, start, uncertainTextSessionNotice, confirmUncertainTextRetry }')(...Object.values(deps))
   function switchAccount() {
     auth.user = { id: 202 }
     auth.token = 'fixture-token-b'
@@ -274,4 +275,61 @@ test('a valid card acknowledgement closes its picker and releases only that requ
   assert.equal(f.cleared.length, 1)
   assert.equal(f.picker.value, '')
   assert.equal(f.messages.value.at(-1).id, 902)
+})
+
+test('an invalidated old session may be recovered but an uncertain send is never replayed into the new chat', async () => {
+  const f=fixture({ reply: call => {
+    if (call.action==='send' && call.chat==='1') return { fixtureHttpStatus:403, ok:false, message:'会话无效' }
+    if (call.action==='send-status') return { fixtureHttpStatus:403, ok:false, message:'会话无效' }
+    if (call.action==='start') return { ok:true, session:{id:3,hash:'replacement'} }
+    if (call.action==='send') return { ok:true, message:{id:900,sender:'buyer',type:'text',content:'synthetic draft'} }
+    return { ok:true, items:[] }
+  } })
+  f.draft.value='synthetic draft'
+  await f.send()
+  assert.equal(f.session.value.id,3)
+  assert.deepEqual(f.calls.filter(x=>x.action==='send').map(x=>x.chat),['1'])
+  assert.equal(f.calls.filter(x=>x.action==='send-status').every(x=>x.chat==='1'),true)
+  assert.equal(f.draft.value,'synthetic draft')
+  assert.equal(f.cleared.length,0,'Old uncertain ID must survive session replacement')
+  assert.match(f.status.value,/发送结果无法确认/)
+  assert.match(f.uncertainTextSessionNotice.value,/发送结果无法确认/)
+  await f.start()
+  assert.match(f.uncertainTextSessionNotice.value,/发送结果无法确认/,'Polling and context refresh must not dismiss the warning')
+  await f.send()
+  assert.deepEqual(f.calls.filter(x=>x.action==='send').map(x=>x.chat),['1'],'Ordinary retry blocked until explicit acknowledgement')
+  f.confirmUncertainTextRetry()
+  assert.deepEqual(f.calls.filter(x=>x.action==='send').map(x=>x.chat),['1'],'Acknowledgement itself must not send')
+  await f.send()
+  assert.deepEqual(f.calls.filter(x=>x.action==='send').map(x=>x.chat),['1','3'])
+  assert.equal(f.cleared.length,1,'Only the new explicit send ID was cleared')
+})
+
+test('a generic HTTP forbidden does not trigger chat recreation or automatic replay', async () => {
+  const f=fixture({ reply: call=>call.action==='send'
+    ? { fixtureHttpStatus:403,ok:false,message:'synthetic forbidden' }
+    : { ok:true,status:'not_found' } })
+  f.draft.value='synthetic draft'
+  await f.send()
+  assert.equal(f.session.value.id,1)
+  assert.deepEqual(f.calls.filter(x=>['send','start'].includes(x.action)).map(x=>x.action),['send'])
+  assert.equal(f.cleared.length,0)
+  assert.equal(f.draft.value,'synthetic draft')
+})
+
+test('polling replacement while send is in flight never reconciles the old ID in the new chat', async () => {
+  const delayed=deferred()
+  const f=fixture({reply:call=>call.action==='send'?delayed.promise:{ok:true,status:'not_found'}})
+  f.draft.value='synthetic draft'
+  const running=f.send()
+  assert.equal(f.calls[0].chat,'1')
+  f.session.value={id:3,hash:'replacement'}
+  delayed.resolve({fixtureHttpStatus:403,ok:false,message:'会话无效'})
+  await running
+  assert.deepEqual(f.calls.map(x=>[x.action,x.chat]),[['send','1']])
+  assert.equal(f.cleared.length,0)
+  assert.equal(f.draft.value,'synthetic draft')
+  assert.match(f.status.value,/发送结果无法确认/)
+  f.switchAccount()
+  assert.equal(f.uncertainTextSessionNotice.value,'','Old account warning does not carry into another account')
 })
