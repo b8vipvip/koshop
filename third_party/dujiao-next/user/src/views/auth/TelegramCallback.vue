@@ -14,7 +14,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useUserAuthStore } from '../../stores/userAuth'
 import { userProfileAPI } from '../../api'
-import { safeAuthRedirect } from '../../utils/authNavigation.mjs'
+import { consumeTelegramOidcIntent } from '../../utils/telegramOidcIntent.mjs'
 
 const { t } = useI18n()
 const route = useRoute()
@@ -31,26 +31,26 @@ onBeforeUnmount(() => {
 })
 
 onMounted(async () => {
-  const code = String(route.query.code || '')
-  const state = String(route.query.state || '')
-  const oauthErr = String(route.query.error || '')
-  const intent = sessionStorage.getItem('tg_oidc_intent') || 'login'
-  const savedRedirect = safeAuthRedirect(sessionStorage.getItem('tg_oidc_redirect'), '')
+  const code = typeof route.query.code === 'string' ? route.query.code : ''
+  const state = typeof route.query.state === 'string' ? route.query.state : ''
+  const oauthErr = route.query.error
+  const account = userAuthStore.token ? String(userAuthStore.user?.id || '') : ''
+  const pending = consumeTelegramOidcIntent(sessionStorage, state, account)
+  const savedRedirect = pending?.redirect || ''
   const token = userAuthStore.token
   const tokenAtDispatch = localStorage.getItem('user_token')
-  const queryCurrent = () => !disposed && String(route.query.code || '') === code && String(route.query.state || '') === state
+  const queryCurrent = () => !disposed && route.query.code === code && route.query.state === state
   const bindCurrent = () => queryCurrent() && !!token && token === userAuthStore.token && token === localStorage.getItem('user_token')
-  sessionStorage.removeItem('tg_oidc_intent')
-  sessionStorage.removeItem('tg_oidc_redirect')
+    && account === String(userAuthStore.user?.id || '')
 
-  if (oauthErr || !code || !state) {
+  if (oauthErr || !code || !state || !pending) {
     errMsg.value = t('auth.telegramCallback.failed')
     loading.value = false
     return
   }
 
   try {
-    if (intent === 'bind') {
+    if (pending.kind === 'bind') {
       if (!bindCurrent()) throw new Error(t('auth.telegramCallback.failed'))
       await userProfileAPI.telegramOidcBindCallback({ code, state })
       if (!bindCurrent()) return

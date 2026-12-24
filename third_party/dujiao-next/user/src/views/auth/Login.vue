@@ -306,7 +306,8 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useUserAuthStore } from '../../stores/userAuth'
 import { useI18n } from 'vue-i18n'
-import { safeAuthRedirect, safeAuthorizationUrl } from '../../utils/authNavigation.mjs'
+import { safeAuthRedirect } from '../../utils/authNavigation.mjs'
+import { rememberTelegramOidcIntent } from '../../utils/telegramOidcIntent.mjs'
 import { useAppStore } from '../../stores/app'
 import { useTelegramMiniAppStore } from '../../stores/telegramMiniApp'
 import { buildTelegramMiniAppEntryLink, isTelegramUrlEnvironment, openTelegramCompatibleLink } from '../../utils/telegramMiniApp'
@@ -641,6 +642,7 @@ const startTelegramOidc = async () => {
   if (!viewMounted || viewDisposed || oidcStarting.value || userAuthStore.loading || userAuthStore.token || step.value !== 'password') return
   const epoch = ++loginEpoch
   const stored = localStorage.getItem('user_token')
+  if (stored) { error.value = t('auth.login.telegramLoginFailed'); return }
   const current = () => viewMounted && !viewDisposed && epoch === loginEpoch && !userAuthStore.token
     && localStorage.getItem('user_token') === stored
   const redirect = safeAuthRedirect(route.query.redirect, '')
@@ -649,15 +651,11 @@ const startTelegramOidc = async () => {
   try {
     const res = await userAuthAPI.telegramOidcStart()
     if (!current()) return
-    const url = safeAuthorizationUrl(res?.data?.data?.auth_url)
+    const url = rememberTelegramOidcIntent(sessionStorage, res?.data?.data?.auth_url, 'login', '', redirect)
     if (!url) {
       error.value = t('auth.login.telegramLoginFailed')
       return
     }
-    // Do not overwrite another flow's metadata before this start succeeds.
-    sessionStorage.removeItem('tg_oidc_intent')
-    if (redirect) sessionStorage.setItem('tg_oidc_redirect', redirect)
-    else sessionStorage.removeItem('tg_oidc_redirect')
     window.location.href = url
   } catch (err: any) {
     if (current()) error.value = err?.message || t('auth.login.telegramLoginFailed')
