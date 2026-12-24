@@ -14,6 +14,7 @@ var (
 	ErrMemberLevelSlugExists    = errors.New("member_level_slug_exists")
 	ErrMemberLevelSortOrderUsed = errors.New("member_level_sort_order_used")
 	ErrMemberLevelDeleteDefault = errors.New("member_level_cannot_delete_default")
+	ErrMemberLevelConcurrentUpdate = errors.New("member_level_concurrent_update")
 )
 
 // MemberLevelService 会员等级服务
@@ -323,8 +324,9 @@ func (s *MemberLevelService) AssignDefaultLevel(userID uint) error {
 		return err
 	}
 	if user.MemberLevelID == 0 {
-		user.MemberLevelID = defaultLevel.ID
-		return s.userRepo.Update(user)
+		// A concurrent upgrade or explicit administrator selection wins.
+		_, err := s.userRepo.UpdateMemberLevelIfCurrent(userID, 0, defaultLevel.ID)
+		return err
 	}
 	return nil
 }
@@ -347,8 +349,19 @@ func (s *MemberLevelService) SetUserLevel(userID, levelID uint) error {
 			return ErrMemberLevelNotFound
 		}
 	}
-	user.MemberLevelID = levelID
-	return s.userRepo.Update(user)
+	if user.MemberLevelID == levelID {
+		return nil
+	}
+	affected, err := s.userRepo.UpdateMemberLevelIfCurrent(userID, user.MemberLevelID, levelID)
+	if err != nil {
+		return err
+	}
+	if affected != 1 {
+		// Do not silently overwrite a newer level selection or claim success
+		// after deletion. The caller can reload and submit a fresh decision.
+		return ErrMemberLevelConcurrentUpdate
+	}
+	return nil
 }
 
 // BackfillDefaultLevel 为所有未分配等级的老用户批量分配默认等级，返回影响行数
