@@ -14,20 +14,22 @@ function fixture(fetchImpl, timedOut = false, keyFactory = null) {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   })
   const route = { value: { chatId: 'chat-a' } }
+  const readOnly={value:false}
   const error = { value: '' }
   const outcomes = []
   const operation = { controller: new AbortController(), timedOut: () => timedOut, finish() {} }
   const storage = { values: new Map(), get length() { return this.values.size }, key(i) { return [...this.values.keys()][i] ?? null }, getItem(k) { return this.values.get(k) ?? null }, setItem(k, v) { this.values.set(k, v) }, removeItem(k) { this.values.delete(k) } }
   const durableKey = keyFactory || ((chatId, action, payload) => getOrCreateIdempotencyKey(chatId, action, payload, storage))
   const beginOperation = () => operation
-  const appendMessages = () => {}
-  const send = new Function('route', 'error', 'beginOperation', 'appendMessages', 'fetch',
+  const appended=[]
+  const appendMessages = records => appended.push(...records)
+  const controls = new Function('route', 'readOnly', 'error', 'beginOperation', 'appendMessages', 'fetch',
     'isUncertainMessageRequest', 'uncertainMessageRequestText', 'getOrCreateIdempotencyKey', 'reconcilePendingSends', 'clearIdempotencyKey', 'isCommittedSellerMessage',
-    outputText + '; return send')(
-    route, error, beginOperation, appendMessages, fetchImpl,
+    'let readViewGeneration=0;'+outputText + '; return {send,advanceView(){readViewGeneration++}}')(
+    route, readOnly,error, beginOperation, appendMessages, fetchImpl,
     isUncertainMessageRequest, uncertainMessageRequestText, durableKey, () => {}, (id, action, payload, requestId) => clearIdempotencyKey(id, action, payload, requestId, storage), isCommittedSellerMessage,
   )
-  return { send, route, error, outcomes }
+  return { ...controls, route, readOnly,error, outcomes,appended }
 }
 
 test('a client timeout retains the draft and clearly warns that send outcome is unknown', async () => {
@@ -142,4 +144,24 @@ test('a valid-looking acknowledgement of another text or action cannot clear the
  for(let i=0;i<3;i++)await view.send('synthetic',ok=>view.outcomes.push(ok))
  assert.deepEqual(view.outcomes,[false,false,true])
  assert.equal(new Set(ids).size,1)
+})
+
+
+test('committed text response from earlier A view cannot complete the reopened A composer',async()=>{
+ let finish
+ const view=fixture(()=>new Promise(resolve=>finish=resolve))
+ const running=view.send('fixture',ok=>view.outcomes.push(ok))
+ view.route.value={chatId:'chat-b'};view.advanceView()
+ view.route.value={chatId:'chat-a'};view.advanceView()
+ finish({ok:true,status:200,json:async()=>({ok:true,message:{id:9,sender:'seller',type:'text',content:'fixture'}})})
+ await running
+ assert.deepEqual(view.outcomes,[false])
+ assert.deepEqual(view.appended,[])
+})
+
+test('read-only history cannot dispatch text from an old composer',async()=>{
+ let calls=0;const view=fixture(async()=>{calls++;throw Error('unexpected')})
+ view.readOnly.value=true
+ await view.send('fixture',ok=>view.outcomes.push(ok))
+ assert.equal(calls,0);assert.deepEqual(view.outcomes,[false])
 })

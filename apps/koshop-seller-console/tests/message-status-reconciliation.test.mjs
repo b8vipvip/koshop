@@ -31,14 +31,14 @@ function fixture(action = 'text', draft = '旧回复', cleared = true) {
   const appendMessages = messages => appended.push(...messages)
   const names = ['route', 'readOnly', 'draftsByConversation', 'picker', 'choices', 'fetch',
     'listPendingIdempotencyKeys', 'clearIdempotencyKeyByRequestId', 'getConversationDraft', 'saveDraft', 'appendMessages', 'isCommittedSellerMessage']
-  const reconcile = new Function(...names, implementation + '; return reconcilePendingSends')(
+  const controls = new Function(...names, 'let readViewGeneration=0;'+implementation + '; return {reconcile:reconcilePendingSends,advanceView(){readViewGeneration++}}')(
     route, readOnly, draftsByConversation, picker, choices, fetch, listPendingIdempotencyKeys,
     clearIdempotencyKeyByRequestId, getConversationDraft, saveDraft, appendMessages, isCommittedSellerMessage,
   )
   const finish = (message = { id: 1, sender: 'seller', type: 'text', content: '旧回复' }) => {
     respond({ ok: true, json: async () => ({ ok: true, status: 'committed', message }) })
   }
-  return { route, readOnly, picker, choices, appended, removals, reconcile, finish, saveDraft,
+  return { ...controls, route, readOnly, picker, choices, appended, removals, finish, saveDraft,
     draft: id => getConversationDraft(draftsByConversation.value, id) }
 }
 
@@ -123,4 +123,17 @@ test('committed status for a different action or incomplete attachment never cle
  }
  const view=fixture('media'),pending=view.reconcile('chat-a');view.finish(media);await pending
  assert.equal(view.removals.length,1);assert.equal(view.appended.length,1)
+})
+
+
+test('earlier A status acknowledgement removes exact old proof but never clears new same-text draft or appends to reopened A',async()=>{
+ const view=fixture()
+ const pending=view.reconcile('chat-a')
+ view.route.value={chatId:'chat-b'};view.advanceView()
+ view.route.value={chatId:'chat-a'};view.advanceView();view.saveDraft('chat-a','旧回复')
+ view.finish()
+ await pending
+ assert.deepEqual(view.removals,[['chat-a','text','old-request']])
+ assert.equal(view.draft('chat-a'),'旧回复')
+ assert.deepEqual(view.appended,[])
 })
