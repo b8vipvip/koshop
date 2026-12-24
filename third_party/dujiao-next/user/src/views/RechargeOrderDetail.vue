@@ -150,12 +150,15 @@ import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { walletAPI } from '../api/wallet'
 import { useTelegramMiniAppStore } from '../stores/telegramMiniApp'
+import { useUserAuthStore } from '../stores/userAuth'
+import { safePaymentNavigationURL } from '../utils/paymentNavigation.mjs'
 import { basisPointsToPercent, rateToBasisPoints } from '../utils/money'
 import QRCode from 'qrcode'
 
 const { t } = useI18n()
 const route = useRoute()
 const telegramMiniAppStore = useTelegramMiniAppStore()
+const userAuthStore = useUserAuthStore()
 
 const loading = ref(true)
 const checkingPayment = ref(false)
@@ -166,6 +169,30 @@ const qrImageUrl = ref('')
 const qrRenderVersion = ref(0)
 
 const rechargeNo = computed(() => String(route.params.recharge_no || '').trim())
+
+let rechargeEpoch = 0
+let rechargeDisposed = false
+let readOwner: symbol | null = null
+let verifiedScope: (() => boolean) | null = null
+const captureRechargeView = () => {
+  const requested = rechargeNo.value
+  const token = userAuthStore.token
+  const epoch = rechargeEpoch
+  return () => !rechargeDisposed && !!requested && requested === rechargeNo.value && epoch === rechargeEpoch
+    && !!token && token === userAuthStore.token && token === localStorage.getItem('user_token')
+}
+const verifiedRecharge = () => verifiedScope?.() === true && recharge.value?.recharge_no === rechargeNo.value
+const resetRechargeView = () => {
+  rechargeEpoch++
+  readOwner = null
+  verifiedScope = null
+  stopPolling()
+  recharge.value = null
+  payment.value = null
+  qrRenderVersion.value++
+  qrImageUrl.value = ''
+  loading.value = false
+}
 
 const isPending = computed(() => {
   const status = String(recharge.value?.status || '').toLowerCase()
@@ -221,105 +248,96 @@ const formatDate = (raw?: string) => {
   return date.toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })
 }
 
-const syncPayload = (payload: any) => {
-  recharge.value = payload?.recharge || recharge.value
-  const paymentData = payload?.payment || (payload?.payment_id != null ? {
-    id: payload.payment_id,
-    provider_type: payload.provider_type,
-    channel_type: payload.channel_type,
-    interaction_mode: payload.interaction_mode,
-    pay_url: payload.pay_url,
-    qr_code: payload.qr_code,
-    expires_at: payload.expires_at,
-    status: payload.status,
-  } : undefined)
-  if (paymentData) {
+const readDetail = async (initial = false, silent = false) => {
+  const scope = captureRechargeView()
+  if (!scope()) { if (initial) loading.value = false; return false }
+  const requested = rechargeNo.value
+  const owner = Symbol()
+  readOwner = owner
+  const current = () => scope() && readOwner === owner
+  if (initial) loading.value = true
+  try {
+    const response = await walletAPI.rechargeDetail(requested)
+    if (!current()) return false
+    const payload = response.data.data
+    if (!payload?.recharge || payload.recharge.recharge_no !== requested) throw new Error('Unexpected recharge receipt')
+    const paymentData = payload.payment || (payload.payment_id != null ? {
+      id: payload.payment_id, provider_type: payload.provider_type, channel_type: payload.channel_type,
+      interaction_mode: payload.interaction_mode, pay_url: payload.pay_url, qr_code: payload.qr_code,
+      expires_at: payload.expires_at, status: payload.status,
+    } : null)
+    verifiedScope = scope
+    recharge.value = payload.recharge
     payment.value = paymentData
-  }
-}
-
-const loadDetail = async () => {
-  if (!rechargeNo.value) return
-  loading.value = true
-  try {
-    const response = await walletAPI.rechargeDetail(rechargeNo.value)
-    const payload = response.data.data || {}
-    syncPayload(payload)
+    if (isPending.value) startPolling()
+    else stopPolling()
+    return true
   } catch {
-    recharge.value = null
+    if (!current()) return false
+    if (initial) { verifiedScope = null; recharge.value = null; payment.value = null }
+    if (!silent && !initial) console.error('Failed to refresh recharge status')
+    return false
   } finally {
-    loading.value = false
+    if (current()) { readOwner = null; if (initial || loading.value) loading.value = false }
   }
 }
-
-const refreshStatus = async (silent = false) => {
-  if (!rechargeNo.value) return
-  try {
-    const response = await walletAPI.rechargeDetail(rechargeNo.value)
-    const payload = response.data.data || {}
-    syncPayload(payload)
-
-    const status = String(recharge.value?.status || '').toLowerCase()
-    if (status === 'success' || status === 'failed' || status === 'expired') {
-      stopPolling()
-    } else {
-      startPolling()
-    }
-  } catch (err: any) {
-    if (!silent) {
-      console.error('Failed to refresh recharge status:', err)
-    }
-  }
-}
+const loadDetail = () => readDetail(true)
+const refreshStatus = (silent = false) => readDetail(false, silent)
 
 const checkPayment = async () => {
-  const paymentID = Number(payment.value?.id || payment.value?.payment_id || 0)
-  if (!Number.isFinite(paymentID) || paymentID <= 0) return
+  const current = captureRechargeView()
+  if (!current() || !verifiedRecharge() || !isPending.value || checkingPayment.value) return
+  const raw = payment.value?.id ?? payment.value?.payment_id
+  if (typeof raw !== 'number' && (typeof raw !== 'string' || !/^[1-9][0-9]*$/.test(raw))) return
+  const paymentID = Number(raw)
+  if (!Number.isSafeInteger(paymentID) || paymentID <= 0) return
   checkingPayment.value = true
   try {
-    const response = await walletAPI.captureRechargePayment(paymentID)
-    const payload = response.data.data || {}
-    syncPayload(payload)
-    await refreshStatus(true)
-  } catch (err: any) {
-    console.error('Failed to check payment:', err)
+    await walletAPI.captureRechargePayment(paymentID)
+    // Read the exact recharge again; never apply a partial capture receipt
+    // to whichever route happens to be selected after the request.
+    if (current() && verifiedRecharge()) await refreshStatus(true)
+  } catch {
+    if (current()) console.error('Failed to check payment')
   } finally {
     checkingPayment.value = false
   }
 }
 
 const startPolling = () => {
-  if (!isPending.value || pollTimer.value) return
+  const current = captureRechargeView()
+  if (!current() || !verifiedRecharge() || !isPending.value || pollTimer.value) return
   pollTimer.value = window.setInterval(() => {
-    void refreshStatus(true)
+    if (current() && verifiedRecharge()) void refreshStatus(true)
   }, 5000)
 }
 
 const stopPolling = () => {
-  if (pollTimer.value) {
+  if (pollTimer.value !== null) {
     clearInterval(pollTimer.value)
     pollTimer.value = null
   }
 }
 
-const handleOpenPayLink = () => {
-  if (!payLink.value) return
-  if (isTelegramMiniApp.value) {
+const openPayLink = (automatic = false) => {
+  if (!captureRechargeView()() || !verifiedRecharge() || !isPending.value) return
+  const target = safePaymentNavigationURL(payLink.value, automatic)
+  if (!target) return
+  if (isTelegramMiniApp.value && /^https?:/i.test(target)) {
     try {
-      window.Telegram?.WebApp?.openLink?.(payLink.value)
-    } catch {
-      window.open(payLink.value, '_blank')
-    }
-  } else {
-    window.open(payLink.value, '_blank')
+      if (window.Telegram?.WebApp?.openLink) { window.Telegram.WebApp.openLink(target); return }
+    } catch { /* fall back to a normal browser window */ }
   }
+  window.open(target, '_blank', 'noopener,noreferrer')
 }
+const handleOpenPayLink = () => openPayLink(false)
 
 const renderQRCodeImage = async () => {
+  const current = captureRechargeView()
   const qr = qrDisplayContent.value
   const currentVersion = qrRenderVersion.value + 1
   qrRenderVersion.value = currentVersion
-  if (!qr) {
+  if (!current() || !verifiedRecharge() || !qr) {
     qrImageUrl.value = ''
     return
   }
@@ -338,28 +356,29 @@ const renderQRCodeImage = async () => {
       margin: 1,
       errorCorrectionLevel: 'M',
     })
-    if (currentVersion !== qrRenderVersion.value) return
+    if (!current() || currentVersion !== qrRenderVersion.value) return
     qrImageUrl.value = dataURL
   } catch {
-    if (currentVersion !== qrRenderVersion.value) return
+    if (!current() || currentVersion !== qrRenderVersion.value) return
     qrImageUrl.value = ''
   }
 }
 
 watch(() => qrDisplayContent.value, () => { void renderQRCodeImage() }, { immediate: true })
 
-onMounted(async () => {
-  await loadDetail()
-  if (isPending.value) {
-    startPolling()
-    // Auto-redirect for redirect mode
-    if (payLink.value && interactionMode.value === 'redirect') {
-      handleOpenPayLink()
-    }
+const loadAndPresent = async () => {
+  const current = captureRechargeView()
+  if (await loadDetail() && current() && verifiedRecharge() && isPending.value && interactionMode.value === 'redirect') {
+    openPayLink(true)
   }
-})
-
+}
+watch(() => [rechargeNo.value, userAuthStore.token] as const, () => {
+  resetRechargeView()
+  void loadAndPresent()
+}, { flush: 'sync' })
+onMounted(loadAndPresent)
 onUnmounted(() => {
-  stopPolling()
+  rechargeDisposed = true
+  resetRechargeView()
 })
 </script>
