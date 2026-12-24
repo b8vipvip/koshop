@@ -27,6 +27,7 @@ test('context distinguishes stalled body from invalid JSON', { timeout: 12000 },
     },
   }))
   let orderRequests = 0
+  const denialClosed=new Set()
   const upstream = http.createServer((req, res) => {
     if (req.url.startsWith('/api/v1/admin/dashboard')) {
       res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify({status_code:0,data:{today_orders:1,fixture:'x'.repeat(2048)}}));return
@@ -51,6 +52,13 @@ test('context distinguishes stalled body from invalid JSON', { timeout: 12000 },
         108: '{"status_code":0.5}', 109: 'null',
         110: '{"status_code":0}', 111: '{"status_code":0,"data":null}',
       }[id] || '{}')
+      return
+    }
+    const stuckStatus=({'13':403,'14':404,'15':401})[req.url.split('/').at(-1)]
+    if(stuckStatus){
+      res.on('close',()=>{if(!res.writableEnded)denialClosed.add(req.url)})
+      res.writeHead(stuckStatus,{'content-type':'application/json'})
+      res.write('{"ok":false,')
       return
     }
     res.writeHead(req.url.endsWith('/4') ? 403 : 200, {'content-type':'application/json'})
@@ -141,6 +149,18 @@ test('context distinguishes stalled body from invalid JSON', { timeout: 12000 },
       assert.equal(result.status, expected, 'product status fixture '+id)
       assert.equal((await result.json()).ok, expected === 200)
     }
+    for(const [id,status] of [[13,403],[14,404],[15,401]]){
+      for(const route of [url(id),'http://127.0.0.1:'+bffPort+'/api/koshop-seller/messages/conversations/'+id+'/messages']){
+        const deniedRead=await fetch(route,{headers:{cookie:'koshop_seller_session='+sessionId},signal:AbortSignal.timeout(5000)})
+        assert.equal(deniedRead.status,status,'Definitive upstream denial must survive a stalled body: '+route)
+        const data=await deniedRead.json()
+        assert.equal(data.ok,false)
+        assert.equal(data.context,undefined);assert.equal(data.items,undefined)
+      }
+    }
+    const closeDeadline=performance.now()+2000
+    while(denialClosed.size<6&&performance.now()<closeDeadline)await new Promise(resolve=>setTimeout(resolve,10))
+    assert.equal(denialClosed.size,6,'Discarded denial streams must close without waiting for body completion')
     const malformed = await get(2)
     assert.equal(malformed.status, 502)
     assert.equal((await malformed.json()).ok, false)
