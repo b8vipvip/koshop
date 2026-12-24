@@ -54,22 +54,46 @@ function koshopSafeProp($obj, $name, $default = '') {
 }
 
 function koshopChatVariables($c) {
-    $v = array();
+    $raw = (string)koshopSafeProp($c, 'chat_variables', '');
+    $rawDecoded = $raw === '' ? array() : json_decode($raw, true);
+    $rawValid = is_array($rawDecoded) && ($raw === '' || substr(ltrim($raw),0,1)==='{');
+    $current = $rawValid ? $rawDecoded : array();
+    $identifier = (string)koshopSafeProp($c, 'identifier', '');
+    $legacy = array();
+    $legacyValid = true;
+    if (strpos($identifier, 'koshop:') === 0) {
+        $decoded = base64_decode(substr($identifier, 7), true);
+        $value = $decoded === false ? null : json_decode($decoded, true);
+        $legacyValid = is_array($value) && substr(ltrim((string)$decoded),0,1)==='{';
+        if ($legacyValid) $legacy = $value;
+    }
+    // An identifier is a creation-time identity snapshot, not a mutable
+    // cursor/flag store. In particular SQL unread aggregation reads only
+    // chat_variables: the PHP fallback must use the same authority.
+    foreach (array('koshop_seller_read_message_id','koshop_seller_read_at',
+        'koshop_buyer_read_message_id','koshop_buyer_read_at','koshop_starred',
+        'koshop_pinned','koshop_order_count') as $key) unset($legacy[$key]);
+    $v = array_merge($legacy, $current);
 
-    try {
-        $raw = koshopSafeProp($c, 'chat_variables', '');
-        $decoded = json_decode((string)$raw, true);
-        if (is_array($decoded)) $v = $decoded;
-    } catch (Throwable $e) {}
-
-    try {
-        $identifier = (string)koshopSafeProp($c, 'identifier', '');
-        if (strpos($identifier, 'koshop:') === 0) {
-            $identity = json_decode(base64_decode(substr($identifier, 7)), true);
-            if (is_array($identity)) $v = array_merge($v, $identity);
-        }
-    } catch (Throwable $e) {}
-
+    $canonical = static function($value) {
+        if ($value === null || $value === '') return '';
+        return (is_string($value)||is_int($value)) && preg_match('/^[1-9][0-9]*$/D',(string)$value)===1 ? (string)$value : null;
+    };
+    $currentId=$canonical($current['koshop_user_id']??null);
+    $legacyId=$canonical($legacy['koshop_user_id']??null);
+    $conflict=!$rawValid||!$legacyValid||$currentId===null||$legacyId===null
+        || ($currentId!==''&&$legacyId!==''&&!hash_equals($currentId,$legacyId));
+    if (!$conflict && $currentId==='' && $legacyId!=='') {
+        // Legacy-only identity remains usable; an explicit current
+        // verification bit (including 0) still takes precedence.
+        $v['koshop_user_id']=$legacyId;
+    }
+    if ($conflict) {
+        // Retain display/context metadata but do not allow the BFF to turn
+        // disagreement into registered or guest-order authorization.
+        $v['koshop_identity_verified']=0;
+        $v['koshop_guest_order_ids']=array();
+    }
     return $v;
 }
 
