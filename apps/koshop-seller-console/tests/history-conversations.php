@@ -20,7 +20,9 @@ class erLhcoreClassModelChat {
     }
 }
 // This cursor fixture isolates history paging; the operator policy is tested separately.
-function koshopFilterChatsForOperator($chats, $operatorId): array { return $chats; }
+function koshopFilterChatsForOperator($chats, $operatorId): array {
+    return array_values(array_filter($chats, fn($chat) => $chat->allowed ?? true));
+}
 function koshopChatItems($chats): array {
     return array_map(function($chat) {
         return array(
@@ -95,5 +97,35 @@ historyCheck($closed['payload']['pagination']['hasMore'] === true && $closed['pa
 $search = runHistoryPage($branch, array('history' => '1', 'pageSize' => 50, 'filter' => 'all', 'keyword' => 'Buyer 1'));
 historyCheck(count($search['payload']['items']) === 43, 'History search must scan older batches until the requested page is filled or the archive ends.');
 historyCheck($search['payload']['pagination']['hasMore'] === false, 'Search should report no more pages after scanning the complete fixture.');
+
+
+/* Restricted operators may see only a subset of every raw batch. A short
+ * authorized batch must not be mistaken for the end of the archive. */
+erLhcoreClassModelChat::$rows = [];
+for ($i = 1; $i <= 230; $i++) {
+    erLhcoreClassModelChat::$rows[] = (object) ['id' => $i, 'status' => 1, 'allowed' => $i <= 130 && $i % 2 === 0];
+}
+$restricted = runHistoryPage($branch, ['history' => '1', 'pageSize' => 30, 'filter' => 'all']);
+historyCheck(array_column($restricted['payload']['items'], 'id') === range(130, 72, -2),
+    'A fully filtered first raw batch must not hide older authorized conversations.');
+historyCheck($restricted['payload']['pagination']['hasMore'] === true && $restricted['payload']['pagination']['nextBeforeId'] === 72,
+    'Restricted history must retain the last returned authorized cursor.');
+$restrictedNext = runHistoryPage($branch, ['history' => '1', 'pageSize' => 50, 'filter' => 'all', 'before_id' => 72]);
+historyCheck(array_column($restrictedNext['payload']['items'], 'id') === range(70, 2, -2),
+    'Restricted history must return remaining authorized conversations without duplicates.');
+historyCheck($restrictedNext['payload']['pagination']['hasMore'] === false, 'A short raw batch must terminate history.');
+
+erLhcoreClassModelChat::$rows = [];
+for ($i = 1; $i <= 620; $i++) {
+    erLhcoreClassModelChat::$rows[] = (object) ['id' => $i, 'status' => 1, 'allowed' => $i <= 120];
+}
+$budget = runHistoryPage($branch, ['history' => '1', 'pageSize' => 50, 'filter' => 'all']);
+historyCheck($budget['payload']['items'] === [] && $budget['payload']['pagination']['scanned'] === 500 &&
+    $budget['payload']['pagination']['hasMore'] === true && $budget['payload']['pagination']['truncated'] === true &&
+    $budget['payload']['pagination']['nextBeforeId'] === 121,
+    'Empty authorized results must retain the bounded raw scan and resumable cursor.');
+$resumed = runHistoryPage($branch, ['history' => '1', 'pageSize' => 50, 'filter' => 'all', 'before_id' => 121]);
+historyCheck(array_column($resumed['payload']['items'], 'id') === range(120, 71),
+    'The scan-budget cursor must allow the next request to reach older authorized history.');
 
 echo "PASS read-only conversation history: cursor paging, no overlap, filters, search and bounded scan.\\n";
