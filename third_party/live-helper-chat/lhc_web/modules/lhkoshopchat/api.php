@@ -471,8 +471,11 @@ function koshopSellerReplyAuthorizer($chat, $operatorId, $orderProof = null) {
         if (!$db->inTransaction()) throw new RuntimeException('Seller reply authorization requires a transaction');
         $lock = $db->getAttribute(PDO::ATTR_DRIVER_NAME) === 'mysql' ? ' FOR UPDATE' : '';
         $stmt = $db->prepare('SELECT * FROM lh_chat WHERE id = ? LIMIT 1' . $lock);
-        $stmt->execute(array((int)$chat->id));
+        if ($stmt === false || $stmt->execute(array((int)$chat->id)) !== true)
+            throw new KoshopIdempotencyException(503,'客服会话授权暂不可用，请稍后重试。');
         $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        if ($row === false && $stmt->errorCode() !== null && $stmt->errorCode() !== '00000')
+            throw new KoshopIdempotencyException(503,'客服会话授权暂不可用，请稍后重试。');
         if (!is_array($row) || !koshopOperatorCanReadChat((object)$row, $operatorId,true)) {
             throw new KoshopIdempotencyException(404, '会话不存在');
         }
