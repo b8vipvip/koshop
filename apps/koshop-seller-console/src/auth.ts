@@ -82,12 +82,14 @@ function withSessionBinding(input:RequestInfo|URL,init?:RequestInit):RequestInit
   headers.set(sessionBindingHeader,sessionBinding)
   return withCredentials({...init,headers,redirect:'error'})
 }
-function sellerProtectedRoute(url:string){
-  if(url.startsWith('/api/koshop-seller/'))return !url.startsWith('/api/koshop-seller/auth/')
+function sellerApiPath(url:string){
   try{
     const target=new URL(url,location.origin)
-    return target.origin===location.origin&&target.pathname.startsWith('/api/koshop-seller/')&&!target.pathname.startsWith('/api/koshop-seller/auth/')
-  }catch{return false}
+    return target.origin===location.origin&&target.pathname.startsWith('/api/koshop-seller/')?target.pathname:''
+  }catch{return ''}
+}
+function staleSellerResponse(){
+  return new DOMException('卖家登录状态已变更，请重新操作','AbortError')
 }
 function rejectedSessionBinding(response:Response){
   return response.status===409&&response.headers?.get('x-koshop-seller-session-changed')==='1'
@@ -95,15 +97,32 @@ function rejectedSessionBinding(response:Response){
 
 window.fetch=async(input,init)=>{
   const url=typeof input==='string'?input:input instanceof URL?input.href:input.url
-  const protectedRoute=sellerProtectedRoute(url)
+  const apiPath=sellerApiPath(url)
+  const protectedRoute=Boolean(apiPath)&&!apiPath.startsWith('/api/koshop-seller/auth/')
   // Storage events are asynchronous. Check the shared marker before sending
   // protected requests so stale pages cannot act under a newly changed cookie.
   if(protectedRoute&&(synchronizeExternalAuth()||!authReady.value&&!currentUser.value)){
     throw Error('卖家登录状态已变更，请重新操作')
   }
   const generation=authGeneration
-  const response=await originalFetch(input,protectedRoute?withSessionBinding(input,init):withCredentials(init))
-  if(protectedRoute)synchronizeExternalAuth()
+  let response:Response
+  try{
+    // Do not change unrelated or cross-origin requests' credential policy.
+    response=await originalFetch(input,protectedRoute?withSessionBinding(input,init):apiPath?withCredentials(init):init)
+  }catch(error){
+    if(protectedRoute){synchronizeExternalAuth();if(generation!==authGeneration)throw staleSellerResponse()}
+    throw error
+  }
+  if(protectedRoute){
+    synchronizeExternalAuth()
+    // A completed response for the previous view may contain private seller
+    // data or a committed mutation. Do not deliver it to the new view; the
+    // original pending request remains available for exact reconciliation.
+    if(generation!==authGeneration){
+      try{void response.body?.cancel().catch(()=>{})}catch{}
+      throw staleSellerResponse()
+    }
+  }
   if(protectedRoute&&generation===authGeneration&&rejectedSessionBinding(response)){revalidateChangedSession();return response}
   if(response.status===401&&generation===authGeneration&&protectedRoute){
     replaceAuthenticatedUser(null,true)
