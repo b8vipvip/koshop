@@ -159,6 +159,7 @@ import { useRouter } from 'vue-router'
 import { useUserAuthStore } from '../stores/userAuth'
 import { compressImage, getVideoThumbnail } from '../utils/chatMedia'
 import { publicChatSessionKey } from '../utils/publicChatSession.mjs'
+import { listPublicChatRetryWarnings, recordPublicChatRetryWarning, clearObservedPublicChatRetryWarnings, publicChatRetryWarningPrefix } from '../utils/publicChatRetryWarning.mjs'
 import { clearPendingPublicChatRequest, getPendingPublicChatRequest, listPendingPublicChatRequests } from '../utils/publicChatIdempotency.mjs'
 import { mergePublicChatMessages, latestPublicChatMessageId } from '../utils/publicChatMessages.mjs'
 
@@ -188,14 +189,55 @@ const chatViewportHeight = ref('100dvh')
 const messages = ref<Message[]>([])
 const status = ref('正在连接店铺客服…')
 const uncertainTextSessionNotice = ref('')
+const uncertainTextWarning = '原会话已失效或切换，上一条发送结果无法确认。请核对是否已发送后再继续。'
+const warningStorageUnavailable = '无法检查历史发送状态，请允许本站存储后再重试。'
+let observedRetryWarnings: string[] = []
+let observedRetryScope = ''
+const memoryOnlyRetryWarnings = new Set<string>()
+function refreshUncertainTextNotice() {
+  const scope = sessionStorageKey()
+  if (scope !== observedRetryScope) observedRetryWarnings = []
+  observedRetryScope = scope
+  try {
+    observedRetryWarnings = listPublicChatRetryWarnings(sessionStorageForIdentity(), scope)
+    uncertainTextSessionNotice.value = observedRetryWarnings.length || memoryOnlyRetryWarnings.has(sessionStorageKey()) ? uncertainTextWarning : ''
+    return true
+  } catch {
+    uncertainTextSessionNotice.value = memoryOnlyRetryWarnings.has(sessionStorageKey()) ? uncertainTextWarning : warningStorageUnavailable
+    return false
+  }
+}
 function markUncertainTextSession() {
-  uncertainTextSessionNotice.value = '原会话已失效或切换，上一条发送结果无法确认。请核对是否已发送后再继续。'
+  // Store only an opaque marker in the existing per-identity storage scope.
+  // No message text, account token or session hash is copied into the marker.
+  try {
+    recordPublicChatRetryWarning(sessionStorageForIdentity(), sessionStorageKey(), crypto.randomUUID())
+  } catch {
+    memoryOnlyRetryWarnings.add(sessionStorageKey())
+  }
+  refreshUncertainTextNotice()
   status.value = uncertainTextSessionNotice.value
 }
 function confirmUncertainTextRetry() {
-  // Explicit acknowledgement only clears the warning; it never sends.
-  uncertainTextSessionNotice.value = ''
-  status.value = '已允许重新发送，请主动点击发送。'
+  // Acknowledgement never sends and only removes markers already presented.
+  // A marker from another tab created in the meantime remains outstanding.
+  if (observedRetryScope !== sessionStorageKey()) {
+    refreshUncertainTextNotice()
+    status.value = uncertainTextSessionNotice.value
+    return
+  }
+  try {
+    clearObservedPublicChatRetryWarnings(sessionStorageForIdentity(), sessionStorageKey(), observedRetryWarnings)
+    memoryOnlyRetryWarnings.delete(sessionStorageKey())
+  } catch {
+    status.value = warningStorageUnavailable
+    return
+  }
+  refreshUncertainTextNotice()
+  status.value = uncertainTextSessionNotice.value || '已允许重新发送，请主动点击发送。'
+}
+function onRetryWarningStorage(event: StorageEvent) {
+  if (event.key === null || event.key.startsWith(publicChatRetryWarningPrefix(sessionStorageKey()))) refreshUncertainTextNotice()
 }
 const sending = ref(false)
 const sendingCard = ref(false)
@@ -244,6 +286,7 @@ const clearSession = () => {
   try { sessionStorageForIdentity().removeItem(sessionStorageKey()) } catch {}
 }
 const session = ref<{ id: number; hash: string } | null>(readSession())
+refreshUncertainTextNotice()
 const timer = ref<number>()
 let messageCursor = 0
 let messagesLoaded = false
@@ -512,7 +555,12 @@ const load = async () => {
     if (initial || (incoming.length && keepBottom)) await scroll()
   } catch (e: any) {
     if (e?.name === 'AbortError') return
-    if (e.status === 403 || String(e.message).includes('会话无效')) {
+    if (e.status === 403 && e.message === '会话无效') {
+      // A background poll can invalidate a session even when the user has
+      // already closed/reloaded after an uncertain earlier text attempt.
+      if (session.value && listPendingPublicChatRequests(pendingStorage(), session.value.id).some(pending => pending.kind === 'text')) {
+        markUncertainTextSession()
+      }
       clearSession()
       session.value = null
       messages.value = []
@@ -659,7 +707,7 @@ const close = () => {
 const send = async (canRebuildSession: boolean | Event = true) => {
   const content = draft.value.trim()
   if (!content || isComposing.value || sending.value) return
-  if (uncertainTextSessionNotice.value) {
+  if (!refreshUncertainTextNotice() || uncertainTextSessionNotice.value) {
     status.value = uncertainTextSessionNotice.value
     return
   }
@@ -705,7 +753,9 @@ const send = async (canRebuildSession: boolean | Event = true) => {
       if (canRebuildSession !== false && invalidSession) {
         // This request ID is scoped to the old chat on the server. Even if
         // the old session is invalid now, a previous attempt may have committed.
+        // Persist the warning before recovery can yield, close or reload.
         // Recover the conversation only, never replay the uncertain send into it.
+        markUncertainTextSession()
         clearSession()
         session.value = null
         messages.value = []
@@ -713,7 +763,7 @@ const send = async (canRebuildSession: boolean | Event = true) => {
         hasOlderMessages.value = false
         messageCursor = 0
         await start()
-        if (isCurrent()) markUncertainTextSession()
+        if (isCurrent()) status.value = uncertainTextSessionNotice.value
         return
       }
       throw error
@@ -818,7 +868,8 @@ watch(identityKey, () => {
   identityController = new AbortController()
   stopPolling()
   session.value = readSession()
-  uncertainTextSessionNotice.value = ''
+  observedRetryWarnings = []
+  refreshUncertainTextNotice()
   draft.value = ''
   isComposing.value = false
   emoji.value = false
@@ -836,10 +887,12 @@ watch(identityKey, () => {
 onMounted(() => {
   addEventListener('koshop:open-chat', show)
   document.addEventListener('visibilitychange', onVisibilityChange)
+  window.addEventListener('storage', onRetryWarningStorage)
 })
 onBeforeUnmount(() => {
   removeEventListener('koshop:open-chat', show)
   document.removeEventListener('visibilitychange', onVisibilityChange)
+  window.removeEventListener('storage', onRetryWarningStorage)
   close()
 })
 </script>
