@@ -17,7 +17,7 @@ class erLhcoreClassModelChat {
             (!isset($query['filterin']['id']) || in_array($r->id,$query['filterin']['id'],true))));
     }
 }
-function chatItem($c,$last=null,$unreadCount=0): array { return ['id'=>$c->id,'lastMessageTime'=>$c->latestMessageTime,'unreadCount'=>$unreadCount,'status'=>$c->status===2?'closed':'active','isOnline'=>$c->status!==2]; }
+function chatItem($c,$last=null,$unreadCount=0): array { return ['id'=>$c->id,'lastMessageTime'=>$c->latestMessageTime,'unreadCount'=>$unreadCount,'status'=>$c->status===2?'closed':'active','isOnline'=>$c->status!==2,'lastMessage'=>$c->lastMessage??'短消息']; }
 function koshopChatItems($chats): array { return array_map(fn($chat)=>chatItem($chat),$chats); }
 class erLhcoreClassModelUser {
     public static function fetch($id,$cache=true) {
@@ -36,10 +36,11 @@ class erLhcoreClassUserDep {
 class ezcDbInstance {public static $connection; public static function get(){return self::$connection;}}
 function out($payload,$status=200): never { throw new CapturedOutput(json_encode(['status'=>$status,'payload'=>$payload],JSON_THROW_ON_ERROR)); }
 function check($ok,string $why): void { if(!$ok) throw new RuntimeException($why); }
-function runPage(string $source,int $page,string $filter='online',bool $poll=false,int $pageSize=30,int $operatorId=1): array {
+function runPage(string $source,int $page,string $filter='online',bool $poll=false,int $pageSize=30,int $operatorId=1,string $keyword=''): array {
     $action='conversations';
     $_GET=['page'=>$page,'pageSize'=>$pageSize,'filter'=>$filter];
     if($poll) $_GET['poll']='1';
+    if($keyword!=='')$_GET['keyword']=$keyword;
     try { eval($source); } catch(CapturedOutput $e) { return json_decode($e->getMessage(),true,flags:JSON_THROW_ON_ERROR)['payload']; }
     throw new RuntimeException('No conversations response.');
 }
@@ -123,3 +124,16 @@ verifyScopedLiveWindow(new PDO('sqlite::memory:',null,null,[PDO::ATTR_ERRMODE=>P
 if(getenv('KOSHOP_TEST_BUYER_READ_MYSQL')==='1'){
     verifyScopedLiveWindow(new PDO('mysql:host=127.0.0.1;port=3306;dbname=koshop_bench;charset=utf8mb4','root','root',[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION,PDO::ATTR_EMULATE_PREPARES=>false]),$source);
 }
+
+erLhcoreClassModelChat::$rows=[
+    (object)['id'=>901,'last_msg_id'=>901,'latestMessageTime'=>901,'status'=>1,'user_id'=>0,'dep_id'=>0,'lastMessage'=>str_repeat('汉',3000).'TAIL_NEEDLE'],
+    (object)['id'=>900,'last_msg_id'=>900,'latestMessageTime'=>900,'status'=>1,'user_id'=>0,'dep_id'=>0,'lastMessage'=>'short fixture']
+];
+$list=runPage($source,1,'online',false,500);
+check(strlen($list['items'][0]['lastMessage'])<=2048&&preg_match('//u',$list['items'][0]['lastMessage'])===1&&!empty($list['items'][0]['lastMessageTruncated']),
+    'Expanded list must return a bounded UTF-8 preview instead of full message');
+check($list['items'][1]['lastMessage']==='short fixture'&&empty($list['items'][1]['lastMessageTruncated']),'Short preview remains unchanged');
+$search=runPage($source,1,'online',false,500,1,'TAIL_NEEDLE');
+check(array_column($search['items'],'id')===[901]&&!str_contains($search['items'][0]['lastMessage'],'TAIL_NEEDLE'),
+    'Search must match the original full text before bounding the serialized preview');
+echo "PASS live inbox preview response budget preserves full-text search.\n";
