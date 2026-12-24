@@ -4,7 +4,10 @@ function sellerReplyCheck(bool $condition, string $message): void {
 }
 function koshopChatVariables($chat): array { return $chat->vars; }
 function koshopSafeProp($chat, $key, $default) { return $chat->$key ?? $default; }
-function koshopSaveChatVariables($chat, $vars, $columns=array()): void { $chat->vars = $vars; $chat->chat_variables=json_encode($vars); $chat->updateThis(); }
+function koshopSaveChatVariables($chat, $vars, $columns=array()): void {
+    if (!empty($GLOBALS['sellerReplyReadFailure'])) throw new RuntimeException('PRIVATE_REPLY_READ_FIXTURE');
+    $chat->vars = $vars; $chat->chat_variables=json_encode($vars); $chat->updateThis();
+}
 
 $apiPath = dirname(__DIR__, 3) . '/third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/api.php';
 $source = file_get_contents($apiPath);
@@ -25,7 +28,10 @@ function sellerReplyFixture(int $id, int $time): array {
         public array $vars = array('keep' => 'me');
         public string $chat_variables = '{"keep":"me"}';
         public int $updates = 0;
-        public function updateThis(): void { $this->updates++; }
+        public function updateThis(): void {
+            if (!empty($GLOBALS['sellerReplyStateFailure'])) throw new RuntimeException('PRIVATE_REPLY_STATE_FIXTURE');
+            $this->updates++;
+        }
     };
     $message = (object)array('id' => $id, 'time' => $time);
     return array($chat, $message);
@@ -43,6 +49,31 @@ foreach (array('text', 'media', 'card') as $kind) {
     sellerReplyCheck(($chat->vars['koshop_seller_read_at'] ?? 0) >= $message->time,
         $kind . ' reply must advance the legacy timestamp cursor through the sent message.');
     sellerReplyCheck(($chat->vars['keep'] ?? null) === 'me', $kind . ' reply must preserve unrelated chat variables.');
+}
+
+// Execute the actual shared reply persistence helper and capture error_log.
+$log=tempnam(sys_get_temp_dir(),'koshop-reply-log-');
+$previousLog=ini_get('error_log');
+try {
+    ini_set('error_log',$log);
+    foreach (array('sellerReplyStateFailure'=>'PRIVATE_REPLY_STATE_FIXTURE','sellerReplyReadFailure'=>'PRIVATE_REPLY_READ_FIXTURE') as $fault=>$marker) {
+        $GLOBALS[$fault]=true;
+        [$chat,$message]=sellerReplyFixture(911,1700000011);
+        $caught=false;
+        try { koshopPersistSellerReply($chat,$message,'text',true); }
+        catch (RuntimeException $e) { $caught=$e->getMessage()===$marker; }
+        finally { $GLOBALS[$fault]=false; }
+        sellerReplyCheck($caught,'Strict persistence must continue propagating the original failure');
+    }
+    $diagnostics=file_get_contents($log);
+    sellerReplyCheck(strpos($diagnostics,'Failed to persist seller text reply chat state')!==false&&
+        strpos($diagnostics,'Failed to advance seller read cursor after text reply')!==false,
+        'Operator diagnostics must retain exact failed stage and reply kind');
+    sellerReplyCheck(strpos($diagnostics,'PRIVATE_REPLY_')===false,
+        'Persistence diagnostics must never contain raw exception details');
+} finally {
+    ini_set('error_log',$previousLog);
+    unlink($log);
 }
 
 $uploadStart = strpos($source, "if (\$action === 'upload' && \$_SERVER['REQUEST_METHOD'] === 'POST')");
