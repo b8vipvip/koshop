@@ -118,7 +118,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { guestOrderAPI } from '../api'
 import { useI18n } from 'vue-i18n'
 import { orderStatusClass, orderStatusLabel } from '../utils/status'
@@ -140,74 +140,90 @@ const pagination = ref({
 })
 const { t } = useI18n()
 
+let searchEpoch = 0
+let disposed = false
+let readOwner: symbol | null = null
+const resetResults = () => {
+  searchEpoch++
+  readOwner = null
+  orders.value = []
+  pagination.value = { page: 1, page_size: 20, total: 0, total_page: 1 }
+  error.value = ''
+  loading.value = false
+}
 const loadSavedAuth = () => {
-  const saved = localStorage.getItem('guest_order_auth')
-  const parsed = saved ? JSON.parse(saved) : {}
-  savedAuth.value = {
-    email: parsed.email || '',
-    order_password: parsed.order_password || '',
-  }
+  try {
+    const saved = localStorage.getItem('guest_order_auth')
+    const parsed = saved ? JSON.parse(saved) : null
+    savedAuth.value = {
+      email: typeof parsed?.email === 'string' ? parsed.email : '',
+      order_password: typeof parsed?.order_password === 'string' ? parsed.order_password : '',
+    }
+  } catch { savedAuth.value = { email: '', order_password: '' } }
   email.value = savedAuth.value.email
   orderPassword.value = savedAuth.value.order_password
 }
 
-const hasSavedAuth = computed(() => Boolean(savedAuth.value.email || savedAuth.value.order_password))
+const hasSavedAuth = computed(() => Boolean(savedAuth.value.email && savedAuth.value.order_password))
 
 const persistAuth = () => {
-  const payload = {
-    email: email.value,
-    order_password: orderPassword.value,
-  }
-  localStorage.setItem('guest_order_auth', JSON.stringify(payload))
-  savedAuth.value = payload
+  const payload = { email: email.value, order_password: orderPassword.value }
+  try {
+    localStorage.setItem('guest_order_auth', JSON.stringify(payload))
+    savedAuth.value = payload
+  } catch { /* a storage error must not prevent an authorized query */ }
 }
 
 const clearSaved = () => {
-  localStorage.removeItem('guest_order_auth')
+  debouncedLoadOrders.cancel()
+  resetResults()
+  try { localStorage.removeItem('guest_order_auth') } catch {}
   savedAuth.value = { email: '', order_password: '' }
   email.value = ''
   orderPassword.value = ''
   orderNo.value = ''
-  orders.value = []
-  pagination.value = {
-    page: 1,
-    page_size: 20,
-    total: 0,
-    total_page: 1,
-  }
-  error.value = ''
 }
 
 const handleSearch = async () => {
-  error.value = ''
+  debouncedLoadOrders.cancel()
+  resetResults()
   if (!email.value || !orderPassword.value) {
     error.value = t('guestOrders.errors.missing')
     return
   }
   persistAuth()
-  await debouncedLoadOrders(1)
+  await loadOrders(1)
 }
 
 const loadOrders = async (page: number) => {
+  const proof = { email: email.value, order_password: orderPassword.value, order_no: orderNo.value }
+  if (disposed || !proof.email || !proof.order_password || !Number.isSafeInteger(page) || page < 1) return
+  const epoch = searchEpoch
+  const owner = Symbol()
+  readOwner = owner
+  const current = () => !disposed && epoch === searchEpoch && readOwner === owner
+    && proof.email === email.value && proof.order_password === orderPassword.value && proof.order_no === orderNo.value
   loading.value = true
+  error.value = ''
   try {
     const response = await guestOrderAPI.list({
-      email: email.value,
-      order_password: orderPassword.value,
-      order_no: orderNo.value || undefined,
+      ...proof,
+      order_no: proof.order_no || undefined,
       page,
       page_size: pagination.value.page_size,
     })
-    orders.value = response.data.data || []
+    if (!current()) return
+    orders.value = Array.isArray(response.data.data) ? response.data.data : []
     pagination.value = response.data.pagination || pagination.value
-    if (orderNo.value && orders.value.length === 0) {
-      error.value = t('guestOrders.errors.notFound')
-    }
+    if (proof.order_no && orders.value.length === 0) error.value = t('guestOrders.errors.notFound')
   } catch (err: any) {
-    orders.value = []
-    error.value = err.message || t('guestOrders.errors.searchFailed')
+    if (current()) {
+      orders.value = []
+      pagination.value = { page: 1, page_size: 20, total: 0, total_page: 1 }
+      error.value = err?.message || t('guestOrders.errors.searchFailed')
+    }
   } finally {
-    loading.value = false
+    if (current()) { readOwner = null; loading.value = false }
   }
 }
 
@@ -222,7 +238,7 @@ const emptyMessage = computed(() => {
 
 const changePage = (page: number) => {
   if (page < 1 || page > pagination.value.total_page) return
-  debouncedLoadOrders(page)
+  void loadOrders(page)
 }
 
 const statusLabel = (status: string) => orderStatusLabel(t, status)
@@ -266,7 +282,14 @@ onMounted(() => {
   }
 })
 
+watch([email, orderPassword, orderNo], () => {
+  debouncedLoadOrders.cancel()
+  resetResults()
+}, { flush: 'sync' })
+
 onUnmounted(() => {
+  disposed = true
+  resetResults()
   debouncedLoadOrders.cancel()
 })
 </script>
