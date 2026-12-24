@@ -10,21 +10,31 @@ function koshopPersistPublicMediaUpload(PDO $db, $uploadDir, $uploadId, callable
         throw new RuntimeException('Public media upload cannot start inside another transaction');
     }
 
-    $db->beginTransaction();
     try {
+        if ($db->beginTransaction() !== true || !$db->inTransaction()) {
+            throw new RuntimeException('Buyer media transaction did not start');
+        }
         $result = $persistMessage();
         koshopMarkMediaUploadAttached($db, $uploadId);
-        $db->commit();
+        if ($db->commit() !== true) {
+            throw new RuntimeException('Buyer media commit could not be confirmed');
+        }
         // State=1 means the message and media reference are committed. The
         // guard is no longer needed; the scheduled reconciler never deletes
         // attached media.
-        koshopRemoveMediaUploadGuard($uploadDir, $uploadId);
+        if (!koshopRemoveMediaUploadGuard($uploadDir, $uploadId))
+            error_log('[koshopchat] Buyer media post-commit guard cleanup deferred');
         return $result;
     } catch (Throwable $e) {
-        if ($db->inTransaction()) {
-            $db->rollBack();
+        $recoverySafe = true;
+        try {
+            if ($db->inTransaction() && $db->rollBack() !== true) $recoverySafe = false;
+        } catch (Throwable $rollbackError) {
+            $recoverySafe = false;
         }
-        if (!koshopRecoverFailedMediaUpload($db, $uploadDir, $uploadId)) {
+        // When rollback cannot be verified, leave the guarded manifest and
+        // files for the existing reconciler; never delete on an unknown state.
+        if (!$recoverySafe || !koshopRecoverFailedMediaUpload($db, $uploadDir, $uploadId)) {
             error_log('[koshopchat] Buyer media upload recovery deferred for manifest ' . $uploadId);
         }
         throw $e;
