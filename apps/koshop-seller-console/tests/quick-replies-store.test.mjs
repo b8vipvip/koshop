@@ -246,3 +246,19 @@ test('actual BFF create route returns the same explicit phrase ID on retry',asyn
   assert.equal((await f.store.list()).filter(x=>x.id===requestId).length,1)
  }finally{await fs.rm(f.root,{recursive:true,force:true})}
 })
+
+test('actual BFF delete confirms exactly the removed phrase ID and preserves other phrases',async()=>{
+ const f=await fixture()
+ try{
+  const source=readFileSync(new URL('../server/server.mjs',import.meta.url),'utf8')
+  const start=source.indexOf('async function quickRepliesApi('),end=source.indexOf('await loadSessions();',start)
+  await f.store.replace([{id:'a/b',content:'remove me'},{id:'preserve',content:'keep me'}])
+  const impl=new Function('quickReplies','sellerDispatchAllowed','revokedSellerResponse','body','json','fail','quickRepliesImportMaxBytes',
+   source.slice(start,end)+';return quickRepliesApi')(f.store,()=>true,()=>({status:401}),async()=>({}),(_r,status,data)=>({status,data}),(_r,e)=>({status:e.status||502}),7*1024*1024)
+  const target=new URL('http://fixture/api/koshop-seller/quick-replies/a%2Fb')
+  const result=await impl({method:'DELETE'},{},target)
+  assert.deepEqual(result,{status:200,data:{ok:true,deletedId:'a/b'}})
+  assert.deepEqual(await f.store.list(),[{id:'preserve',content:'keep me'}])
+  assert.equal((await impl({method:'DELETE'},{},target)).status,404)
+ }finally{await fs.rm(f.root,{recursive:true,force:true})}
+})

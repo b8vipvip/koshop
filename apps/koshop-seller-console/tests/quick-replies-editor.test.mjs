@@ -14,18 +14,18 @@ function fixture(readResponse = { ok:true, items: [] }, allowImport=true, readHa
   let unmount,seq=0
   const fetch = (url, options) => options?.method && options.method !== "GET"
     ? new Promise(resolve => writes.push({
-        url, options, resolve: (ok = true, bodyOk = ok, override) => {
+        url, options, resolveRaw:resolve, resolve: (ok = true, bodyOk = ok, override) => {
           const input=url.endsWith('/import')?JSON.parse(options.body).items:null
           const items=input?.map((q,i)=>({id:typeof q?.id==='string'&&q.id.trim()?q.id.trim():'fixture-generated-'+i,content:(typeof q==='string'?q:q.content).trim()}))
           const payload=options.body?JSON.parse(options.body):{}
           const item=typeof payload.content==='string'?{id:options.method==='PUT'?decodeURIComponent(url.split('/').at(-1)):(payload.requestId??'fixture-created'),content:payload.content.trim()}:undefined
-          return resolve({ok,status:ok?200:422,json:async()=>override??({ok:bodyOk,message:'旧请求失败',...(items?{items}:{}),...(item?{item}:{})})})
+          return resolve({ok,status:ok?200:422,json:async()=>override??({ok:bodyOk,message:'旧请求失败',...(items?{items}:{}),...(item?{item}:{}),...(options.method==='DELETE'?{deletedId:decodeURIComponent(url.split('/').at(-1))}:{})})})
         },
       }))
     : readHandler ? readHandler(url,options) : Promise.resolve({ ok: true, status:200, json: async () => readResponse })
   const vue = { ref: value => ({ value }), onMounted() {}, onBeforeUnmount(fn) {unmount=fn} }
   const state = new Function('require', 'exports', 'defineEmits', 'fetch','confirm','window','clearTimeout','document','URL','setTimeout',
-    outputText + '\nreturn { editing, editError, begin, save, importReplies, notice, replies, load, keyword, scheduleLoad, exportReplies };')(
+    outputText + '\nreturn { editing, editError, begin, save, importReplies, notice, replies, load, keyword, scheduleLoad, exportReplies, remove };')(
     name => name === 'vue' ? vue : name.includes('quick-replies-contract')?quickContract:{}, {}, () => {}, fetch,message=>{confirmations.push(message);return allowImport},{setTimeout:(fn,ms)=>{deadlines.set(++seq,{fn,ms});return seq}},id=>deadlines.delete(id),
     {createElement:()=>({href:"",download:"",click(){downloads.push({href:this.href,download:this.download})}})},
     {createObjectURL:blob=>{blobs.push(blob);return "blob:fixture-"+blobs.length},revokeObjectURL:url=>revoked.push(url)},
@@ -388,5 +388,65 @@ test('confirmed list denial cancels a pending export before any late download',a
  resolveExport(new Response(JSON.stringify({version:1,items:[]})))
  await new Promise(resolve=>setImmediate(resolve))
  assert.equal(view.downloads.length,0)
+ assert.match(view.notice.value,/权限/)
+})
+
+
+test('delete is single-flight per phrase and verifies the exact confirmation',async()=>{
+ const view=fixture({ok:true,items:[]})
+ view.replies.value=[{id:'a/b',content:'first'}]
+ const first=view.remove('a/b'),second=view.remove('a/b')
+ assert.equal(view.writes.length,1)
+ assert.equal(view.confirmations.length,1)
+ assert.equal(view.writes[0].url,'/api/koshop-seller/quick-replies/a%2Fb')
+ view.writes[0].resolve(true,true,{ok:true,deletedId:'wrong'})
+ await Promise.all([first,second])
+ assert.deepEqual(view.replies.value,[{id:'a/b',content:'first'}])
+ assert.match(view.notice.value,/未确认/)
+})
+
+test('delete deadline releases the single-flight without automatic replay or false success',async()=>{
+ const view=fixture()
+ view.replies.value=[{id:'a',content:'first'}]
+ const p=view.remove('a')
+ const deadline=[...view.deadlines.values()].find(x=>x.ms===15000)
+ assert.ok(deadline,'delete deadline missing');deadline.fn()
+ await p
+ assert.equal(view.writes[0].options.signal.aborted,true)
+ assert.equal(view.writes.length,1)
+ assert.deepEqual(view.replies.value,[{id:'a',content:'first'}])
+ assert.match(view.notice.value,/未确认/)
+ view.writes[0].resolve()
+ await new Promise(resolve=>setImmediate(resolve))
+ assert.deepEqual(view.replies.value,[{id:'a',content:'first'}])
+})
+
+test('confirmed delete refreshes only the live view and does not report stale errors after close',async()=>{
+ let reads=0
+ const view=fixture(undefined,true,()=>{reads++;return Promise.resolve({ok:true,status:200,json:async()=>({ok:true,items:[]})})})
+ view.replies.value=[{id:'a',content:'first'}]
+ const p=view.remove('a')
+ view.writes[0].resolve()
+ await p
+ assert.equal(reads,1)
+ assert.deepEqual(view.replies.value,[])
+ const old=view.remove('b')
+ view.unmount()
+ view.writes[1].resolve(false)
+ await old
+ assert.equal(reads,1)
+ assert.equal(view.notice.value,'')
+})
+
+
+test('delete denial clears stale phrases without waiting for a body',async()=>{
+ let cancelled=false
+ const view=fixture()
+ view.replies.value=[{id:'a',content:'private reply'}]
+ const pending=view.remove('a')
+ view.writes[0].resolveRaw(new Response(new ReadableStream({cancel(){cancelled=true}}),{status:403}))
+ await pending
+ assert.equal(cancelled,true)
+ assert.deepEqual(view.replies.value,[])
  assert.match(view.notice.value,/权限/)
 })
