@@ -365,3 +365,30 @@ test('actual quick reply import preview and conditional replace preserve newer d
   assert.equal((await invoke('GET','/import-preview')).status,401)
  }finally{await fs.rm(f.root,{recursive:true,force:true})}
 })
+
+test('oversized on-disk quick reply store is rejected without resetting or rewriting its data',async()=>{
+ const f=await fixture()
+ try{
+  await f.store.list()
+  const raw=JSON.stringify({items:[{id:'saved',content:'preserved'}],padding:'x'.repeat(7*1024*1024)})
+  await fs.writeFile(f.file,raw)
+  await assert.rejects(f.store.list(),/size|large|过大|大小/i)
+  await assert.rejects(f.store.replace(['must not overwrite']),/size|large|过大|大小/i)
+  assert.equal(await fs.readFile(f.file,'utf8'),raw)
+  // Explicit recovery by the operator can restore readable data.
+  await fs.writeFile(f.file,JSON.stringify({items:[{id:'saved',content:'restored'}]}))
+  assert.deepEqual(await f.store.list(),[{id:'saved',content:'restored'}])
+ }finally{await fs.rm(f.root,{recursive:true,force:true})}
+})
+
+test('bounded quick reply storage rejects corrupt UTF-8 without silently substituting text',async()=>{
+ const f=await fixture()
+ try{
+  await f.store.list()
+  const corrupt=Buffer.concat([Buffer.from('{"items":[{"id":"saved","content":"'),Buffer.from([0xff]),Buffer.from('"}]}')])
+  await fs.writeFile(f.file,corrupt)
+  await assert.rejects(f.store.list(),TypeError)
+  await assert.rejects(f.store.create('must not overwrite'),TypeError)
+  assert.deepEqual(await fs.readFile(f.file),corrupt)
+ }finally{await fs.rm(f.root,{recursive:true,force:true})}
+})
