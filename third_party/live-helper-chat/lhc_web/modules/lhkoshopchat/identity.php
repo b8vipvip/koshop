@@ -15,15 +15,13 @@ function koshopPublicIdentityIdFromResponse($httpCode, $raw) {
         return null;
     }
 
-    $profile = $data['data'] ?? array();
-    $id = is_array($profile) ? ($profile['id'] ?? ($profile['user']['id'] ?? null)) : null;
-    // Preserve the exact positive decimal identifier; numeric casts can turn
-    // fractions, exponents or an out-of-range integer into a different buyer.
-    if ((!is_string($id) && !is_int($id)) || preg_match('/^[1-9][0-9]*$/D', (string)$id) !== 1) {
-        return null;
-    }
-
-    return (string)$id;
+    $profile=$data['data']??null;
+    if(!is_array($profile)||array_is_list($profile))return null;
+    // A present authoritative id cannot be replaced by a nested legacy alias.
+    $nested=$profile['user']??null;
+    $rawId=array_key_exists('id',$profile)?$profile['id']:(is_array($nested)?($nested['id']??null):null);
+    $id=koshopPublicCanonicalIdentity($rawId);
+    return $id!==null&&$id!==''?$id:null;
 }
 
 function koshopVerifyBuyerIdentity($authorization = null) {
@@ -51,8 +49,11 @@ function koshopVerifyBuyerIdentity($authorization = null) {
  */
 function koshopPublicCanonicalIdentity($value) {
     if ($value === null || $value === '') return '';
-    if ((!is_string($value) && !is_int($value)) || preg_match('/^[1-9][0-9]*$/D', (string)$value) !== 1) return null;
-    return (string)$value;
+    if (!is_string($value)&&!is_int($value))return null;
+    $id=(string)$value;
+    if(preg_match('/^[1-9][0-9]*$/D',$id)!==1||strlen($id)>20||
+        (strlen($id)===20&&strcmp($id,'18446744073709551615')>0))return null;
+    return $id;
 }
 
 function koshopPublicOrderUserId($variables, $identity) {
