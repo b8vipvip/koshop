@@ -1,6 +1,19 @@
 <?php
 require_once __DIR__ . '/verify-lhc-release-schema.php';
 function checkSchemaEvidence($condition,$message){if(!$condition)throw new RuntimeException($message);}
+// The manual media cleanup guide is a production gate, not historical notes.
+$guide=file_get_contents(__DIR__.'/../docs/deploy/MEDIA_UPLOAD_RECONCILIATION.md');
+$actual=(string)erLhcoreClassUpdate::DB_VERSION;
+checkSchemaEvidence(preg_match('/current schema reconciler is DB_VERSION ([0-9]+)/',$guide,$version)===1&&$version[1]===$actual,
+    'Media deployment guide must match the actual updater DB_VERSION.');
+checkSchemaEvidence(preg_match('/current updater is DB_VERSION ([0-9]+)/',$guide,$version)===1&&$version[1]===$actual,
+    'Media guide migration instructions must match the updater.');
+checkSchemaEvidence(strpos($guide,'version_updates` value is `'.$actual.'`')!==false,
+    'Media acceptance marker must match actual DB_VERSION.');
+checkSchemaEvidence(strpos($guide,"SHOW FULL COLUMNS FROM lh_koshop_message_idempotency LIKE 'request_id'")!==false&&
+    strpos($guide,"SHOW FULL COLUMNS FROM lh_koshop_media_uploads LIKE 'request_id'")!==false&&strpos($guide,'utf8mb4_bin')!==false,
+    'Production media guide must verify both exact request-token collations.');
+
 class EvidenceFakeStatement{
     private $rows;
     public function __construct($rows){$this->rows=$rows;}

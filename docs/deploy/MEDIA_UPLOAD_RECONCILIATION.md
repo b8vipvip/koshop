@@ -13,23 +13,27 @@ The attached metadata sweep now persists a bounded keyset checkpoint in an owned
 
 ## Apply and verify the media manifest schema (existing installations)
 
-The media API requires the `lh_koshop_media_uploads` table (introduced in DB_VERSION 357); the current schema reconciler is DB_VERSION 358. A code deployment alone does not upgrade an existing production database.
+The media API requires the `lh_koshop_media_uploads` table (introduced in DB_VERSION 357); the current schema reconciler is DB_VERSION 359. A code deployment alone does not upgrade an existing production database.
 
-1. Back up the LHC database before applying any schema change.
-2. Deploy the version containing the media-manifest update check.
-3. Open the LHC administration database-update page and apply the generated `lh_koshop_media_uploads` creation query if the table is reported missing. Fresh installations create this table from `cli/lib/install.php`; existing installations must apply the database-update query.
+1. Take and verify a backup of the LHC database before applying any schema change. Pause media cleanup and sends during the approved DB359 migration/index-rebuild window.
+2. Deploy the exact release containing the media-manifest and request-token collation checks.
+3. Open the LHC administration database-update page and apply all generated required migrations, including creation of `lh_koshop_media_uploads` if missing and the supported DB359 migration of **both** request-token columns to `utf8mb4_bin`. Fresh installations create the same definitions from `cli/lib/install.php`. Do not manually set the version marker or drop/rebuild unrelated indexes. After case-distinct tokens have been accepted, do not downgrade to the earlier case-insensitive collation in place; use the approved backup/restore or forward-repair procedure.
 4. Verify the table and all four required secondary indexes from the same production database used by PHP-FPM:
 
 ```sql
 SHOW TABLES LIKE 'lh_koshop_media_uploads';
 SHOW CREATE TABLE lh_koshop_media_uploads;
 SHOW INDEX FROM lh_koshop_media_uploads;
+SHOW FULL COLUMNS FROM lh_koshop_media_uploads LIKE 'request_id';
+SHOW FULL COLUMNS FROM lh_koshop_message_idempotency LIKE 'request_id';
 SELECT state, COUNT(*) AS rows_count
 FROM lh_koshop_media_uploads
 GROUP BY state;
 ```
 
-Expected indexes are the unique `upload_id`, `state_created` on `(state, created_at)`, `chat_request` on `(chat_id, request_id)`, and `state_updated` on `(state, updated_at, id)`. The updater checks contiguous ordered full columns, uniqueness, and BTREE index type, not just index names. A prefix-only index is a blocking conflict, even if its name and uniqueness match. Existing KoShop-owned tables must also have the required full columns, nullability, auto-increment/default semantics, unique primary key and InnoDB engine. Incompatible definitions are reported for manual repair; the updater does not alter or seed an incompatible table. Truly missing indexes are added by the update page; an existing same-name index with an incompatible definition is reported as a blocking schema conflict for manual repair and is never dropped/rebuilt automatically. The fresh installer and existing-database update definitions are regression-tested for exact DDL parity. The current updater is DB_VERSION 358; after deploying it, verify the database update page completes without schema conflicts. The stored version marker is deferred until every required migration and schema check succeeds, even if an upstream definition listed the marker earlier.
+Expected indexes are the unique `upload_id`, `state_created` on `(state, created_at)`, `chat_request` on `(chat_id, request_id)`, and `state_updated` on `(state, updated_at, id)`. The updater checks contiguous ordered full columns, uniqueness, and BTREE index type, not just index names. A prefix-only index is a blocking conflict, even if its name and uniqueness match. Existing KoShop-owned tables must also have the required full columns, nullability, auto-increment/default semantics, unique primary key and InnoDB engine. Incompatible definitions are reported for manual repair; the updater does not seed or generally change an incompatible table. The explicit supported DB359 request-token collation migration is the exception and must be applied through the updater. Truly missing indexes are added by the update page; an existing same-name index with an incompatible definition is reported as a blocking schema conflict for manual repair and is never dropped/rebuilt automatically. The fresh installer and existing-database update definitions are regression-tested for exact DDL parity. The current updater is DB_VERSION 359; after deploying it, verify the database update page completes without schema conflicts. The stored version marker is deferred until every required migration and schema check succeeds, even if an upstream definition listed the marker earlier.
+
+Both request-token columns must report `Collation = utf8mb4_bin`; an old case-insensitive collation is a failed acceptance check even if a version marker already says 359.
 
 Do not manually change an LHC version marker to make the API appear upgraded. If the database-update page does not offer the media table query, first confirm the deployed `lhupdate.php` and installer files are from the same release; do not enable media uploads or the reconciliation timer until the table and indexes are verified.
 
@@ -44,7 +48,7 @@ The repository provides:
 Before enabling the timer:
 
 1. Back up the LHC database and upload directory.
-2. Determine the effective upload directory used by the active PHP-FPM pool. If `KOSHOP_UPLOAD_DIR` is not set in that pool, the current application fallback resolves to `/var/www/live-helper-chat/var/koshop_uploads`.
+2. Determine the effective upload directory used by the active PHP-FPM pool. If `KOSHOP_UPLOAD_DIR` is not set in that pool, the current application fallback resolves to `/var/www/live-helper-chat/var/koshop_uploads`. Explicitly configure the intended directory in the approved PHP-FPM runtime as well as the CLI: the private parity checker requires explicit configuration, not an assumed fallback.
 3. Initialize `/etc/koshop/media-reconcile.env` only if it is absent, then edit it to set `KOSHOP_UPLOAD_DIR` to that exact absolute path. Keep existing settings; do not copy the example over an existing file. On a customized host the example path may not be correct.
 
    ```sh
@@ -95,9 +99,11 @@ WHERE identifier = 'version_updates';
 
 SHOW CREATE TABLE lh_koshop_message_idempotency;
 SHOW INDEX FROM lh_koshop_message_idempotency;
+SHOW FULL COLUMNS FROM lh_koshop_message_idempotency LIKE 'request_id';
 
 SHOW CREATE TABLE lh_koshop_media_uploads;
 SHOW INDEX FROM lh_koshop_media_uploads;
+SHOW FULL COLUMNS FROM lh_koshop_media_uploads LIKE 'request_id';
 
 SHOW CREATE TABLE lh_koshop_unread_cache;
 SELECT id, unread_count, refreshed_at, generation, refresh_count
@@ -109,15 +115,18 @@ SHOW INDEX FROM lh_msg;
 
 Acceptance criteria:
 
-- The stored LHC `version_updates` value is `358`; do not update the marker manually. The LHC database-update page must report no pending required migration or blocking index-definition conflict.
+- The stored LHC `version_updates` value is `359`; do not update the marker manually. The LHC database-update page must report no pending required migration or blocking index-definition conflict.
 - `lh_koshop_message_idempotency` exists with a UNIQUE `chat_action_request(chat_id, action, request_id)` index and the `created_at` and `message_id` indexes. The unique index must be genuinely unique and have the exact ordered columns.
 - `lh_koshop_media_uploads` exists with the unique `upload_id` index and exact `state_created(state,created_at)`, `chat_request(chat_id,request_id)`, and `state_updated(state,updated_at,id)` indexes.
+- Both ledger and media manifest `request_id` columns use exact `utf8mb4_bin` collation. Confirm this after backup and the supported migration, before resuming sends/cleanup.
 - `lh_koshop_unread_cache` exists and contains the singleton row `id=1`. Its freshness/generation fields must be readable; an absent table or row causes the application to fall back rather than proving the optimized cache is active.
 - `lh_msg` retains the expected `chat_user_id_id(chat_id,user_id,id)` index used by the measured unread query plan.
 
 Capture the same connection identity (`DATABASE()`, `@@hostname`, `@@port`) from the PHP-FPM application runtime and from the CLI cron runtime, without exposing credentials. They must resolve to the same intended database. Separately record `realpath(KOSHOP_UPLOAD_DIR)`, owner/group, permissions and mount identity from both PHP-FPM and CLI; a matching environment-variable string is not sufficient if symlinks or bind mounts resolve differently.
 
-After schema and runtime parity are verified:
+Use the private operator-only schema and upload parity evidence in [LHC_SCHEMA_ACCEPTANCE.md](LHC_SCHEMA_ACCEPTANCE.md), and separately confirm actual authorized upload-storage durability (file and Linux directory sync) before enabling sends or cleanup.
+
+After schema, runtime parity and upload-storage capability are verified:
 
 1. Keep the systemd timer disabled. Run one manual reconciliation with a backed-up database and upload directory.
 2. Confirm the cron reports zero failed items and that no attached media, recent upload, thumbnail or referenced file is removed.
