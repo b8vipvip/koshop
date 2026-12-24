@@ -86,6 +86,40 @@ even when storage is shared. Investigate with the operator rather than
 assuming success. Independently perform the controlled manual media cleanup
 and write-access verification from the release checklist.
 
+## Verify durable upload storage separately (writes a synthetic probe)
+
+The parity helper above remains **read-only**. The current media path requires
+physical file sync and, on Linux, directory-entry sync before confirming
+manifest/attachment persistence. Some mounts, restricted PHP-FPM runtimes or
+unusual filesystems may reject these operations. Before enabling this release
+on the intended volume, obtain authorization for the specific test environment
+and run the following **private** synthetic probe in each real PHP-FPM and CLI
+runtime with the explicit `KOSHOP_UPLOAD_DIR` already configured:
+
+```php
+require_once '/path/to/koshop/scripts/verify-lhc-upload-durability.php';
+$result = koshopVerifyLhcUploadDurability(true);
+echo json_encode($result, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE);
+```
+
+The explicit `true` invokes a single randomly named, exclusively created
+synthetic probe (no customer media, database writes, or bulk directory scan).
+It writes fixed test bytes, verifies physical file and Linux directory sync,
+checks exact readback, removes only the verified file it created, and syncs the
+directory after removal. Report only the returned check names and booleans.
+Do not expose this helper through a public route or run it against an
+unauthorized environment. Direct CLI execution refuses to proceed.
+A failed check means the storage durability prerequisite remains unresolved;
+if probe removal was not confirmed, privately inspect only the probe prefix
+and do not bulk-delete any files. Windows PHP does not provide the Linux
+directory-sync proof, so this probe cannot certify that requirement there.
+
+A pass is evidence that these operations succeeded in the selected runtime,
+not proof of survival of an actual power loss, mounted-storage parity, database
+commit ordering, backup/restore, real seller/buyer media behavior or acceptable
+latency. Independently exercise controlled real media sends, interrupted
+uploads, and recovery on the authorized production-equivalent environment.
+
 ## Keep release evidence honest
 
 Record the verified deployed full SHA, runtime versions, both independently
