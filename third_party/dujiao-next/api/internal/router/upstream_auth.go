@@ -94,6 +94,7 @@ func UpstreamAPIAuthMiddleware(credRepo repository.ApiCredentialRepository) gin.
 		c.Set(upstreamUserIDKey, cred.UserID)
 		c.Set(upstreamCredentialIDKey, cred.ID)
 		c.Set("upstream_api_key", cred.ApiKey)
+		c.Set("upstream_credential_snapshot",cred)
 
 		c.Next()
 	}
