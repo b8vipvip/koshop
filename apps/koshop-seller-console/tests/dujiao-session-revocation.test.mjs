@@ -3,7 +3,7 @@ import test from 'node:test'
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
@@ -18,14 +18,26 @@ async function listen(server) {
 test('Dujiao reads cannot return stale session data; dispatched writes retain their outcome', {timeout:15000}, async () => {
   const dir=await mkdtemp(path.join(os.tmpdir(),'koshop-dujiao-revoke-'))
   const sessionFile=path.join(dir,'sessions.json')
-  const ids=Array.from({length:5},()=>randomUUID())
+  const ids=Array.from({length:9},()=>randomUUID())
   const now=Math.floor(Date.now()/1000)
   await writeFile(sessionFile,JSON.stringify(Object.fromEntries(ids.map((id,i)=>[id,{
     username:'fixture-'+i,dujiaoToken:'fixture-token-'+i,createdAt:now,updatedAt:now,expiresAt:now+3600
   }]))))
   let arrived,release,mutations=0
+  const closedDenialBodies=new Set()
   const upstream=http.createServer((req,res)=>{
     const token=req.headers.authorization
+    const stalledDenial=({'Bearer fixture-token-5':401,'Bearer fixture-token-7':403,'Bearer fixture-token-8':404})[token]
+    if(stalledDenial){
+      res.on('close',()=>{if(!res.writableEnded)closedDenialBodies.add(token)})
+      res.writeHead(stalledDenial,{'content-type':'application/json'})
+      res.write('{"status_code":')
+      return
+    }
+    if(token==='Bearer fixture-token-6'){
+      res.writeHead(200,{'content-type':'application/json'})
+      return res.end('{"status_code":401,"data":null}')
+    }
     if(token==='Bearer fixture-token-4'){
       res.writeHead(401,{'content-type':'application/json'})
       return res.end('{"status_code":401,"data":null}')
@@ -83,6 +95,28 @@ test('Dujiao reads cannot return stale session data; dispatched writes retain th
     assert.equal(write.status,200)
     assert.equal((await write.json()).ok,true)
     assert.equal(mutations,1)
+    // The status header proves rejection even though the upstream never
+    // completes its body. Session invalidation must reach the durable store
+    // and must not invalidate any other synthetic seller.
+    const stalled401=await request(5,'/dashboard')
+    assert.equal(stalled401.status,401)
+    assert.equal((await stalled401.json()).ok,false)
+    assert.equal((await request(5,'/auth/me')).status,401)
+    const business401=await request(6,'/dashboard')
+    assert.equal(business401.status,401)
+    assert.equal((await request(6,'/auth/me')).status,401)
+    for(const [id,status] of [[7,403],[8,404]]){
+      const denied=await request(id,'/dashboard')
+      assert.equal(denied.status,status)
+      assert.equal((await denied.json()).ok,false)
+      assert.equal((await request(id,'/auth/me')).status,200,'Resource denial is not credential revocation')
+    }
+    const durable=JSON.parse(await readFile(sessionFile,'utf8'))
+    assert.equal(durable[ids[5]],undefined);assert.equal(durable[ids[6]],undefined)
+    assert.ok(durable[ids[3]]&&durable[ids[7]]&&durable[ids[8]],'Other authorized sessions must remain durable')
+    const deadline=performance.now()+2000
+    while(closedDenialBodies.size<3&&performance.now()<deadline)await new Promise(resolve=>setTimeout(resolve,10))
+    assert.equal(closedDenialBodies.size,3,'Unused denial streams must be cancelled')
     const invalid=await request(4,'/dashboard')
     assert.equal(invalid.status,401)
     assert.equal((await request(4,'/auth/me')).status,401)

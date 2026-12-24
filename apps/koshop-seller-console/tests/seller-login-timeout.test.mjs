@@ -28,6 +28,13 @@ test('actual seller login helper accepts explicit success only, keeps challenge 
   }
   await assert.rejects(run(new Response('{"status_code":0,"data":{"requires_totp":true}}')),e=>e.status===422)
   await assert.rejects(run(new Response('{"status_code":401,"data":null}')),e=>e.status===401)
+  for(const status of [401,403]){
+    let cancelled=false
+    const stalled=new ReadableStream({start(controller){controller.enqueue(new TextEncoder().encode('{"status_code":'))},cancel(){cancelled=true}})
+    await assert.rejects(run(new Response(stalled,{status})),e=>e.status===401)
+    await new Promise(resolve=>setImmediate(resolve))
+    assert.equal(cancelled,true,'Confirmed login rejection must discard its unavailable response body')
+  }
   await assert.rejects(run(new Response('<html>',{status:503})),e=>e.status===502)
   await assert.rejects(run({status:200,ok:true,json:async()=>{throw Object.assign(new Error('fixture timeout'),{name:'TimeoutError'})}}),e=>e.status===504)
 })
