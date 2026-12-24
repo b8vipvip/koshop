@@ -977,7 +977,8 @@ try {
             : ($needsBroadScan
                 ? min(500, max(500, $page * $size))
                 : min(500, max(100, $page * $size)));
-        $operatorContext = koshopLoadOperatorContext($operatorId);
+        try{$operatorContext=koshopLoadOperatorContext($operatorId,true,true);}
+        catch(KoshopOperatorAuthorityUnavailable $e){out(array('ok'=>false,'message'=>'客服会话授权暂不可用，请稍后重试。'),503);}
         if ($operatorContext === null) out(array('ok'=>false,'message'=>'客服操作员不存在或已停用'),403);
         // Exact global totals and the global candidate window are safe only
         // when the operator can see the whole requested scope.
@@ -1011,6 +1012,16 @@ try {
             ? (int)erLhcoreClassModelChat::getCount($scope)
             : count($candidateChats);
         $items = array_slice($items, ($page - 1) * $size, $size);
+        // The hydrated candidate set also contributed pagination metadata.
+        // Check that whole bounded set in the current authority before
+        // returning previews, totals, or the expansion window.
+        try{
+            $currentAuthority=koshopLoadOperatorContext($operatorId,true,true);
+            $sameScope=koshopOperatorReadScopeMatches($operatorContext,$currentAuthority);
+            $candidateIds=array_map(static fn($chat)=>$chat->id??null,$candidateChats);
+            $stillVisible=$sameScope&&koshopOperatorLiveIdsStillVisible($currentAuthority,$operatorId,$candidateIds);
+        }catch(Throwable $e){out(array('ok'=>false,'message'=>'客服会话授权暂不可用，请稍后重试。'),503);}
+        if(!$stillVisible)out(array('ok'=>false,'message'=>'会话授权已变更，请重新查询。'),403);
 
         out(array(
             'ok' => true,
