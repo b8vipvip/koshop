@@ -937,3 +937,29 @@ test('legacy protocol rejection preserves durable request and shows refresh inst
  assert.equal(f.draft.value,'fixture')
  assert.match(f.status.value,/刷新页面/)
 })
+
+
+test('media preparation timeout releases buyer upload without allocating or issuing a request', async()=>{
+ let preparationSignal
+ const f=fixture({compress:async(_file,signal)=>{preparationSignal=signal;throw new DOMException('媒体准备超时，本次文件尚未提交','TimeoutError')}})
+ const input={files:[new File(['fixture'],'fixture.png',{type:'image/png'})],value:'selected'}
+ await f.upload({target:input},'image')
+ assert.ok(preparationSignal instanceof AbortSignal)
+ assert.equal(f.sendingUpload.value,false)
+ assert.deepEqual(f.calls,[])
+ assert.deepEqual(f.allocated,[])
+ assert.match(f.status.value,/本次文件尚未提交/)
+})
+
+test('closing the buyer chat aborts the original media-preparation signal',async()=>{
+ let signal
+ const f=fixture({compress:(_file,s)=>{signal=s;return hangUntilAborted(s)}})
+ const running=f.upload({target:{files:[new File(['fixture'],'fixture.png',{type:'image/png'})],value:'selected'}},'image')
+ assert.ok(signal)
+ f.close()
+ await running
+ assert.equal(signal.aborted,true)
+ assert.deepEqual(f.calls,[])
+ assert.deepEqual(f.allocated,[])
+ assert.equal(f.sendingUpload.value,false)
+})

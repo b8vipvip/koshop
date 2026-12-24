@@ -596,26 +596,28 @@ async function upload(file: File, done: () => void) {
   let responseParsed = true
   let uploadAction = '上传'
   let requestId = ''
+  let dispatched = false
 
   try {
     const type = isVideo(file) ? 'video' : isImage(file) ? 'image' : ''
     if (!type) throw new Error('文件格式不支持')
     uploadAction = type === 'image' ? '图片上传' : '视频上传'
     const requestPayload = { type, name: file.name, size: file.size, lastModified: file.lastModified }
-    requestId = getOrCreateIdempotencyKey(id, 'media', requestPayload)
     error.value = '正在上传...'
-    const uploadFile = type === 'image' ? await compressImage(file) : file
-    const thumbnail = type === 'video' ? await getVideoThumbnail(file) : null
+    const uploadFile = type === 'image' ? await compressImage(file, operation.controller.signal) : file
+    const thumbnail = type === 'video' ? await getVideoThumbnail(file, operation.controller.signal) : null
     if (operation.controller.signal.aborted || !isCurrent()) {
       if (isCurrent() && operation.timedOut()) error.value = '上传准备超时，文件尚未提交，请重新选择文件。'
       return
     }
+    requestId = getOrCreateIdempotencyKey(id, 'media', requestPayload)
     const form = new FormData()
     form.append('file', uploadFile, file.name)
     form.append('type', type)
     form.append('requestId', requestId)
     if (thumbnail) form.append('thumbnail', thumbnail, file.name + '.thumbnail.jpg')
 
+    dispatched = true
     const response = await fetch(`/api/koshop-seller/messages/conversations/${id}/upload`, {
       method: 'POST',
       body: form,
@@ -640,6 +642,13 @@ async function upload(file: File, done: () => void) {
       appendMessages([data.message], true, false)
     }
   } catch (e: any) {
+    if (!dispatched) {
+      // No request was issued by this attempt. Keep any pre-existing
+      // unresolved identity; never classify preparation failure as a send.
+      if (isCurrent() && (operation.timedOut() || e?.name === 'TimeoutError')) error.value = '上传准备超时，本次文件尚未提交，请重新选择文件。'
+      else if (isCurrent() && e?.name !== 'AbortError') error.value = e.message || '上传准备失败，请重试'
+      return
+    }
     const blockedBeforeSend = !requestId && e?.code === 'IDEMPOTENCY_STORAGE_UNAVAILABLE'
     const uncertain = !blockedBeforeSend && isUncertainMessageRequest({ timedOut: operation.timedOut(), status: responseStatus, responseParsed, errorName: e?.name })
     if (!uncertain && e?.name !== 'AbortError' && requestId) {

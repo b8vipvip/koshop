@@ -591,6 +591,7 @@ const upload = async (e: Event, type: string) => {
   }
 
   const isCurrent = captureChatOperation(true)
+  const preparationSignal=identityController.signal
   let pending: { key: string; requestId: string } | null = null
   let expectedMedia:any
   const sendOwner=++mediaSendGeneration
@@ -600,8 +601,9 @@ const upload = async (e: Event, type: string) => {
   sendingUpload.value = true
   status.value = '正在上传...'
   try {
-    const uploadFile = type === 'image' ? await compressImage(f) : f
-    const thumbnail = type === 'video' ? await getVideoThumbnail(f) : null
+    const uploadFile = type === 'image' ? await compressImage(f, preparationSignal) : f
+    const thumbnail = type === 'video' ? await getVideoThumbnail(f, preparationSignal) : null
+    if (!isCurrent()) return
     const sourceFileHash = await sha256File(f)
     if (!isCurrent()) return
     const currentPending = await pendingRequest('media', { type, sourceFileHash, fileName: f.name, size: f.size, lastModified: f.lastModified })
