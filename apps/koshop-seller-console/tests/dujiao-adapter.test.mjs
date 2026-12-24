@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { normalizeDashboard, normalizePagination, normalizeProduct, safeSettings } from '../server/dujiao-adapter.mjs'
+import { normalizeDashboard, normalizePagination, normalizeProduct, safeSettings, listOf } from '../server/dujiao-adapter.mjs'
 
 test('dashboard adapter preserves real zero and marks absent metrics unavailable', () => {
   const data = normalizeDashboard({ today_revenue: 0, today_orders: '0', low_stock_products: 0 })
@@ -60,4 +60,16 @@ test('product cover normalization accepts image URL strings and object-shaped im
     normalizeProduct({ id: 23, images: ['/uploads/product-c.png'] }).cover,
     '/uploads/product-c.png?v=23',
   )
+})
+
+test('Dujiao list contract distinguishes verified empty arrays from malformed/missing data',()=>{
+  for(const valid of [[],{data:[]},{data:{items:[]}},{data:{list:[]}},{data:{records:[]}},{data:{data:{items:[]}}}]){
+    assert.deepEqual(listOf(valid),[])
+  }
+  const row={id:1}
+  assert.deepEqual(listOf({data:{items:[row]}}),[row])
+  for(const invalid of [null,{}, {data:{unexpected:true}}, {data:{items:null,list:[]}},
+    {data:{items:false}}, {data:{items:{}}}, {data:{items:[null]}}, {data:{items:[[1]]}}, {data:{items:[true]}}]){
+    assert.throws(()=>listOf(invalid), error=>error.status===502&&/列表响应格式异常/.test(error.message))
+  }
 })

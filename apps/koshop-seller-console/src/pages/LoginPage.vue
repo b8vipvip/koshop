@@ -38,9 +38,8 @@ async function submit(){
       body:JSON.stringify({username:username.value,password:password.value})
     })
     const j=await r.json()
-    if(!r.ok||!j.ok)throw Error(j.message)
-
-    acceptLogin(j.user)
+    if(!r.ok||j?.ok!==true)throw Error(typeof j?.message==='string'?j.message:'登录失败')
+    if(!acceptLogin(j.user))throw Error('登录接口未返回有效用户，请重试')
     authMessage.value=''
     password.value=''
 
