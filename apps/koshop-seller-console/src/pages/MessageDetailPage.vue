@@ -59,6 +59,7 @@ import { getConversationDraft, loadConversationDrafts, persistConversationDrafts
 import { currentUser } from '../auth'
 import { clearIdempotencyKey, clearIdempotencyKeyByRequestId, getOrCreateIdempotencyKey, isUncertainMessageRequest, listPendingIdempotencyKeys, uncertainMessageRequestText } from '../utils/message-request-outcome.mjs'
 import { compressImage, getVideoThumbnail, isImage, isVideo } from '../utils/chatMedia'
+import { isCommittedSellerMessage } from '../utils/seller-send-ack.mjs'
 import TopBar from '../components/TopBar.vue'
 import MessageBubble from '../components/MessageBubble.vue'
 import ChatComposer from '../components/ChatComposer.vue'
@@ -232,7 +233,17 @@ async function sendCard(item: any) {
     })
     responseStatus = response.status
     const data = await response.json().then(value => { if (value && typeof value === 'object' && !Array.isArray(value) && typeof value.ok === 'boolean') return value; responseParsed = false; return {} }).catch(() => { responseParsed = false; return {} })
+    // HTTP rejection and business success conflict; neither proves the send failed.
+    if (!response.ok && data.ok === true) {
+      responseStatus = undefined
+      responseParsed = false
+      throw new Error('发送结果尚未确认')
+    }
     if (!response.ok || !data.ok) throw new Error(data.message || '卡片发送失败')
+    if (!isCommittedSellerMessage(data.message)) {
+      responseParsed = false
+      throw new Error('发送结果尚未确认')
+    }
     clearIdempotencyKey(id, 'card', requestPayload, requestId)
     if (route.value.chatId === id) {
       picker.value = ''
@@ -414,7 +425,17 @@ async function send(content: string, complete: (success: boolean) => void = () =
     })
     responseStatus = response.status
     const data = await response.json().then(value => { if (value && typeof value === 'object' && !Array.isArray(value) && typeof value.ok === 'boolean') return value; responseParsed = false; return {} }).catch(() => { responseParsed = false; return {} })
+    // HTTP rejection and business success conflict; neither proves the send failed.
+    if (!response.ok && data.ok === true) {
+      responseStatus = undefined
+      responseParsed = false
+      throw new Error('发送结果尚未确认')
+    }
     if (!response.ok || !data.ok) throw new Error(data.message || '发送失败')
+    if (!isCommittedSellerMessage(data.message)) {
+      responseParsed = false
+      throw new Error('发送结果尚未确认')
+    }
     clearIdempotencyKey(id, 'text', requestPayload, requestId)
     if (route.value.chatId === id) {
       complete(true)
@@ -482,7 +503,17 @@ async function upload(file: File, done: () => void) {
     })
     responseStatus = response.status
     const data = await response.json().then(value => { if (value && typeof value === 'object' && !Array.isArray(value) && typeof value.ok === 'boolean') return value; responseParsed = false; return {} }).catch(() => { responseParsed = false; return {} })
+    // HTTP rejection and business success conflict; neither proves the send failed.
+    if (!response.ok && data.ok === true) {
+      responseStatus = undefined
+      responseParsed = false
+      throw new Error('发送结果尚未确认')
+    }
     if (!response.ok || !data.ok) throw new Error(data.message || '上传失败')
+    if (!isCommittedSellerMessage(data.message)) {
+      responseParsed = false
+      throw new Error('发送结果尚未确认')
+    }
     clearIdempotencyKey(id, 'media', { type, name: file.name, size: file.size, lastModified: file.lastModified }, requestId)
     if (route.value.chatId === id && data.message) appendMessages([data.message], true, false)
   } catch (e: any) {
@@ -564,7 +595,7 @@ async function reconcilePendingSends(chatId: string | number, attempts = 1) {
           signal: AbortSignal.timeout(5000),
         })
         const data = await response.json().catch(() => ({}))
-        if (response.ok && data.ok && data.status === 'committed' && data.message) {
+        if (response.ok && data?.ok === true && data.status === 'committed' && isCommittedSellerMessage(data.message)) {
           const cleared = clearIdempotencyKeyByRequestId(id, record.action, record.requestId)
           // A delayed status response may refer to an older send while the seller is
           // already composing another reply. Only clear the exact committed text.

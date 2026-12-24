@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import ts from 'typescript'
 import { clearIdempotencyKey, getOrCreateIdempotencyKey, isUncertainMessageRequest, uncertainMessageRequestText } from '../src/utils/message-request-outcome.mjs'
+import { isCommittedSellerMessage } from '../src/utils/seller-send-ack.mjs'
 
 function fixture(fetchImpl, timedOut = false, keyFactory = null) {
   const source = readFileSync(new URL('../src/pages/MessageDetailPage.vue', import.meta.url), 'utf8')
@@ -21,10 +22,10 @@ function fixture(fetchImpl, timedOut = false, keyFactory = null) {
   const beginOperation = () => operation
   const appendMessages = () => {}
   const send = new Function('route', 'error', 'beginOperation', 'appendMessages', 'fetch',
-    'isUncertainMessageRequest', 'uncertainMessageRequestText', 'getOrCreateIdempotencyKey', 'reconcilePendingSends', 'clearIdempotencyKey',
+    'isUncertainMessageRequest', 'uncertainMessageRequestText', 'getOrCreateIdempotencyKey', 'reconcilePendingSends', 'clearIdempotencyKey', 'isCommittedSellerMessage',
     outputText + '; return send')(
     route, error, beginOperation, appendMessages, fetchImpl,
-    isUncertainMessageRequest, uncertainMessageRequestText, durableKey, () => {}, clearIdempotencyKey,
+    isUncertainMessageRequest, uncertainMessageRequestText, durableKey, () => {}, (id, action, payload, requestId) => clearIdempotencyKey(id, action, payload, requestId, storage), isCommittedSellerMessage,
   )
   return { send, route, error, outcomes }
 }
@@ -86,7 +87,7 @@ test('retrying the same timed-out text send reuses its idempotency key', async (
     requestIds.push(payload.requestId)
     calls++
     if (calls === 1) throw new DOMException('aborted', 'AbortError')
-    return { ok: true, status: 200, json: async () => ({ ok: true, message: { id: 901 } }) }
+    return { ok: true, status: 200, json: async () => ({ ok: true, message: { id: 901, sender: 'seller', type: 'text', content: '同一条回复' } }) }
   }, true)
 
   await view.send('同一条回复', () => {})
@@ -107,4 +108,30 @@ test('send is not submitted when a durable request ID cannot be persisted', asyn
   assert.equal(networkCalls, 0)
   assert.deepEqual(view.outcomes, [false])
   assert.match(view.error.value, /消息尚未发送/)
+})
+
+test('malformed HTTP200 success message retains text draft and the same send ID', async () => {
+  const ids=[]
+  const view=fixture(async (_url, options)=>{
+    ids.push(JSON.parse(options.body).requestId)
+    return {ok:true,status:200,json:async()=>({ok:true,message: ids.length===1 ? {id:9} : {id:9,sender:'seller',type:'text',content:'synthetic'}})}
+  })
+  await view.send('synthetic',ok=>view.outcomes.push(ok))
+  assert.deepEqual(view.outcomes,[false])
+  assert.match(view.error.value,/发送结果尚未确认/)
+  await view.send('synthetic',ok=>view.outcomes.push(ok))
+  assert.deepEqual(view.outcomes,[false,true])
+  assert.equal(ids[0],ids[1])
+})
+
+test('HTTP rejection contradicting explicit success is not treated as safe-to-retry', async () => {
+  const ids=[]
+  const view=fixture(async (_url,options)=>{
+    ids.push(JSON.parse(options.body).requestId)
+    return {ok:ids.length!==1,status:ids.length===1?403:200,json:async()=>({ok:true,message:{id:9,sender:'seller',type:'text',content:'synthetic'}})}
+  })
+  await view.send('synthetic',ok=>view.outcomes.push(ok))
+  assert.deepEqual(view.outcomes,[false]);assert.match(view.error.value,/发送结果尚未确认/)
+  await view.send('synthetic',ok=>view.outcomes.push(ok))
+  assert.deepEqual(view.outcomes,[false,true]);assert.equal(ids[0],ids[1])
 })

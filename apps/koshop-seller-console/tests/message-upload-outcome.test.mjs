@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import ts from 'typescript'
 import { clearIdempotencyKey, getOrCreateIdempotencyKey, isUncertainMessageRequest, uncertainMessageRequestText } from '../src/utils/message-request-outcome.mjs'
+import { isCommittedSellerMessage } from '../src/utils/seller-send-ack.mjs'
 
 function fixture(fetchImpl, timedOut = false) {
   const source = readFileSync(new URL('../src/pages/MessageDetailPage.vue', import.meta.url), 'utf8')
@@ -21,11 +22,11 @@ function fixture(fetchImpl, timedOut = false) {
   const appendMessages = () => {}
   const upload = new Function('route', 'error', 'beginOperation', 'appendMessages', 'fetch',
     'isUncertainMessageRequest', 'uncertainMessageRequestText', 'getOrCreateIdempotencyKey', 'clearIdempotencyKey', 'isImage', 'isVideo',
-    'compressImage', 'getVideoThumbnail', 'FormData', 'reconcilePendingSends', outputText + '; return upload')(
+    'compressImage', 'getVideoThumbnail', 'FormData', 'reconcilePendingSends', 'isCommittedSellerMessage', outputText + '; return upload')(
     route, error, beginOperation, appendMessages, fetchImpl,
-    isUncertainMessageRequest, uncertainMessageRequestText, durableKey, clearIdempotencyKey,
+    isUncertainMessageRequest, uncertainMessageRequestText, durableKey, (id, action, payload, requestId) => clearIdempotencyKey(id, action, payload, requestId, storage),
     file => file.name.endsWith('.png'), () => false,
-    async file => file, async () => null, class FormDataFixture { constructor() { this.values = new Map() } append(key, value) { this.values.set(key, value) } get(key) { return this.values.get(key) } }, () => {},
+    async file => file, async () => null, class FormDataFixture { constructor() { this.values = new Map() } append(key, value) { this.values.set(key, value) } get(key) { return this.values.get(key) } }, () => {}, isCommittedSellerMessage,
   )
   return { upload, route, error }
 }
@@ -60,10 +61,23 @@ test('retrying the same timed-out media upload reuses its idempotency key', asyn
     requestIds.push(options.body.get('requestId'))
     calls++
     if (calls === 1) throw new DOMException('aborted', 'AbortError')
-    return { ok: true, status: 200, json: async () => ({ ok: true, message: { id: 902 } }) }
+    return { ok: true, status: 200, json: async () => ({ ok: true, message: { id: 902, sender: 'seller', type: 'image', content: '[图片]' } }) }
   }, true)
   await view.upload({ name: 'buyer-proof.png', size: 1234, lastModified: 77 }, () => {})
   await view.upload({ name: 'buyer-proof.png', size: 1234, lastModified: 77 }, () => {})
   assert.equal(requestIds.length, 2)
   assert.equal(requestIds[0], requestIds[1])
+})
+
+test('missing upload message on HTTP200 keeps pending ID and reports uncertainty', async () => {
+  const ids=[];let done=0
+  const view=fixture(async (_url, options)=>{
+    ids.push(options.body.get('requestId'))
+    return {ok:true,status:200,json:async()=>ids.length===1?{ok:true}:{ok:true,message:{id:20,sender:'seller',type:'image',content:'[图片]'}}}
+  })
+  const file={name:'buyer-proof.png',size:1234,lastModified:77}
+  await view.upload(file,()=>done++)
+  assert.match(view.error.value,/图片上传结果尚未确认/)
+  await view.upload(file,()=>done++)
+  assert.equal(done,2);assert.equal(ids[0],ids[1])
 })
