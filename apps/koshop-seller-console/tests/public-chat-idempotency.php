@@ -143,3 +143,18 @@ try {
 }
 publicIdempotencyCheck($authorizedWrites===1,'No extra buyer message may be created');
 echo "PASS public send refreshes locked chat and denies rotated session send/replay.\n";
+
+foreach([$key,'buyer-rotated-session-missing'] as $lookup){
+    try{
+        koshopPublicIdempotencyStatus($db,200,'text',$lookup,'old-hash');
+        throw new RuntimeException('Rotated session must not disclose status or cached message');
+    }catch(KoshopPublicIdempotencyException $e){publicIdempotencyCheck($e->httpStatus===403,'Revoked status lookup must be denied');}
+}
+try{
+    koshopPublicIdempotencyStatus($db,200,'text',$key,'NEW-HASH');
+    throw new RuntimeException('Session hash comparison must be case-sensitive');
+}catch(KoshopPublicIdempotencyException $e){publicIdempotencyCheck($e->httpStatus===403,'Case changed hash must be denied');}
+$current=koshopPublicIdempotencyStatus($db,200,'text',$key,'new-hash');
+publicIdempotencyCheck($current['status']==='committed' && $current['message']['id']===200,'Current session may reconcile its own committed message');
+publicIdempotencyCheck(koshopPublicIdempotencyStatus($db,200,'text','buyer-rotated-session-missing','new-hash')['status']==='not_found','Current session receives not found normally');
+echo "PASS current buyer session authorization for committed and missing status.\n";

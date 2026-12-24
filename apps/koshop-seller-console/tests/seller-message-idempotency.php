@@ -256,3 +256,17 @@ try {
 idempotencyCheck($authCalls===1 && (int)$db->query('SELECT COUNT(*) FROM lh_msg WHERE chat_id=200')->fetchColumn()===1,
     'Denied replays must not create extra messages');
 echo "PASS seller send locks current chat, rejects transferred/closed stale owner and cached replay.\n";
+
+foreach([$authKey,'seller-transfer-auth-missing'] as $lookup){
+    try{
+        koshopGetSellerReplyStatus(200,'text',$lookup,7);
+        throw new RuntimeException('Transferred seller must not learn committed or missing status');
+    }catch(KoshopIdempotencyException $e){idempotencyCheck($e->httpStatus===404,'Transfer must hide status');}
+}
+$current=koshopGetSellerReplyStatus(200,'text',$authKey,8);
+idempotencyCheck($current['status']==='committed' && $current['message']['id']===$sent['message']['id'],'Current authorized operator retains status reconciliation');
+idempotencyCheck(koshopGetSellerReplyStatus(200,'text','seller-transfer-auth-missing',8)['status']==='not_found','Current operator may distinguish missing request');
+$db->exec('UPDATE lh_chat SET status=2 WHERE id=200');
+idempotencyCheck(koshopGetSellerReplyStatus(200,'text',$authKey,8)['status']==='committed','Read-only operator with read permission may reconcile status');
+idempotencyCheck(strpos($source,'koshopGetSellerReplyStatus($id, $kind, $requestId, $operatorId)')!==false,'HTTP status route must pass mapped operator');
+echo "PASS seller status authorization uses current owner/department/status snapshot.\n";
