@@ -178,17 +178,13 @@ func (s *UserAuthService) loginWithVerifiedTelegram(verified *TelegramIdentityVe
 		if err != nil {
 			return nil, err
 		}
+		before := *identity
 		identityChanged, err := s.canonicalizeTelegramProviderUserID(verified, identity)
 		if err != nil {
 			return nil, err
 		}
 		identityChanged = applyTelegramIdentity(verified, identity) || identityChanged
-		if identityChanged {
-			identity.UpdatedAt = time.Now()
-			if err := s.userOAuthIdentityRepo.Update(identity); err != nil {
-				return nil, err
-			}
-		}
+		if err := s.persistTelegramIdentity(before, identity, identityChanged); err != nil { return nil, err }
 	} else {
 		user, err = s.findOrCreateTelegramUser(verified)
 		if err != nil {
@@ -327,16 +323,12 @@ func (s *UserAuthService) bindVerifiedTelegram(userID uint, verified *TelegramId
 		return current, nil
 	}
 
+	before := *current
 	identityChanged, err := s.canonicalizeTelegramProviderUserID(verified, current)
 	if err != nil {
 		return nil, err
 	}
-	if applyTelegramIdentity(verified, current) || identityChanged {
-		current.UpdatedAt = time.Now()
-		if err := s.userOAuthIdentityRepo.Update(current); err != nil {
-			return nil, err
-		}
-	}
+	if err := s.persistTelegramIdentity(before, current, applyTelegramIdentity(verified, current) || identityChanged); err != nil { return nil, err }
 	return current, nil
 }
 
@@ -366,7 +358,10 @@ func (s *UserAuthService) UnbindTelegram(userID uint) error {
 	if identity == nil {
 		return ErrUserOAuthNotBound
 	}
-	return s.userOAuthIdentityRepo.DeleteByID(identity.ID)
+	changed, err := s.userOAuthIdentityRepo.DeleteIfCurrent(identity)
+	if err != nil { return err }
+	if !changed { return ErrUserOAuthNotBound }
+	return nil
 }
 
 // GetTelegramBinding 获取 Telegram 绑定
@@ -450,12 +445,8 @@ func (s *UserAuthService) resolveTelegramChannelIdentity(verified *TelegramIdent
 	if err != nil {
 		return nil, nil, err
 	}
-	if applyTelegramIdentity(verified, identity) {
-		identity.UpdatedAt = time.Now()
-		if err := s.userOAuthIdentityRepo.Update(identity); err != nil {
-			return nil, nil, err
-		}
-	}
+	before := *identity
+	if err := s.persistTelegramIdentity(before, identity, applyTelegramIdentity(verified, identity)); err != nil { return nil, nil, err }
 	return user, identity, nil
 }
 
@@ -494,12 +485,8 @@ func (s *UserAuthService) provisionTelegramChannelIdentity(verified *TelegramIde
 		if identity.ProviderUserID != verified.ProviderUserID {
 			return nil, nil, false, ErrUserOAuthAlreadyBound
 		}
-		if applyTelegramIdentity(verified, identity) {
-			identity.UpdatedAt = time.Now()
-			if err := s.userOAuthIdentityRepo.Update(identity); err != nil {
-				return nil, nil, false, err
-			}
-		}
+		before := *identity
+		if err := s.persistTelegramIdentity(before, identity, applyTelegramIdentity(verified, identity)); err != nil { return nil, nil, false, err }
 		return user, identity, created, nil
 	}
 
@@ -553,12 +540,8 @@ func (s *UserAuthService) bindTelegramIdentityToUser(targetUser *models.User, ve
 		return nil, nil, 0, err
 	}
 	if occupied != nil && occupied.UserID == targetUser.ID {
-		if applyTelegramIdentity(verified, occupied) {
-			occupied.UpdatedAt = time.Now()
-			if err := s.userOAuthIdentityRepo.Update(occupied); err != nil {
-				return nil, nil, 0, err
-			}
-		}
+		before := *occupied
+		if err := s.persistTelegramIdentity(before, occupied, applyTelegramIdentity(verified, occupied)); err != nil { return nil, nil, 0, err }
 		return targetUser, occupied, 0, nil
 	}
 
@@ -572,12 +555,13 @@ func (s *UserAuthService) bindTelegramIdentityToUser(targetUser *models.User, ve
 		}
 
 		previousUserID := occupied.UserID
+		before := *occupied
 		occupied.UserID = targetUser.ID
 		applyTelegramIdentity(verified, occupied)
 		occupied.UpdatedAt = time.Now()
-		if err := s.userOAuthIdentityRepo.Update(occupied); err != nil {
-			return nil, nil, 0, err
-		}
+		moved, err := s.userOAuthIdentityRepo.MoveIfCurrent(&before, occupied, previousUser, targetUser)
+		if err != nil { return nil, nil, 0, err }
+		if !moved { return nil, nil, 0, ErrUserOAuthIdentityExists }
 		return targetUser, occupied, previousUserID, nil
 	}
 
@@ -769,4 +753,20 @@ func normalizeTelegramChannelIdentityInput(input TelegramChannelIdentityInput) (
 		LastName:       strings.TrimSpace(input.LastName),
 		AuthAt:         time.Now(),
 	}, nil
+}
+
+// persistTelegramIdentity checks the observed ownership before returning it;
+// refresh only profile metadata and never save a stale full binding.
+func (s *UserAuthService) persistTelegramIdentity(before models.UserOAuthIdentity, next *models.UserOAuthIdentity, changed bool) error {
+	var ok bool
+	var err error
+	if changed {
+		next.UpdatedAt = time.Now()
+		ok, err = s.userOAuthIdentityRepo.UpdateProfileIfCurrent(&before, next)
+	} else {
+		ok, err = s.userOAuthIdentityRepo.IsCurrent(&before)
+	}
+	if err != nil { return err }
+	if !ok { return ErrUserOAuthIdentityExists }
+	return nil
 }
