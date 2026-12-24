@@ -71,7 +71,7 @@ function messageItem($m,$c){$v=vars($c);$s=sender($m);$a=attachment($m->msg,$m->
 function setprop($o,$n,$v){try{$o->$n=$v;}catch(Throwable $e){}}
 
 function publicProduct($v){if(empty($v['koshop_last_product_id']))return null;return array('id'=>$v['koshop_last_product_id'],'title'=>$v['koshop_last_product_title']??('商品 #'.$v['koshop_last_product_id']),'price'=>$v['koshop_last_product_price']??'0.00','cover'=>purl($v['koshop_last_product_cover']??''),'url'=>purl($v['koshop_last_product_url']??''));}
-function publicDujiaoData($path,$query=array(),$emptyOnNotFound=false){$base=rtrim((string)getenv('DUJIAO_API_BASE'),'/');$token=(string)getenv('DUJIAO_ADMIN_TOKEN');if($base===''||$token==='')return null;$url=$base.$path.($query?'?'.http_build_query($query):'');$response=koshopPublicFetchDujiaoResponse($url,'Bearer '.$token,8,KOSHOP_PUBLIC_ADMIN_RESPONSE_MAX_BYTES);if($emptyOnNotFound&&$response!==null&&$response['status']===404)return array();return $response===null?null:koshopPublicDujiaoResponseData($response['status'],$response['raw']);}function publicDujiao($path,$query=array()){return koshopPublicDujiaoListData(publicDujiaoData($path,$query));}function publicProductById($productId,$strict=false){
+function publicDujiaoData($path,$query=array(),$emptyOnNotFound=false,$pageRequest=null){$base=rtrim((string)getenv('DUJIAO_API_BASE'),'/');$token=(string)getenv('DUJIAO_ADMIN_TOKEN');if($base===''||$token==='')return null;$url=$base.$path.($query?'?'.http_build_query($query):'');$response=koshopPublicFetchDujiaoResponse($url,'Bearer '.$token,8,KOSHOP_PUBLIC_ADMIN_RESPONSE_MAX_BYTES);if($emptyOnNotFound&&$response!==null&&$response['status']===404)return array();if($response===null)return null;return $pageRequest!==null?koshopPublicDujiaoOrderPage($response['status'],$response['raw'],$pageRequest['page'],$pageRequest['pageSize']):koshopPublicDujiaoResponseData($response['status'],$response['raw']);}function publicDujiao($path,$query=array()){return koshopPublicDujiaoListData(publicDujiaoData($path,$query));}function publicProductById($productId,$strict=false){
     $id=koshopPublicCanonicalNativeId($productId);
     if($id===null)return null;
     $path=getenv('DUJIAO_PRODUCT_DETAIL_PATH')?:'/api/v1/admin/products/:id';
@@ -99,6 +99,15 @@ function publicOrders($v,$verifiedUserId=''){
     if($raw===null)throw new KoshopPublicIdempotencyException(503,'订单服务暂时不可用，请稍后重试');
     $out=array();foreach($raw as $o){$item=koshopPublicDujiaoOrderSummary($o,$uid);if($item!==null)$out[]=$item;}
     return $out;
+}
+function publicOrderPickerPage($v,$verifiedUserId,$page){
+    $uid=trim((string)$verifiedUserId);
+    if($uid===''||koshopPublicOrderUserId($v,array('id'=>$uid))==='')return array('items'=>array(),'nextPage'=>null);
+    $size=30;
+    $data=publicDujiaoData(getenv('DUJIAO_ORDERS_PATH')?:'/api/v1/admin/orders',array('user_id'=>$uid,'page'=>$page,'page_size'=>$size),false,array('page'=>$page,'pageSize'=>$size));
+    if($data===null)throw new KoshopPublicIdempotencyException(503,'订单列表暂时不可用，请稍后重试');
+    $items=array();foreach($data['rows'] as $row){$summary=koshopPublicDujiaoOrderSummary($row,$uid);if($summary!==null)$items[]=$summary;}
+    return array('items'=>$items,'nextPage'=>$data['nextPage']);
 }
 function publicOrderById($v,$verifiedUserId,$requestedId){
     $uid=trim((string)$verifiedUserId);
@@ -148,13 +157,26 @@ if($action==='context'){
 if($action==='products'){enforcePublicLimit('products',120,300,$sessionRateKey,30,300);pout(array('ok'=>true,'items'=>array_values(array_filter(array(publicProductPicker(vars($c)))))));}
 if($action==='orders'){
     enforcePublicLimit('order_lookup',60,300,$sessionRateKey,20,300);
+    $paged=array_key_exists('page',$_GET);
+    if($paged){
+        $rawPage=$_GET['page'];
+        if(!is_string($rawPage)||preg_match('/^[1-9][0-9]{0,4}$/D',$rawPage)!==1||(int)$rawPage>10000)pout(array('ok'=>false,'message'=>'订单页码无效或超出可查询范围'),422);
+        $page=(int)$rawPage;
+    }
     $identity=koshopVerifyBuyerIdentity();$bound=koshopPublicBindOrderIdentity(ezcDbInstance::get(),$c,$hash,$identity);
     if($bound['id']==='')pout(array('ok'=>false,'message'=>'登录后才能查看订单'),401);
-    $orders=publicOrders($bound['variables'],$bound['id']);
+    if($paged){
+        $result=publicOrderPickerPage($bound['variables'],$bound['id'],$page);
+        $orders=$result['items'];
+    }else $orders=publicOrders($bound['variables'],$bound['id']);
     // Recheck the same authenticated identity and current session after the upstream lookup.
-    $current=koshopPublicBindOrderIdentity(ezcDbInstance::get(),$c,$hash,$identity,count($orders));
+    // A picker page is not a total-count snapshot and must not overwrite the
+    // stored order summary with the length of a single filtered page.
+    $current=koshopPublicBindOrderIdentity(ezcDbInstance::get(),$c,$hash,$identity,$paged?null:count($orders));
     if($current['id']==='')pout(array('ok'=>false,'message'=>'登录后才能查看订单'),401);
-    pout(array('ok'=>true,'items'=>$orders));
+    $response=array('ok'=>true,'items'=>$orders);
+    if($paged){$response['page']=$page;$response['nextPage']=$result['nextPage'];}
+    pout($response);
 }
 if($action==='send-card'){
     if(($_SERVER['REQUEST_METHOD']??'')!=='POST')pout(array('ok'=>false,'message'=>'请求方法无效'),405);
