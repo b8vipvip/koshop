@@ -56,7 +56,7 @@ function readStoredRecord(storage, key, now = Date.now()) {
  * List every unresolved buyer send for this chat. The old single-key format
  * (chatId/kind) is still recognized so upgrades do not lose pending retries.
  */
-export function listPendingPublicChatRequests(storage, chatId, now = Date.now()) {
+export function listPendingPublicChatRequests(storage, chatId, now = Date.now(), prune = true) {
   const prefix = `koshop_public_chat_pending:${Number(chatId)}:`
   const records = []
   const expiredKeys = []
@@ -95,7 +95,7 @@ export function listPendingPublicChatRequests(storage, chatId, now = Date.now())
 
     // Re-read before deletion: another tab may have refreshed the same key
     // after the initial scan. Never delete a record that changed meanwhile.
-    for (const { key, raw } of expiredKeys) {
+    for (const { key, raw } of prune?expiredKeys:[]) {
       if (storage.getItem(key) === raw) storage.removeItem(key)
     }
   } catch {}
@@ -113,7 +113,7 @@ export function readPendingPublicChatRequest(storage, chatId, kind, payload, now
     if (legacy&&signatures.includes(legacy.signature)) records.push(legacy)
     return records.length===1?records[0]:null
   }
-  return listPendingPublicChatRequests(storage, chatId, now)
+  return listPendingPublicChatRequests(storage, chatId, now, false)
     .filter(record => record.kind === String(kind))
     .at(-1) || null
 }
@@ -202,4 +202,113 @@ export function clearPendingPublicChatRequest(storage, { key, requestId }) {
     const stored = JSON.parse(storage.getItem(key) || 'null')
     if (stored?.requestId === requestId) storage.removeItem(key)
   } catch {}
+}
+
+
+// localStorage can be stale between renderer processes even under Web Locks.
+// The IndexedDB transaction itself owns the authoritative token state. Old
+// localStorage records are imported once per chat; never mutate or re-import
+// that legacy shadow after migration.
+function abortPendingAllocation() {
+  return Object.assign(new Error('发送操作已取消'),{name:'AbortError'})
+}
+function pendingStateStorage(records) {
+  return {
+    get length(){return records.size},
+    key:index=>Array.from(records.keys())[index]??null,
+    getItem:key=>records.get(key)??null,
+    setItem:(key,value)=>records.set(key,String(value)),
+    removeItem:key=>records.delete(key)
+  }
+}
+function importLegacyPending(storage,prefix){
+  const records=new Map()
+  for(let i=0;i<storage.length;i++){
+    const key=storage.key(i)
+    if(typeof key!=='string'||!key.startsWith(prefix))continue
+    const value=storage.getItem(key)
+    if(typeof value==='string')records.set(key,value)
+  }
+  return records
+}
+function readPendingState(record,prefix,legacyStorage){
+  if(record===undefined)return importLegacyPending(legacyStorage,prefix)
+  if(!record||record.version!==1||!Array.isArray(record.records))throw pendingStorageError('发送凭证存储格式异常，请勿重复发送。')
+  const records=new Map()
+  for(const row of record.records){
+    if(!Array.isArray(row)||row.length!==2||typeof row[0]!=='string'||!row[0].startsWith(prefix)||typeof row[1]!=='string'||records.has(row[0]))
+      throw pendingStorageError('发送凭证存储格式异常，请勿重复发送。')
+    records.set(row[0],row[1])
+  }
+  return records
+}
+function transactPendingState(factory,legacyStorage,chatId,operation,{signal,isCurrent=()=>true}={},timeoutMs=5000) {
+  const key=String(Number(chatId))
+  const prefix=`koshop_public_chat_pending:${key}:`
+  return new Promise((resolve,reject)=>{
+    let db,tx,result,timer,settled=false
+    const finish=(error)=>{
+      if(settled)return
+      settled=true
+      clearTimeout(timer)
+      signal?.removeEventListener('abort',cancel)
+      if(error){try{tx?.abort()}catch{}}
+      try{db?.close()}catch{}
+      if(error)reject(error);else resolve(result)
+    }
+    const cancel=()=>finish(abortPendingAllocation())
+    if(signal?.aborted||!isCurrent()){cancel();return}
+    signal?.addEventListener('abort',cancel,{once:true})
+    timer=setTimeout(()=>finish(pendingStorageError('等待其他页面确认发送超时，请稍后重试。')),timeoutMs)
+    let opening
+    try{opening=factory.open('koshop_public_chat_pending_v1',1)}
+    catch{finish(pendingStorageError('浏览器无法安全保存发送凭证，请重试。'));return}
+    opening.onupgradeneeded=()=>{
+      if(settled){try{opening.transaction?.abort()}catch{};return}
+      try{if(!opening.result.objectStoreNames.contains('state'))opening.result.createObjectStore('state')}
+      catch{finish(pendingStorageError('浏览器无法建立发送凭证存储，请重试。'))}
+    }
+    opening.onerror=opening.onblocked=()=>finish(pendingStorageError('浏览器无法安全保存发送凭证，请重试。'))
+    opening.onsuccess=()=>{
+      db=opening.result
+      if(settled){try{db.close()}catch{};return}
+      try{
+        tx=db.transaction('state','readwrite',{durability:'strict'})
+        tx.onabort=tx.onerror=()=>finish(pendingStorageError('发送凭证事务异常，请确认上次发送状态后重试。'))
+        tx.oncomplete=()=>finish()
+        const store=tx.objectStore('state')
+        const request=store.get(key)
+        request.onsuccess=()=>{
+          if(settled)return
+          try{
+            if(signal?.aborted||!isCurrent())throw abortPendingAllocation()
+            const records=readPendingState(request.result,prefix,legacyStorage)
+            result=operation(pendingStateStorage(records))
+            // The promise resolves only after the readwrite transaction
+            // commits, not when the put request merely succeeds.
+            const write=store.put({version:1,records:[...records.entries()]},key)
+            write.onerror=()=>finish(pendingStorageError('发送凭证无法持久保存，请重试。'))
+          }catch(error){
+            finish(error?.name==='AbortError'||error?.code==='IDEMPOTENCY_STORAGE_UNAVAILABLE'?error:pendingStorageError('发送凭证无法安全读取或保存，请重试。'))
+          }
+        }
+        request.onerror=()=>finish(pendingStorageError('发送凭证无法读取，请重试。'))
+      }catch{finish(pendingStorageError('浏览器无法安全保存发送凭证，请重试。'))}
+    }
+  })
+}
+function withPendingRequestMutex(storage,chatId,operation,options={}){
+  if(typeof options.indexedDB?.open!=='function')throw pendingStorageError('当前浏览器无法使用安全的发送凭证存储，请检查浏览器设置后重试。')
+  return transactPendingState(options.indexedDB,storage,chatId,operation,options)
+}
+export async function getPendingPublicChatRequestAtomic(storage,chatId,kind,payload,createId,options={}) {
+  return withPendingRequestMutex(storage,chatId,state=>getPendingPublicChatRequest(state,chatId,kind,payload,createId,options.now?.()??Date.now()),options)
+}
+export async function clearPendingPublicChatRequestAtomic(storage,chatId,pending,options={}) {
+  const prefix=`koshop_public_chat_pending:${Number(chatId)}:`
+  if(typeof pending?.key!=='string'||!pending.key.startsWith(prefix))throw pendingStorageError('发送凭证与当前会话不匹配')
+  return withPendingRequestMutex(storage,chatId,state=>clearPendingPublicChatRequest(state,pending),options)
+}
+export async function listPendingPublicChatRequestsAtomic(storage,chatId,options={}) {
+  return withPendingRequestMutex(storage,chatId,state=>listPendingPublicChatRequests(state,chatId,options.now?.()??Date.now(),true),options)
 }

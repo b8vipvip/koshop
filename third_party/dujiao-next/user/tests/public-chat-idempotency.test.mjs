@@ -3,6 +3,9 @@ import test from 'node:test'
 import {
   clearPendingPublicChatRequest,
   getPendingPublicChatRequest,
+  getPendingPublicChatRequestAtomic,
+  clearPendingPublicChatRequestAtomic,
+  listPendingPublicChatRequestsAtomic,
   listPendingPublicChatRequests,
   readPendingPublicChatRequest,
 } from '../src/utils/publicChatIdempotency.mjs'
@@ -415,4 +418,98 @@ test('observed concurrent legacy numeric alias update refuses a new card allocat
     e=>e.code==='IDEMPOTENCY_STORAGE_UNAVAILABLE')
   assert.equal(allocations,0)
   assert.equal(backing.getItem(alias),raw)
+})
+
+
+function fixtureIndexedDb() {
+  let tail=Promise.resolve(),transactions=0
+  const data=new Map()
+  return {
+    get transactions(){return transactions},
+    hold(){
+      const previous=tail
+      let release;const done=new Promise(resolve=>release=resolve)
+      tail=previous.then(()=>done)
+      return release
+    },
+    open(){
+      const opening={}
+      queueMicrotask(()=>{
+        opening.result={close(){},transaction(name,mode,options){
+          assert.equal(name,'state');assert.equal(mode,'readwrite');assert.equal(options.durability,'strict')
+          transactions++
+          let aborted=false,release,write
+          const previous=tail,done=new Promise(resolve=>release=resolve)
+          tail=previous.then(()=>done)
+          const tx={abort(){aborted=true;release();queueMicrotask(()=>tx.onabort?.())},objectStore(){
+            return {get(key){
+              const req={}
+              previous.then(()=>{
+                if(aborted)return
+                req.result=data.has(key)?structuredClone(data.get(key)):undefined
+                req.onsuccess?.()
+                if(!aborted){if(write)data.set(write.key,structuredClone(write.value));tx.oncomplete?.();release()}
+              })
+              return req
+            },put(value,key){write={value,key};return {}}}
+          }}
+          return tx
+        }}
+        opening.onsuccess?.()
+      })
+      return opening
+    }
+  }
+}
+
+test('authoritative IndexedDB transaction allocates a single token even with stale renderer localStorage',async()=>{
+  const a=memoryStorage(),b=memoryStorage(),indexedDB=fixtureIndexedDb()
+  let allocated=0;const create=()=>`request-${++allocated}-000000000000`
+  const first=getPendingPublicChatRequestAtomic(a,7,'card',{type:'product_card',productId:42},create,{indexedDB})
+  const second=getPendingPublicChatRequestAtomic(b,7,'card',{type:'product_card',productId:'42'},create,{indexedDB})
+  const results=await Promise.all([first,second])
+  assert.equal(allocated,1);assert.equal(indexedDB.transactions,2)
+  assert.deepEqual(results[0],results[1])
+  assert.equal(a.length,0);assert.equal(b.length,0,'Legacy shadows are not authoritative')
+  assert.deepEqual((await listPendingPublicChatRequestsAtomic(b,7,{indexedDB})).map(x=>x.requestId),[results[0].requestId])
+})
+
+test('old account waiting for a transaction does not allocate a request',async()=>{
+  const storage=memoryStorage(),indexedDB=fixtureIndexedDb(),release=indexedDB.hold()
+  const controller=new AbortController()
+  let allocated=0
+  const pending=getPendingPublicChatRequestAtomic(storage,7,'text',{content:'old'},()=>{allocated++;return 'request-old-0000000000'},{indexedDB,signal:controller.signal})
+  controller.abort();release()
+  await assert.rejects(pending,e=>e.name==='AbortError')
+  assert.equal(allocated,0)
+  assert.deepEqual(await listPendingPublicChatRequestsAtomic(storage,7,{indexedDB}),[])
+})
+
+test('legacy pending record migrates once and late removal cannot delete a newer token',async()=>{
+ const storage=memoryStorage(),indexedDB=fixtureIndexedDb()
+ const legacy=getPendingPublicChatRequest(storage,7,'text',{content:'same'},()=> 'request-legacy-fixture')
+ let allocated=0;const create=()=>`request-new-${++allocated}-fixture`
+ const first=await getPendingPublicChatRequestAtomic(storage,7,'text',{content:'same'},create,{indexedDB})
+ assert.deepEqual(first,legacy);assert.equal(allocated,0)
+ await Promise.all([
+   clearPendingPublicChatRequestAtomic(storage,7,first,{indexedDB}),
+   getPendingPublicChatRequestAtomic(storage,7,'text',{content:'same'},create,{indexedDB})
+ ])
+ assert.equal(allocated,1,'Intentional same-text send after verified clear allocates a new request')
+ assert.ok(storage.getItem(legacy.key),'Legacy shadow stays read-only')
+ await clearPendingPublicChatRequestAtomic(storage,7,first,{indexedDB})
+ const records=await listPendingPublicChatRequestsAtomic(storage,7,{indexedDB})
+ assert.equal(records.length,1,'Late old clear must not remove the new token')
+ assert.notEqual(records[0].requestId,first.requestId)
+ await assert.rejects(getPendingPublicChatRequestAtomic(storage,7,'text',{content:'different'},create,{}),e=>e.code==='IDEMPOTENCY_STORAGE_UNAVAILABLE')
+ assert.equal(allocated,1)
+})
+test('expiry pruning uses authoritative transaction and does not delete legacy shadow',async()=>{
+  const storage=memoryStorage(),indexedDB=fixtureIndexedDb()
+  const old=getPendingPublicChatRequest(storage,7,'text',{content:'old'},()=> 'request-expired-fixture',1)
+  assert.equal((await listPendingPublicChatRequestsAtomic(storage,7,{indexedDB,now:()=>2})).length,1)
+  const expired=31*24*60*60*1000
+  assert.deepEqual(await listPendingPublicChatRequestsAtomic(storage,7,{indexedDB,now:()=>expired}),[])
+  assert.ok(storage.getItem(old.key),'Legacy shadow is never destructively pruned')
+  assert.deepEqual(await listPendingPublicChatRequestsAtomic(storage,7,{indexedDB,now:()=>2}),[],'Empty authoritative state cannot re-import legacy shadow')
 })
