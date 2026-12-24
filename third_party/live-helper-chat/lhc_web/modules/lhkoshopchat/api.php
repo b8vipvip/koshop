@@ -233,19 +233,38 @@ function koshopRequireIdempotencyKey($value) {
     return $key;
 }
 
-function koshopGetSellerReplyStatus($chatId, $kind, $requestId) {
+function koshopGetSellerReplyStatus($chatId, $kind, $requestId, $operatorId = null) {
     if (!in_array((string)$kind, array('text', 'media', 'card'), true)) {
         throw new KoshopIdempotencyException(400, '发送类型无效。');
     }
     $requestId = koshopRequireIdempotencyKey($requestId);
     $db = ezcDbInstance::get();
     try {
-        $stmt = $db->prepare(
-            'SELECT message_id, response_json FROM lh_koshop_message_idempotency ' .
-            'WHERE chat_id = ? AND action = ? AND request_id = ? LIMIT 1'
-        );
-        $stmt->execute(array((int)$chatId, (string)$kind, (string)$requestId));
-        $record = $stmt->fetch(PDO::FETCH_ASSOC);
+        if ($operatorId !== null) {
+            // Take the current permission tuple and ledger status from the
+            // same SQL snapshot. A transferred chat must not reveal a
+            // committed response or request existence to the prior operator.
+            $stmt = $db->prepare(
+                'SELECT c.user_id,c.dep_id,c.status,i.request_id AS match_request_id,i.message_id,i.response_json ' .
+                'FROM lh_chat c LEFT JOIN lh_koshop_message_idempotency i ' .
+                'ON i.chat_id=c.id AND i.action=? AND i.request_id=? WHERE c.id=? LIMIT 1'
+            );
+            $stmt->execute(array((string)$kind,(string)$requestId,(int)$chatId));
+            $record = $stmt->fetch(PDO::FETCH_ASSOC);
+            if (!is_array($record) || !koshopOperatorCanReadChat((object)$record,$operatorId)) {
+                throw new KoshopIdempotencyException(404,'会话不存在');
+            }
+            if ($record['match_request_id']===null) return array('status'=>'not_found');
+        } else {
+            // Internal ledger fixtures only; the HTTP route always supplies
+            // the mapped operator ID.
+            $stmt = $db->prepare(
+                'SELECT message_id, response_json FROM lh_koshop_message_idempotency ' .
+                'WHERE chat_id = ? AND action = ? AND request_id = ? LIMIT 1'
+            );
+            $stmt->execute(array((int)$chatId, (string)$kind, (string)$requestId));
+            $record = $stmt->fetch(PDO::FETCH_ASSOC);
+        }
     } catch (Throwable $e) {
         $errorInfo = $e instanceof PDOException ? ($e->errorInfo ?? array()) : array();
         $missingTable = (string)($errorInfo[0] ?? '') === '42S02'
@@ -698,7 +717,7 @@ try {
     if ($action === 'send-status' && $_SERVER['REQUEST_METHOD'] === 'GET') {
         $kind = isset($_GET['kind']) ? (string)$_GET['kind'] : '';
         $requestId = isset($_GET['requestId']) ? (string)$_GET['requestId'] : '';
-        out(array_merge(array('ok' => true), koshopGetSellerReplyStatus($id, $kind, $requestId)));
+        out(array_merge(array('ok' => true), koshopGetSellerReplyStatus($id, $kind, $requestId, $operatorId)));
     }
 
     if ($action === 'conversation') {
