@@ -90,11 +90,6 @@ export const useUserAuthStore = defineStore('user-auth', () => {
         challengeExpiresAt.value = ''
     }
 
-    const setToken = (newToken: string) => {
-        localStorage.setItem('user_token', newToken)
-        token.value = newToken
-    }
-
     const setUser = (newUser: any) => {
         localStorage.setItem('user_profile', JSON.stringify(newUser))
         user.value = newUser
@@ -106,8 +101,55 @@ export const useUserAuthStore = defineStore('user-auth', () => {
             || (data.requires_totp !== undefined && data.requires_totp !== false)) {
             throw invalidAuthReceipt()
         }
-        setToken(data.token)
-        setUser(data.user)
+        const nextProfile = JSON.stringify(data.user)
+        type StoredIdentity = { token: string | null; profile: string | null }
+        const readPair = (): StoredIdentity => ({
+            token: localStorage.getItem('user_token'),
+            profile: localStorage.getItem('user_profile'),
+        })
+        const samePair = (a: StoredIdentity, b: StoredIdentity) => a.token === b.token && a.profile === b.profile
+        const before = readPair()
+        let expected = { ...before }
+        const writeOwned = (field: keyof StoredIdentity, value: string | null) => {
+            if (!samePair(readPair(), expected)) throw new Error('Stored account changed during persistence')
+            if (expected[field] === value) return
+            const key = field === 'token' ? 'user_token' : 'user_profile'
+            if (value === null) localStorage.removeItem(key)
+            else localStorage.setItem(key, value)
+            expected = { ...expected, [field]: value }
+        }
+        try {
+            // The legacy pair is not a transactional storage format. Remove
+            // the old bearer before writing another profile; publish the new
+            // bearer last, and only then expose reactive identity.
+            writeOwned('token', null)
+            writeOwned('profile', nextProfile)
+            writeOwned('token', data.token)
+            if (!samePair(readPair(), expected)) throw new Error('Stored account changed during persistence')
+        } catch {
+            let restored = false
+            try {
+                const observed = readPair()
+                if (samePair(observed, before)) restored = true
+                else if (samePair(observed, expected)) {
+                    // Restore only the exact pair this attempt still owns.
+                    // Never overwrite a different observed account in rollback.
+                    writeOwned('token', null)
+                    writeOwned('profile', before.profile)
+                    writeOwned('token', before.token)
+                    restored = samePair(readPair(), before)
+                }
+            } catch { /* no safe restore; keep local identity unresolved */ }
+            if (!restored) {
+                token.value = ''
+                user.value = null
+                clearChallengeState()
+            }
+            throw Object.assign(new Error('登录状态保存失败，请重试。'), { code: 'AUTH_STORAGE_UNAVAILABLE' })
+        }
+        user.value = null
+        token.value = data.token
+        user.value = data.user
     }
 
     const clearLocalAuth = () => {
