@@ -184,13 +184,18 @@ function koshopPublicCommittedCardMatches($response,$intent) {
 function koshopPublicReplayCommittedCard(PDO $db,$chatId,$requestId,$intent,callable $authorize) {
     if ($db->inTransaction()) throw new KoshopPublicIdempotencyException(503,'消息发送事务状态异常，请稍后重试。');
     $requestId=koshopPublicRequireIdempotencyKey($requestId);
-    $db->beginTransaction();
     try {
+        if ($db->beginTransaction() !== true || !$db->inTransaction())
+            throw new KoshopPublicIdempotencyException(503,'消息发送事务未启动，请稍后重试。');
         $lock=$db->getAttribute(PDO::ATTR_DRIVER_NAME)==='mysql'?' FOR UPDATE':'';
         $stmt=$db->prepare('SELECT request_id,message_id,response_json FROM lh_koshop_message_idempotency WHERE chat_id=? AND action=? AND request_id=?'.$lock);
         $stmt->execute(array((int)$chatId,koshopPublicIdempotencyAction('card'),$requestId));
         $existing=$stmt->fetch(PDO::FETCH_ASSOC);
-        if (!is_array($existing)) { $db->commit(); return null; }
+        if (!is_array($existing)) {
+            if ($db->commit() !== true)
+                throw new KoshopPublicIdempotencyException(503,'消息发送提交结果未确认，请刷新后确认发送结果。');
+            return null;
+        }
         $authorize($db);
         if (!is_string($existing['request_id']??null)||!hash_equals($existing['request_id'],$requestId))
             throw new KoshopPublicIdempotencyException(409,'请求 ID 与已保存的发送记录不完全匹配');
@@ -205,10 +210,16 @@ function koshopPublicReplayCommittedCard(PDO $db,$chatId,$requestId,$intent,call
             throw new KoshopPublicIdempotencyException(409,'该请求 ID 已用于不同内容，请重新发送当前内容。');
         }
         $cached['idempotentReplay']=true;
-        $db->commit();
+        if ($db->commit() !== true)
+            throw new KoshopPublicIdempotencyException(503,'消息发送提交结果未确认，请刷新后确认发送结果。');
         return $cached;
     } catch (Throwable $e) {
-        if ($db->inTransaction()) $db->rollBack();
+        try {
+            if ($db->inTransaction() && $db->rollBack() !== true)
+                error_log('[koshopchat] Buyer card preflight rollback could not be confirmed');
+        } catch (Throwable $rollbackError) {
+            error_log('[koshopchat] Buyer card preflight rollback failed; original error retained');
+        }
         if (koshopPublicIdempotencyMissingTable($e)) throw new KoshopPublicIdempotencyException(503,'消息发送保护尚未初始化，请先完成客服数据库升级。');
         throw $e;
     }
