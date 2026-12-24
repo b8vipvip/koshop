@@ -174,3 +174,30 @@ test('order list and detail distinguish native status filters and original paid 
  assert.match(raw,/financeRecordMoney\(\{amount:x.amount,currency:x.currency\}\)/)
  assert.doesNotMatch(raw,/x.payAmount \|\| x.amount \|\| '0.00'/)
 })
+
+test('product status filters send native is_active and reject mismatched rows',async()=>{
+ const f=fixture('products');f.route.value.path='/products'
+ for(const [selected,expected] of [['on_sale','true'],['off_sale','false']]){
+  f.status.value=selected
+  const pending=f.applyFilters()
+  const url=new URL(f.pending.at(-1).url,'https://fixture.invalid')
+  assert.equal(url.searchParams.get('is_active'),expected)
+  assert.equal(url.searchParams.has('status'),false)
+  f.pending.at(-1).replyList([{id:1,status:selected}],{page:1,pageSize:20,total:1})
+  await pending
+  assert.equal(f.error.value,'')
+  assert.equal(f.items.value[0].status,selected)
+  const invalid=f.load()
+  f.pending.at(-1).replyList([{id:2,status:selected==='on_sale'?'off_sale':'on_sale'}],{page:1,pageSize:20,total:1})
+  await invalid
+  assert.match(f.error.value,/状态筛选响应不匹配/)
+  assert.equal(f.items.value[0].status,selected)
+ }
+ f.status.value=''
+ const all=f.applyFilters()
+ assert.equal(new URL(f.pending.at(-1).url,'https://fixture.invalid').searchParams.has('is_active'),false)
+ f.pending.at(-1).replyList([{id:1,status:'on_sale'},{id:2,status:'off_sale'}],{page:1,pageSize:20,total:2})
+ await all
+ assert.equal(f.error.value,'')
+ assert.equal(f.items.value.length,2)
+})

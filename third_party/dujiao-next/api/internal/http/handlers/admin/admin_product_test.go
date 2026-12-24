@@ -262,3 +262,75 @@ func TestUpdateProductWholesalePricesHandlerReturnsNotFound(t *testing.T) {
 		t.Fatalf("expected product not found response, got body=%s", w.Body.String())
 	}
 }
+
+func TestAdminProductActiveFilterParsing(t *testing.T) {
+	for _, tc := range []struct {
+		raw      string
+		nilValue bool
+		value    bool
+		invalid  bool
+	}{
+		{raw: "", nilValue: true}, {raw: "true", value: true}, {raw: "1", value: true},
+		{raw: "false"}, {raw: "0"}, {raw: "on_sale", invalid: true}, {raw: "2", invalid: true},
+	} {
+		value, err := parseAdminProductActiveFilter(tc.raw)
+		if tc.invalid {
+			if err == nil {
+				t.Fatalf("accepted invalid filter %q", tc.raw)
+			}
+			continue
+		}
+		if err != nil || (value == nil) != tc.nilValue || value != nil && *value != tc.value {
+			t.Fatalf("filter %q: got %v err=%v", tc.raw, value, err)
+		}
+	}
+}
+
+func TestAdminProductsActiveFilterHTTPPagination(t *testing.T) {
+	h, db := setupAdminProductHandlerTest(t)
+	category := models.Category{Slug: "admin-active-filter", NameJSON: models.JSON{"zh-CN": "fixture"}, IsActive: true}
+	if err := db.Create(&category).Error; err != nil {
+		t.Fatalf("create category: %v", err)
+	}
+	for i := 0; i < 3; i++ {
+		product := models.Product{
+			CategoryID: category.ID, Slug: fmt.Sprintf("filter-product-%d", i),
+			TitleJSON: models.JSON{"zh-CN": "fixture"}, IsActive: true,
+			PriceAmount: models.NewMoneyFromDecimal(decimal.NewFromInt(10)),
+			FulfillmentType: constants.FulfillmentTypeManual,
+		}
+		if err := db.Create(&product).Error; err != nil {
+			t.Fatalf("create fixture: %v", err)
+		}
+		if i == 1 {
+			if err := db.Model(&product).Update("is_active", false).Error; err != nil {
+				t.Fatalf("disable fixture: %v", err)
+			}
+		}
+	}
+	for _, tc := range []struct {
+		query  string
+		active bool
+		total  int64
+	}{{"is_active=true", true, 2}, {"is_active=false", false, 1}, {"status=on_sale", true, 2}, {"status=off_sale", false, 1}} {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/admin/products?page=1&page_size=1&"+tc.query, nil)
+		h.GetAdminProducts(c)
+		var payload struct {
+			StatusCode int `json:"status_code"`
+			Data []struct {
+				IsActive bool `json:"is_active"`
+			} `json:"data"`
+			Pagination struct {
+				Total int64 `json:"total"`
+			} `json:"pagination"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &payload); err != nil {
+			t.Fatalf("decode filter response: %v", err)
+		}
+		if w.Code != http.StatusOK || payload.StatusCode != 0 || payload.Pagination.Total != tc.total || len(payload.Data) != 1 || payload.Data[0].IsActive != tc.active {
+			t.Fatalf("unexpected filtered response: %s", w.Body.String())
+		}
+	}
+}

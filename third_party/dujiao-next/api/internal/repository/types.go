@@ -14,6 +14,7 @@ type Pagination struct {
 
 // ProductListFilter 查询商品列表的过滤条件
 type ProductListFilter struct {
+	AdminActive        *bool // optional admin product-level status; public OnlyActive remains authoritative
 	Page               int
 	PageSize           int
 	CategoryID         string
