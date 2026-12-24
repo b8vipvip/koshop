@@ -214,6 +214,7 @@ func JWTAuthMiddleware(secretKey string, adminRepo repository.AdminRepository) g
 		}
 
 		c.Set("admin_id", claims.AdminID)
+		c.Set("admin_token_version", claims.TokenVersion)
 		c.Set("username", admin.Username)
 		c.Set(adminIsSuperContextKey, admin.IsSuper)
 		c.Next()
@@ -374,6 +375,7 @@ func UserJWTAuthMiddleware(secretKey string, userRepo repository.UserRepository)
 		}
 
 		c.Set("user_id", claims.UserID)
+		c.Set("user_token_version", claims.TokenVersion)
 		c.Set("user_email", user.Email)
 		c.Next()
 	}
