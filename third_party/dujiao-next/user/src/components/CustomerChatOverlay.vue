@@ -354,7 +354,7 @@ function resetHistoryRequests(){
   loadingOlderMessages.value=false
 }
 let identityController = new AbortController()
-let previousBodyOverflow = ''
+let previousBodyOverflow: string | null = null
 const chatIdentityMismatchText='当前登录身份与客服会话不匹配，请重新登录后重试。'
 let rejectedChatScope: {identity:string;id:number;hash:string}|null=null
 type BuyerVerificationScope = {controller:AbortController;identity:string;token:string;id:number;hash:string}
@@ -938,6 +938,7 @@ const start = async () => {
 }
 
 const show = () => {
+  if (open.value) return
   open.value = true
   previousBodyOverflow = document.body.style.overflow
   document.body.style.overflow = 'hidden'
@@ -959,7 +960,12 @@ const close = () => {
   identityController.abort()
   identityController = new AbortController()
   removeViewportListeners()
-  document.body.style.overflow = previousBodyOverflow
+  // Only the view that acquired the lock may release it. Do not undo a
+  // subsequent explicit body policy change by another view.
+  if (previousBodyOverflow !== null) {
+    if (document.body.style.overflow === 'hidden') document.body.style.overflow = previousBodyOverflow
+    previousBodyOverflow = null
+  }
 }
 
 const send = async (canRebuildSession: boolean | Event = true) => {
