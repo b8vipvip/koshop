@@ -63,12 +63,15 @@ function fixture({ firstSession = true, secondSession = true, compress = async f
     fetch: async (url, options) => {
       const call = { action: url.pathname.split('/').at(-1), chat: url.searchParams.get('id'), requestId: url.searchParams.get('requestId'), body: options.body }
       calls.push(call)
-      const data = reply ? await reply(call) : { ok: true, message: { id: 900, content: 'synthetic' } }
-      return { ok: true, json: async () => data }
+      const data = reply ? await reply(call) : { ok: true, message: { id: 900, sender: 'buyer', type: call.action === 'upload' ? 'image' : 'text', content: 'synthetic' } }
+      return { ok: true, status: 200, json: async () => {
+        if (data?.fixtureMalformedJson) throw new SyntaxError('synthetic invalid JSON')
+        return data
+      } }
     },
   }
   const component = new Function(...Object.keys(deps), stripTypeScriptTypes(script) +
-    '\nreturn { session, draft, isComposing, sendingUpload, sending, messages, status, upload, send, reconcilePendingRequests, more, emoji, close, start }')(...Object.values(deps))
+    '\nreturn { session, draft, isComposing, sendingUpload, sending, messages, status, upload, send, sendCard, picker, reconcilePendingRequests, more, emoji, close, start }')(...Object.values(deps))
   function switchAccount() {
     auth.user = { id: 202 }
     auth.token = 'fixture-token-b'
@@ -176,7 +179,7 @@ test('closing the overlay during media preparation prevents a delayed upload', a
 test('concurrent startup and a text send share a single session creation POST', async () => {
   const pending = deferred()
   const f = fixture({ firstSession: false, reply: call =>
-    call.action === 'start' ? pending.promise : { ok: true, items: [], message: { id: 950 } } })
+    call.action === 'start' ? pending.promise : { ok: true, items: [], message: { id: 950, sender: 'buyer', type: 'text', content: 'fixture text while opening' } } })
   const opening = f.start()
   f.draft.value = 'fixture text while opening'
   const sending = f.send()
@@ -187,6 +190,8 @@ test('concurrent startup and a text send share a single session creation POST', 
   assert.equal(f.session.value.id, 1)
   assert.deepEqual(f.allocated.map(x => [x.chatId, x.kind]), [[1, 'text']])
   assert.equal(f.calls.filter(x => x.action === 'send').length, 1)
+  assert.equal(f.draft.value, '')
+  assert.equal(f.cleared.length, 1)
 })
 
 test('failed session creation is released so the same account can retry', async () => {
@@ -218,4 +223,55 @@ test('old account session flight cannot release the next account flight', async 
   current.resolve({ ok: true, session: { id: 2, hash: 'fixture-b' } })
   await Promise.all([after, other])
   assert.equal(f.session.value.id, 2)
+})
+
+test('malformed successful HTTP media and card responses retain their pending IDs and do not display success', async () => {
+  const f = fixture({ reply: call => {
+    if (call.action === 'upload') return { fixtureMalformedJson: true }
+    if (call.action === 'send-card') return { ok: 1, message: { id: 900, sender: 'buyer', type: 'product_card', content: 'synthetic' } }
+    return { ok: true, status: 'not_found' }
+  } })
+  const file = new File(['synthetic'], 'fixture.png', { type: 'image/png' })
+  await f.upload({ target: { files: [file], value: 'fixture' } }, 'image')
+  f.picker.value = 'products'
+  await f.sendCard({ id: 7, title: 'synthetic', price: 1 })
+  assert.deepEqual(f.allocated.map(x => x.kind), ['media', 'card'])
+  assert.deepEqual(f.calls.map(x => x.action), ['upload', 'send-status', 'send-card', 'send-status'])
+  assert.deepEqual(f.cleared, [], 'Unknown commit must retain the durable retry ID')
+  assert.deepEqual(f.messages.value, [])
+  assert.equal(f.picker.value, 'products', 'Unconfirmed card must remain available to retry')
+})
+
+test('truthy but invalid text or committed status message cannot clear draft or retry ID', async () => {
+  for (const message of ['not a message', {}, { id: true, sender: 'buyer', type: 'text', content: 'synthetic' },
+    { id: 1, sender: 'seller', type: 'text', content: 'synthetic' }]) {
+    const f = fixture({ reply: call => call.action === 'send-status'
+      ? { ok: true, status: 'committed', message }
+      : { ok: true, message } })
+    f.draft.value = 'synthetic draft'
+    await f.send()
+    assert.equal(f.draft.value, 'synthetic draft')
+    assert.deepEqual(f.cleared, [])
+    assert.deepEqual(f.messages.value, [])
+  }
+})
+
+test('a lost send response with a valid committed buyer status clears only the reconciled request and draft', async () => {
+  const f = fixture({ reply: call => call.action === 'send-status'
+    ? { ok: true, status: 'committed', message: { id: '91', sender: 'buyer', type: 'text', content: 'synthetic' } }
+    : { fixtureMalformedJson: true } })
+  f.draft.value = 'synthetic'
+  await f.send()
+  assert.equal(f.draft.value, '')
+  assert.equal(f.cleared.length, 1)
+  assert.deepEqual(f.messages.value.map(x => x.id), ['91'])
+})
+
+test('a valid card acknowledgement closes its picker and releases only that request', async () => {
+  const f = fixture({ reply: () => ({ ok: true, message: { id: 902, sender: 'buyer', type: 'product_card', content: '[商品] synthetic' } }) })
+  f.picker.value = 'products'
+  await f.sendCard({ id: 7, title: 'synthetic', price: 1 })
+  assert.equal(f.cleared.length, 1)
+  assert.equal(f.picker.value, '')
+  assert.equal(f.messages.value.at(-1).id, 902)
 })

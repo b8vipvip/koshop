@@ -86,7 +86,7 @@ if($action==='send-status'){
     enforcePublicLimit('send_status',120,300,$sessionRateKey,60,300);
     $kind=ptext($_GET['kind']??'',16);
     $requestId=koshopPublicRequireIdempotencyKey($_GET['requestId']??'');
-    $status=koshopPublicIdempotencyStatus(ezcDbInstance::get(),$id,$kind,$requestId);
+    $status=koshopPublicIdempotencyStatus(ezcDbInstance::get(),$id,$kind,$requestId,$hash);
     pout(array_merge(array('ok'=>true),$status));
 }
 if($action==='context'){

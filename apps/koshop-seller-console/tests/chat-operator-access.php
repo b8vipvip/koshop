@@ -171,3 +171,50 @@ currentMetadataUnreadFixture(new PDO('sqlite::memory:',null,null,[PDO::ATTR_ERRM
 if(getenv('KOSHOP_TEST_BUYER_READ_MYSQL')==='1'){
     currentMetadataUnreadFixture(new PDO('mysql:host=127.0.0.1;port=3306;dbname=koshop_bench;charset=utf8mb4','root','root',[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION,PDO::ATTR_EMULATE_PREPARES=>false]));
 }
+
+
+// SQL candidate scope must preserve the canonical policy. The grouped
+// aggregate also rechecks each returned tuple instead of trusting SQL alone.
+function scopedAggregateFixture(PDO $db) {
+    ezcDbInstance::$connection=$db;
+    $driver=$db->getAttribute(PDO::ATTR_DRIVER_NAME);
+    $db->exec('CREATE TEMPORARY TABLE lh_chat (id INTEGER PRIMARY KEY,user_id INTEGER NOT NULL,dep_id INTEGER NOT NULL,status INTEGER NOT NULL,user_status INTEGER,chat_variables TEXT,identifier TEXT)');
+    $db->exec($driver==='mysql'?'CREATE TEMPORARY TABLE lh_msg (id INTEGER PRIMARY KEY,chat_id INTEGER,user_id INTEGER,time INTEGER, INDEX chat_user_id_id (chat_id,user_id,id))':'CREATE TEMPORARY TABLE lh_msg (id INTEGER PRIMARY KEY,chat_id INTEGER,user_id INTEGER,time INTEGER)');
+    $insert=$db->prepare('INSERT INTO lh_chat VALUES(?,?,?,?,?,?,?)');
+    $msg=$db->prepare('INSERT INTO lh_msg VALUES(?,?,?,?)');
+    $id=0;
+    foreach([0,10,11,20,22,26] as $owner)foreach([0,5,6,7] as $dep)foreach([0,1,2,4] as $status) {
+        $id++;
+        $vars=$id%3===0?json_encode(['koshop_seller_read_message_id'=>$id*3+1]):($id%3===1?json_encode(['koshop_seller_read_at'=>1]):'{}');
+        $insert->execute([$id,$owner,$dep,$status,0,$vars,'']);
+        $msg->execute([$id*3+1,$id,0,1]);$msg->execute([$id*3+2,$id,0,2]);$msg->execute([$id*3+3,$id,7,3]);
+    }
+    $all=array_map(fn($r)=>(object)$r,$db->query('SELECT * FROM lh_chat ORDER BY id')->fetchAll(PDO::FETCH_ASSOC));
+    foreach([10,20,22,23,24,26,27] as $operatorId){
+        $context=koshopLoadOperatorContext($operatorId);
+        $authorized=koshopFilterChatsForOperator($all,$operatorId);
+        $ids=array_map(fn($chat)=>(int)$chat->id,$authorized);
+        $scope=koshopBuildOperatorChatScope($context,$operatorId,'c');
+        $select=$db->prepare('SELECT c.id FROM lh_chat AS c WHERE '.$scope['where'].' ORDER BY c.id');
+        $select->execute($scope['params']);
+        operatorAccessCheck(array_map('intval',$select->fetchAll(PDO::FETCH_COLUMN))===$ids,'Aliased SQL scope must preserve canonical policy across ownership/department/status combinations');
+        if($driver==='mysql') {
+            $expected=array_sum(koshopUnreadCounts($authorized));
+            $actual=koshopComputeOperatorUnreadAggregate($db,$context,$operatorId);
+            operatorAccessCheck($actual===$expected,'Grouped SQL count must equal canonical per-chat count for operator '.$operatorId);
+            operatorAccessCheck(koshopComputeOperatorUnreadAggregate($db,$context,$operatorId+100)===null,'Mismatched operator identity must fail closed');
+        } else {
+            operatorAccessCheck(koshopComputeOperatorUnreadAggregate($db,$context,$operatorId)===null,'Non-MariaDB must keep existing fallback');
+        }
+    }
+    if($driver==='mysql'){
+        $db->exec('ALTER TABLE lh_msg DROP INDEX chat_user_id_id');
+        operatorAccessCheck(koshopComputeOperatorUnreadAggregate($db,koshopLoadOperatorContext(10),10)===null,'Missing index must retain canonical fallback, not return unscoped/partial count');
+    }
+    echo 'PASS grouped unread SQL scope canonical parity ('.$driver.')'.PHP_EOL;
+}
+scopedAggregateFixture(new PDO('sqlite::memory:',null,null,[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]));
+if(getenv('KOSHOP_TEST_BUYER_READ_MYSQL')==='1'){
+    scopedAggregateFixture(new PDO('mysql:host=127.0.0.1;port=3306;dbname=koshop_bench;charset=utf8mb4','root','root',[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION,PDO::ATTR_EMULATE_PREPARES=>false]));
+}
+operatorAccessCheck(strpos($apiSource,'koshopComputeOperatorUnreadAggregate(ezcDbInstance::get(), $operator, $operatorId)')!==false,'Production unread path must use scoped aggregate before PHP fallback');

@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/../third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/unread-query-plan.php';
 require_once __DIR__ . '/../third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/unread-cache.php';
+require_once __DIR__ . '/../third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/operator-access.php';
 
 function productionUnreadCacheSchema(): array {
     $root = dirname(__DIR__) . '/third_party/live-helper-chat/lhc_web';
@@ -302,6 +303,48 @@ if ($mode === 'mix-cursors') {
     exit(0);
 }
 
+
+if ($mode === 'scope-seed') {
+    // This schema is exclusively the disposable unread benchmark service.
+    if ($pdo->query('SELECT DATABASE()')->fetchColumn() !== 'koshop_bench') throw new RuntimeException('Unexpected scope benchmark database');
+    $pdo->exec('ALTER TABLE lh_chat ADD COLUMN user_id INT NOT NULL DEFAULT 0, ADD COLUMN dep_id INT NOT NULL DEFAULT 0, ADD COLUMN status INT NOT NULL DEFAULT 1');
+    $pdo->exec('UPDATE lh_chat SET user_id=IF(MOD(id,5)=0,0,MOD(id,16)+1), dep_id=MOD(id,5), status=IF(MOD(id,7)=0,2,IF(MOD(id,11)=0,4,1))');
+    echo json_encode(array('scope_seeded'=>true),JSON_THROW_ON_ERROR).PHP_EOL;
+    exit(0);
+}
+
+if ($mode === 'scoped-worker') {
+    if ($pdo->query('SELECT DATABASE()')->fetchColumn() !== 'koshop_bench') throw new RuntimeException('Unexpected scope benchmark database');
+    $worker=max(0,(int)(getenv('KOSHOP_BENCH_WORKER')?:0));
+    $chatCount=max(1000,(int)(getenv('KOSHOP_BENCH_CHATS')?:100000));
+    $iterations=max(1,min(5,(int)(getenv('KOSHOP_BENCH_ITERATIONS')?:2)));
+    if ((int)$pdo->query('SELECT COUNT(*) FROM lh_chat')->fetchColumn()!==$chatCount) throw new RuntimeException('Unexpected scoped fixture size');
+    $operatorId=($worker%16)+1;
+    $operator=array('id'=>$operatorId,'all_departments'=>0,'departments'=>array($operatorId%4+1),
+        'allow_open_remote'=>$operatorId%2===0,'allow_open_closed'=>$operatorId%3===0);
+    // Mixed cursors preserve an average of one unread buyer message per
+    // chat, not one in every chat: mod 4 = 0 has zero, mod 4 = 3 has two,
+    // and the message-ID/timestamp branches have one. Count from the known
+    // seed independently of the grouped SQL and the candidate scope.
+    $expected=0;
+    for($id=1;$id<=$chatCount;$id++){
+        $tuple=(object)array('user_id'=>$id%5===0?0:$id%16+1,'dep_id'=>$id%5,'status'=>$id%7===0?2:($id%11===0?4:1));
+        if(koshopOperatorContextCanReadChat($tuple,$operator)) {
+            $expected += $id % 4 === 0 ? 0 : ($id % 4 === 3 ? 2 : 1);
+        }
+    }
+    $samples=array();
+    for($i=0;$i<$iterations;$i++){
+        $started=hrtime(true);
+        $count=koshopComputeOperatorUnreadAggregate($pdo,$operator,$operatorId);
+        $elapsed=(hrtime(true)-$started)/1000000;
+        if($count!==$expected)throw new RuntimeException('Scoped unread semantic mismatch: operator='.$operatorId.', actual='.var_export($count,true).', expected='.$expected);
+        $samples[]=array('elapsed_ms'=>round($elapsed,3),'unread_count'=>$count);
+    }
+    echo json_encode(array('worker'=>$worker,'dataset_chats'=>$chatCount,'operator_id'=>$operatorId,'expected'=>$expected,'samples'=>$samples),JSON_THROW_ON_ERROR).PHP_EOL;
+    exit(0);
+}
+
 if ($mode === 'full-worker') {
     $chatCount = max(1000, (int)(getenv('KOSHOP_BENCH_CHATS') ?: 10000));
     $targetChats = max(1000, min($chatCount, (int)(getenv('KOSHOP_BENCH_FULL_CHATS') ?: $chatCount)));
@@ -495,7 +538,7 @@ if ($mode === 'cached-single-worker') {
     exit(0);
 }
 
-if ($mode !== 'worker') throw new RuntimeException('Mode must be seed, verify-cursors, reset-cache, verify-cache, mix-cursors, worker, full-worker, single-worker, or cached-single-worker.');
+if ($mode !== 'worker') throw new RuntimeException('Mode must be seed, verify-cursors, reset-cache, verify-cache, mix-cursors, worker, full-worker, single-worker, cached-single-worker, scope-seed, or scoped-worker.');
 
 $chatCount = max(1000, (int)(getenv('KOSHOP_BENCH_CHATS') ?: 10000));
 $worker = max(0, (int)(getenv('KOSHOP_BENCH_WORKER') ?: 0));
