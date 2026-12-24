@@ -125,6 +125,8 @@ jobs:
           php -l apps/koshop-seller-console/tests/public-buyer-media-upload-recovery.php
           php -l third_party/live-helper-chat/lhc_web/modules/lhcron/koshop_media_uploads.php
           php -l apps/koshop-seller-console/tests/seller-media-upload-reconciliation.php
+          php -l scripts/verify-lhc-upload-durability.php
+          php -l scripts/test-verify-lhc-upload-durability.php
 
       - name: Run pagination regression
         env:
@@ -157,6 +159,7 @@ jobs:
           php apps/koshop-seller-console/tests/lhc-db-version-migration-gate.php
           php scripts/test-verify-lhc-release-schema.php
           php scripts/test-verify-lhc-upload-parity.php
+          php scripts/test-verify-lhc-upload-durability.php
           php apps/koshop-seller-console/tests/public-buyer-media-upload-recovery.php
           php apps/koshop-seller-console/tests/legacy-last-messages.php
           php apps/koshop-seller-console/tests/history-conversations.php
