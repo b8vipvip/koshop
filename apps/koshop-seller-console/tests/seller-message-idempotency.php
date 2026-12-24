@@ -440,3 +440,36 @@ catch(KoshopIdempotencyException $e){idempotencyCheck($e->httpStatus===403,'Chan
 idempotencyCheck($cardWrites===3,'Wrong selection or authority never writes another card');
 idempotencyCheck(strpos($source,'koshopSellerReplyAuthorizer($c, $operatorId, $orderProof),$cardIntent)')!==false,'Production card route must pass selected intent and existing locked authorization together');
 echo "PASS seller card selected intent replay across mutable metadata and current operator/buyer scope.\n";
+
+foreach ([1234567890123456,true,[],null,' request-id-00000001',"request-id-00000001\n"] as $invalid) {
+    try{koshopRequireIdempotencyKey($invalid);throw new RuntimeException('A malformed seller request ID was normalized');}
+    catch(KoshopIdempotencyException $e){idempotencyCheck($e->httpStatus===400,'Malformed seller ID returns 400');}
+}
+$caseDb=new PDO('sqlite::memory:',null,null,[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]);
+$caseDb->exec('CREATE TABLE lh_msg (id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER NOT NULL, msg TEXT NOT NULL,user_id INTEGER NOT NULL)');
+$caseDb->exec('CREATE TABLE lh_chat (id INTEGER PRIMARY KEY,user_id INTEGER NOT NULL,dep_id INTEGER NOT NULL,status INTEGER NOT NULL)');
+$caseDb->exec("INSERT INTO lh_chat VALUES (7,8,1,1)");
+$caseDb->exec("CREATE TABLE lh_koshop_message_idempotency (id INTEGER PRIMARY KEY AUTOINCREMENT,chat_id INTEGER NOT NULL,action TEXT NOT NULL,request_id TEXT COLLATE NOCASE NOT NULL,payload_hash TEXT NOT NULL,message_id INTEGER NOT NULL DEFAULT 0,response_json TEXT,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL,UNIQUE(chat_id,action,request_id))");
+ezcDbInstance::$db=$caseDb;
+$caseWrites=0;
+$caseCreate=function()use($caseDb,&$caseWrites){
+    $caseWrites++;
+    $caseDb->exec("INSERT INTO lh_msg(chat_id,msg,user_id) VALUES(7,'case fixture',8)");
+    return ['ok'=>true,'message'=>['id'=>(int)$caseDb->lastInsertId(),'content'=>'case fixture']];
+};
+$key='Case-sensitive-seller-01';$alias=strtolower($key);
+$caseHash=koshopSellerReplyPayloadHash('text',['content'=>'case fixture']);
+koshopExecuteIdempotentSellerReply(7,'text',$key,$caseHash,$caseCreate);
+foreach([null,8] as $operator){
+    try{koshopGetSellerReplyStatus(7,'text',$alias,$operator);throw new RuntimeException('Another seller key was reported committed');}
+    catch(KoshopIdempotencyException $e){idempotencyCheck($e->httpStatus===409,'Case-insensitive seller key collision must fail closed');}
+}
+try{koshopGetSellerReplyStatus(7,'text',$alias,9);throw new RuntimeException('Wrong operator learned request state');}
+catch(KoshopIdempotencyException $e){idempotencyCheck($e->httpStatus===404,'Authorization precedes collision disclosure');}
+try{koshopExecuteIdempotentSellerReply(7,'text',$alias,$caseHash,$caseCreate);throw new RuntimeException('Case alias replayed another seller result');}
+catch(KoshopIdempotencyException $e){idempotencyCheck($e->httpStatus===409,'Case alias cannot acknowledge or dispatch');}
+idempotencyCheck($caseWrites===1&&koshopGetSellerReplyStatus(7,'text',$key,8)['status']==='committed','Exact seller key remains committed');
+$replay=koshopExecuteIdempotentSellerReply(7,'text',$key,$caseHash,$caseCreate);
+idempotencyCheck(!empty($replay['idempotentReplay'])&&$caseWrites===1,'Exact request still replays');
+ezcDbInstance::$db=$db;
+echo "PASS exact seller request token and legacy collation collision protection.\n";
