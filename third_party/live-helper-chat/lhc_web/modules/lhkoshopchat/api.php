@@ -345,7 +345,7 @@ function koshopGetSellerReplyStatus($chatId, $kind, $requestId, $operatorId = nu
             );
             $stmt->execute(array((string)$kind,(string)$requestId,(int)$chatId));
             $record = $stmt->fetch(PDO::FETCH_ASSOC);
-            if (!is_array($record) || !koshopOperatorCanReadChat((object)$record,$operatorId)) {
+            if (!is_array($record) || !koshopOperatorCanReadChat((object)$record,$operatorId,true)) {
                 throw new KoshopIdempotencyException(404,'会话不存在');
             }
             if ($record['match_request_id']===null) return array('status'=>'not_found');
@@ -442,7 +442,7 @@ function koshopSellerReplyAuthorizer($chat, $operatorId, $orderProof = null) {
         $stmt = $db->prepare('SELECT * FROM lh_chat WHERE id = ? LIMIT 1' . $lock);
         $stmt->execute(array((int)$chat->id));
         $row = $stmt->fetch(PDO::FETCH_ASSOC);
-        if (!is_array($row) || !koshopOperatorCanReadChat((object)$row, $operatorId)) {
+        if (!is_array($row) || !koshopOperatorCanReadChat((object)$row, $operatorId,true)) {
             throw new KoshopIdempotencyException(404, '会话不存在');
         }
         if (!koshopOperatorCanWriteChat((object)$row, $operatorId)) {
