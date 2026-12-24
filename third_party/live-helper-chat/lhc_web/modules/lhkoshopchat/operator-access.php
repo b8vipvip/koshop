@@ -55,8 +55,12 @@ function koshopLoadOperatorContext($operatorId) {
  * browser session. All role and department data comes from the mapped LHC user.
  */
 function koshopOperatorCanReadChat($chat, $operatorId) {
-    $operator = koshopLoadOperatorContext($operatorId);
-    if ($operator === null || !is_object($chat)) return false;
+    return koshopOperatorContextCanReadChat($chat, koshopLoadOperatorContext($operatorId));
+}
+
+/** The canonical read decision depends only on owner, department and status. */
+function koshopOperatorContextCanReadChat($chat, $operator) {
+    if (!is_array($operator) || !is_object($chat)) return false;
 
     $chatOwner = (int)($chat->user_id ?? 0);
     $departmentId = (int)($chat->dep_id ?? 0);
@@ -97,7 +101,10 @@ function koshopOperatorCanWriteChat($chat, $operatorId) {
 
 /** Filter a conversation batch before deriving any response data or counts. */
 
-function koshopBuildOperatorChatScope($operatorContext, $operatorId) {
+function koshopBuildOperatorChatScope($operatorContext, $operatorId, $alias = '') {
+    if ($alias !== '' && $alias !== 'c') throw new InvalidArgumentException('Unsupported chat scope alias');
+    $prefix = $alias === '' ? '' : $alias . '.';
+    $owner = $prefix . 'user_id'; $department = $prefix . 'dep_id'; $status = $prefix . 'status';
     $operatorId = (int)$operatorId;
     $parts = array();
     $params = array();
@@ -107,7 +114,7 @@ function koshopBuildOperatorChatScope($operatorContext, $operatorId) {
 
     if ($allDepartments) {
         if (!$allowRemote) {
-            $parts[] = '(user_id = 0 OR user_id = ?)';
+            $parts[] = '(' . $owner . ' = 0 OR ' . $owner . ' = ?)';
             $params[] = $operatorId;
         } else {
             $parts[] = '1 = 1';
@@ -116,16 +123,16 @@ function koshopBuildOperatorChatScope($operatorContext, $operatorId) {
         // LHC grants access to department-less chats, the current operator's
         // own assignments, and chats in assigned departments according to the
         // remote-chat / operator-chat permission bits.
-        $scopeParts = array('dep_id = 0', 'user_id = ?');
+        $scopeParts = array($department . ' = 0', $owner . ' = ?');
         $params[] = $operatorId;
         $departments = array_values(array_unique(array_filter(array_map('intval', (array)($operatorContext['departments'] ?? array())), function ($id) { return $id > 0; })));
         if (count($departments) > 0) {
             $placeholders = implode(',', array_fill(0, count($departments), '?'));
             if ($allowRemote) {
-                $scopeParts[] = 'dep_id IN (' . $placeholders . ')';
+                $scopeParts[] = $department . ' IN (' . $placeholders . ')';
                 $params = array_merge($params, $departments);
             } else {
-                $scopeParts[] = '(dep_id IN (' . $placeholders . ') AND (user_id = 0 OR user_id = ? OR status = ?))';
+                $scopeParts[] = '(' . $department . ' IN (' . $placeholders . ') AND (' . $owner . ' = 0 OR ' . $owner . ' = ? OR ' . $status . ' = ?))';
                 $params = array_merge($params, $departments, array($operatorId, defined('erLhcoreClassModelChat::STATUS_OPERATORS_CHAT') ? (int)constant('erLhcoreClassModelChat::STATUS_OPERATORS_CHAT') : 4));
             }
         }
@@ -133,7 +140,7 @@ function koshopBuildOperatorChatScope($operatorContext, $operatorId) {
     }
 
     if (!$allowClosed) {
-        $parts[] = 'status <> ?';
+        $parts[] = $status . ' <> ?';
         $params[] = defined('erLhcoreClassModelChat::STATUS_CLOSED_CHAT') ? (int)constant('erLhcoreClassModelChat::STATUS_CLOSED_CHAT') : 2;
     }
     return array('where' => implode(' AND ', $parts), 'params' => $params);
