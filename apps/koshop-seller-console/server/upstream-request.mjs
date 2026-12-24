@@ -72,12 +72,27 @@ export async function readTextWithTimeout(response, maxBytes = DEFAULT_UPSTREAM_
   }
 }
 
-export async function readJsonWithTimeout(response, fallback = null, maxBytes = DEFAULT_UPSTREAM_RESPONSE_BYTES) {
+// Go order and owner IDs are uint values, not IEEE-754 numbers. The
+// native JSON reviver source preserves the token before rounding. Keep
+// small integer IDs numeric; invalid or out-of-range numeric IDs are
+// explicitly invalid, never replaced with another owner's identity.
+export function nativeOrderIdReviver(key, value, context) {
+  if (!['id', 'ID', 'user_id', 'buyer_id'].includes(key) || typeof value !== 'number') return value
+  const source = context?.source
+  // Older runtimes without source support retain the existing fail-closed
+  // behavior for unsafe numbers. Never manufacture a decimal from one.
+  if (typeof source !== 'string') return Number.isSafeInteger(value) && value >= 0 ? value : null
+  if (!/^(0|[1-9][0-9]*)$/.test(source) || source.length > 20 ||
+      (source.length === 20 && source > '18446744073709551615')) return null
+  return Number.isSafeInteger(value) ? value : source
+}
+
+export async function readJsonWithTimeout(response, fallback = null, maxBytes = DEFAULT_UPSTREAM_RESPONSE_BYTES, reviver) {
   try {
     // Native Fetch responses expose a stream; keep the json() fallback for
     // compatible non-stream response implementations and empty bodies.
     return response.body&&typeof response.body.getReader==='function'
-      ? JSON.parse(await readTextWithTimeout(response,maxBytes))
+      ? JSON.parse(await readTextWithTimeout(response,maxBytes),reviver)
       : await response.json()
   } catch (error) {
     if (bodyTimedOut(error)) throw bodyTimeoutError()
