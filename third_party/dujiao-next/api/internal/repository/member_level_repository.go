@@ -1,12 +1,19 @@
 package repository
 
 import (
+	"database/sql"
 	"errors"
 	"time"
 
 	"github.com/dujiao-next/internal/models"
 
 	"gorm.io/gorm"
+)
+
+var (
+	ErrMemberLevelRankConflict = errors.New("member level rank conflict")
+	ErrMemberLevelProtectedDefault = errors.New("member level is default")
+	ErrMemberLevelInactiveDefault = errors.New("default level must be active")
 )
 
 // MemberLevelRepository 会员等级数据访问接口
@@ -107,20 +114,35 @@ func (r *GormMemberLevelRepository) ListAllActive() ([]models.MemberLevel, error
 
 func (r *GormMemberLevelRepository) Create(level *models.MemberLevel) error {
 	if level == nil { return errors.New("member level required") }
-	return r.db.Transaction(func(tx *gorm.DB) error {
+	if level.IsDefault && !level.IsActive { return ErrMemberLevelInactiveDefault }
+	active := level.IsActive
+	err := r.db.Transaction(func(tx *gorm.DB) error {
+		txRepo := r.WithTx(tx)
+		if err := txRepo.checkRank(level); err != nil { return err }
 		if level.IsDefault {
-			if err := r.WithTx(tx).ClearDefault(0); err != nil { return err }
+			if err := txRepo.ClearDefault(0); err != nil { return err }
 		}
-		return tx.Create(level).Error
-	})
+		if err := tx.Create(level).Error; err != nil { return err }
+		// GORM's bool default:true fills a false zero value on Create.
+		// Honor the explicitly resolved API value before transaction commit.
+		if !active {
+			if err := tx.Model(&models.MemberLevel{}).Where("id = ?", level.ID).UpdateColumn("is_active", false).Error; err != nil { return err }
+		}
+		return nil
+	}, &sql.TxOptions{Isolation: sql.LevelSerializable})
+	if err == nil { level.IsActive = active }
+	return err
 }
 
 func (r *GormMemberLevelRepository) Update(level *models.MemberLevel) error {
 	if level == nil || level.ID == 0 { return gorm.ErrRecordNotFound }
+	if level.IsDefault && !level.IsActive { return ErrMemberLevelInactiveDefault }
 	now := time.Now()
 	err := r.db.Transaction(func(tx *gorm.DB) error {
+		txRepo := r.WithTx(tx)
+		if err := txRepo.checkRank(level); err != nil { return err }
 		if level.IsDefault {
-			if err := r.WithTx(tx).ClearDefault(level.ID); err != nil { return err }
+			if err := txRepo.ClearDefault(level.ID); err != nil { return err }
 		}
 		// Do not use Save: its zero-row fallback can recreate a deleted level.
 		result := tx.Model(&models.MemberLevel{}).Where("id = ?", level.ID).Updates(map[string]interface{}{
@@ -132,13 +154,28 @@ func (r *GormMemberLevelRepository) Update(level *models.MemberLevel) error {
 		if result.Error != nil { return result.Error }
 		if result.RowsAffected != 1 { return gorm.ErrRecordNotFound }
 		return nil
-	})
+	}, &sql.TxOptions{Isolation: sql.LevelSerializable})
 	if err == nil { level.UpdatedAt = now }
 	return err
 }
 
+// checkRank runs inside the same serializable transaction as the write.
+func (r *GormMemberLevelRepository) checkRank(level *models.MemberLevel) error {
+	if !level.IsActive { return nil }
+	existing, err := r.GetActiveBySortOrder(level.SortOrder, level.ID)
+	if err != nil { return err }
+	if existing != nil { return ErrMemberLevelRankConflict }
+	return nil
+}
+
 func (r *GormMemberLevelRepository) Delete(id uint) error {
-	return r.db.Delete(&models.MemberLevel{}, id).Error
+	result := r.db.Where("id = ? AND is_default = ?", id, false).Delete(&models.MemberLevel{})
+	if result.Error != nil { return result.Error }
+	if result.RowsAffected == 1 { return nil }
+	current, err := r.GetByID(id)
+	if err != nil { return err }
+	if current != nil && current.IsDefault { return ErrMemberLevelProtectedDefault }
+	return gorm.ErrRecordNotFound
 }
 
 func (r *GormMemberLevelRepository) List(filter MemberLevelListFilter) ([]models.MemberLevel, int64, error) {

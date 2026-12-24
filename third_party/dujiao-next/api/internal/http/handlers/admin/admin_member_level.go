@@ -81,6 +81,8 @@ func (h *Handler) CreateMemberLevel(c *gin.Context) {
 			shared.RespondError(c, response.CodeBadRequest, "error.member_level_slug_exists", nil)
 		case errors.Is(err, service.ErrMemberLevelSortOrderUsed):
 			shared.RespondError(c, response.CodeBadRequest, "error.member_level_sort_order_used", nil)
+		case errors.Is(err, service.ErrMemberLevelInactiveDefault):
+			shared.RespondError(c, response.CodeBadRequest, "error.member_level_default_inactive", nil)
 		default:
 			shared.RespondError(c, response.CodeInternal, "error.member_level_create_failed", err)
 		}
@@ -132,6 +134,8 @@ func (h *Handler) UpdateMemberLevel(c *gin.Context) {
 			shared.RespondError(c, response.CodeBadRequest, "error.member_level_slug_exists", nil)
 		case errors.Is(err, service.ErrMemberLevelSortOrderUsed):
 			shared.RespondError(c, response.CodeBadRequest, "error.member_level_sort_order_used", nil)
+		case errors.Is(err, service.ErrMemberLevelInactiveDefault):
+			shared.RespondError(c, response.CodeBadRequest, "error.member_level_default_inactive", nil)
 		case errors.Is(err, service.ErrMemberLevelNotFound):
 			shared.RespondError(c, response.CodeNotFound, "error.member_level_not_found", nil)
 		default:
