@@ -61,18 +61,110 @@ function koshopVerifyBuyerIdentity($authorization = null) {
  * Only the identity verified against Dujiao may be used for public order access.
  * An empty stored identity may be bound once; a different stored identity is denied.
  */
+function koshopPublicCanonicalIdentity($value) {
+    if ($value === null || $value === '') return '';
+    if ((!is_string($value) && !is_int($value)) || preg_match('/^[1-9][0-9]*$/D', (string)$value) !== 1) return null;
+    return (string)$value;
+}
+
 function koshopPublicOrderUserId($variables, $identity) {
-    $verifiedId = trim((string)($identity['id'] ?? ''));
-    if ($verifiedId === '') {
-        return '';
-    }
-
-    $storedId = trim((string)($variables['koshop_user_id'] ?? ''));
-    if ($storedId !== '' && !hash_equals($storedId, $verifiedId)) {
-        return '';
-    }
-
+    $verifiedId = koshopPublicCanonicalIdentity($identity['id'] ?? null);
+    $storedId = koshopPublicCanonicalIdentity($variables['koshop_user_id'] ?? null);
+    if ($verifiedId === null || $verifiedId === '' || $storedId === null
+        || ($storedId !== '' && !hash_equals($storedId, $verifiedId))) return '';
     return $verifiedId;
+}
+
+/** Inspect both current variables and a legacy KoShop identifier if present. */
+function koshopPublicOrderRowIdentity($row) {
+    $raw = $row['chat_variables'] ?? null;
+    $variables = ($raw === null || $raw === '') ? array() : json_decode((string)$raw, true);
+    if (!is_array($variables) || ($raw !== null && $raw !== '' && substr(ltrim((string)$raw), 0, 1) !== '{')) {
+        throw new RuntimeException('Conversation variables are invalid');
+    }
+    $identifier = $row['identifier'] ?? null;
+    $legacy = null;
+    if (is_string($identifier) && strpos($identifier, 'koshop:') === 0) {
+        $decoded = base64_decode(substr($identifier, 7), true);
+        $legacy = $decoded === false ? null : json_decode($decoded, true);
+        if (!is_array($legacy) || substr(ltrim((string)$decoded), 0, 1) !== '{') {
+            return array('allowed'=>false, 'variables'=>$variables, 'legacy'=>null, 'id'=>'');
+        }
+    }
+    $stored = koshopPublicCanonicalIdentity($variables['koshop_user_id'] ?? null);
+    $fallback = koshopPublicCanonicalIdentity($legacy['koshop_user_id'] ?? null);
+    $allowed = $stored !== null && $fallback !== null
+        && ($stored === '' || $fallback === '' || hash_equals($stored, $fallback));
+    return array('allowed'=>$allowed, 'variables'=>$variables, 'legacy'=>$legacy,
+        'id'=>$allowed ? ($stored !== '' ? $stored : $fallback) : '');
+}
+
+/**
+ * Bind a verified account once and update only its order summary. Compare
+ * exact current row bytes (including session hash and any legacy identifier)
+ * so concurrent contexts cannot rebind a chat or overwrite read/flag state.
+ */
+function koshopPublicBindOrderIdentity(PDO $db, $chat, $sessionHash, $identity, $orderCount = null) {
+    $verified = koshopPublicCanonicalIdentity($identity['id'] ?? null);
+    $driver = $db->getAttribute(PDO::ATTR_DRIVER_NAME);
+    $read = $db->prepare('SELECT * FROM lh_chat WHERE id = ? LIMIT 1');
+    for ($attempt = 0; $attempt < 3; $attempt++) {
+        $read->execute(array((int)$chat->id));
+        $row = $read->fetch(PDO::FETCH_ASSOC);
+        if (!is_array($row) || !is_string($sessionHash) || $sessionHash === ''
+            || !hash_equals((string)($row['hash'] ?? ''), $sessionHash)) {
+            throw new KoshopPublicIdempotencyException(403, '会话无效');
+        }
+        $state = koshopPublicOrderRowIdentity($row);
+        $variables = $state['variables'];
+        $chat->chat_variables = (string)($row['chat_variables'] ?? '');
+        if (!$state['allowed'] || $verified === null || $verified === ''
+            || ($state['id'] !== '' && !hash_equals($state['id'], $verified))
+            || ($orderCount !== null && $state['id'] !== $verified)) {
+            return array('id'=>'', 'variables'=>$variables);
+        }
+        $next = $variables;
+        $next['koshop_user_id'] = $verified;
+        $next['koshop_identity_verified'] = 1;
+        if ($orderCount !== null) $next['koshop_order_count'] = max(0, (int)$orderCount);
+        $legacy = $state['legacy'];
+        $nextLegacy = $legacy;
+        if ($legacy !== null) {
+            $nextLegacy['koshop_user_id'] = $verified;
+            $nextLegacy['koshop_identity_verified'] = 1;
+            if ($orderCount !== null && array_key_exists('koshop_order_count', $legacy)) {
+                $nextLegacy['koshop_order_count'] = max(0, (int)$orderCount);
+            }
+        }
+        if ($next === $variables && $nextLegacy === $legacy) return array('id'=>$verified, 'variables'=>$variables);
+        $encoded = json_encode($next, JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES|JSON_THROW_ON_ERROR);
+        $sets = array('chat_variables = ?');
+        $params = array($encoded);
+        $newIdentifier = null;
+        if ($nextLegacy !== $legacy) {
+            $newIdentifier = 'koshop:' . base64_encode(json_encode($nextLegacy, JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES|JSON_THROW_ON_ERROR));
+            $sets[] = 'identifier = ?';
+            $params[] = $newIdentifier;
+        }
+        $where = array('id = ?');
+        $params[] = (int)$chat->id;
+        foreach (array('hash','chat_variables','identifier') as $column) {
+            if (!array_key_exists($column, $row)) continue;
+            if ($row[$column] === null) $where[] = $column . ' IS NULL';
+            else {
+                $where[] = $driver === 'mysql' ? 'BINARY ' . $column . ' = BINARY ?' : $column . ' COLLATE BINARY = ?';
+                $params[] = $row[$column];
+            }
+        }
+        $write = $db->prepare('UPDATE lh_chat SET ' . implode(', ', $sets) . ' WHERE ' . implode(' AND ', $where));
+        $write->execute($params);
+        if ($write->rowCount() === 1) {
+            $chat->chat_variables = $encoded;
+            if ($newIdentifier !== null) $chat->identifier = $newIdentifier;
+            return array('id'=>$verified, 'variables'=>$next);
+        }
+    }
+    throw new RuntimeException('Conversation identity changed concurrently; retry');
 }
 
 /**
