@@ -1,11 +1,9 @@
 package service
 
 import (
-	"context"
 	"errors"
 	"time"
 
-	"github.com/dujiao-next/internal/cache"
 	"github.com/dujiao-next/internal/config"
 	"github.com/dujiao-next/internal/models"
 	"github.com/dujiao-next/internal/repository"
@@ -285,14 +283,13 @@ func (s *AuthService) ChangePassword(adminID uint, oldPassword, newPassword stri
 		return err
 	}
 
-	admin.PasswordHash = hashedPassword
-	now := time.Now()
-	admin.TokenVersion++
-	admin.TokenInvalidBefore = &now
-	if err := s.adminRepo.Update(admin); err != nil {
+	ok, err := s.adminRepo.UpdatePasswordIfCurrent(admin.ID, admin.TokenVersion, hashedPassword, time.Now())
+	if err != nil {
 		return err
 	}
-	_ = cache.SetAdminAuthState(context.Background(), cache.BuildAdminAuthState(admin))
+	if !ok {
+		return ErrInvalidPassword
+	}
 	return nil
 }
 
