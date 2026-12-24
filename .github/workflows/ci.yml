@@ -130,6 +130,7 @@ jobs:
         env:
           KOSHOP_TEST_BUYER_READ_MYSQL: '1'
           KOSHOP_TEST_INDEX_MYSQL: '1'
+          KOSHOP_TEST_SCHEMA_MYSQL: '1'
         run: |
           php apps/koshop-seller-console/tests/conversation-pagination-metadata.php
           php apps/koshop-seller-console/tests/message-history-pagination.php
@@ -153,6 +154,7 @@ jobs:
           php apps/koshop-seller-console/tests/seller-message-idempotency.php
           php apps/koshop-seller-console/tests/seller-media-upload-reconciliation.php
           php apps/koshop-seller-console/tests/lhc-db-version-migration-gate.php
+          php scripts/test-verify-lhc-release-schema.php
           php apps/koshop-seller-console/tests/public-buyer-media-upload-recovery.php
           php apps/koshop-seller-console/tests/legacy-last-messages.php
           php apps/koshop-seller-console/tests/history-conversations.php
