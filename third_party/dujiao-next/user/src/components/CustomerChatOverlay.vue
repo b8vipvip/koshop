@@ -82,7 +82,7 @@
             </div>
           </div>
 
-          <div v-if="picker" class="mb-2 max-h-72 overflow-y-auto rounded-xl bg-white p-3 shadow"><b>{{picker==='products'?'选择商品':'选择订单'}}</b><button v-for="x in choices" :key="x.id" class="mt-2 block w-full rounded-lg bg-slate-100 p-3 text-left" @click="sendCard(x)" :disabled="sendingCard || (picker==='orders' && x.amount == null)"><b>{{picker==='products'?x.title:x.orderNo}}</b><p>{{picker==='products'?'¥'+x.price:(x.productTitle+' · '+(x.amount == null ? '金额暂不可用' : '¥'+x.amount)+' · '+x.statusText)}}</p></button><button v-if="picker==='orders' && nextOrderPickerPage!==null" type="button" :disabled="loadingOrderPickerPage || sendingCard" class="mt-2 w-full rounded-lg bg-slate-100 p-2 text-sm" @click="loadMoreOrderChoices">{{ loadingOrderPickerPage?'加载中…':'加载更多订单' }}</button></div>
+          <div v-if="picker" class="mb-2 max-h-72 overflow-y-auto rounded-xl bg-white p-3 shadow"><b>{{picker==='products'?'选择商品':'选择订单'}}</b><button v-for="x in choices" :key="x.id" class="mt-2 block w-full rounded-lg bg-slate-100 p-3 text-left" @click="sendCard(x)" :disabled="sendingCard || (picker==='orders' && x.amount == null)"><b>{{picker==='products'?x.title:x.orderNo}}</b><p>{{picker==='products'?'¥'+x.price:(x.productTitle+' · '+(x.amount == null ? '金额暂不可用' : '¥'+x.amount)+' · '+x.statusText)}}</p></button><p v-if="picker==='orders' && choices.length===0" class="mt-2 text-sm text-slate-500">{{nextOrderPickerPage===null?'暂无可发送的订单':'当前页没有可发送的订单，可继续加载下一页'}}</p><button v-if="picker==='orders' && nextOrderPickerPage!==null" type="button" :disabled="loadingOrderPickerPage || sendingCard" class="mt-2 w-full rounded-lg bg-slate-100 p-2 text-sm" @click="loadMoreOrderChoices">{{ loadingOrderPickerPage?'加载中…':'加载更多订单' }}</button></div>
 
           <div v-if="more" class="mb-2 rounded-xl bg-white p-3 shadow-[0_-2px_12px_rgba(0,0,0,.06)]">
             <div class="grid grid-cols-4 gap-3 text-center">
@@ -271,7 +271,12 @@ const baseTools = [
   { name: '文件', icon: '📁' }
 ]
 
-const tools=computed(()=>baseTools.filter(x=>x.name!=='商品'||context.value.product).filter(x=>x.name!=='订单'||context.value.hasOrders))
+// Context's bounded order summary is only a hint, not permission to
+// open the picker: an empty/sparse first page or transient context failure
+// must not hide the paginated lookup. The server still verifies the
+// current buyer identity and ownership for every requested page/card.
+const canOpenOrderPicker=computed(()=>Boolean(auth.isAuthenticated&&auth.user?.id))
+const tools=computed(()=>baseTools.filter(x=>x.name!=='商品'||context.value.product).filter(x=>x.name!=='订单'||canOpenOrderPicker.value))
 const emojis = ['😀','😃','😄','😁','😆','😂','😊','😍','😘','😎','😭','😡','👍','👎','🙏','🎉','❤️']
 
 const camera = ref<HTMLInputElement>()
@@ -911,7 +916,7 @@ function validateOrderPickerPage(data:any,page:number){
   return data
 }
 async function openPicker(kind:string){
-  if (!['products','orders'].includes(kind)) return
+  if (!['products','orders'].includes(kind) || kind==='orders'&&!canOpenOrderPicker.value) return
   resetPicker()
   const generation=pickerGeneration
   const isCurrent = captureChatOperation(true)
