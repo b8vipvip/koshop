@@ -250,7 +250,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { affiliateAPI, type AffiliateCommissionData, type AffiliateDashboardData, type AffiliateWithdrawData } from '../../api'
 import {
@@ -263,10 +263,12 @@ import {
   AFFILIATE_WITHDRAW_STATUS_REJECTED,
 } from '../../constants/affiliate'
 import { useAppStore } from '../../stores/app'
+import { useUserAuthStore } from '../../stores/userAuth'
 import { pageAlertClass, type PageAlert } from '../../utils/alerts'
 
 const { t } = useI18n()
 const appStore = useAppStore()
+const userAuthStore = useUserAuthStore()
 
 const loading = ref(true)
 const opening = ref(false)
@@ -299,6 +301,36 @@ const withdrawForm = reactive({
   account: '',
 })
 
+let accountEpoch = 0
+let formEpoch = 0
+let mounted = false
+let disposed = false
+let dashboardOwner: symbol | null = null
+let commissionOwner: symbol | null = null
+let withdrawOwner: symbol | null = null
+let initializeOwner: symbol | null = null
+watch(() => [withdrawForm.amount, withdrawForm.channel, withdrawForm.account], () => { formEpoch++ }, { flush: 'sync' })
+const captureAffiliateView = () => {
+  const generation = accountEpoch
+  const token = userAuthStore.token
+  return () => !disposed && !!token && token === userAuthStore.token
+    && token === localStorage.getItem('user_token') && generation === accountEpoch
+}
+const invalidateAffiliateView = () => {
+  accountEpoch++
+  dashboardOwner = commissionOwner = withdrawOwner = initializeOwner = null
+  dashboard.value = null
+  commissions.value = []
+  withdraws.value = []
+  Object.assign(commissionsPagination, { page: 1, page_size: 20, total: 0, total_page: 1 })
+  Object.assign(withdrawsPagination, { page: 1, page_size: 20, total: 0, total_page: 1 })
+  loading.value = commissionsLoading.value = withdrawsLoading.value = false
+  panelAlert.value = null
+  withdrawForm.amount = ''
+  withdrawForm.channel = ''
+  withdrawForm.account = ''
+}
+
 const channelOptions = computed(() => {
   const channels = appStore.config?.affiliate?.withdraw_channels
   if (!Array.isArray(channels)) return []
@@ -326,11 +358,16 @@ const formatDate = (raw?: string) => {
 }
 
 const loadDashboard = async () => {
+  const scope = captureAffiliateView()
+  if (!scope()) return
+  const owner = Symbol()
+  dashboardOwner = owner
+  const current = () => scope() && dashboardOwner === owner
   try {
     const response = await affiliateAPI.dashboard()
-    dashboard.value = response.data.data || null
+    if (current()) dashboard.value = response.data.data || null
   } catch (err: any) {
-    panelAlert.value = {
+    if (current()) panelAlert.value = {
       level: 'error',
       message: err?.message || t('personalCenter.affiliate.errors.loadFailed'),
     }
@@ -338,64 +375,94 @@ const loadDashboard = async () => {
 }
 
 const loadCommissions = async (page = 1) => {
+  const scope = captureAffiliateView()
+  if (!scope() || !Number.isSafeInteger(page) || page < 1) return
+  const owner = Symbol()
+  commissionOwner = owner
+  const current = () => scope() && commissionOwner === owner
   commissionsLoading.value = true
   try {
     const response = await affiliateAPI.commissions({
       page,
       page_size: commissionsPagination.page_size,
     })
-    commissions.value = response.data.data || []
+    if (!current()) return
+    commissions.value = Array.isArray(response.data.data) ? response.data.data : []
     Object.assign(commissionsPagination, response.data.pagination || commissionsPagination)
   } catch {
-    commissions.value = []
+    if (current()) commissions.value = []
   } finally {
-    commissionsLoading.value = false
+    if (current()) { commissionOwner = null; commissionsLoading.value = false }
   }
 }
 
 const loadWithdraws = async (page = 1) => {
+  const scope = captureAffiliateView()
+  if (!scope() || !Number.isSafeInteger(page) || page < 1) return
+  const owner = Symbol()
+  withdrawOwner = owner
+  const current = () => scope() && withdrawOwner === owner
   withdrawsLoading.value = true
   try {
     const response = await affiliateAPI.withdraws({
       page,
       page_size: withdrawsPagination.page_size,
     })
-    withdraws.value = response.data.data || []
+    if (!current()) return
+    withdraws.value = Array.isArray(response.data.data) ? response.data.data : []
     Object.assign(withdrawsPagination, response.data.pagination || withdrawsPagination)
   } catch {
-    withdraws.value = []
+    if (current()) withdraws.value = []
   } finally {
-    withdrawsLoading.value = false
+    if (current()) { withdrawOwner = null; withdrawsLoading.value = false }
   }
 }
 
 const reloadOpenedData = async () => {
-  if (!dashboard.value?.opened) return
+  if (!captureAffiliateView()() || !dashboard.value?.opened) return
   await Promise.all([loadCommissions(1), loadWithdraws(1)])
 }
 
 const initialize = async () => {
+  const scope = captureAffiliateView()
+  if (!scope()) return
+  const owner = Symbol()
+  initializeOwner = owner
+  const current = () => scope() && initializeOwner === owner
   loading.value = true
   panelAlert.value = null
-  await appStore.loadConfig()
-  await loadDashboard()
-  await reloadOpenedData()
-  loading.value = false
+  try {
+    await appStore.loadConfig()
+    if (!current()) return
+    await loadDashboard()
+    if (current()) await reloadOpenedData()
+  } catch (err: any) {
+    if (current()) panelAlert.value = {
+      level: 'error',
+      message: err?.message || t('personalCenter.affiliate.errors.loadFailed'),
+    }
+  } finally {
+    if (current()) { initializeOwner = null; loading.value = false }
+  }
 }
 
 const openAffiliate = async () => {
+  const current = captureAffiliateView()
+  if (!current() || opening.value || loading.value || dashboard.value?.opened) return
   opening.value = true
   panelAlert.value = null
   try {
     await affiliateAPI.open()
+    if (!current()) return
     await loadDashboard()
+    if (!current()) return
     await reloadOpenedData()
-    panelAlert.value = {
+    if (current()) panelAlert.value = {
       level: 'success',
       message: t('personalCenter.affiliate.openSuccess'),
     }
   } catch (err: any) {
-    panelAlert.value = {
+    if (current()) panelAlert.value = {
       level: 'error',
       message: err?.message || t('personalCenter.affiliate.errors.openFailed'),
     }
@@ -405,6 +472,8 @@ const openAffiliate = async () => {
 }
 
 const handleApplyWithdraw = async () => {
+  const current = captureAffiliateView()
+  if (!current() || submittingWithdraw.value || !dashboard.value?.opened) return
   panelAlert.value = null
   if (!withdrawForm.amount.trim()) {
     panelAlert.value = {
@@ -428,6 +497,7 @@ const handleApplyWithdraw = async () => {
     return
   }
 
+  const form = formEpoch
   submittingWithdraw.value = true
   try {
     await affiliateAPI.applyWithdraw({
@@ -435,15 +505,18 @@ const handleApplyWithdraw = async () => {
       channel: withdrawForm.channel.trim(),
       account: withdrawForm.account.trim(),
     })
-    withdrawForm.amount = ''
-    withdrawForm.account = ''
+    if (!current()) return
+    if (form === formEpoch) {
+      withdrawForm.amount = ''
+      withdrawForm.account = ''
+    }
     panelAlert.value = {
       level: 'success',
       message: t('personalCenter.affiliate.withdrawSuccess'),
     }
     await Promise.all([loadDashboard(), loadWithdraws(1)])
   } catch (err: any) {
-    panelAlert.value = {
+    if (current()) panelAlert.value = {
       level: 'error',
       message: err?.message || t('personalCenter.affiliate.errors.withdrawFailed'),
     }
@@ -453,15 +526,16 @@ const handleApplyWithdraw = async () => {
 }
 
 const copyPromotionUrl = async () => {
-  if (!dashboard.value?.affiliate_code || !promotionUrl.value || promotionUrl.value === '-') return
+  const current = captureAffiliateView()
+  if (!current() || !dashboard.value?.affiliate_code || !promotionUrl.value || promotionUrl.value === '-') return
   try {
     await navigator.clipboard.writeText(promotionUrl.value)
-    panelAlert.value = {
+    if (current()) panelAlert.value = {
       level: 'success',
       message: t('personalCenter.affiliate.copySuccess'),
     }
   } catch {
-    panelAlert.value = {
+    if (current()) panelAlert.value = {
       level: 'error',
       message: t('personalCenter.affiliate.errors.copyFailed'),
     }
@@ -498,7 +572,17 @@ const withdrawStatusClass = (status?: string) => {
   return 'theme-badge-neutral'
 }
 
+watch(() => userAuthStore.token, () => {
+  invalidateAffiliateView()
+  if (mounted) void initialize()
+}, { flush: 'sync' })
 onMounted(() => {
-  initialize()
+  mounted = true
+  void initialize()
+})
+onUnmounted(() => {
+  mounted = false
+  disposed = true
+  invalidateAffiliateView()
 })
 </script>
