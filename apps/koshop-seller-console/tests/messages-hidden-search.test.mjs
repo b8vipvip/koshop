@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import { stripTypeScriptTypes } from 'node:module'
 import test from 'node:test'
 import { computed, createRenderer, h, onBeforeUnmount, onMounted, ref } from 'vue'
-import {conversationRefreshPlan,canLoadMoreConversations,isConversationScanLimited} from '../src/utils/conversation-list.mjs'
+import {conversationRefreshPlan,canLoadMoreConversations,isConversationScanLimited,validateLiveConversationPage} from '../src/utils/conversation-list.mjs'
 
 test('hiding the inbox cancels the pending keyword, and returning fetches the current keyword once', async () => {
   const source = fs.readFileSync(new URL('../src/pages/MessagesPage.vue', import.meta.url), 'utf8')
@@ -22,10 +22,11 @@ test('hiding the inbox cancels the pending keyword, and returning fetches the cu
   const fetch = async url => {
     const query = new URL(url, 'http://localhost').searchParams
     calls.push([query.get('keyword'), document.hidden, query.get('poll')])
-    return { ok: true, json: async () => ({ ok: true, items: [] }) }
+    const size=Number(query.get('pageSize'))
+    return {ok:true,json:async()=>({ok:true,items:[],pagination:{page:1,pageSize:size,total:0,availableTotal:0,candidateLimit:size,truncated:false}})}
   }
   const setup = new Function('ref', 'computed', 'onMounted', 'onBeforeUnmount', 'h', 'document', 'window',
-    'clearTimeout', 'clearInterval', 'fetch', 'performance', 'conversationRefreshPlan', 'canLoadMoreConversations', 'isConversationScanLimited',
+    'clearTimeout', 'clearInterval', 'fetch', 'performance', 'conversationRefreshPlan', 'canLoadMoreConversations', 'isConversationScanLimited','validateLiveConversationPage',
     stripTypeScriptTypes(source) + `\nreturn () => h('input', { onInput: value => { keyword.value = value; scheduleSearch() } })`)
   let input
   const renderer = createRenderer({
@@ -41,7 +42,7 @@ test('hiding the inbox cancels the pending keyword, and returning fetches the cu
     patchProp(_node, key, _prev, value) { if (key === 'onInput') input = value },
   })
   const app = renderer.createApp({ setup: () => setup(ref, computed, onMounted, onBeforeUnmount, h, document, window,
-    handle => timeouts.delete(handle), handle => intervals.delete(handle), fetch, { now:()=>now }, conversationRefreshPlan, canLoadMoreConversations, isConversationScanLimited) })
+    handle => timeouts.delete(handle), handle => intervals.delete(handle), fetch, { now:()=>now }, conversationRefreshPlan, canLoadMoreConversations, isConversationScanLimited,validateLiveConversationPage) })
   const settle = () => new Promise(setImmediate)
   const visibility = hidden => { document.hidden = hidden; listeners.get('visibilitychange')() }
   app.mount({})

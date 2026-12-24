@@ -148,3 +148,13 @@ test('history temporary availability error keeps the last authorized page and cu
  assert.equal(f.timers.size,0)
  assert.equal(f.state.tip.value,'暂不可用')
 })
+
+test('malformed conversation row presentation fields must never turn a history response into a render failure',()=>{
+ const page=historyPage([10],10,false)
+ page.items[0].buyerName=123
+ assert.equal(validateHistoryPage(page),null)
+ page.items[0]={id:10,buyerName:'fixture',avatar:'',unreadCount:0,isOnline:false}
+ assert.equal(validateHistoryPage(page).items[0].id,10)
+ page.items[0].isOnline='false'
+ assert.equal(validateHistoryPage(page),null)
+})

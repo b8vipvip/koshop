@@ -38,3 +38,53 @@ export function conversationRefreshPlan({background=false,displayLimit=100,tab='
   if(background&&expanded&&now-lastExpandedAt<10000)return null
   return {pageSize:limit,poll:background&&!expanded,expanded}
 }
+
+const record = value => value !== null && typeof value === 'object' && !Array.isArray(value)
+const nonNegativeInt = value => Number.isSafeInteger(value) && value >= 0
+
+function exactConversationId(value) {
+  const id = typeof value === 'string' && /^[1-9][0-9]*$/.test(value) ? Number(value) : value
+  return Number.isSafeInteger(id) && id > 0 ? id : null
+}
+
+/** Shared presentation boundary for live and historical rows. Older
+ * compatible responses may omit optional display fields, but a present
+ * malformed value must not enter the list or break its rendering. */
+export function isConversationSnapshotItem(item) {
+  if (!record(item) || !Object.hasOwn(item,'id') || exactConversationId(item.id) === null) return false
+  for (const key of ['buyerName','buyerAvatar','avatar','buyerEmail','buyerPhone','lastMessage','lastMessageAt','source']) {
+    if (Object.hasOwn(item,key) && typeof item[key] !== 'string') return false
+  }
+  for (const key of ['unread','isOnline','isStarred','isPinned','hasOrders','hasProduct','lastMessageTruncated']) {
+    if (Object.hasOwn(item,key) && typeof item[key] !== 'boolean') return false
+  }
+  for (const key of ['lastMessageTime','lastMessageId','unreadCount','orderCount']) {
+    if (Object.hasOwn(item,key) && !nonNegativeInt(item[key])) return false
+  }
+  if (Object.hasOwn(item,'status') && !['closed','pending','active'].includes(item.status)) return false
+  return true
+}
+
+/** The live list replaces its entire authorized window. A nominal 200 must
+ * prove that the returned page and metadata correspond to this request,
+ * otherwise retain the last verified snapshot and retry the same window. */
+export function validateLiveConversationPage(data,plan) {
+  const size=plan?.pageSize,poll=plan?.poll
+  if (!Number.isSafeInteger(size)||size<100||size>500||typeof poll!=='boolean'||(poll&&size!==100)) return null
+  if (!record(data)||data.ok!==true||!Array.isArray(data.items)||data.items.length>size||!record(data.pagination)) return null
+  const p=data.pagination
+  if (p.page!==1||p.pageSize!==size||!nonNegativeInt(p.total)||!nonNegativeInt(p.availableTotal)||
+      !Number.isSafeInteger(p.candidateLimit)||p.candidateLimit<size||p.candidateLimit>500||
+      (poll&&p.candidateLimit!==100)||p.availableTotal>p.candidateLimit||typeof p.truncated!=='boolean'||
+      data.items.length!==Math.min(size,p.availableTotal)) return null
+  // The global total may legitimately change in parallel with a snapshot.
+  // Do not enforce total >= availableTotal across independent DB reads.
+  const seen=new Set()
+  for (const item of data.items) {
+    if (!isConversationSnapshotItem(item)) return null
+    const id=exactConversationId(item.id)
+    if (seen.has(id)) return null
+    seen.add(id)
+  }
+  return {items:data.items,pageSize:size,availableTotal:p.availableTotal,candidateLimit:p.candidateLimit,truncated:p.truncated}
+}
