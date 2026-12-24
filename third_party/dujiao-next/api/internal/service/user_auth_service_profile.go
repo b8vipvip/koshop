@@ -102,32 +102,30 @@ func (s *UserAuthService) UpdateProfile(userID uint, nickname, locale *string) (
 		return nil, ErrNotFound
 	}
 
-	updated := false
+	var newNickname, newLocale *string
 	if nickname != nil {
-		trimmed := strings.TrimSpace(*nickname)
-		if trimmed != "" {
-			user.DisplayName = trimmed
-			updated = true
+		if trimmed := strings.TrimSpace(*nickname); trimmed != "" {
+			newNickname = &trimmed
 		}
 	}
-
 	if locale != nil {
-		trimmed := strings.TrimSpace(*locale)
-		if trimmed != "" {
-			user.Locale = trimmed
-			updated = true
+		if trimmed := strings.TrimSpace(*locale); trimmed != "" {
+			newLocale = &trimmed
 		}
 	}
-
-	if !updated {
+	if newNickname == nil && newLocale == nil {
 		return nil, ErrProfileEmpty
 	}
-
-	user.UpdatedAt = time.Now()
-	if err := s.userRepo.Update(user); err != nil {
-		return nil, err
+	ok, err := s.userRepo.UpdateProfileIfCurrent(user.ID, user.TokenVersion, newNickname, newLocale, time.Now())
+	if err != nil { return nil, err }
+	if !ok { return nil, ErrInvalidCredentials }
+	current, err := s.userRepo.GetByID(user.ID)
+	if err != nil { return nil, err }
+	if current == nil { return nil, ErrNotFound }
+	if current.TokenVersion != user.TokenVersion || strings.ToLower(current.Status) != constants.UserStatusActive {
+		return nil, ErrInvalidCredentials
 	}
-	return user, nil
+	return current, nil
 }
 
 // SendChangeEmailCode 发送更换邮箱验证码
@@ -219,14 +217,16 @@ func (s *UserAuthService) ChangeEmail(userID uint, newEmail, oldCode, newCode st
 		return nil, err
 	}
 
-	now := time.Now()
-	user.Email = normalized
-	user.EmailVerifiedAt = &now
-	user.UpdatedAt = now
-	if err := s.userRepo.Update(user); err != nil {
-		return nil, err
+	ok, err := s.userRepo.ChangeEmailIfCurrent(user.ID, user.TokenVersion, user.Email, normalized, time.Now())
+	if err != nil { return nil, err }
+	if !ok { return nil, ErrEmailChangeInvalid }
+	current, err := s.userRepo.GetByID(user.ID)
+	if err != nil { return nil, err }
+	if current == nil { return nil, ErrNotFound }
+	if current.Email != normalized || current.TokenVersion != user.TokenVersion || strings.ToLower(current.Status) != constants.UserStatusActive {
+		return nil, ErrEmailChangeInvalid
 	}
-	return user, nil
+	return current, nil
 }
 
 // GetUserByID 获取用户信息
@@ -276,18 +276,15 @@ func (s *UserAuthService) ensureTelegramVirtualEmailState(user *models.User) err
 	if user == nil || !telegramidentity.IsPlaceholderEmail(user.Email) {
 		return nil
 	}
-	updated := false
-	if user.EmailVerifiedAt != nil {
-		user.EmailVerifiedAt = nil
-		updated = true
-	}
-	if !user.PasswordSetupRequired {
-		user.PasswordSetupRequired = true
-		updated = true
-	}
-	if !updated {
+	if user.EmailVerifiedAt == nil && user.PasswordSetupRequired {
 		return nil
 	}
-	user.UpdatedAt = time.Now()
-	return s.userRepo.Update(user)
+	now := time.Now()
+	ok, err := s.userRepo.NormalizeVirtualEmailIfCurrent(user.ID, user.TokenVersion, user.Email, now)
+	if err != nil { return err }
+	if !ok { return ErrInvalidCredentials }
+	user.EmailVerifiedAt = nil
+	user.PasswordSetupRequired = true
+	user.UpdatedAt = now
+	return nil
 }

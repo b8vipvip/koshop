@@ -626,6 +626,8 @@ func (h *Handler) UpdateUserProfile(c *gin.Context) {
 		switch {
 		case errors.Is(err, service.ErrProfileEmpty):
 			shared.RespondError(c, response.CodeBadRequest, "error.profile_empty", nil)
+		case errors.Is(err, service.ErrInvalidCredentials):
+			shared.RespondError(c, response.CodeUnauthorized, "error.login_invalid", nil)
 		case errors.Is(err, service.ErrNotFound):
 			shared.RespondError(c, response.CodeNotFound, "error.user_not_found", nil)
 		default:
