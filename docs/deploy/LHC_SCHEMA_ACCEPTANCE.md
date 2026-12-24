@@ -26,7 +26,9 @@ pass that existing PDO object. The selected connection must be the intended LHC
 database and have permission for SHOW metadata and the fixed read-only checks.
 
 It verifies the required DB_VERSION marker exactly once, InnoDB base chat,
-message and config tables, full KoShop-owned table column/engine/primary
+message, config, users and department tables, minimum native columns required
+by current chat/read/authorization (including session hash and department
+read-only marker), full KoShop-owned table column/engine/primary
 contracts, exact full BTREE unread/idempotency/media indexes, exact `utf8mb4_bin` request-token collation in both ledger and media manifests, and the internal
 unread cache singleton. A missing, malformed or unreadable check is false.
 Report only the aggregate JSON check names and booleans. A false result requires

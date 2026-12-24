@@ -19,11 +19,36 @@ function koshopVerifyLhcReleaseSchema($db, $comparisonKey = null) {
         return $stmt;
     };
     // Transactional sends depend on the base chat/message tables as well as ledger.
-    foreach (array('lh_chat','lh_msg','lh_chat_config') as $table) {
+    foreach (array('lh_chat','lh_msg','lh_chat_config','lh_users','lh_userdep') as $table) {
         $run('engine_' . $table, static function() use($query,$table) {
             $row = $query("SHOW TABLE STATUS WHERE Name = '" . $table . "'")->fetch(PDO::FETCH_ASSOC);
             $row = is_array($row) ? array_change_key_case($row, CASE_LOWER) : array();
             return strtolower((string)($row['engine'] ?? '')) === 'innodb';
+        });
+    }
+    // Validate the minimum native LHC columns referenced by KoShop's
+    // send/read/authorization paths. In particular, the native chat table
+    // intentionally has no required SQL identifier column. This is not a
+    // substitute for the upstream updater's complete schema validation.
+    $requiredNativeColumns = array(
+        'lh_chat'=>array('id','nick','status','user_id','dep_id','hash','time','user_status','last_msg_id','last_op_msg_time','support_informed','chat_variables','has_unread_messages','has_unread_op_messages'),
+        'lh_msg'=>array('id','chat_id','user_id','time','msg','meta_msg','name_support','del_st'),
+        'lh_chat_config'=>array('identifier','value','type','hidden','explain'),
+        'lh_users'=>array('id','username','disabled','all_departments','cache_version','chat_nickname'),
+        'lh_userdep'=>array('id','user_id','dep_id','ro')
+    );
+    foreach ($requiredNativeColumns as $table=>$required) {
+        $run('native_columns_'.$table,static function()use($query,$table,$required){
+            $rows=$query('SHOW COLUMNS FROM `'.$table.'`')->fetchAll(PDO::FETCH_ASSOC);
+            if(!is_array($rows))return false;
+            $present=array();
+            foreach($rows as $row){
+                if(!is_array($row))return false;
+                $row=array_change_key_case($row,CASE_LOWER);
+                if(!is_string($row['field']??null)||$row['field']==='')return false;
+                $present[]=$row['field'];
+            }
+            return count(array_diff($required,$present))===0;
         });
     }
     foreach (array('lh_koshop_message_idempotency','lh_koshop_media_uploads','lh_koshop_unread_cache') as $table) {
