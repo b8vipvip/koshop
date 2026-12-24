@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia'
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
+import type { Ref } from 'vue'
 import { memberLevelAPI, userOrderAPI, userProfileAPI } from '../api'
 import type {
     ChangeEmailPayload,
@@ -53,6 +54,46 @@ export const useUserProfileStore = defineStore('user-profile', () => {
 
     const profileError = ref('')
     const securityError = ref('')
+
+    // Pinia stores outlive personal-center routes. Invalidate private cache
+    // and work synchronously on auth transitions, even if a response already
+    // passed the API client's dispatch-time token gate before the transition.
+    let accountEpoch = 0
+    const privateOwners = new Map<Ref<boolean>, symbol>()
+    const privateFlags = [loadingProfile, savingProfile, loadingOrders, loadingLoginLogs,
+        loadingTelegramBinding, bindingTelegram, unbindingTelegram, sendingCode, changingEmail, changingPassword]
+
+    watch(() => userAuthStore.token, () => {
+        accountEpoch++
+        privateOwners.clear()
+        profile.value = null
+        recentOrders.value = []
+        ordersTotal.value = 0
+        recentLoginLogs.value = []
+        telegramBinding.value = null
+        profileError.value = ''
+        securityError.value = ''
+        for (const flag of privateFlags) flag.value = false
+        // memberLevels is public catalog data, not account-owned.
+    }, { flush: 'sync' })
+
+    const beginPrivateOperation = (flag: Ref<boolean>) => {
+        const token = userAuthStore.token
+        if (!token) return null
+        const epoch = accountEpoch
+        const owner = Symbol()
+        privateOwners.set(flag, owner)
+        flag.value = true
+        const isCurrent = () => epoch === accountEpoch && token === userAuthStore.token && privateOwners.get(flag) === owner
+        return {
+            isCurrent,
+            finish: () => {
+                if (!isCurrent()) return
+                privateOwners.delete(flag)
+                flag.value = false
+            },
+        }
+    }
 
     const displayName = computed(() => {
         if (profile.value?.nickname && profile.value.nickname.trim() !== '') {
@@ -112,176 +153,209 @@ export const useUserProfileStore = defineStore('user-profile', () => {
     }
 
     const loadProfile = async () => {
-        loadingProfile.value = true
+        const operation = beginPrivateOperation(loadingProfile)
+        if (!operation) return false
         clearProfileError()
         try {
             const response = await userProfileAPI.current()
+            if (!operation.isCurrent()) return false
             const data = response.data.data
             profile.value = data
             userAuthStore.syncUserProfile(data)
             return true
         } catch (error) {
+            if (!operation.isCurrent()) return false
             profile.value = null
             profileError.value = normalizeErrorMessage(error, '加载个人资料失败')
             return false
         } finally {
-            loadingProfile.value = false
+            operation.finish()
         }
     }
 
     const saveProfile = async (payload: UpdateUserProfilePayload) => {
-        savingProfile.value = true
+        const operation = beginPrivateOperation(savingProfile)
+        if (!operation) return false
         clearProfileError()
         try {
             const response = await userProfileAPI.updateProfile(payload)
+            if (!operation.isCurrent()) return false
             const data = response.data.data
             profile.value = data
             userAuthStore.syncUserProfile(data)
             return true
         } catch (error) {
+            if (!operation.isCurrent()) return false
             profileError.value = normalizeErrorMessage(error, '保存个人资料失败')
             return false
         } finally {
-            savingProfile.value = false
+            operation.finish()
         }
     }
 
     const sendChangeEmailCode = async (payload: SendChangeEmailCodePayload) => {
-        sendingCode.value = true
+        const operation = beginPrivateOperation(sendingCode)
+        if (!operation) return false
         clearSecurityError()
         try {
             await userProfileAPI.sendChangeEmailCode(payload)
+            if (!operation.isCurrent()) return false
             return true
         } catch (error) {
+            if (!operation.isCurrent()) return false
             securityError.value = normalizeErrorMessage(error, '发送验证码失败')
             return false
         } finally {
-            sendingCode.value = false
+            operation.finish()
         }
     }
 
     const changeEmail = async (payload: ChangeEmailPayload) => {
-        changingEmail.value = true
+        const operation = beginPrivateOperation(changingEmail)
+        if (!operation) return false
         clearSecurityError()
         try {
             const response = await userProfileAPI.changeEmail(payload)
+            if (!operation.isCurrent()) return false
             const data = response.data.data
             profile.value = data
             userAuthStore.syncUserProfile(data)
             return true
         } catch (error) {
+            if (!operation.isCurrent()) return false
             securityError.value = normalizeErrorMessage(error, '更换邮箱失败')
             return false
         } finally {
-            changingEmail.value = false
+            operation.finish()
         }
     }
 
     const changePassword = async (payload: ChangeUserPasswordPayload) => {
-        changingPassword.value = true
+        const operation = beginPrivateOperation(changingPassword)
+        if (!operation) return false
         clearSecurityError()
         try {
             await userProfileAPI.changePassword(payload)
+            if (!operation.isCurrent()) return false
             return true
         } catch (error) {
+            if (!operation.isCurrent()) return false
             securityError.value = normalizeErrorMessage(error, '修改密码失败')
             return false
         } finally {
-            changingPassword.value = false
+            operation.finish()
         }
     }
 
     const loadRecentOrders = async (limit = 5) => {
-        loadingOrders.value = true
+        const operation = beginPrivateOperation(loadingOrders)
+        if (!operation) return false
         try {
             const response = await userOrderAPI.list({ page: 1, page_size: limit })
+            if (!operation.isCurrent()) return false
             const data = response.data.data
             recentOrders.value = Array.isArray(data) ? (data as PersonalOrderSummary[]) : []
             ordersTotal.value = response.data.pagination?.total ?? recentOrders.value.length
             return true
         } catch {
+            if (!operation.isCurrent()) return false
             recentOrders.value = []
             ordersTotal.value = 0
             return false
         } finally {
-            loadingOrders.value = false
+            operation.finish()
         }
     }
 
 
     const loadRecentLoginLogs = async (limit = 5) => {
-        loadingLoginLogs.value = true
+        const operation = beginPrivateOperation(loadingLoginLogs)
+        if (!operation) return false
         try {
             const response = await userProfileAPI.loginLogs({ page: 1, page_size: limit })
+            if (!operation.isCurrent()) return false
             const data = response.data.data
             recentLoginLogs.value = Array.isArray(data) ? (data as UserLoginLogItem[]) : []
             return true
         } catch {
+            if (!operation.isCurrent()) return false
             recentLoginLogs.value = []
             return false
         } finally {
-            loadingLoginLogs.value = false
+            operation.finish()
         }
     }
 
     const loadTelegramBinding = async () => {
-        loadingTelegramBinding.value = true
+        const operation = beginPrivateOperation(loadingTelegramBinding)
+        if (!operation) return false
         clearSecurityError()
         try {
             const response = await userProfileAPI.getTelegramBinding()
+            if (!operation.isCurrent()) return false
             telegramBinding.value = response.data.data || { bound: false }
             return true
         } catch (error) {
+            if (!operation.isCurrent()) return false
             telegramBinding.value = null
             securityError.value = normalizeErrorMessage(error, '加载 Telegram 绑定信息失败')
             return false
         } finally {
-            loadingTelegramBinding.value = false
+            operation.finish()
         }
     }
 
     const bindTelegram = async (payload: TelegramAuthPayload) => {
-        bindingTelegram.value = true
+        const operation = beginPrivateOperation(bindingTelegram)
+        if (!operation) return false
         clearSecurityError()
         try {
             const response = await userProfileAPI.bindTelegram(payload)
+            if (!operation.isCurrent()) return false
             telegramBinding.value = response.data.data || { bound: true }
             return true
         } catch (error) {
+            if (!operation.isCurrent()) return false
             securityError.value = normalizeErrorMessage(error, '绑定 Telegram 失败')
             return false
         } finally {
-            bindingTelegram.value = false
+            operation.finish()
         }
     }
 
     const bindTelegramMiniApp = async (initData: string) => {
-        bindingTelegram.value = true
+        const operation = beginPrivateOperation(bindingTelegram)
+        if (!operation) return false
         clearSecurityError()
         try {
             const response = await userProfileAPI.bindTelegramMiniApp({ init_data: initData })
+            if (!operation.isCurrent()) return false
             telegramBinding.value = response.data.data || { bound: true }
             return true
         } catch (error) {
+            if (!operation.isCurrent()) return false
             securityError.value = normalizeErrorMessage(error, '绑定 Telegram 失败')
             return false
         } finally {
-            bindingTelegram.value = false
+            operation.finish()
         }
     }
 
     const unbindTelegram = async () => {
-        unbindingTelegram.value = true
+        const operation = beginPrivateOperation(unbindingTelegram)
+        if (!operation) return false
         clearSecurityError()
         try {
             await userProfileAPI.unbindTelegram()
+            if (!operation.isCurrent()) return false
             telegramBinding.value = { bound: false }
             return true
         } catch (error) {
+            if (!operation.isCurrent()) return false
             securityError.value = normalizeErrorMessage(error, '解绑 Telegram 失败')
             return false
         } finally {
-            unbindingTelegram.value = false
+            operation.finish()
         }
     }
 
