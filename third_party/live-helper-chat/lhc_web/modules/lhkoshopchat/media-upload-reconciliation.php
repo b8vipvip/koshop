@@ -32,6 +32,55 @@ function koshopMediaUploadGuardName($uploadId)
     return '.koshop-media-' . (string)$uploadId . '.guard';
 }
 
+function koshopSyncMediaDirectory($directory, $failureMessage)
+{
+    // Windows PHP streams do not expose directory fsync. Linux deployments
+    // must sync the directory entry in addition to individual file contents.
+    if (PHP_OS_FAMILY === 'Windows') return;
+    $handle = @fopen($directory, 'r');
+    if ($handle === false) throw new RuntimeException($failureMessage);
+    try {
+        if (!@fsync($handle)) throw new RuntimeException($failureMessage);
+    } finally {
+        fclose($handle);
+    }
+}
+
+/**
+ * Confirm the moved primary media and any successfully moved thumbnail
+ * before message persistence. A failure must be handled by the existing
+ * manifest recovery path; this function never deletes or rewrites data.
+ */
+function koshopSyncStoredMediaUpload($uploadDir, $fileName, $thumbnailName = null)
+{
+    $directory = is_string($uploadDir) && is_dir($uploadDir) ? realpath($uploadDir) : false;
+    if ($directory === false) throw new RuntimeException('Unable to persist uploaded media directory');
+    if (!koshopSafeMediaUploadFilename($fileName)) throw new RuntimeException('Invalid stored media filename');
+    foreach (array($fileName, $thumbnailName) as $name) {
+        if ($name === null) continue;
+        if (!koshopSafeMediaUploadFilename($name)) throw new RuntimeException('Invalid stored media filename');
+        $path = $directory . DIRECTORY_SEPARATOR . $name;
+        clearstatcache(true, $path);
+        if (is_link($path) || !is_file($path)) throw new RuntimeException('Stored media file is unavailable');
+        $handle = @fopen($path, 'rb');
+        if ($handle === false) throw new RuntimeException('Unable to open stored media file for sync');
+        try {
+            $opened = fstat($handle);
+            clearstatcache(true, $path);
+            $current = @lstat($path);
+            if (!is_array($opened) || !is_array($current)
+                || ($opened['mode'] & 0170000) !== 0100000 || ($current['mode'] & 0170000) !== 0100000
+                || $opened['dev'] !== $current['dev'] || $opened['ino'] !== $current['ino']
+                || $opened['size'] <= 0 || !@fsync($handle)) {
+                throw new RuntimeException('Unable to persist uploaded media file');
+            }
+        } finally {
+            fclose($handle);
+        }
+    }
+    koshopSyncMediaDirectory($directory, 'Unable to persist uploaded media directory');
+}
+
 function koshopRegisterMediaUpload(PDO $db, $chatId, $requestId, $fileName, $thumbnailName = null, $now = null, $uploadDir = null)
 {
     // A manifest must be durable before caller moves any uploaded files.
@@ -56,15 +105,7 @@ function koshopRegisterMediaUpload(PDO $db, $chatId, $requestId, $fileName, $thu
         // On the Linux deployment, sync the directory entry as well as the
         // bytes. File fsync alone does not make a newly created name durable.
         // Windows does not expose directory fsync through PHP's file stream.
-        if (PHP_OS_FAMILY !== 'Windows') {
-            $directoryHandle = @fopen($directory, 'r');
-            if ($directoryHandle === false) throw new RuntimeException('Unable to persist media upload storage guard directory');
-            try {
-                if (!@fsync($directoryHandle)) throw new RuntimeException('Unable to persist media upload storage guard directory');
-            } finally {
-                fclose($directoryHandle);
-            }
-        }
+        koshopSyncMediaDirectory($directory, 'Unable to persist media upload storage guard directory');
     } catch (Throwable $e) {
         if (is_resource($guardHandle)) fclose($guardHandle);
         @unlink($guardPath);

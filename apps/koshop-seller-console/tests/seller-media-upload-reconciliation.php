@@ -454,8 +454,56 @@ foreach(['api.php','public.php'] as $route){
  $hash=strpos($source,"hash_file('sha256',", $check);
  $manifest=strpos($source,'koshopRegisterMediaUpload(', $check);
  mediaReconcileCheck($check!==false&&$hash>$check&&$manifest>$hash,'Actual '.$route.' validates before hashing and manifest creation');
+ $move=strpos($source,'move_uploaded_file(', $manifest);
+ $sync=strpos($source,'koshopSyncStoredMediaUpload(', $move);
+ $persist=strpos($source,$route==='api.php'?'koshopAutoAcceptChat(':'koshopPersistPublicMediaUpload(', $move);
+ mediaReconcileCheck($move>$manifest&&$sync>$move&&$persist>$sync,
+     'Actual '.$route.' must sync moved media bytes before committing the message');
+
 }
 echo "PASS multipart shape, actual uploaded file/size/MIME and controlled failure before durable manifest.\n";
+
+// Actual temporary file sync, invalid path rejection, and a fault on the
+// optional thumbnail demonstrate that sync failure cannot be mistaken for
+// confirmed storage before either route enters its message-persistence step.
+$syncDir=sys_get_temp_dir().'/koshop-media-sync-'.bin2hex(random_bytes(8));mkdir($syncDir,0700);
+try{
+    $primary=str_repeat('a',40).'.mp4';$thumb=str_repeat('b',40).'.jpg';
+    $syncDb=new PDO('sqlite::memory:',null,null,[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]);
+    $syncDb->exec('CREATE TABLE lh_koshop_media_uploads(id INTEGER PRIMARY KEY AUTOINCREMENT,upload_id TEXT UNIQUE,chat_id INTEGER,request_id TEXT,file_name TEXT,thumbnail_name TEXT,state INTEGER,created_at INTEGER,updated_at INTEGER)');
+    $syncId=koshopRegisterMediaUpload($syncDb,7,'payload-sync-failure',$primary,$thumb,1000,$syncDir);
+    file_put_contents($syncDir.'/'.$primary,'fixture-video');file_put_contents($syncDir.'/'.$thumb,'fixture-thumb');
+    koshopSyncStoredMediaUpload($syncDir,$primary,$thumb);
+    mediaReconcileCheck(file_get_contents($syncDir.'/'.$primary)==='fixture-video','File sync preserves primary bytes');
+    foreach (array('missing.jpg','../fixture.jpg',str_repeat('c',40).'.png') as $invalid) {
+        $failed=false;
+        try{koshopSyncStoredMediaUpload($syncDir,$invalid);}catch(RuntimeException $e){$failed=true;}
+        mediaReconcileCheck($failed,'Invalid/missing media paths cannot be confirmed durable');
+    }
+    if (PHP_OS_FAMILY!=='Windows') {
+        $symlink=str_repeat('d',40).'.jpg';
+        symlink($syncDir.'/'.$thumb,$syncDir.'/'.$symlink);
+        $failed=false;try{koshopSyncStoredMediaUpload($syncDir,$symlink);}catch(RuntimeException $e){$failed=true;}
+        mediaReconcileCheck($failed,'Symlink must not be synced as a manifest-owned media file');
+        unlink($syncDir.'/'.$symlink);
+    }
+    $mediaSource=file_get_contents($lhcRoot.'/modules/lhkoshopchat/media-upload-reconciliation.php');
+    eval('namespace KoshopMediaPayloadSyncFailure; use \PDO; use \RuntimeException; use \Throwable; '
+        . 'function fsync($handle){$uri=\stream_get_meta_data($handle)["uri"]??"";if(str_ends_with($uri,".jpg"))return false;return \fsync($handle);} '
+        . substr($mediaSource,strlen('<?php')));
+    $failed=false;
+    try{\KoshopMediaPayloadSyncFailure\koshopSyncStoredMediaUpload($syncDir,$primary,$thumb);}catch(RuntimeException $e){$failed=true;}
+    mediaReconcileCheck($failed,'Thumbnail physical sync failure cannot be reported as durable media');
+    mediaReconcileCheck(is_file($syncDir.'/'.$primary)&&is_file($syncDir.'/'.$thumb),'Sync failure itself does not delete guarded files; existing recovery owns deletion');
+    mediaReconcileCheck(koshopMediaUploadState($syncDb,$syncId)===0,'Sync failure cannot attach the upload manifest');
+    mediaReconcileCheck(koshopRecoverFailedMediaUpload($syncDb,$syncDir,$syncId),'Verified pending upload can recover after a physical sync failure');
+    mediaReconcileCheck(koshopMediaUploadState($syncDb,$syncId)===null&&!file_exists($syncDir.'/'.$primary)&&!file_exists($syncDir.'/'.$thumb),'Recovery removes only the guarded failed payload and manifest');
+}finally{
+    foreach(glob($syncDir.'/*')?:array() as $path)@unlink($path);
+    rmdir($syncDir);
+}
+echo "PASS media payload physical sync and route commit ordering.\n";
+
 
 class MediaRegisterFaultDb extends PDO {
     public string $fault='';
