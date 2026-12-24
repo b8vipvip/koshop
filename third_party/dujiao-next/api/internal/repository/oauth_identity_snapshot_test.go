@@ -56,7 +56,7 @@ func TestOAuthUnbindRetiresCredentialVersionAndRemovesOnlyCurrentBinding(t *test
 	user:=&models.User{Email:"unbind@example.invalid",PasswordHash:"synthetic",Status:constants.UserStatusActive}
 	if err:=db.Create(user).Error;err!=nil{t.Fatal(err)}
 	identity:=&models.UserOAuthIdentity{UserID:user.ID,Provider:"telegram",ProviderUserID:"synthetic-unbind"}
-	if err:=repo.Create(identity).Error;err!=nil{t.Fatal(err)}
+	if err:=repo.Create(identity);err!=nil{t.Fatal(err)}
 	if ok,err:=repo.DeleteIfCurrent(identity,user);err!=nil||!ok{t.Fatal("current unbind failed")}
 	current,err:=repo.GetByProviderUserID(identity.Provider,identity.ProviderUserID)
 	if err!=nil||current!=nil{t.Fatal("identity not removed")}
