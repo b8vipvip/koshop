@@ -8,10 +8,11 @@ import (
 
     "github.com/dujiao-next/internal/constants"
     "github.com/dujiao-next/internal/models"
+    "github.com/dujiao-next/internal/testsupport"
 )
 
 func TestCIPostgresOAuthCreateSingleBinding(t *testing.T) {
-    db := setupCIPostgresAuthority(t, &models.User{}, &models.UserOAuthIdentity{})
+    db := testsupport.OpenIsolatedPostgres(t, &models.User{}, &models.UserOAuthIdentity{})
     repo := NewUserOAuthIdentityRepository(db)
     user := &models.User{Email: "ci-create@example.invalid", PasswordHash: "synthetic", Status: constants.UserStatusActive}
     if err := db.Create(user).Error; err != nil { t.Fatal(err) }
@@ -34,7 +35,7 @@ func TestCIPostgresOAuthCreateSingleBinding(t *testing.T) {
 }
 
 func TestCIPostgresChannelTelemetryAndRotation(t *testing.T) {
-    db := setupCIPostgresAuthority(t, &models.ChannelClient{})
+    db := testsupport.OpenIsolatedPostgres(t, &models.ChannelClient{})
     repo := NewChannelClientRepository(db)
     row := &models.ChannelClient{Name:"ci",ChannelType:"telegram",ChannelKey:"ci-synthetic-key",ChannelSecret:"ci-synthetic-ciphertext",Status:1}
     if err := repo.Create(row); err != nil { t.Fatal(err) }
