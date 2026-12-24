@@ -1,4 +1,4 @@
-import { userApi } from './client'
+import { api, userApi } from './client'
 import type { CreatePaymentPayload } from './types'
 
 export const userOrderAPI = {
@@ -13,16 +13,17 @@ export const userOrderAPI = {
     downloadFulfillment: (orderNo: string) => userApi.get(`/orders/${encodeURIComponent(orderNo)}/fulfillment/download`, { blob: true }),
 }
 
+// Guest order proof is independent of the registered buyer's bearer token.
 export const guestOrderAPI = {
-    preview: (data: any) => userApi.post('/guest/orders/preview', data),
-    create: (data: any) => userApi.post('/guest/orders', data),
-    createAndPay: (data: any) => userApi.post('/guest/orders/create-and-pay', data),
-    list: (params: any) => userApi.get('/guest/orders', { params }),
-    detail: (orderNo: string, params: any, options?: any) => userApi.get(`/guest/orders/${encodeURIComponent(orderNo)}`, { params, ...(options || {}) }),
-    downloadFulfillment: (orderNo: string, params: any) => userApi.get(`/guest/orders/${encodeURIComponent(orderNo)}/fulfillment/download`, { params, blob: true }),
-    createPayment: (data: any) => userApi.post('/guest/payments', data),
-    capturePayment: (id: number, data: any) => userApi.post(`/guest/payments/${id}/capture`, data),
-    latestPayment: (params: any) => userApi.get('/guest/payments/latest', { params, silentBusinessError: true }),
+    preview: (data: any) => api.post('/guest/orders/preview', data),
+    create: (data: any) => api.post('/guest/orders', data),
+    createAndPay: (data: any) => api.post('/guest/orders/create-and-pay', data),
+    list: (params: any) => api.get('/guest/orders', { params }),
+    detail: (orderNo: string, params: any, options?: any) => api.get(`/guest/orders/${encodeURIComponent(orderNo)}`, { params, ...(options || {}) }),
+    downloadFulfillment: (orderNo: string, params: any) => api.get(`/guest/orders/${encodeURIComponent(orderNo)}/fulfillment/download`, { params, blob: true }),
+    createPayment: (data: any) => api.post('/guest/payments', data),
+    capturePayment: (id: number, data: any) => api.post(`/guest/payments/${id}/capture`, data),
+    latestPayment: (params: any) => api.get('/guest/payments/latest', { params, silentBusinessError: true }),
 }
 
 export const paymentAPI = {
