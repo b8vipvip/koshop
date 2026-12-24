@@ -95,9 +95,10 @@ func (r *telegramUserRepoStub) Create(identity *models.UserOAuthIdentity) error 
 	return nil
 }
 
-func (r *telegramUserRepoStub) Update(identity *models.UserOAuthIdentity) error {
-	return nil
-}
+func (r *telegramUserRepoStub) UpdateProfileIfCurrent(before, next *models.UserOAuthIdentity) (bool,error) { return false,nil }
+func (r *telegramUserRepoStub) IsCurrent(before *models.UserOAuthIdentity) (bool,error) { return false,nil }
+func (r *telegramUserRepoStub) MoveIfCurrent(before,next *models.UserOAuthIdentity,previous,target *models.User) (bool,error) { return false,nil }
+func (r *telegramUserRepoStub) DeleteIfCurrent(before *models.UserOAuthIdentity) (bool,error) { return false,nil }
 
 func (r *telegramUserRepoStub) DeleteByID(id uint) error {
 	return nil
