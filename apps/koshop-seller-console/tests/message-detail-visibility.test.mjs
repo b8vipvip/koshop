@@ -165,3 +165,23 @@ test('newly loaded tail is read only after visible presentation, not when browsi
   assert.deepEqual(scrolls,[[0,2000]])
   assert.equal(calls.length,2)
 })
+
+test('historical scroll correction cannot move another conversation after rendering', async () => {
+  const file=fs.readFileSync(new URL('../src/pages/MessageDetailPage.vue',import.meta.url),'utf8')
+  const script=stripTypeScriptTypes(file.slice(file.indexOf('async function loadOlder('),file.indexOf('async function send(')))
+  const route={value:{chatId:'a'}},messages={value:[{id:11}]},hasOlder={value:true},loadingOlder={value:false},error={value:'old'}
+  const document={documentElement:{scrollHeight:1000}},scrolls=[]
+  let release, notify
+  const tickReached=new Promise(resolve=>notify=resolve)
+  const nextTick=()=>new Promise(resolve=>{release=resolve;notify()})
+  const api=new Function('route','messages','hasOlder','loadingOlder','error','document','window','clearTimeout','fetch','mergeMessages','nextTick','scrollTo','let olderController,scrollY=100;'+script+';return {loadOlder,cancel:()=>{olderController?.abort();olderController=undefined;loadingOlder.value=false}}')(
+    route,messages,hasOlder,loadingOlder,error,document,{setTimeout:()=>1},()=>{},
+    async()=>({ok:true,json:async()=>({ok:true,items:[{id:10}],pagination:{hasOlder:false}})}),
+    (old,current)=>[...old,...current],nextTick,(x,y)=>scrolls.push([x,y]))
+  const loading=api.loadOlder()
+  await tickReached
+  route.value.chatId='b';api.cancel();document.documentElement.scrollHeight=1800
+  release();await loading
+  assert.deepEqual(scrolls,[],'Old history must not scroll the new conversation')
+  assert.equal(error.value,'old','Old history must not clear the new conversation error')
+})
