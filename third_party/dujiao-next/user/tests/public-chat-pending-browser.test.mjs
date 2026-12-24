@@ -82,8 +82,8 @@ test('actual Chromium tabs coordinate buyer pending allocation and clearing',{ti
      await tab.eval("import('/pending.mjs').then(module=>{window.pendingFixture=module;return true})")
    }
    const [a,b]=tabs
-   for(const [mode,base] of [['web-locks',100],['indexeddb',200]]){
-     const opts=mode==='web-locks'?'{lockManager:navigator.locks,indexedDB}':'{indexedDB}'
+   for(const [mode,base] of [['concurrent',100],['second-batch',200]]){
+     const opts='{indexedDB}'
      for(let i=0;i<15;i++){
        const chat=base+i
        const allocate=token=>`pendingFixture.getPendingPublicChatRequestAtomic(localStorage,${chat},'text',{content:'same fixture'},()=>${JSON.stringify(token)},${opts})`
@@ -101,11 +101,13 @@ test('actual Chromium tabs coordinate buyer pending allocation and clearing',{ti
        assert.equal(records[0].requestId,next.requestId,'Late acknowledgement cannot delete a newer token')
      }
    }
-   await a.eval("(()=>{window.heldFixture=new Promise(resolve=>window.releaseFixture=resolve);return new Promise(start=>navigator.locks.request('koshop_public_chat_send:999',()=>{start(true);return window.heldFixture}))})()")
-   const cancelled=await b.eval("(async()=>{const controller=new AbortController();setTimeout(()=>controller.abort(),50);try{await pendingFixture.getPendingPublicChatRequestAtomic(localStorage,999,'text',{content:'stale'},()=>'must-not-allocate-fixture',{lockManager:navigator.locks,indexedDB,signal:controller.signal});return 'allocated'}catch(error){return error.name}})()")
+   // Keep a genuine readwrite transaction active in tab A while B waits.
+   // Continuous get requests retain the store's exclusive transaction lock.
+   await a.eval("(async()=>{const db=await new Promise((resolve,reject)=>{const open=indexedDB.open('koshop_public_chat_pending_v1',1);open.onsuccess=()=>resolve(open.result);open.onerror=reject});window.releaseFixture=false;return new Promise(start=>{const tx=db.transaction('state','readwrite'),store=tx.objectStore('state');tx.oncomplete=()=>db.close();let first=true;function pump(){const req=store.get('999');req.onsuccess=()=>{if(first){first=false;start(true)}if(!window.releaseFixture)pump()}}pump()})})()")
+   const cancelled=await b.eval("(async()=>{const controller=new AbortController();setTimeout(()=>controller.abort(),50);try{await pendingFixture.getPendingPublicChatRequestAtomic(localStorage,999,'text',{content:'stale'},()=>'must-not-allocate-fixture',{indexedDB,signal:controller.signal});return 'allocated'}catch(error){return error.name}})()")
    assert.equal(cancelled,'AbortError')
-   await a.eval('window.releaseFixture();true')
-   assert.equal((await b.eval("pendingFixture.listPendingPublicChatRequestsAtomic(localStorage,999,{lockManager:navigator.locks,indexedDB})")).length,0)
+   await a.eval('window.releaseFixture=true;true')
+   assert.equal((await b.eval("pendingFixture.listPendingPublicChatRequestsAtomic(localStorage,999,{indexedDB})")).length,0)
  }finally{
    for(const tab of tabs)tab.close()
    if(child&&!exited){child.kill('SIGTERM');await Promise.race([closed,delay(1500)]);if(!exited){child.kill('SIGKILL');await closed}}
