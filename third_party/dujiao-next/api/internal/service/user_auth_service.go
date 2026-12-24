@@ -437,12 +437,18 @@ func (s *UserAuthService) verifyCode(email, purpose, code string) (*models.Email
 	}
 
 	if strings.TrimSpace(record.Code) != strings.TrimSpace(code) {
-		_ = s.codeRepo.IncrementAttempt(record.ID)
+		if _, err := s.codeRepo.IncrementAttempt(record.ID, email, purpose, now, maxAttempts); err != nil {
+			return nil, err
+		}
 		return nil, ErrVerifyCodeInvalid
 	}
 
-	if err := s.codeRepo.MarkVerified(record.ID, now); err != nil {
+	claimed, err := s.codeRepo.MarkVerified(record.ID, email, purpose, now, maxAttempts)
+	if err != nil {
 		return nil, err
+	}
+	if !claimed {
+		return nil, ErrVerifyCodeInvalid
 	}
 	return record, nil
 }
