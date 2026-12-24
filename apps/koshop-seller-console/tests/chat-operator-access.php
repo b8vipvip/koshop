@@ -335,7 +335,7 @@ function operatorUnreadSparseFallbackFixture(PDO $db,$operatorId,$apiSource){
     }
     operatorFixture($operatorId,0,[],[],[]);
     $start=strpos($apiSource,'        $count = 0;',strpos($apiSource,"if (\$action === 'unread')"));
-    $end=strpos($apiSource,"        out(array('ok' => true, 'count' => (int)\$count));",$start);
+    $end=strpos($apiSource,"        out(array('ok' => true, 'count' => koshopUnreadCountIfCurrent(",$start);
     operatorAccessCheck($start!==false&&$end>$start,'Actual unread fallback loop exists');
     eval(substr($apiSource,$start,$end-$start));
     operatorAccessCheck($count===120,'Fully filtered first raw batch must not hide older authorized unread messages');
@@ -524,6 +524,85 @@ function verifySellerDetailReadAuthority(SellerAuthorizationFaultDb $db,$operato
 verifySellerDetailReadAuthority(new SellerAuthorizationFaultDb(),961);
 if(getenv('KOSHOP_TEST_BUYER_READ_MYSQL')==='1'){
   verifySellerDetailReadAuthority(new SellerAuthorizationFaultDb('mysql:host=127.0.0.1;port=3306;dbname=koshop_bench;charset=utf8mb4','root','root'),1961);
+}
+
+
+// Execute the actual unread route with real current user/department
+// authorization and injected results at the cache/aggregate/batch boundary.
+// No production cache, TTL or lock policy is changed by this fixture.
+function fixtureUnreadCache($db){
+    $GLOBALS['unreadRouteCalls'][]='cache';
+    if($GLOBALS['unreadRouteStage']==='cache')($GLOBALS['unreadRouteAfter'])();
+    return $GLOBALS['unreadRouteCache'];
+}
+function fixtureUnreadAggregate($db,$context,$operatorId){
+    $GLOBALS['unreadRouteCalls'][]='aggregate';
+    if($GLOBALS['unreadRouteStage']==='aggregate')($GLOBALS['unreadRouteAfter'])();
+    return $GLOBALS['unreadRouteAggregate'];
+}
+function fixtureUnreadBatch($operatorId,$beforeId,$limit){
+    $GLOBALS['unreadRouteCalls'][]='batch';
+    if($GLOBALS['unreadRouteStage']==='batch')($GLOBALS['unreadRouteAfter'])();
+    return ['rawCount'=>0,'chats'=>[],'nextBeforeId'=>null,'hasMore'=>false];
+}
+function runUnreadAuthorityFixture($operatorId,$cache,$aggregate,$stage='',?Closure $after=null){
+    global $apiSource;
+    $start=strpos($apiSource,"if (\$action === 'unread') {");
+    $end=strpos($apiSource,"if (\$action === 'conversations') {",$start);
+    operatorAccessCheck($start!==false&&$end>$start,'Actual unread route available');
+    $branch=substr($apiSource,$start,$end-$start);
+    $replace=['koshopGetCachedUnreadTotal('=>'fixtureUnreadCache(','koshopComputeOperatorUnreadAggregate('=>'fixtureUnreadAggregate(','koshopGetOperatorChatBatchPage('=>'fixtureUnreadBatch('];
+    foreach($replace as $old=>$new)operatorAccessCheck(substr_count($branch,$old)===1,'Actual unread result boundary exists: '.$old);
+    $branch=strtr($branch,$replace);
+    $GLOBALS['unreadRouteCalls']=[];$GLOBALS['unreadRouteCache']=$cache;$GLOBALS['unreadRouteAggregate']=$aggregate;
+    $GLOBALS['unreadRouteStage']=$stage;$GLOBALS['unreadRouteAfter']=$after??static function(){};
+    $action='unread';
+    try{eval($branch);throw new RuntimeException('Unread route did not return');}
+    catch(CapturedSellerEntry $e){return ['status'=>$e->status,'payload'=>$e->payload,'calls'=>$GLOBALS['unreadRouteCalls']];}
+    catch(KoshopIdempotencyException $e){return ['status'=>$e->httpStatus,'payload'=>['ok'=>false],'calls'=>$GLOBALS['unreadRouteCalls']];}
+}
+function verifyUnreadCurrentAuthority(PDO $db,int $operatorId){
+    ezcDbInstance::$connection=$db;
+    $driver=$db->getAttribute(PDO::ATTR_DRIVER_NAME);
+    $db->exec('CREATE TEMPORARY TABLE lh_userdep(id INTEGER PRIMARY KEY,user_id INTEGER NOT NULL,dep_id INTEGER NOT NULL,ro INTEGER NOT NULL)'.($driver==='mysql'?' ENGINE=InnoDB':''));
+    $db->prepare('INSERT INTO lh_userdep VALUES(1,?,5,0)')->execute([$operatorId]);
+    $all=['allowopenremotechat'=>true,'allowopenclosedchats'=>true];
+    operatorFixture($operatorId,1,$all,[5],[]);
+    operatorAccessCheck(koshopOperatorCanReadChat(chatFixture(99,9),$operatorId),'Prime cached global read authority');
+    $r=runUnreadAuthorityFixture($operatorId,123,3);
+    operatorAccessCheck($r['status']===200&&$r['payload']['count']===123&&$r['calls']===['cache'],'Verified stable all-scope operator retains global cache fast path');
+    $r=runUnreadAuthorityFixture($operatorId,123,3,'cache',function()use($operatorId){operatorFixture($operatorId,0,[],[5],[]);});
+    operatorAccessCheck($r['status']===403&&!isset($r['payload']['count'])&&$r['calls']===['cache'],
+        'Global aggregate awaiting response must not escape after role restriction');
+    operatorFixture($operatorId,1,$all,[5],[]);
+    // The initial gate must use current authority even if the request cache
+    // previously represented a different role.
+    koshopLoadOperatorContext($operatorId,true,true);
+    operatorFixture($operatorId,0,[],[5],[]);
+    $r=runUnreadAuthorityFixture($operatorId,123,3);
+    operatorAccessCheck($r['status']===200&&$r['payload']['count']===3&&$r['calls']===['aggregate'],
+        'Current restricted role must never consume global cached aggregate');
+    $r=runUnreadAuthorityFixture($operatorId,null,3,'aggregate',function()use($db){$db->exec('DELETE FROM lh_userdep WHERE dep_id=5');});
+    operatorAccessCheck($r['status']===403&&!isset($r['payload']['count']),'Scoped aggregate must be discarded after department removal');
+    $db->prepare('INSERT INTO lh_userdep VALUES(1,?,5,0)')->execute([$operatorId]);
+    $r=runUnreadAuthorityFixture($operatorId,null,null,'batch',function()use($operatorId){erLhcoreClassModelUser::$users[$operatorId]->disabled=1;});
+    operatorAccessCheck($r['status']===403&&!isset($r['payload']['count']),'Fallback scan cannot acknowledge stale badge after operator disabled');
+    erLhcoreClassModelUser::$users[$operatorId]->disabled=0;
+    erLhcoreClassModelUser::$fetchFault=true;
+    try{
+        $r=runUnreadAuthorityFixture($operatorId,123,3);
+        operatorAccessCheck($r['status']===503&&!isset($r['payload']['count'])&&$r['calls']===[],'Initial authority storage outage must not become definite denial or cached result');
+    }finally{erLhcoreClassModelUser::$fetchFault=false;}
+    $r=runUnreadAuthorityFixture($operatorId,null,3,'aggregate',function(){erLhcoreClassModelUser::$fetchFault=true;});
+    try{operatorAccessCheck($r['status']===503&&!isset($r['payload']['count']),'Authority storage failure after aggregate must remain unavailable');}
+    finally{erLhcoreClassModelUser::$fetchFault=false;}
+    $r=runUnreadAuthorityFixture($operatorId,null,3);
+    operatorAccessCheck($r['status']===200&&$r['payload']['count']===3,'Authorized retry recovers the scoped badge');
+    echo "PASS unread route cache/aggregate/fallback current authority and availability ($driver).\n";
+}
+verifyUnreadCurrentAuthority(new PDO('sqlite::memory:',null,null,[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]),971);
+if(getenv('KOSHOP_TEST_BUYER_READ_MYSQL')==='1'){
+    verifyUnreadCurrentAuthority(new PDO('mysql:host=127.0.0.1;port=3306;dbname=koshop_bench;charset=utf8mb4','root','root',[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION,PDO::ATTR_EMULATE_PREPARES=>false]),1971);
 }
 
 verifyOperatorAuthFault(new SellerAuthorizationFaultDb(),901);

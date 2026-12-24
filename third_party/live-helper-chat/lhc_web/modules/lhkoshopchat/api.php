@@ -392,6 +392,21 @@ function koshopSellerFreshReadAuthority($chat,$operatorId){
     try{return koshopOperatorCanReadChat($chat,$operatorId,true,true);}
     catch(KoshopOperatorAuthorityUnavailable $e){throw new KoshopIdempotencyException(503,'客服会话授权暂不可用，请稍后重试。');}
 }
+// Unread counts may contain global information if the authenticated
+// operator previously had all-department/remote/closed permission. Check
+// current authority both before obtaining a count and before returning it.
+function koshopUnreadOperatorContext($operatorId){
+    try{$context=koshopLoadOperatorContext($operatorId,true,true);}
+    catch(KoshopOperatorAuthorityUnavailable $e){throw new KoshopIdempotencyException(503,'未读会话授权暂不可用，请稍后重试。');}
+    if($context===null)throw new KoshopIdempotencyException(403,'客服操作员不存在或已停用');
+    return $context;
+}
+function koshopUnreadCountIfCurrent($operatorId,$initialContext,$count):int{
+    $current=koshopUnreadOperatorContext($operatorId);
+    if(!koshopOperatorReadScopeMatches($initialContext,$current))
+        throw new KoshopIdempotencyException(403,'未读会话授权已变更，请重新查询。');
+    return (int)$count;
+}
 // Read authorization must use the current native row and distinguish a
 // storage outage from confirmed absence/revocation. Do not reuse the cached
 // ORM chat for a later authorization checkpoint.
@@ -812,19 +827,18 @@ function chatItem($c,$last=null,$unreadCount=0) { $avatar=koshopBuyerAvatar($c);
 
 try {
     if ($action === 'unread') {
-        $operator = koshopLoadOperatorContext($operatorId);
-        if ($operator === null) out(array('ok' => false, 'message' => '客服操作员不存在或已停用'), 403);
+        $operator = koshopUnreadOperatorContext($operatorId);
         // The global aggregate is safe only for an operator whose LHC role
         // explicitly grants every department, remote chats and closed chats.
         if ($operator['all_departments'] !== 0 && $operator['allow_open_remote'] && $operator['allow_open_closed']) {
             $cachedCount = koshopGetCachedUnreadTotal(ezcDbInstance::get());
-            if ($cachedCount !== null) out(array('ok' => true, 'count' => (int)$cachedCount));
+            if ($cachedCount !== null) out(array('ok' => true, 'count' => koshopUnreadCountIfCurrent($operatorId,$operator,$cachedCount)));
         }
         // Restricted operators and uncached all-scope callers use one set
         // query grouped by the canonical permission tuple, never the global
         // shared cache for a restricted role.
         $scopedCount = koshopComputeOperatorUnreadAggregate(ezcDbInstance::get(), $operator, $operatorId);
-        if ($scopedCount !== null) out(array('ok' => true, 'count' => $scopedCount));
+        if ($scopedCount !== null) out(array('ok' => true, 'count' => koshopUnreadCountIfCurrent($operatorId,$operator,$scopedCount)));
         $count = 0;
         $beforeId = null;
         do {
@@ -836,7 +850,7 @@ try {
             if($page['chats'])$count+=array_sum(koshopUnreadCounts($page['chats']));
             $beforeId=$page['nextBeforeId'];
         } while ($page['hasMore']);
-        out(array('ok' => true, 'count' => (int)$count));
+        out(array('ok' => true, 'count' => koshopUnreadCountIfCurrent($operatorId,$operator,$count)));
     }
 
     if ($action === 'conversations') {
