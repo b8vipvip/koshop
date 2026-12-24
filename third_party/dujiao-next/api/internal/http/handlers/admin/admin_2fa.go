@@ -33,9 +33,13 @@ func (h *Handler) Setup2FA(c *gin.Context) {
 	if !ok {
 		return
 	}
-	res, err := h.TOTPService.Setup(adminID)
+	version,ok:=shared.GetAuthTokenVersion(c,"admin_token_version")
+	if !ok { return }
+	res, err := h.TOTPService.Setup(adminID,version)
 	if err != nil {
 		switch {
+		case errors.Is(err,service.ErrInvalidCredentials):
+			shared.RespondError(c,response.CodeUnauthorized,"error.token_revoked",nil)
 		case errors.Is(err, service.ErrTOTPAlreadyEnabled):
 			shared.RespondError(c, response.CodeBadRequest, "error.totp_already_enabled", nil)
 		case errors.Is(err, service.ErrNotFound):

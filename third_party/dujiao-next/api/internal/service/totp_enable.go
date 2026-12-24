@@ -1,6 +1,9 @@
 package service
 
 import (
+	"context"
+	"crypto/sha256"
+	"github.com/redis/go-redis/v9"
 	"fmt"
 	"time"
 
@@ -43,10 +46,9 @@ type totpEnableSubject struct {
 type totpEnableStore interface {
 	loadTOTPEnableSubject(accountID uint) (totpEnableSubject, error)
 	updateTOTPEnabledFromPrepared(accountID uint, result *totpEnableResult) error
-	clearTOTPEnableFailures(accountID uint)
-	checkEnableFailures(accountID uint) error
+	clearTOTPEnableFailures(accountID uint, subject totpEnableSubject)
+	checkEnableFailures(accountID uint, subject totpEnableSubject) error
 	verifyCode(secret, code string) bool
-	bumpEnableFailures(accountID uint)
 }
 
 func enableTOTPFor(store totpEnableStore, input totpEnableInput) (*totpEnableResult, error) {
@@ -66,9 +68,9 @@ func enableTOTPFor(store totpEnableStore, input totpEnableInput) (*totpEnableRes
 
 	input.pendingSecret = subject.pendingSecret
 	input.pendingExpiresAt = subject.pendingExpiresAt
-	input.checkFailures = store.checkEnableFailures
+	input.checkFailures = func(id uint)error{return store.checkEnableFailures(id,subject)}
 	input.verifyCode = store.verifyCode
-	input.bumpFailure = store.bumpEnableFailures
+	input.bumpFailure = nil // atomic attempt reservation already charged the request
 
 	result, err := prepareTOTPEnable(input)
 	if err != nil {
@@ -81,7 +83,7 @@ func enableTOTPFor(store totpEnableStore, input totpEnableInput) (*totpEnableRes
 	if err := store.updateTOTPEnabledFromPrepared(input.accountID, result); err != nil {
 		return nil, err
 	}
-	store.clearTOTPEnableFailures(input.accountID)
+	store.clearTOTPEnableFailures(input.accountID,subject)
 	return result, nil
 }
 
@@ -118,4 +120,27 @@ func prepareTOTPEnable(input totpEnableInput) (*totpEnableResult, error) {
 		recoveryCodesJSON: recoveryCodesJSON,
 		enabledAt:         input.now(),
 	}, nil
+}
+
+// Scope the budget to one pending encrypted generation, not the whole account.
+// Only a digest of the ciphertext is used in the Redis key.
+func enrollmentAttemptKey(kind string,id uint,subject totpEnableSubject)string{
+    digest:=sha256.Sum256([]byte(subject.pendingSecret))
+    return fmt.Sprintf("2fa:enroll:v2:%s:%d:%d:%x",kind,id,subject.tokenVersion,digest)
+}
+
+var reserveEnrollmentAttemptScript=redis.NewScript(`
+local count=redis.call('INCR',KEYS[1])
+if count==1 then redis.call('PEXPIRE',KEYS[1],ARGV[1]) end
+return count
+`)
+
+// Count before verification, atomically across instances. An unavailable
+// configured Redis store fails closed; deployments intentionally lacking
+// Redis retain their previous behavior.
+func reserveEnrollmentAttempt(client *redis.Client,key string,max int,ttl time.Duration)(bool,error){
+    if client==nil{return true,nil}
+    count,err:=reserveEnrollmentAttemptScript.Run(context.Background(),client,[]string{key},ttl.Milliseconds()).Int()
+    if err!=nil{return false,err}
+    return count<=max,nil
 }

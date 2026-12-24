@@ -42,7 +42,7 @@ func TestSetupAndEnableFlow(t *testing.T) {
 	svc, repo, _ := newTOTPTestService(t)
 	admin := createTOTPTestAdmin(t, repo, "alice")
 
-	setupRes, err := svc.Setup(admin.ID)
+	setupRes, err := svc.Setup(admin.ID, currentAdminChallengeVersion(t, repo, admin.ID))
 	if err != nil {
 		t.Fatalf("setup: %v", err)
 	}
@@ -76,7 +76,7 @@ func TestSetupAndEnableFlow(t *testing.T) {
 func TestEnableRejectsBadCode(t *testing.T) {
 	svc, repo, _ := newTOTPTestService(t)
 	admin := createTOTPTestAdmin(t, repo, "bob")
-	if _, err := svc.Setup(admin.ID); err != nil {
+	if _, err := svc.Setup(admin.ID, currentAdminChallengeVersion(t, repo, admin.ID)); err != nil {
 		t.Fatalf("setup: %v", err)
 	}
 	_, err := svc.Enable(admin.ID, currentAdminChallengeVersion(t, repo, admin.ID), "000000")
@@ -88,7 +88,7 @@ func TestEnableRejectsBadCode(t *testing.T) {
 func TestEnableExpiredPending(t *testing.T) {
 	svc, repo, db := newTOTPTestService(t)
 	admin := createTOTPTestAdmin(t, repo, "carol")
-	if _, err := svc.Setup(admin.ID); err != nil {
+	if _, err := svc.Setup(admin.ID, currentAdminChallengeVersion(t, repo, admin.ID)); err != nil {
 		t.Fatalf("setup: %v", err)
 	}
 	past := time.Now().Add(-1 * time.Hour)
@@ -104,7 +104,7 @@ func TestEnableExpiredPending(t *testing.T) {
 func TestVerifyChallengeCode(t *testing.T) {
 	svc, repo, _ := newTOTPTestService(t)
 	admin := createTOTPTestAdmin(t, repo, "dave")
-	setupRes, _ := svc.Setup(admin.ID)
+	setupRes, _ := svc.Setup(admin.ID, currentAdminChallengeVersion(t, repo, admin.ID))
 	code, _ := totp.GenerateCode(setupRes.Secret, time.Now())
 	if _, err := svc.Enable(admin.ID, currentAdminChallengeVersion(t, repo, admin.ID), code); err != nil {
 		t.Fatalf("enable: %v", err)
@@ -125,7 +125,7 @@ func TestVerifyChallengeCode(t *testing.T) {
 func TestRecoveryCodeConsume(t *testing.T) {
 	svc, repo, _ := newTOTPTestService(t)
 	admin := createTOTPTestAdmin(t, repo, "eve")
-	setupRes, _ := svc.Setup(admin.ID)
+	setupRes, _ := svc.Setup(admin.ID, currentAdminChallengeVersion(t, repo, admin.ID))
 	code, _ := totp.GenerateCode(setupRes.Secret, time.Now())
 	enableRes, err := svc.Enable(admin.ID, currentAdminChallengeVersion(t, repo, admin.ID), code)
 	if err != nil {
@@ -148,7 +148,7 @@ func TestRecoveryCodeConsume(t *testing.T) {
 func TestRegenerateRecoveryCodes(t *testing.T) {
 	svc, repo, _ := newTOTPTestService(t)
 	admin := createTOTPTestAdmin(t, repo, "frank")
-	setupRes, _ := svc.Setup(admin.ID)
+	setupRes, _ := svc.Setup(admin.ID, currentAdminChallengeVersion(t, repo, admin.ID))
 	code, _ := totp.GenerateCode(setupRes.Secret, time.Now())
 	first, _ := svc.Enable(admin.ID, currentAdminChallengeVersion(t, repo, admin.ID), code)
 
@@ -172,7 +172,7 @@ func TestRegenerateRecoveryCodes(t *testing.T) {
 func TestDisableWithCode(t *testing.T) {
 	svc, repo, _ := newTOTPTestService(t)
 	admin := createTOTPTestAdmin(t, repo, "grace")
-	setupRes, _ := svc.Setup(admin.ID)
+	setupRes, _ := svc.Setup(admin.ID, currentAdminChallengeVersion(t, repo, admin.ID))
 	code, _ := totp.GenerateCode(setupRes.Secret, time.Now())
 	if _, err := svc.Enable(admin.ID, currentAdminChallengeVersion(t, repo, admin.ID), code); err != nil {
 		t.Fatalf("enable: %v", err)
@@ -190,7 +190,7 @@ func TestDisableWithCode(t *testing.T) {
 func TestDisableWithRecoveryCode(t *testing.T) {
 	svc, repo, _ := newTOTPTestService(t)
 	admin := createTOTPTestAdmin(t, repo, "henry")
-	setupRes, _ := svc.Setup(admin.ID)
+	setupRes, _ := svc.Setup(admin.ID, currentAdminChallengeVersion(t, repo, admin.ID))
 	code, _ := totp.GenerateCode(setupRes.Secret, time.Now())
 	enableRes, _ := svc.Enable(admin.ID, currentAdminChallengeVersion(t, repo, admin.ID), code)
 	if err := svc.Disable(admin.ID, enableRes.RecoveryCodes[0], true); err != nil {
@@ -210,7 +210,7 @@ func TestAdminResetClearsTarget(t *testing.T) {
 	svc, repo, _ := newTOTPTestService(t)
 	operator := createTOTPTestAdmin(t, repo, "operator")
 	target := createTOTPTestAdmin(t, repo, "target")
-	setupRes, _ := svc.Setup(target.ID)
+	setupRes, _ := svc.Setup(target.ID, currentAdminChallengeVersion(t, repo, target.ID))
 	code, _ := totp.GenerateCode(setupRes.Secret, time.Now())
 	if _, err := svc.Enable(target.ID, currentAdminChallengeVersion(t, repo, target.ID), code); err != nil {
 		t.Fatalf("enable: %v", err)
