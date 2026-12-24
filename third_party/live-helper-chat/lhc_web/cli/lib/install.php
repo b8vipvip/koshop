@@ -2192,7 +2192,7 @@ class Install
 				) ENGINE=InnoDB CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;");
 
             // Koshop seller message idempotency
-            $db->query("CREATE TABLE IF NOT EXISTS `lh_koshop_message_idempotency` (\n  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,\n  `chat_id` bigint(20) unsigned NOT NULL,\n  `action` varchar(16) NOT NULL,\n  `request_id` varchar(128) NOT NULL,\n  `payload_hash` char(64) NOT NULL,\n  `message_id` bigint(20) unsigned NOT NULL DEFAULT 0,\n  `response_json` longtext DEFAULT NULL,\n  `created_at` bigint(20) unsigned NOT NULL,\n  `updated_at` bigint(20) unsigned NOT NULL,\n  PRIMARY KEY (`id`),\n  UNIQUE KEY `chat_action_request` (`chat_id`, `action`, `request_id`),\n  KEY `created_at` (`created_at`),\n  KEY `message_id` (`message_id`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;");
+            $db->query("CREATE TABLE IF NOT EXISTS `lh_koshop_message_idempotency` (\n  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,\n  `chat_id` bigint(20) unsigned NOT NULL,\n  `action` varchar(16) NOT NULL,\n  `request_id` varchar(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,\n  `payload_hash` char(64) NOT NULL,\n  `message_id` bigint(20) unsigned NOT NULL DEFAULT 0,\n  `response_json` longtext DEFAULT NULL,\n  `created_at` bigint(20) unsigned NOT NULL,\n  `updated_at` bigint(20) unsigned NOT NULL,\n  PRIMARY KEY (`id`),\n  UNIQUE KEY `chat_action_request` (`chat_id`, `action`, `request_id`),\n  KEY `created_at` (`created_at`),\n  KEY `message_id` (`message_id`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;");
 
             // Koshop shared unread-count cache
             $db->query("CREATE TABLE IF NOT EXISTS `lh_koshop_unread_cache` (
@@ -2210,7 +2210,7 @@ class Install
   `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
   `upload_id` char(32) NOT NULL,
   `chat_id` bigint(20) unsigned NOT NULL,
-  `request_id` varchar(128) NOT NULL,
+  `request_id` varchar(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
   `file_name` varchar(255) NOT NULL,
   `thumbnail_name` varchar(255) DEFAULT NULL,
   `state` tinyint(3) unsigned NOT NULL DEFAULT 0,
