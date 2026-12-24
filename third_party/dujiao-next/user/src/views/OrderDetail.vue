@@ -73,7 +73,7 @@
                 class="px-4 py-2 rounded-lg theme-btn-primary font-bold text-sm">
                 {{ t('orderDetail.payNow') }}
               </router-link>
-              <button v-if="order.status === 'pending_payment'" @click="cancelOrder"
+              <button v-if="order.status === 'pending_payment'" @click="cancelOrder" :disabled="canceling"
                 class="px-4 py-2 rounded-lg border theme-btn-danger text-sm">
                 {{ t('orderDetail.cancel') }}
               </button>
@@ -444,11 +444,12 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import DOMPurify from 'dompurify'
 import { userOrderAPI } from '../api'
 import { useAppStore } from '../stores/app'
+import { useUserAuthStore } from '../stores/userAuth'
 import { useI18n } from 'vue-i18n'
 import { orderStatusClass, orderStatusLabel } from '../utils/status'
 import { fulfillmentStatusLabel, fulfillmentTypeLabel } from '../utils/fulfillment'
@@ -467,6 +468,7 @@ const route = useRoute()
 const router = useRouter()
 const { confirm: showConfirm } = useConfirmDialog()
 const appStore = useAppStore()
+const userAuthStore = useUserAuthStore()
 const { t } = useI18n()
 
 const loading = ref(true)
@@ -475,37 +477,81 @@ const fulfillmentCopied = ref(false)
 let fulfillmentCopiedTimer: ReturnType<typeof setTimeout> | null = null
 
 const fulfillmentDownloading = ref(false)
+const canceling = ref(false)
+
+const readOrderKey = () => {
+  const orderNo = String(route.params.order_no || '').trim()
+  const token = userAuthStore.token
+  return orderNo && token && localStorage.getItem('user_token') === token ? [orderNo, token] : null
+}
+
+let orderEpoch = 0
+let orderDisposed = false
+let orderMounted = false
+let readOwner: symbol | null = null
+let verifiedView: (() => boolean) | null = null
+const captureOrderView = () => {
+  const epoch = orderEpoch
+  const key = readOrderKey()
+  return () => {
+    const now = readOrderKey()
+    return !orderDisposed && epoch === orderEpoch && !!key && !!now
+      && key.length === now.length && key.every((part, i) => part === now[i])
+  }
+}
+const invalidateOrderView = () => {
+  orderEpoch++
+  readOwner = null
+  verifiedView = null
+  order.value = null
+  loading.value = false
+  fulfillmentCopied.value = false
+  if (fulfillmentCopiedTimer) clearTimeout(fulfillmentCopiedTimer)
+  fulfillmentCopiedTimer = null
+}
+const ownsOrder = (orderNo: string) => Boolean(verifiedView?.() && orderNo
+  && (order.value?.order_no === orderNo || order.value?.children?.some((child: any) => child.order_no === orderNo)))
+const ownsFulfillment = (fulfillment: any) => Boolean(verifiedView?.() && fulfillment
+  && (order.value?.fulfillment === fulfillment || order.value?.children?.some((child: any) => child.fulfillment === fulfillment)))
 
 const isFulfillmentTruncated = (fulfillment: any) => {
   return fulfillment?.payload_line_count > 100
 }
 
 const handleDownloadFulfillment = async (orderNo: string) => {
-  if (fulfillmentDownloading.value) return
+  if (fulfillmentDownloading.value || !ownsOrder(orderNo)) return
+  const current = captureOrderView()
   fulfillmentDownloading.value = true
   try {
     const res = await userOrderAPI.downloadFulfillment(orderNo)
+    if (!current() || !ownsOrder(orderNo)) return
     const blob = new Blob([res.data], { type: 'text/plain; charset=utf-8' })
     const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = `fulfillment-${orderNo}.txt`
-    a.click()
-    URL.revokeObjectURL(url)
+    try {
+      const a = document.createElement('a')
+      a.href = url
+      a.download = `fulfillment-${orderNo}.txt`
+      a.click()
+    } finally {
+      URL.revokeObjectURL(url)
+    }
   } catch {} finally {
     fulfillmentDownloading.value = false
   }
 }
 
 const handleCopyFulfillment = async (fulfillment: any) => {
+  if (!ownsFulfillment(fulfillment)) return
+  const current = captureOrderView()
   const lines = fulfillmentDeliveryLines(fulfillment)
   const text = lines.length > 0 ? lines.join('\n') : (fulfillment?.payload || '')
   if (!text) return
   try {
     await copyText(text)
+    if (!current() || !ownsFulfillment(fulfillment)) return
     fulfillmentCopied.value = true
     if (fulfillmentCopiedTimer) clearTimeout(fulfillmentCopiedTimer)
-    fulfillmentCopiedTimer = setTimeout(() => { fulfillmentCopied.value = false }, 1500)
+    fulfillmentCopiedTimer = setTimeout(() => { if (current()) fulfillmentCopied.value = false }, 1500)
   } catch {}
 }
 
@@ -526,34 +572,56 @@ const refundRecords = computed(() => {
 })
 
 const loadOrder = async () => {
+  const current = captureOrderView()
+  const orderNo = String(route.params.order_no || '').trim()
+  if (!current()) {
+    invalidateOrderView()
+    return
+  }
+  const owner = Symbol()
+  readOwner = owner
+  const owns = () => current() && readOwner === owner
   loading.value = true
   try {
-    const response = await userOrderAPI.detail(String(route.params.order_no || '').trim())
-    order.value = response.data.data
-  } catch (error) {
-    order.value = null
+    const response = await userOrderAPI.detail(orderNo)
+    if (!owns()) return
+    const data = response.data.data
+    if (!data || data.order_no !== orderNo) throw new Error('Invalid order receipt')
+    verifiedView = current
+    order.value = data
+  } catch {
+    if (owns()) {
+      verifiedView = null
+      order.value = null
+    }
   } finally {
-    loading.value = false
+    if (owns()) { readOwner = null; loading.value = false }
   }
 }
 
 const debouncedLoadOrder = debounceAsync(loadOrder, 300)
 
 const cancelOrder = async () => {
-  if (!order.value) return
-  const confirmed = await showConfirm({
-    title: t('orderDetail.cancel'),
-    message: t('orderDetail.cancelConfirm'),
-    confirmText: t('common.confirm'),
-    cancelText: t('common.cancel'),
-    variant: 'danger',
-  })
-  if (!confirmed) return
+  if (canceling.value || !verifiedView?.() || order.value?.status !== 'pending_payment') return
+  const current = captureOrderView()
+  const orderNo = order.value.order_no
+  canceling.value = true
   try {
-    await userOrderAPI.cancel(order.value.order_no)
-    await debouncedLoadOrder()
+    const confirmed = await showConfirm({
+      title: t('orderDetail.cancel'),
+      message: t('orderDetail.cancelConfirm'),
+      confirmText: t('common.confirm'),
+      cancelText: t('common.cancel'),
+      variant: 'danger',
+    })
+    if (!confirmed || !current() || !verifiedView?.() || order.value?.order_no !== orderNo
+      || order.value?.status !== 'pending_payment') return
+    await userOrderAPI.cancel(orderNo)
+    if (current()) await debouncedLoadOrder()
   } catch {
-    toast.error(t('orderDetail.cancelFailed'))
+    if (current()) toast.error(t('orderDetail.cancelFailed'))
+  } finally {
+    canceling.value = false
   }
 }
 
@@ -791,6 +859,7 @@ const fulfillmentDeliveryLines = (fulfillment: any) => {
 }
 
 onMounted(() => {
+  orderMounted = true
   if (!route.params.order_no) {
     router.push('/me/orders')
     return
@@ -798,7 +867,16 @@ onMounted(() => {
   loadOrder()
 })
 
+watch(() => [route.params.order_no, userAuthStore.token], () => {
+  debouncedLoadOrder.cancel()
+  invalidateOrderView()
+  if (orderMounted) void loadOrder()
+}, { flush: 'sync' })
+
 onUnmounted(() => {
+  orderDisposed = true
+  orderMounted = false
+  invalidateOrderView()
   debouncedLoadOrder.cancel()
 })
 </script>
