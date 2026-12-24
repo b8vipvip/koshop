@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import ts from 'typescript'
+import * as conversationList from '../src/utils/conversation-list.mjs'
 
 function fixture() {
   const source = readFileSync(new URL('../src/pages/MessagesPage.vue', import.meta.url), 'utf8')
@@ -21,11 +22,7 @@ function fixture() {
   const require = name => {
     if (name === 'vue') return vue
     if (name === '../router') return { route: { value: { path: '/messages', chatId: null } } }
-    if (name === '../utils/conversation-list.mjs') return {
-      mergeConversationItems: (existing, fresh) => [...existing, ...fresh],
-      canLoadMoreConversations: () => false,
-      isConversationScanLimited: () => false,
-    }
+    if (name === '../utils/conversation-list.mjs') return conversationList
     return {}
   }
   const fetch = (url, { signal }) => new Promise((resolve, reject) => {

@@ -800,9 +800,12 @@ try {
                 out(array('ok'=>false,'message'=>$field.' 无效'),400);
         }
         $history=(string)($_GET['history']??'')==='1';
+        $pollOnly=(string)($_GET['poll']??'')==='1';
         $size=array_key_exists('pageSize',$_GET)?koshopMessagePageInteger($_GET['pageSize'],true):($history?50:30);
         if ($size===null) out(array('ok'=>false,'message'=>'pageSize 无效'),400);
-        $size=min(100,max(1,$size));
+        // Explicit live expansion may return the bounded 500-row window.
+        // History pages and background polling retain the 100-item ceiling.
+        $size=min(($history||$pollOnly)?100:500,max(1,$size));
         if ($history) {
             $tab = (string)($_GET['tab'] ?? 'reception');
             $filter = strtolower(trim((string)($_GET['filter'] ?? 'all')));
@@ -888,7 +891,6 @@ try {
             $scope['filterlt'] = array('status' => 2);
         }
         $needsBroadScan = $keyword !== '' || $tab !== 'reception' || !in_array($filter, array('online', 'all'), true);
-        $pollOnly = (string)($_GET['poll'] ?? '') === '1';
         $candidateLimit = $pollOnly
             ? 100
             : ($needsBroadScan

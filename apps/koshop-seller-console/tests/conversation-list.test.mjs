@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import { canLoadMoreConversations, isConversationScanLimited, mergeConversationItems } from '../src/utils/conversation-list.mjs'
+import ts from 'typescript'
+import { canLoadMoreConversations, isConversationScanLimited, mergeConversationItems, conversationRefreshPlan } from '../src/utils/conversation-list.mjs'
 
 test('poll refresh merges conversations without duplicates and keeps pinned rows first', () => {
   const merged = mergeConversationItems(
@@ -46,4 +47,66 @@ test('same-second activity uses the latest message ID before the conversation ID
     [{ id: 1, lastMessageTime: 100, lastMessageId: 30 }],
   )
   assert.deepEqual(merged.map(item => item.id), [1, 2, 5, 4])
+})
+
+test('default poll remains a complete 100-item window; expanded and broad views do bounded full refresh',()=>{
+  assert.deepEqual(conversationRefreshPlan({background:true,now:1}),{pageSize:100,poll:true,expanded:false})
+  assert.deepEqual(conversationRefreshPlan({displayLimit:200,now:1}),{pageSize:200,poll:false,expanded:true})
+  assert.equal(conversationRefreshPlan({background:true,displayLimit:200,now:9999,lastExpandedAt:0}),null)
+  assert.deepEqual(conversationRefreshPlan({background:true,displayLimit:200,now:10000,lastExpandedAt:0}),{pageSize:200,poll:false,expanded:true})
+  for(const view of [{keyword:'Buyer'},{tab:'important'},{filter:'closed'},{filter:'starred'}]){
+    assert.equal(conversationRefreshPlan({background:true,...view,now:9999,lastExpandedAt:0}),null)
+    assert.deepEqual(conversationRefreshPlan({background:true,...view,now:10000,lastExpandedAt:0}),{pageSize:100,poll:false,expanded:true})
+  }
+  assert.equal(conversationRefreshPlan({displayLimit:900}).pageSize,500)
+})
+test('inbox replaces authorized snapshot and commits requested expansion only after success',()=>{
+  const page=readFileSync(new URL('../src/pages/MessagesPage.vue',import.meta.url),'utf8')
+  assert.ok(!page.includes('mergeConversationItems(items.value'))
+  assert.ok(page.indexOf('if (!response.ok || !data.ok)')<page.indexOf('displayLimit.value = plan.pageSize'))
+  assert.ok(page.includes('items.value = data.items || []'))
+  assert.ok(page.includes('if (response.status === 401 || response.status === 403) resetPagination()'))
+  assert.ok(page.includes('await load(false, Math.min(500, displayLimit.value + 100))'))
+})
+
+test('actual inbox script keeps expansion retryable and replaces revoked or absent rows',async()=>{
+  const page=readFileSync(new URL('../src/pages/MessagesPage.vue',import.meta.url),'utf8')
+  const script=page.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)[1]
+    .split('\n').filter(line=>!line.startsWith('import ')).join('\n')
+  const {outputText}=ts.transpileModule(script+'\nreturn {load,loadMore,items,displayLimit,availableTotal,tip}',{compilerOptions:{target:ts.ScriptTarget.ES2022}})
+  let now=0, response
+  const calls=[]
+  const fixtureFetch=async url=>{
+    calls.push(new URL(url,'http://fixture.invalid').searchParams)
+    const current=response
+    return {ok:current.status===200,status:current.status,json:async()=>current.body}
+  }
+  const instantiate=new Function('ref','computed','onMounted','onBeforeUnmount',
+    'conversationRefreshPlan','canLoadMoreConversations','isConversationScanLimited',
+    'fetch','performance','window','document',outputText)
+  const state=instantiate(value=>({value}),getter=>({get value(){return getter()}}),()=>{},()=>{},
+    conversationRefreshPlan,canLoadMoreConversations,isConversationScanLimited,
+    fixtureFetch,{now:()=>now},{},{hidden:false})
+  const success=(ids,limit,truncated=true)=>({status:200,body:{ok:true,items:ids.map(id=>({id})),pagination:{availableTotal:limit,candidateLimit:limit,truncated}}})
+  response=success([1,2],100);await state.load()
+  assert.deepEqual(state.items.value.map(x=>x.id),[1,2])
+  response=success([2],100);await state.load(true)
+  assert.equal(calls.at(-1).get('poll'),'1')
+  assert.deepEqual(state.items.value.map(x=>x.id),[2])
+  response={status:500,body:{ok:false,message:'fixture failure'}};await state.loadMore()
+  assert.equal(calls.at(-1).get('pageSize'),'200')
+  assert.equal(state.displayLimit.value,100)
+  assert.deepEqual(state.items.value.map(x=>x.id),[2])
+  response=success([2,3],200);await state.loadMore()
+  assert.equal(calls.at(-1).get('pageSize'),'200')
+  assert.equal(state.displayLimit.value,200)
+  assert.deepEqual(state.items.value.map(x=>x.id),[2,3])
+  now=9999;const before=calls.length;await state.load(true);assert.equal(calls.length,before)
+  now=10000;response=success([3],200,false);await state.load(true)
+  assert.equal(calls.at(-1).get('pageSize'),'200')
+  assert.equal(calls.at(-1).has('poll'),false)
+  assert.deepEqual(state.items.value.map(x=>x.id),[3])
+  response={status:403,body:{ok:false,message:'fixture revoked'}};await state.load()
+  assert.deepEqual(state.items.value,[])
+  assert.equal(state.displayLimit.value,100)
 })
