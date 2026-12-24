@@ -266,6 +266,15 @@ function koshopRemoveGuardedMediaFiles($directory, $row)
             $result['removed_files']++;
         }
     }
+    // A successful unlink can still be lost on power interruption. Before
+    // allowing the database manifest to be deleted, confirm directory
+    // durability, including retries where the payload is already absent.
+    try {
+        koshopSyncMediaDirectory($directory, 'Unable to persist media cleanup directory');
+    } catch (Throwable $e) {
+        error_log('[koshopchat] Media cleanup directory sync unavailable; manifest retained');
+        return $result;
+    }
     $result['safe'] = true;
     return $result;
 }
@@ -443,9 +452,18 @@ function koshopRemoveAttachedMediaUploadGuard($uploadDir, $uploadId)
     // file_exists() returns false for a dangling symlink. Reject it before
     // treating a genuinely absent guard as a completed cleanup.
     if (is_link($guardPath)) return false;
-    if (!file_exists($guardPath)) return true;
-    if (!koshopMediaUploadGuardMatches($guardPath,$uploadId)) return false;
-    return @unlink($guardPath);
+    if (file_exists($guardPath)) {
+        if (!koshopMediaUploadGuardMatches($guardPath,$uploadId) || !@unlink($guardPath)) return false;
+    }
+    // Absence can be the result of a previous unlink whose directory sync
+    // failed. Only report a confirmed guard cleanup after a verified sync.
+    try {
+        koshopSyncMediaDirectory($directory, 'Unable to persist media guard cleanup directory');
+        return true;
+    } catch (Throwable $e) {
+        error_log('[koshopchat] Media guard cleanup directory sync unavailable');
+        return false;
+    }
 }
 
 // The cron's keyset checkpoint is a hidden internal record in the existing
