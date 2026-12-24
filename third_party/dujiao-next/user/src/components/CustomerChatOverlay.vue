@@ -248,6 +248,12 @@ const loadingOlderMessages = ref(false)
 const list = ref<HTMLElement | null>(null)
 
 const context = ref<any>({}); const choices=ref<any[]>([]); const picker=ref('')
+let pickerGeneration=0
+function resetPicker(){
+  pickerGeneration++
+  choices.value=[]
+  picker.value=''
+}
 const baseTools = [
   { name: '拍照', icon: '📷' },
   { name: '照片', icon: '🖼️' },
@@ -734,6 +740,7 @@ const show = () => {
 }
 
 const close = () => {
+  resetPicker()
   open.value = false
   more.value = false
   emoji.value = false
@@ -855,24 +862,33 @@ async function loadContext(){
   }
 }
 async function openPicker(kind:string){
+  if (!['products','orders'].includes(kind)) return
+  resetPicker()
+  const generation=pickerGeneration
   const isCurrent = captureChatOperation(true)
   try {
     const d = await request(kind)
-    if (!isCurrent()) return
-    choices.value = d.items || []
+    if (!isCurrent() || generation!==pickerGeneration) return
+    if (!Array.isArray(d.items) || d.items.some((item:any)=>!item || typeof item!=='object' || Array.isArray(item) || !(typeof item.id==='string' && item.id.trim()!=='' || Number.isSafeInteger(item.id) && item.id>0))) throw new Error('卡片列表返回异常，请重试')
+    choices.value = d.items
     picker.value = kind
-  } catch {
-    if (isCurrent()) picker.value = ''
+  } catch(error:any) {
+    if (isCurrent() && generation===pickerGeneration) {
+      resetPicker()
+      if (error?.name!=='AbortError') status.value=error?.message||'卡片列表加载失败，请重试'
+    }
   }
 }
 async function sendCard(x:any){
-  if(sendingCard.value)return
+  if(sendingCard.value || !['products','orders'].includes(picker.value))return
+  const pickerOwner=pickerGeneration
+  const pickerKind=picker.value
   const isCurrent = captureChatOperation(true)
   sendingCard.value=true
   let pending:{key:string;requestId:string}|null=null
   let expectedCard:any
   try{
-    const product=picker.value==='products'
+    const product=pickerKind==='products'
     if (!product && x.amount == null) return
     const payload:any=product
       ?{koshopType:'product_card',productId:x.id,title:x.title,price:x.price,cover:x.cover,url:x.url,text:`[商品] ${x.title}`}
@@ -886,13 +902,13 @@ async function sendCard(x:any){
     if (!isCurrent()) return
     clearPendingRequest(currentPending)
     messages.value=mergePublicChatMessages(messages.value,[d.message])
-    picker.value=''
+    if (pickerOwner===pickerGeneration) resetPicker()
     await scroll()
   }catch(error:any){
     if(isCurrent() && error?.name!=='AbortError'){
       const reconciled=pending?await reconcilePendingRequest('card',pending,expectedCard):false
       if (!isCurrent()) return
-      if(reconciled)picker.value=''
+      if(reconciled){if(pickerOwner===pickerGeneration) resetPicker()}
       else status.value=error.message||'卡片发送失败，请重试'
     }
   }finally{
@@ -925,8 +941,7 @@ watch(identityKey, () => {
   messagesLoaded = false
   hasOlderMessages.value = false
   context.value = {}
-  choices.value = []
-  picker.value = ''
+  resetPicker()
   status.value = '正在连接店铺客服…'
   if (open.value) void start()
 })
