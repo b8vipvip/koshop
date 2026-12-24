@@ -33,6 +33,7 @@
         <button
           type="button"
           class="inline-flex items-center justify-center rounded-xl border theme-btn-secondary px-4 py-3 text-sm font-semibold"
+          :disabled="loading"
           @click="openRegenerate"
         >
           {{ t('personalCenter.security.twofa.regenerateAction') }}
@@ -40,6 +41,7 @@
         <button
           type="button"
           class="inline-flex items-center justify-center rounded-xl border theme-btn-danger px-4 py-3 text-sm font-semibold"
+          :disabled="loading"
           @click="openDisable"
         >
           {{ t('personalCenter.security.twofa.disableAction') }}
@@ -95,6 +97,7 @@
           <button
             type="button"
             class="inline-flex items-center justify-center rounded-xl border theme-btn-secondary px-4 py-3 text-sm font-semibold"
+            :disabled="loading"
             @click="resetMode"
           >
             {{ t('personalCenter.security.twofa.cancel') }}
@@ -124,6 +127,7 @@
           <button
             type="button"
             class="inline-flex items-center justify-center rounded-xl border theme-btn-secondary px-4 py-3 text-sm font-semibold"
+            :disabled="loading"
             @click="resetMode"
           >
             {{ t('personalCenter.security.twofa.cancel') }}
@@ -181,6 +185,7 @@
           <button
             type="button"
             class="inline-flex items-center justify-center rounded-xl border theme-btn-secondary px-4 py-3 text-sm font-semibold"
+            :disabled="loading"
             @click="cancelSetup"
           >
             {{ t('personalCenter.security.twofa.cancel') }}
@@ -193,7 +198,7 @@
     <div
       v-if="recoveryCodes.length > 0"
       class="fixed inset-0 z-50 flex items-center justify-center bg-black/40 px-4"
-      @click.self="recoveryCodes = []"
+      @click.self="acknowledgeRecoveryCodes"
     >
       <div class="w-full max-w-md rounded-2xl theme-personal-card p-6">
         <h4 class="text-lg font-bold theme-text-primary">{{ t('personalCenter.security.twofa.recoveryTitle') }}</h4>
@@ -227,7 +232,7 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref, watch } from 'vue'
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import QRCode from 'qrcode'
 import { userTotpAPI } from '../../api/auth'
@@ -265,6 +270,58 @@ const disableCode = ref('')
 const disableRecovery = ref('')
 const regenerateCode = ref('')
 
+// Secrets, QR payloads and one-time recovery codes belong to this exact
+// account/view. The API response guard alone cannot fence QR/clipboard work
+// or a response already resolved before the account changes.
+let scopeEpoch = 0
+let mounted = false
+let disposed = false
+let rotatingToken = false
+let statusOwner: symbol | null = null
+let mutationOwner: { id: symbol; kind: string } | null = null
+let copiedTimer: ReturnType<typeof setTimeout> | null = null
+
+const captureScope = () => {
+  const token = userAuthStore.token
+  const epoch = scopeEpoch
+  return () => !disposed && Boolean(token) && token === userAuthStore.token
+    && token === localStorage.getItem('user_token') && epoch === scopeEpoch
+}
+const beginMutation = (kind: string) => {
+  const scopeCurrent = captureScope()
+  if (loading.value || !scopeCurrent()) return null
+  const owner = { id: Symbol(), kind }
+  mutationOwner = owner
+  loading.value = true
+  const current = () => scopeCurrent() && mutationOwner === owner
+  return { current, finish: () => {
+    if (current()) { mutationOwner = null; loading.value = false }
+  } }
+}
+const clearMode = () => {
+  mode.value = 'idle'
+  disableMode.value = 'code'
+  disableCode.value = ''
+  disableRecovery.value = ''
+  regenerateCode.value = ''
+}
+const clearPrivateState = () => {
+  scopeEpoch++
+  statusOwner = null
+  mutationOwner = null
+  status.value = null
+  setupResult.value = null
+  qrcodeDataUrl.value = ''
+  enableCode.value = ''
+  recoveryCodes.value = []
+  copied.value = false
+  if (copiedTimer !== null) clearTimeout(copiedTimer)
+  copiedTimer = null
+  loading.value = false
+  alert.value = null
+  clearMode()
+}
+
 const formatDate = (raw?: string | null) => {
   if (!raw) return '-'
   const date = new Date(raw)
@@ -273,30 +330,47 @@ const formatDate = (raw?: string | null) => {
 }
 
 const refreshStatus = async () => {
+  const current = captureScope()
+  if (!current()) return
+  const owner = Symbol()
+  statusOwner = owner
+  const isCurrent = () => current() && statusOwner === owner
   try {
     const res = await userTotpAPI.status()
-    status.value = res.data.data
+    if (isCurrent()) status.value = res.data.data
   } catch (err: any) {
-    alert.value = { level: 'error', message: err?.message || t('personalCenter.security.twofa.loadFailed') }
+    if (isCurrent()) alert.value = { level: 'error', message: err?.message || t('personalCenter.security.twofa.loadFailed') }
+  } finally {
+    if (statusOwner === owner) statusOwner = null
   }
 }
 
 const startSetup = async () => {
+  const operation = beginMutation('setup')
+  if (!operation) return
   alert.value = null
-  loading.value = true
   try {
     const res = await userTotpAPI.setup()
-    setupResult.value = res.data.data
-    qrcodeDataUrl.value = await QRCode.toDataURL(setupResult.value!.otpauth_url, { width: 240, margin: 1 })
+    if (!operation.current()) return
+    const result: SetupResult = res.data.data
+    if (!result || typeof result.secret !== 'string' || !result.secret || typeof result.otpauth_url !== 'string' || !result.otpauth_url) {
+      throw new Error(t('personalCenter.security.twofa.setupFailed'))
+    }
+    const qr = await QRCode.toDataURL(result.otpauth_url, { width: 240, margin: 1 })
+    if (!operation.current()) return
+    setupResult.value = result
+    qrcodeDataUrl.value = qr
     enableCode.value = ''
   } catch (err: any) {
-    alert.value = { level: 'error', message: err?.message || t('personalCenter.security.twofa.setupFailed') }
+    if (operation.current()) alert.value = { level: 'error', message: err?.message || t('personalCenter.security.twofa.setupFailed') }
   } finally {
-    loading.value = false
+    operation.finish()
   }
 }
 
 const cancelSetup = () => {
+  if (loading.value && mutationOwner?.kind !== 'setup') return
+  if (mutationOwner?.kind === 'setup') { mutationOwner = null; loading.value = false }
   setupResult.value = null
   qrcodeDataUrl.value = ''
   enableCode.value = ''
@@ -310,29 +384,44 @@ const submitEnable = async () => {
     alert.value = { level: 'warning', message: t('personalCenter.security.twofa.codeRequired') }
     return
   }
-  loading.value = true
+  let operation = beginMutation('enable')
+  if (!operation) return
   try {
     const res = await userTotpAPI.enable({ code })
+    if (!operation.current()) return
     const data = res.data.data || {}
-    recoveryCodes.value = data.recovery_codes || []
-    if (data.token) {
-      // 启用 2FA 后旧 token 已失效，立即用服务端返回的新 token 替换，避免被中间件登出
-      localStorage.setItem('user_token', data.token)
-      userAuthStore.token = data.token
+    if (data.token !== undefined && data.token !== null && data.token !== '') {
+      if (typeof data.token !== 'string' || /[\s\u0000-\u001f\u007f]/.test(data.token) || data.token === 'undefined' || data.token === 'null') {
+        throw new Error(t('personalCenter.security.twofa.enableFailed'))
+      }
+      if (data.token !== userAuthStore.token) {
+        // A verified enable response rotates this account's own token. Reset
+        // the old scope synchronously, then publish codes only to the new one.
+        rotatingToken = true
+        try {
+          localStorage.setItem('user_token', data.token)
+          userAuthStore.token = data.token
+        } finally { rotatingToken = false }
+        operation = beginMutation('enable')
+        if (!operation) return
+      }
     }
+    if (!operation.current()) return
+    recoveryCodes.value = Array.isArray(data.recovery_codes) ? data.recovery_codes.filter((code: unknown) => typeof code === 'string') : []
     setupResult.value = null
     qrcodeDataUrl.value = ''
     enableCode.value = ''
     alert.value = { level: 'success', message: t('personalCenter.security.twofa.enableSuccess') }
     await refreshStatus()
   } catch (err: any) {
-    alert.value = { level: 'error', message: err?.message || t('personalCenter.security.twofa.enableFailed') }
+    if (operation?.current()) alert.value = { level: 'error', message: err?.message || t('personalCenter.security.twofa.enableFailed') }
   } finally {
-    loading.value = false
+    operation?.finish()
   }
 }
 
 const openDisable = () => {
+  if (loading.value) return
   mode.value = 'disable'
   disableMode.value = 'code'
   disableCode.value = ''
@@ -341,16 +430,14 @@ const openDisable = () => {
 }
 
 const openRegenerate = () => {
+  if (loading.value) return
   mode.value = 'regenerate'
   regenerateCode.value = ''
   alert.value = null
 }
 
 const resetMode = () => {
-  mode.value = 'idle'
-  disableCode.value = ''
-  disableRecovery.value = ''
-  regenerateCode.value = ''
+  if (!loading.value) clearMode()
 }
 
 const submitDisable = async () => {
@@ -371,16 +458,18 @@ const submitDisable = async () => {
     }
     payload.recovery_code = rc
   }
-  loading.value = true
+  const operation = beginMutation('disable')
+  if (!operation) return
   try {
     await userTotpAPI.disable(payload)
+    if (!operation.current()) return
     alert.value = { level: 'success', message: t('personalCenter.security.twofa.disableSuccess') }
-    resetMode()
+    clearMode()
     await refreshStatus()
   } catch (err: any) {
-    alert.value = { level: 'error', message: err?.message || t('personalCenter.security.twofa.disableFailed') }
+    if (operation.current()) alert.value = { level: 'error', message: err?.message || t('personalCenter.security.twofa.disableFailed') }
   } finally {
-    loading.value = false
+    operation.finish()
   }
 }
 
@@ -391,25 +480,38 @@ const submitRegenerate = async () => {
     alert.value = { level: 'warning', message: t('personalCenter.security.twofa.codeRequired') }
     return
   }
-  loading.value = true
+  const operation = beginMutation('regenerate')
+  if (!operation) return
   try {
     const res = await userTotpAPI.regenerateRecoveryCodes({ code })
-    recoveryCodes.value = res.data.data?.recovery_codes || []
-    resetMode()
+    if (!operation.current()) return
+    const codes = res.data.data?.recovery_codes
+    recoveryCodes.value = Array.isArray(codes) ? codes.filter((code: unknown) => typeof code === 'string') : []
+    clearMode()
     alert.value = { level: 'success', message: t('personalCenter.security.twofa.regenerateSuccess') }
     await refreshStatus()
   } catch (err: any) {
-    alert.value = { level: 'error', message: err?.message || t('personalCenter.security.twofa.regenerateFailed') }
+    if (operation.current()) alert.value = { level: 'error', message: err?.message || t('personalCenter.security.twofa.regenerateFailed') }
   } finally {
-    loading.value = false
+    operation.finish()
   }
 }
 
 const copyRecoveryCodes = async () => {
+  const current = captureScope()
+  if (!current() || recoveryCodes.value.length === 0) return
+  const codes = recoveryCodes.value
   try {
-    await navigator.clipboard.writeText(recoveryCodes.value.join('\n'))
+    await navigator.clipboard.writeText(codes.join('\n'))
+    if (!current() || recoveryCodes.value !== codes) return
     copied.value = true
-    setTimeout(() => { copied.value = false }, 2000)
+    if (copiedTimer !== null) clearTimeout(copiedTimer)
+    const timer = setTimeout(() => {
+      if (copiedTimer !== timer) return
+      if (current() && recoveryCodes.value === codes) copied.value = false
+      copiedTimer = null
+    }, 2000)
+    copiedTimer = timer
   } catch (err) {
     /* ignore */
   }
@@ -417,17 +519,23 @@ const copyRecoveryCodes = async () => {
 
 const acknowledgeRecoveryCodes = () => {
   recoveryCodes.value = []
+  copied.value = false
+  if (copiedTimer !== null) clearTimeout(copiedTimer)
+  copiedTimer = null
 }
 
-watch(setupResult, async (val) => {
-  if (val) {
-    qrcodeDataUrl.value = await QRCode.toDataURL(val.otpauth_url, { width: 240, margin: 1 })
-  } else {
-    qrcodeDataUrl.value = ''
-  }
-})
+watch(() => userAuthStore.token, () => {
+  clearPrivateState()
+  if (mounted && !rotatingToken) void refreshStatus()
+}, { flush: 'sync' })
 
 onMounted(() => {
-  refreshStatus()
+  mounted = true
+  void refreshStatus()
+})
+onBeforeUnmount(() => {
+  disposed = true
+  mounted = false
+  clearPrivateState()
 })
 </script>
