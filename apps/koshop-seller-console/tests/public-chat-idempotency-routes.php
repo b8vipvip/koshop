@@ -55,3 +55,54 @@ publicIdempotencyRouteCheck($productReplay!==false&&$productLookup!==false&&$pro
     &&$orderReplay!==false&&$orderLookup!==false&&$orderReplay<$orderLookup
     &&strpos($public,'koshopPublicReplyAuthorizer($c,$hash,$verifiedOrderUserId),$cardIntent)')!==false,
     'Existing card replay precedes mutable metadata lookup; concurrent commit checks the selected item in the normal transaction.');
+
+// Exercise the actual native ORM fetch trait and the shared public route entry,
+// not a mocked fetch implementation or a real customer session.
+require_once $root.'public-idempotency.php';
+require_once dirname(__DIR__,3).'/third_party/live-helper-chat/lhc_web/lib/core/lhcore/lhdbtrait.php';
+class ezcPersistentObjectNotFoundException extends RuntimeException {}
+class PublicRouteFixtureSession {
+    public $mode='available';
+    public function load($class,$id){
+        if($this->mode==='unavailable')throw new RuntimeException('synthetic storage failure');
+        if($this->mode==='missing')throw new ezcPersistentObjectNotFoundException('synthetic missing row');
+        return (object)['id'=>$id,'hash'=>'fixture-current-hash'];
+    }
+}
+class erLhcoreClassModelChat {
+    use erLhcoreClassDBTrait;
+    public static $fixture;
+    public static function getSession(){return self::$fixture;}
+}
+class PublicRouteEntryResponse extends RuntimeException {
+    public function __construct(public int $status){parent::__construct('captured public response');}
+}
+function pout($payload,$status=200){throw new PublicRouteEntryResponse((int)$status);}
+function publicFixtureEntry($source,$hash){
+    $start=strpos($source,'$c=erLhcoreClassModelChat::fetch(');
+    // Both the old inline expression and the strict candidate begin with this
+    // shared route marker, immediately after the start route.
+    if($start===false)$start=strpos($source,'try{$c=erLhcoreClassModelChat::fetch(');
+    $tryStart=strpos($source,'try{$c=erLhcoreClassModelChat::fetch(');
+    if($tryStart!==false&&$tryStart<$start)$start=$tryStart;
+    $end=strpos($source,"if(\$action==='send-status')",$start);
+    publicIdempotencyRouteCheck($start!==false&&$end>$start,'Shared public chat authorization entry exists');
+    $id=7;
+    try{eval(substr($source,$start,$end-$start));return 200;}
+    catch(PublicRouteEntryResponse $e){return $e->status;}
+    catch(KoshopPublicIdempotencyException $e){return $e->httpStatus;}
+}
+$fixture=erLhcoreClassModelChat::$fixture=new PublicRouteFixtureSession();
+$fixture->mode='unavailable';
+publicIdempotencyRouteCheck(publicFixtureEntry($public,'fixture-current-hash')===503,
+    'Storage unavailable must not invalidate a buyer chat or discard its uncertain send token.');
+$fixture->mode='available';
+publicIdempotencyRouteCheck(publicFixtureEntry($public,'fixture-current-hash')===200,'Original credential recovers');
+publicIdempotencyRouteCheck(publicFixtureEntry($public,'fixture-wrong-hash')===403,'Wrong credential remains denied');
+$GLOBALS['erLhcoreClassModelChat7']=(object)['id'=>7,'hash'=>'fixture-wrong-hash'];
+publicIdempotencyRouteCheck(publicFixtureEntry($public,'fixture-wrong-hash')===403,'Stale cached credential remains denied');
+publicIdempotencyRouteCheck(publicFixtureEntry($public,'fixture-current-hash')===200,'Current credential bypasses stale native cache');
+$fixture->mode='missing';
+publicIdempotencyRouteCheck(publicFixtureEntry($public,'fixture-current-hash')===403,'Confirmed missing row remains invalid');
+unset($GLOBALS['erLhcoreClassModelChat7']);
+echo "PASS public buyer chat entry distinguishes storage unavailable, current session and verified absence.\n";

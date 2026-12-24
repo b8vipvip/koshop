@@ -145,7 +145,12 @@ if($action!=='start'){
     if($hash===null)pout(array('ok'=>false,'message'=>'会话无效'),403);
 }
 try{if($action==='start'){enforcePublicLimit('start',20,300);$b=pbody(16384);$name=ptext($b['name']??'','240')?:'访客';$avatar=purl($b['avatar']??'');$browserId=ptext($b['browserId']??'',128);$identity=koshopVerifyBuyerIdentity();$identityStatus=koshopPublicStartIdentityStatus($_SERVER['HTTP_AUTHORIZATION']??null,$identity);if($identityStatus!==200)pout(array('ok'=>false,'message'=>'无法确认登录身份，请检查登录状态后重试。'),$identityStatus);$verifiedUserId=$identity['id']??'';$product=is_array($b['product']??null)?$b['product']:array();$verifiedProductId=koshopPublicCanonicalNativeId($product['id']??null);$verifiedProduct=$verifiedProductId!==null?publicProductById($verifiedProductId):null;$c=new erLhcoreClassModelChat();$c->nick=koshopPublicNativeNick($name);$c->hash=bin2hex(random_bytes(20));$c->time=time();$c->status=1;$c->user_id=1;$c->dep_id=1;$c->user_status=1;$identity=array('koshop_buyer_name'=>$name,'koshop_buyer_avatar'=>$avatar,'koshop_user_id'=>$verifiedUserId,'koshop_identity_verified'=>$verifiedUserId!==''?1:0,'koshop_source'=>koshopPublicChatSource($b['source']??'storefront'),'koshop_browser_id'=>$browserId,'koshop_last_product_id'=>$verifiedProduct['productId']??'','koshop_last_product_title'=>$verifiedProduct['title']??'','koshop_last_product_price'=>$verifiedProduct['price']??'','koshop_last_product_cover'=>$verifiedProduct['cover']??'','koshop_last_product_url'=>$verifiedProduct['url']??'','koshop_guest_order_ids'=>array());pout(koshopPublicCreateSession(ezcDbInstance::get(),$c,$identity));}
-$c=erLhcoreClassModelChat::fetch($id);if(!$c||$hash===null||!hash_equals((string)$c->hash,$hash))pout(array('ok'=>false,'message'=>'会话无效'),403);$sessionRateKey=$id.':'.hash('sha256',$hash);
+// Native nonthrowing fetch treats every storage exception as a missing chat.
+try{$c=erLhcoreClassModelChat::fetch($id,false,true);}
+catch(ezcPersistentObjectNotFoundException $e){$c=false;}
+catch(Throwable $e){throw new KoshopPublicIdempotencyException(503,'会话授权暂不可用，请稍后重试。');}
+if(!$c||$hash===null||!hash_equals((string)$c->hash,$hash))pout(array('ok'=>false,'message'=>'会话无效'),403);
+$sessionRateKey=$id.':'.hash('sha256',$hash);
 if($action==='send-status'){
     if(($_SERVER['REQUEST_METHOD']??'GET')!=='GET')pout(array('ok'=>false,'message'=>'发送状态查询仅支持 GET'),405);
     enforcePublicLimit('send_status',120,300,$sessionRateKey,60,300);
