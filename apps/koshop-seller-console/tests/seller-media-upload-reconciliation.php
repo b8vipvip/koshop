@@ -432,3 +432,72 @@ foreach(['api.php','public.php'] as $route){
  mediaReconcileCheck($check!==false&&$hash>$check&&$manifest>$hash,'Actual '.$route.' validates before hashing and manifest creation');
 }
 echo "PASS multipart shape, actual uploaded file/size/MIME and controlled failure before durable manifest.\n";
+
+class MediaRegisterFaultDb extends PDO {
+    public string $fault='';
+    public function __construct($dsn='sqlite::memory:',$username=null,$password=null){
+        parent::__construct($dsn,$username,$password,[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]);
+        $this->setAttribute(PDO::ATTR_STATEMENT_CLASS,[MediaRegisterFaultStatement::class,[$this]]);
+    }
+    public function prepare(string $query,array $options=[]): PDOStatement|false {
+        if($this->fault==='prepare-false'&&str_starts_with($query,'INSERT INTO lh_koshop_media_uploads'))return false;
+        if(in_array($this->fault,['unknown-committed','unknown-absent'],true)&&str_starts_with($query,'SELECT upload_id FROM lh_koshop_media_uploads'))return false;
+        return parent::prepare($query,$options);
+    }
+}
+class MediaRegisterFaultStatement extends PDOStatement {
+    protected function __construct(private MediaRegisterFaultDb $db){}
+    public function execute(?array $params=null): bool {
+        if(str_starts_with($this->queryString,'INSERT INTO lh_koshop_media_uploads')){
+            if(in_array($this->db->fault,['execute-false','unknown-absent'],true))return false;
+            if($this->db->fault==='committed-false'){parent::execute($params);return false;}
+            if($this->db->fault==='unknown-committed'){parent::execute($params);throw new RuntimeException('fixture lost insert acknowledgment');}
+        }
+        return parent::execute($params);
+    }
+}
+function verifyMediaRegisterFaults(MediaRegisterFaultDb $registerDb){
+$driver=$registerDb->getAttribute(PDO::ATTR_DRIVER_NAME);
+if($driver==='mysql'){
+    $registerDb->exec('CREATE TEMPORARY TABLE lh_koshop_media_uploads(id BIGINT PRIMARY KEY AUTO_INCREMENT,upload_id VARCHAR(32) NOT NULL UNIQUE,chat_id BIGINT NOT NULL,request_id VARCHAR(128) NOT NULL,file_name VARCHAR(255) NOT NULL,thumbnail_name VARCHAR(255),state INTEGER NOT NULL DEFAULT 0,created_at BIGINT NOT NULL,updated_at BIGINT NOT NULL) ENGINE=InnoDB');
+}else{
+    $registerDb->exec('CREATE TABLE lh_koshop_media_uploads(id INTEGER PRIMARY KEY AUTOINCREMENT,upload_id TEXT NOT NULL UNIQUE,chat_id INTEGER NOT NULL,request_id TEXT NOT NULL,file_name TEXT NOT NULL,thumbnail_name TEXT,state INTEGER NOT NULL DEFAULT 0,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL)');
+}
+$registerDir=sys_get_temp_dir().'/koshop-media-register-fault-'.bin2hex(random_bytes(6));mkdir($registerDir,0700,true);
+try{
+    $name=str_repeat('e',40).'.jpg';
+    $registerDb->beginTransaction();
+    $rejected=false;
+    try{koshopRegisterMediaUpload($registerDb,7,'caller-transaction-fixture',$name,null,1000,$registerDir);}
+    catch(RuntimeException $e){$rejected=true;}
+    mediaReconcileCheck($rejected&&$registerDb->inTransaction()&&count(glob($registerDir.'/.koshop-media-*.guard')?:[])===0,'Caller-owned transaction cannot register a durable manifest or guard');
+    $registerDb->rollBack();
+    foreach(['prepare-false','execute-false','committed-false','unknown-committed','unknown-absent'] as $fault){
+        $registerDb->fault=$fault;$rejected=false;
+        try{koshopRegisterMediaUpload($registerDb,7,'failed-insert-fixture',$name,null,1000,$registerDir);}
+        catch(RuntimeException $e){$rejected=true;}
+        mediaReconcileCheck($rejected,'Unconfirmed manifest insert must not return upload id: '.$fault);
+        $registerDb->fault='';
+        $row=$registerDb->query('SELECT upload_id FROM lh_koshop_media_uploads LIMIT 1')->fetch(PDO::FETCH_ASSOC);
+        $guards=glob($registerDir.'/.koshop-media-*.guard')?:[];
+        if(in_array($fault,['committed-false','unknown-committed'],true)){
+            mediaReconcileCheck(is_array($row)&&count($guards)===1&&koshopMediaUploadGuardMatches($guards[0],$row['upload_id']),'Lost insert acknowledgment retains committed manifest and matching guard');
+            mediaReconcileCheck(koshopRecoverFailedMediaUpload($registerDb,$registerDir,$row['upload_id']),'Later verified recovery reclaims pending manifest');
+        }elseif($fault==='unknown-absent'){
+            mediaReconcileCheck($row===false&&count($guards)===1,'Unverifiable absence must preserve guard for reconciliation');
+            // The fixture alone can prove no row; remove its synthetic marker.
+            unlink($guards[0]);
+        }else mediaReconcileCheck($row===false&&count($guards)===0,'Verified failed insert must remove its unused guard');
+        mediaReconcileCheck(count(glob($registerDir.'/.koshop-media-*.guard')?:[])===0,'Fixture remains isolated after recovery');
+    }
+}finally{
+    if($registerDb->inTransaction())$registerDb->rollBack();
+    foreach(glob($registerDir.'/{,.}*',GLOB_BRACE)?:[] as $path)if(is_file($path))unlink($path);
+    rmdir($registerDir);
+}
+echo 'PASS media manifest committed insert, false execution and lost acknowledgment guards ('.$driver.").\n";
+}
+verifyMediaRegisterFaults(new MediaRegisterFaultDb());
+if(getenv('KOSHOP_TEST_BUYER_READ_MYSQL')==='1'){
+    verifyMediaRegisterFaults(new MediaRegisterFaultDb('mysql:host=127.0.0.1;port=3306;dbname=koshop_bench;charset=utf8mb4','root','root'));
+}
