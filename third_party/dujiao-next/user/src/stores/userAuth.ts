@@ -6,17 +6,40 @@ import { userAuthAPI } from '../api'
 export const useUserAuthStore = defineStore('user-auth', () => {
     const router = useRouter()
 
-    const token = ref<string>(localStorage.getItem('user_token') || '')
-    const storedUser = localStorage.getItem('user_profile')
-    let parsedUser = null
-    try {
-        if (storedUser && storedUser !== 'undefined') {
-            parsedUser = JSON.parse(storedUser)
-        }
-    } catch (e) {
-        console.error('Failed to parse user profile from localStorage', e)
-        localStorage.removeItem('user_profile')
+    const invalidAuthReceipt = () => Object.assign(new Error('登录响应不完整，请重试。'), { code: 'INVALID_AUTH_RECEIPT' })
+    const isRecord = (value: unknown): value is Record<string, any> => value !== null && typeof value === 'object' && !Array.isArray(value)
+    const validToken = (value: unknown): value is string =>
+        typeof value === 'string' && value.length > 0 && !/[\s\u0000-\u001f\u007f]/.test(value)
+        && value !== 'undefined' && value !== 'null'
+    const validUser = (value: unknown): value is Record<string, any> => {
+        if (!isRecord(value)) return false
+        const id = value.id
+        if (typeof id === 'number') return Number.isSafeInteger(id) && id > 0
+        return typeof id === 'string' && /^[1-9][0-9]*$/.test(id) && id.length <= 20
+            && (id.length < 20 || id <= '18446744073709551615')
     }
+
+    const storedToken = localStorage.getItem('user_token')
+    const storedUser = localStorage.getItem('user_profile')
+    const token = ref<string>(validToken(storedToken) ? storedToken : '')
+    let parsedUser: Record<string, any> | null = null
+    if (token.value && storedUser) {
+        try {
+            const parsed = JSON.parse(storedUser)
+            if (validUser(parsed)) parsedUser = parsed
+        } catch {
+            console.error('Invalid stored user profile')
+        }
+    }
+    // Old clients could persist "undefined" as a bearer or a profile without
+    // a real identity. Do not resurrect either as an authenticated session.
+    // Missing/invalid profile with a valid token remains unresolved until /me.
+    try {
+        if (localStorage.getItem('user_token') === storedToken) {
+            if (!token.value) localStorage.removeItem('user_token')
+            if (!parsedUser && localStorage.getItem('user_profile') === storedUser) localStorage.removeItem('user_profile')
+        }
+    } catch { /* invalid hydration never becomes reactive authentication */ }
     const user = ref<any>(parsedUser)
     const loading = ref(false)
 
@@ -61,27 +84,14 @@ export const useUserAuthStore = defineStore('user-auth', () => {
         challengeExpiresAt.value = ''
     }
 
-    const invalidAuthReceipt = () => Object.assign(new Error('登录响应不完整，请重试。'), { code: 'INVALID_AUTH_RECEIPT' })
-    const isRecord = (value: unknown): value is Record<string, any> => value !== null && typeof value === 'object' && !Array.isArray(value)
-    const validToken = (value: unknown): value is string =>
-        typeof value === 'string' && value.length > 0 && !/[\s\u0000-\u001f\u007f]/.test(value)
-        && value !== 'undefined' && value !== 'null'
-    const validUser = (value: unknown): value is Record<string, any> => {
-        if (!isRecord(value)) return false
-        const id = value.id
-        if (typeof id === 'number') return Number.isSafeInteger(id) && id > 0
-        return typeof id === 'string' && /^[1-9][0-9]*$/.test(id) && id.length <= 20
-            && (id.length < 20 || id <= '18446744073709551615')
-    }
-
     const setToken = (newToken: string) => {
         token.value = newToken
         localStorage.setItem('user_token', newToken)
     }
 
     const setUser = (newUser: any) => {
-        user.value = newUser
         localStorage.setItem('user_profile', JSON.stringify(newUser))
+        user.value = newUser
     }
 
     // Validate both halves before changing existing credentials or profile.
@@ -265,7 +275,16 @@ export const useUserAuthStore = defineStore('user-auth', () => {
         email_change_mode?: 'bind_only' | 'change_with_old_and_new'
         password_change_mode?: 'set_without_old' | 'change_with_old'
     }) => {
-        const nextUser = { ...(user.value || {}), ...profile }
+        if (!token.value || localStorage.getItem('user_token') !== token.value) {
+            throw Object.assign(new Error('登录身份已变更，请重新操作。'), { code: 'STALE_AUTH_SCOPE' })
+        }
+        if (!isRecord(profile) || (profile.id !== undefined && !validUser(profile))) throw invalidAuthReceipt()
+        const prior = validUser(user.value) ? user.value : null
+        // /me may provide the verified identity after a legacy stale profile;
+        // never inherit the previous identity's private fields on replacement.
+        const sameIdentity = prior && (profile.id === undefined || String(profile.id) === String(prior.id))
+        const nextUser = sameIdentity ? { ...prior, ...profile } : { ...profile }
+        if (!validUser(nextUser)) throw invalidAuthReceipt()
         setUser(nextUser)
     }
 

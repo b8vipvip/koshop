@@ -6,8 +6,8 @@ import {computed,ref} from 'vue'
 
 function deferred(){let resolve,reject;const promise=new Promise((yes,no)=>{resolve=yes;reject=no});return {promise,resolve,reject}}
 function response(data){return {data:{data}}}
-function fixture(apiOverrides={}){
-  const map=new Map()
+function fixture(apiOverrides={},initial={}){
+  const map=new Map(Object.entries(initial))
   const storage={getItem:k=>map.get(k)??null,setItem:(k,v)=>map.set(k,String(v)),removeItem:k=>map.delete(k)}
   const routes=[]
   const api={login:async()=>response({token:'fixture-token',user:{id:'1'}}),register:async()=>response({token:'fixture-token',user:{id:'1'}}),
@@ -135,4 +135,30 @@ test('tokenless registration does not pair a new profile with an earlier bearer,
   assert.equal(await valid.store.register({}),true)
   assert.equal(valid.store.token.value,'registered-token')
   assert.equal(valid.store.user.value.id,'18446744073709551615')
+})
+
+
+test('hydration rejects phantom credential strings and invalid profile shapes',()=>{
+  for(const token of ['undefined','null','bad token','']){
+    const f=fixture({},{user_token:token,user_profile:'{"id":"1","email":"old@example.invalid"}'})
+    assert.equal(f.store.isAuthenticated.value,false)
+    assert.equal(f.store.user.value,null)
+    assert.equal(f.storage.getItem('user_token'),null)
+    assert.equal(f.storage.getItem('user_profile'),null)
+  }
+  const f=fixture({},{user_token:'valid-token',user_profile:'{"id":0}'})
+  assert.equal(f.store.isAuthenticated.value,true)
+  assert.equal(f.store.user.value,null)
+  assert.equal(f.storage.getItem('user_token'),'valid-token')
+})
+
+test('profile synchronization cannot pair old fields with a different verified identity or overwrite another tab token',()=>{
+  const f=fixture({},{user_token:'fixture-a',user_profile:'{"id":"1","email":"old@example.invalid","nickname":"old"}'})
+  f.store.syncUserProfile({id:2,nickname:'new'})
+  assert.deepEqual(JSON.parse(f.storage.getItem('user_profile')),{id:2,nickname:'new'})
+  f.storage.setItem('user_token','fixture-b')
+  f.storage.setItem('user_profile','{"id":3}')
+  assert.throws(()=>f.store.syncUserProfile({id:2,nickname:'stale'}))
+  assert.equal(f.storage.getItem('user_token'),'fixture-b')
+  assert.deepEqual(JSON.parse(f.storage.getItem('user_profile')),{id:3})
 })
