@@ -107,3 +107,39 @@ try {
 }
 
 echo "PASS public message idempotency: replay, payload mismatch, same-content distinct IDs, rollback and status reconciliation.\\n";
+
+$db->exec('CREATE TABLE lh_chat (id INTEGER PRIMARY KEY, hash TEXT NOT NULL, chat_variables TEXT)');
+$db->exec("INSERT INTO lh_chat VALUES (200,'new-hash','fresh')");
+$stale = new class {
+    public int $id=200;
+    public string $hash='old-hash';
+    public string $chat_variables='stale';
+    public function setState(array $row): void { $this->hash=$row['hash']; $this->chat_variables=$row['chat_variables']; }
+};
+$authorizedWrites=0;
+$authorizedCreate=function() use (&$authorizedWrites,$stale) {
+    $authorizedWrites++;
+    publicIdempotencyCheck($stale->chat_variables==='fresh','Fresh database chat snapshot required before buyer message');
+    return ['ok'=>true,'message'=>['id'=>200]];
+};
+$authorize=function(PDO $db) use($stale) { koshopPublicReplyAuthorizer($stale,'old-hash')($db); };
+$key='buyer-rotated-session-0001';
+try {
+    koshopPublicIdempotencyExecute($db,200,'text',$key,$hash,$authorizedCreate,$authorize);
+    throw new RuntimeException('Rotated buyer session must not send');
+} catch(KoshopPublicIdempotencyException $e) {
+    publicIdempotencyCheck($e->httpStatus===403,'Stale session must be rejected');
+}
+publicIdempotencyCheck($authorizedWrites===0 && koshopPublicIdempotencyStatus($db,200,'text',$key)['status']==='not_found','Denied reservation must roll back');
+$db->exec("UPDATE lh_chat SET hash='old-hash' WHERE id=200");
+$sent=koshopPublicIdempotencyExecute($db,200,'text',$key,$hash,$authorizedCreate,$authorize);
+publicIdempotencyCheck($sent['ok'] && $authorizedWrites===1,'Authorized current session can send');
+$db->exec("UPDATE lh_chat SET hash='new-hash' WHERE id=200");
+try {
+    koshopPublicIdempotencyExecute($db,200,'text',$key,$hash,$authorizedCreate,$authorize);
+    throw new RuntimeException('Rotated buyer session must not replay cached result');
+} catch(KoshopPublicIdempotencyException $e) {
+    publicIdempotencyCheck($e->httpStatus===403,'Stale session must not receive cached response');
+}
+publicIdempotencyCheck($authorizedWrites===1,'No extra buyer message may be created');
+echo "PASS public send refreshes locked chat and denies rotated session send/replay.\n";

@@ -47,6 +47,32 @@ if ($mode === 'schema') {
     exit;
 }
 $db = publicMariaDb();
+if ($mode === 'locked-session') {
+    $db->exec('CREATE TEMPORARY TABLE lh_chat (id BIGINT UNSIGNED PRIMARY KEY,hash VARCHAR(80) NOT NULL,chat_variables TEXT) ENGINE=InnoDB');
+    $db->exec("INSERT INTO lh_chat VALUES (9000,'new-hash','fresh')");
+    $chat=new class {
+        public int $id=9000;
+        public string $hash='old-hash';
+        public string $chat_variables='stale';
+        public function setState(array $row): void { $this->hash=$row['hash']; $this->chat_variables=$row['chat_variables']; }
+    };
+    $create=function() use($db,$chat) {
+        if ($chat->chat_variables!=='fresh') throw new RuntimeException('Locked chat not refreshed');
+        $db->exec("INSERT INTO lh_msg(chat_id,msg) VALUES(9000,'authorized fixture')");
+        return ['ok'=>true,'message'=>['id'=>(int)$db->lastInsertId()]];
+    };
+    $run=function() use($db,$chat,$create) {
+        try { return koshopPublicIdempotencyExecute($db,9000,'text','buyer-locked-auth-0001',koshopPublicIdempotencyPayloadHash('text',['content'=>'fixture']),$create,koshopPublicReplyAuthorizer($chat,'old-hash')); }
+        catch (KoshopPublicIdempotencyException $e) { return ['status'=>$e->httpStatus]; }
+    };
+    if (($run()['status']??null)!==403 || (int)$db->query('SELECT COUNT(*) FROM lh_koshop_message_idempotency WHERE chat_id=9000')->fetchColumn()!==0) throw new RuntimeException('Denied buyer send left a reservation');
+    $db->exec("UPDATE lh_chat SET hash='old-hash' WHERE id=9000");
+    if (empty($run()['ok'])) throw new RuntimeException('Authorized buyer could not send');
+    $db->exec("UPDATE lh_chat SET hash='new-hash' WHERE id=9000");
+    if (($run()['status']??null)!==403 || (int)$db->query('SELECT COUNT(*) FROM lh_msg WHERE chat_id=9000')->fetchColumn()!==1) throw new RuntimeException('Revoked buyer received replay');
+    echo json_encode(['authorized'=>true]);
+    exit;
+}
 if ($mode === 'init') {
     $ledgerExists = (bool)$db->query("SHOW TABLES LIKE 'lh_koshop_message_idempotency'")->fetchColumn();
     $messagesExist = (bool)$db->query("SHOW TABLES LIKE 'lh_msg'")->fetchColumn();

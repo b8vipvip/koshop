@@ -73,7 +73,7 @@ function setprop($o,$n,$v){try{$o->$n=$v;}catch(Throwable $e){}}
 function publicProduct($v){if(empty($v['koshop_last_product_id']))return null;return array('id'=>$v['koshop_last_product_id'],'title'=>$v['koshop_last_product_title']??('商品 #'.$v['koshop_last_product_id']),'price'=>$v['koshop_last_product_price']??'0.00','cover'=>purl($v['koshop_last_product_cover']??''),'url'=>purl($v['koshop_last_product_url']??''));}
 function publicDujiaoData($path,$query=array()){$base=rtrim((string)getenv('DUJIAO_API_BASE'),'/');$token=(string)getenv('DUJIAO_ADMIN_TOKEN');if($base===''||$token==='')return null;$url=$base.$path.($query?'?'.http_build_query($query):'');$ch=curl_init($url);curl_setopt_array($ch,array(CURLOPT_RETURNTRANSFER=>true,CURLOPT_CONNECTTIMEOUT=>3,CURLOPT_TIMEOUT=>8,CURLOPT_HTTPHEADER=>array('Accept: application/json','Authorization: Bearer '.$token)));$raw=curl_exec($ch);$code=curl_getinfo($ch,CURLINFO_RESPONSE_CODE);curl_close($ch);$x=json_decode((string)$raw,true);if($code<200||$code>=300||!is_array($x))return null;return $x['data']??$x;}function publicDujiao($path,$query=array()){$d=publicDujiaoData($path,$query);if(!is_array($d))return array();return $d['items']??$d['list']??$d['records']??(array_is_list($d)?$d:array());}function publicProductById($productId){$path=getenv('DUJIAO_PRODUCT_DETAIL_PATH')?:'/api/v1/admin/products/:id';$path=str_replace(':id',rawurlencode((string)$productId),$path);$d=publicDujiaoData($path);if(!is_array($d))return null;if(isset($d['product'])&&is_array($d['product']))$d=$d['product'];elseif(isset($d['item'])&&is_array($d['item']))$d=$d['item'];return koshopBuildVerifiedPublicProductCard($productId,$d);}
 function publicOrders($v,$verifiedUserId=''){$uid=trim((string)$verifiedUserId);if($uid===''||koshopPublicOrderUserId($v,array('id'=>$uid))==='')return array();$raw=publicDujiao(getenv('DUJIAO_ORDERS_PATH')?:'/api/v1/admin/orders',array('user_id'=>$uid,'page_size'=>100));$out=array();foreach($raw as $o){if((string)($o['user_id']??($o['user']['id']??''))!==$uid)continue;$item=(array)($o['items'][0]??array());$title=$o['product_title']??$item['product_title']??$item['title']??'';if(is_array($title))$title=$title['zh-CN']??reset($title);$status=array('pending_payment'=>'待付款','paid'=>'已支付','processing'=>'待发货','pending_delivery'=>'待发货','delivered'=>'已发货','completed'=>'已完成','closed'=>'已关闭','refunded'=>'已退款');$out[]=array('id'=>$o['id']??'','orderNo'=>$o['order_no']??'','productTitle'=>(string)$title,'amount'=>number_format((float)($o['total_amount']??$o['amount']??0),2,'.',''),'statusText'=>$status[strtolower((string)($o['status']??''))]??(string)($o['status']??''),'createdAt'=>(string)($o['created_at']??''));}return $out;}
-function savePublicCard($c,$id,$payload){$allowed=array('product_card','order_card');if(!in_array($payload['koshopType']??'',$allowed,true))pout(array('ok'=>false,'message'=>'卡片类型无效'),422);$m=new erLhcoreClassModelmsg();$m->chat_id=$id;$m->user_id=0;$m->time=time();$m->msg=json_encode($payload,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES);$m->saveThis();$c->last_msg_id=$m->id;$c->time=$m->time;$c->user_status=0;$c->updateThis();return $m;}
+function savePublicCard($c,$id,$payload){$allowed=array('product_card','order_card');if(!in_array($payload['koshopType']??'',$allowed,true))pout(array('ok'=>false,'message'=>'卡片类型无效'),422);$m=new erLhcoreClassModelmsg();$m->chat_id=$id;$m->user_id=0;$m->time=time();$m->msg=json_encode($payload,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES);$m->saveThis();$c->last_msg_id=$m->id;$c->time=$m->time;$c->user_status=0;$c->updateThis(array('update'=>array('last_msg_id','time','user_status')));return $m;}
 
 function koshopPublicAction($Params) {
     return koshopPublicResolveAction($Params, $_SERVER['REQUEST_URI'] ?? '');
@@ -118,7 +118,7 @@ if($action==='send-card'){
     $response=koshopPublicIdempotencyExecute(ezcDbInstance::get(),$id,'card',$requestId,$payloadHash,function()use($c,$id,$b){
         $m=savePublicCard($c,$id,$b);
         return array('ok'=>true,'message'=>messageItem($m,$c));
-    });
+    },koshopPublicReplyAuthorizer($c,$hash));
     invalidatePublicBuyerUnreadCache($response);
     pout($response);
 }
@@ -182,7 +182,7 @@ if($action==='upload'){
     $payloadHash=koshopPublicIdempotencyPayloadHash('media',array('type'=>$type,'fileHash'=>$fileHash,'thumbnailHash'=>$thumbnailHash?:'','fileName'=>$payload['fileName'],'size'=>(int)$f['size']));
     $now=time();
     try {
-        $response=koshopPersistPublicMediaUpload($db,$dir,$uploadId,function() use ($db,$dir,$uploadId,$c,$id,$payload,$now,$requestId,$payloadHash) {
+        $response=koshopPersistPublicMediaUpload($db,$dir,$uploadId,function() use ($db,$dir,$uploadId,$c,$id,$payload,$now,$requestId,$payloadHash,$hash) {
             $response=koshopPublicIdempotencyExecuteInTransaction($db,$id,'media',$requestId,$payloadHash,function() use ($c,$id,$payload,$now) {
                 $message=new erLhcoreClassModelmsg();
                 $message->chat_id=$id;
@@ -193,9 +193,9 @@ if($action==='upload'){
                 $c->last_msg_id=$message->id;
                 $c->time=$now;
                 $c->user_status=0;
-                $c->updateThis();
+                $c->updateThis(array('update'=>array('last_msg_id','time','user_status')));
                 return array('ok'=>true,'message'=>messageItem($message,$c));
-            });
+            },koshopPublicReplyAuthorizer($c,$hash));
             if(!empty($response['idempotentReplay']))throw new KoshopPublicIdempotencyReplay($response);
             return $response;
         });
@@ -219,9 +219,9 @@ if($action==='send'){
         $now=time();$m=new erLhcoreClassModelmsg();$m->chat_id=$id;$m->user_id=0;$m->time=$now;$m->msg=$content;$m->saveThis();
         $c->last_msg_id=$m->id;$c->time=$now;$c->user_status=0;$c->status=1;
         foreach(array('has_unread_messages','has_unread_op_messages','last_user_msg_time','pnd_time') as $p)setprop($c,$p,$p==='last_user_msg_time'||$p==='pnd_time'?$now:1);
-        $c->updateThis();
+        $c->updateThis(array('update'=>array('last_msg_id','time','user_status','status','has_unread_messages','has_unread_op_messages','last_user_msg_time','pnd_time')));
         return array('ok'=>true,'message'=>messageItem($m,$c));
-    });
+    },koshopPublicReplyAuthorizer($c,$hash));
     invalidatePublicBuyerUnreadCache($response);
     pout($response);
 }

@@ -106,3 +106,5 @@ if __name__ == "__main__":
         run_concurrent_case(base + 1, kind, "commit", "conflict")
         run_concurrent_case(base + 2, kind, "rollback", "replay")
         run_lost_response(base + 3, kind)
+    assert result(spawn('.', 'locked-session', 'A', 0, 'text')) == {'authorized': True}
+    print('MariaDB locked buyer session: stale hash denied, current session allowed, revoked replay denied')
