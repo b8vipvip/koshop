@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/casbin/casbin/v3"
 	"github.com/casbin/casbin/v3/model"
@@ -47,6 +48,7 @@ type Policy struct {
 // Service Casbin 授权服务
 // 统一封装策略加载、授权判定与策略管理逻辑
 type Service struct {
+	policyMu sync.RWMutex
 	enforcer *casbin.SyncedEnforcer
 }
 
@@ -93,6 +95,8 @@ func (s *Service) Enforce(sub, obj, act string) (bool, error) {
 	if s == nil || s.enforcer == nil {
 		return false, fmt.Errorf("authz service unavailable")
 	}
+	s.policyMu.RLock()
+	defer s.policyMu.RUnlock()
 	return s.enforcer.Enforce(strings.TrimSpace(sub), NormalizeObject(obj), NormalizeAction(act))
 }
 
@@ -106,11 +110,20 @@ func (s *Service) ReloadPolicy() error {
 	if s == nil || s.enforcer == nil {
 		return fmt.Errorf("authz service unavailable")
 	}
+	s.policyMu.Lock()
+	defer s.policyMu.Unlock()
 	return s.enforcer.LoadPolicy()
 }
 
 // EnsureRole 确保角色存在
 func (s *Service) EnsureRole(role string) (string, error) {
+	if s == nil || s.enforcer == nil { return "", fmt.Errorf("authz service unavailable") }
+	s.policyMu.Lock()
+	defer s.policyMu.Unlock()
+	return s.ensureRoleLocked(role)
+}
+
+func (s *Service) ensureRoleLocked(role string) (string, error) {
 	normalized, err := NormalizeRole(role)
 	if err != nil {
 		return "", err
@@ -147,6 +160,8 @@ func (s *Service) ListRoles() ([]string, error) {
 	if s == nil || s.enforcer == nil {
 		return nil, fmt.Errorf("authz service unavailable")
 	}
+	s.policyMu.RLock()
+	defer s.policyMu.RUnlock()
 	rules, err := s.enforcer.GetFilteredNamedGroupingPolicy("g", 0)
 	if err != nil {
 		return nil, fmt.Errorf("list roles failed: %w", err)
@@ -184,6 +199,8 @@ func (s *Service) DeleteRole(role string) error {
 	if s == nil || s.enforcer == nil {
 		return fmt.Errorf("authz service unavailable")
 	}
+	s.policyMu.Lock()
+	defer s.policyMu.Unlock()
 
 	changed := false
 	if removed, err := s.enforcer.RemoveFilteredPolicy(0, normalized); err != nil {
@@ -212,10 +229,6 @@ func (s *Service) DeleteRole(role string) error {
 
 // GrantRolePolicy 为角色授予策略
 func (s *Service) GrantRolePolicy(role, object, action string) error {
-	normalizedRole, err := s.EnsureRole(role)
-	if err != nil {
-		return err
-	}
 	normalizedObject := NormalizeObject(object)
 	normalizedAction := NormalizeAction(action)
 	if normalizedAction == "" {
@@ -224,6 +237,10 @@ func (s *Service) GrantRolePolicy(role, object, action string) error {
 	if s == nil || s.enforcer == nil {
 		return fmt.Errorf("authz service unavailable")
 	}
+	s.policyMu.Lock()
+	defer s.policyMu.Unlock()
+	normalizedRole, err := s.ensureRoleLocked(role)
+	if err != nil { return err }
 
 	added, err := s.enforcer.AddPolicy(normalizedRole, normalizedObject, normalizedAction)
 	if err != nil {
@@ -251,6 +268,8 @@ func (s *Service) RevokeRolePolicy(role, object, action string) error {
 	if s == nil || s.enforcer == nil {
 		return fmt.Errorf("authz service unavailable")
 	}
+	s.policyMu.Lock()
+	defer s.policyMu.Unlock()
 
 	removed, err := s.enforcer.RemovePolicy(normalizedRole, normalizedObject, normalizedAction)
 	if err != nil {
@@ -273,6 +292,8 @@ func (s *Service) GetRolePolicies(role string) ([]Policy, error) {
 	if s == nil || s.enforcer == nil {
 		return nil, fmt.Errorf("authz service unavailable")
 	}
+	s.policyMu.RLock()
+	defer s.policyMu.RUnlock()
 
 	rules, err := s.enforcer.GetFilteredPolicy(0, normalizedRole)
 	if err != nil {
@@ -289,18 +310,28 @@ func (s *Service) SetAdminRoles(adminID uint, roles []string) error {
 	if s == nil || s.enforcer == nil {
 		return fmt.Errorf("authz service unavailable")
 	}
+	// Validate the complete requested set before any mutation.
+	normalized := make([]string, 0, len(roles))
+	seen := make(map[string]bool)
+	for _, role := range roles {
+		value, err := NormalizeRole(role)
+		if err != nil { return err }
+		if value == roleAnchor { return fmt.Errorf("reserved role is not allowed") }
+		if !seen[value] { normalized = append(normalized, value); seen[value] = true }
+	}
+	s.policyMu.Lock()
+	defer s.policyMu.Unlock()
 	subject := SubjectForAdmin(adminID)
 
+	// Provision all role anchors before clearing existing membership.
+	for _, role := range normalized {
+		if _, err := s.ensureRoleLocked(role); err != nil { return err }
+	}
 	if _, err := s.enforcer.RemoveFilteredNamedGroupingPolicy("g", 0, subject); err != nil {
 		return fmt.Errorf("clear admin roles failed: %w", err)
 	}
-
-	for _, role := range roles {
-		normalizedRole, err := s.EnsureRole(role)
-		if err != nil {
-			return err
-		}
-		if _, err := s.enforcer.AddNamedGroupingPolicy("g", subject, normalizedRole); err != nil {
+	for _, role := range normalized {
+		if _, err := s.enforcer.AddNamedGroupingPolicy("g", subject, role); err != nil {
 			return fmt.Errorf("assign admin role failed: %w", err)
 		}
 	}
@@ -310,6 +341,13 @@ func (s *Service) SetAdminRoles(adminID uint, roles []string) error {
 
 // GetAdminRoles 查询管理员角色
 func (s *Service) GetAdminRoles(adminID uint) ([]string, error) {
+	if s == nil || s.enforcer == nil { return nil, fmt.Errorf("authz service unavailable") }
+	s.policyMu.RLock()
+	defer s.policyMu.RUnlock()
+	return s.getAdminRolesLocked(adminID)
+}
+
+func (s *Service) getAdminRolesLocked(adminID uint) ([]string, error) {
 	if adminID == 0 {
 		return nil, fmt.Errorf("admin id is required")
 	}
@@ -339,6 +377,8 @@ func (s *Service) GetAdminPolicies(adminID uint) ([]Policy, error) {
 	if s == nil || s.enforcer == nil {
 		return nil, fmt.Errorf("authz service unavailable")
 	}
+	s.policyMu.RLock()
+	defer s.policyMu.RUnlock()
 	subject := SubjectForAdmin(adminID)
 	policyMap := map[string]Policy{}
 
@@ -355,7 +395,7 @@ func (s *Service) GetAdminPolicies(adminID uint) ([]Policy, error) {
 	}
 	appendRules(directRules)
 
-	roles, err := s.GetAdminRoles(adminID)
+	roles, err := s.getAdminRolesLocked(adminID)
 	if err != nil {
 		return nil, err
 	}
