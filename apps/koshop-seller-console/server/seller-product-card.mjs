@@ -50,5 +50,10 @@ export function buildVerifiedSellerCatalogCard(payload, raw) {
   const price=exactPrice(Object.hasOwn(raw,'price_amount')?raw.price_amount:raw.price??raw.amount??raw.sale_price)
   if (!title || price===null) return null
   const normalized=normalizeProduct(raw)
-  return buildVerifiedProductCard({productId:id},{...normalized,id,title,price,cover:safeCover(normalized.cover)})
+  const card=buildVerifiedProductCard({productId:id},{...normalized,id,title,price,cover:safeCover(normalized.cover)})
+  if (!card) return null
+  // Product detail is keyed by the native slug, not by the database ID.
+  const slug=typeof raw.slug==='string'?raw.slug.trim():''
+  card.url=slug&&slug.length<=200&&slug!=='.'&&slug!=='..'&&!/[\\/\u0000-\u001f\u007f]/.test(slug)?'/products/'+encodeURIComponent(slug):''
+  return card
 }
