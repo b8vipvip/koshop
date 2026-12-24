@@ -81,7 +81,7 @@
             </div>
           </div>
 
-          <div v-if="picker" class="mb-2 max-h-72 overflow-y-auto rounded-xl bg-white p-3 shadow"><b>{{picker==='products'?'选择商品':'选择订单'}}</b><button v-for="x in choices" :key="x.id" class="mt-2 block w-full rounded-lg bg-slate-100 p-3 text-left" @click="sendCard(x)" :disabled="sendingCard"><b>{{picker==='products'?x.title:x.orderNo}}</b><p>{{picker==='products'?'¥'+x.price:(x.productTitle+' · ¥'+x.amount+' · '+x.statusText)}}</p></button></div>
+          <div v-if="picker" class="mb-2 max-h-72 overflow-y-auto rounded-xl bg-white p-3 shadow"><b>{{picker==='products'?'选择商品':'选择订单'}}</b><button v-for="x in choices" :key="x.id" class="mt-2 block w-full rounded-lg bg-slate-100 p-3 text-left" @click="sendCard(x)" :disabled="sendingCard || (picker==='orders' && x.amount == null)"><b>{{picker==='products'?x.title:x.orderNo}}</b><p>{{picker==='products'?'¥'+x.price:(x.productTitle+' · '+(x.amount == null ? '金额暂不可用' : '¥'+x.amount)+' · '+x.statusText)}}</p></button></div>
 
           <div v-if="more" class="mb-2 rounded-xl bg-white p-3 shadow-[0_-2px_12px_rgba(0,0,0,.06)]">
             <div class="grid grid-cols-4 gap-3 text-center">
@@ -872,6 +872,7 @@ async function sendCard(x:any){
   let expectedCard:any
   try{
     const product=picker.value==='products'
+    if (!product && x.amount == null) return
     const payload:any=product
       ?{koshopType:'product_card',productId:x.id,title:x.title,price:x.price,cover:x.cover,url:x.url,text:`[商品] ${x.title}`}
       :{koshopType:'order_card',orderId:x.id,orderNo:x.orderNo,productTitle:x.productTitle,amount:x.amount,statusText:x.statusText,createdAt:x.createdAt,text:`[订单] ${x.orderNo}`}

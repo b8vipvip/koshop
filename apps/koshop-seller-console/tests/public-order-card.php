@@ -33,3 +33,14 @@ $longCard = koshopNormalizePublicOrderCard(array('orderId' => 'order-long'), $se
 orderCardCheck(strlen($longCard['productTitle']) <= 600 && preg_match('//u', $longCard['productTitle']) === 1, 'Truncated server order titles must remain valid UTF-8.');
 
 echo "PASS public order cards: all displayed order fields come from owner-verified server data.\n";
+
+$amountFixture = $serverOrders[0];
+$amountFixture['id']='fixture-money';
+$amountFixture['amount']='999999999999999999.99';
+$verified=koshopNormalizePublicOrderCard(['orderId'=>'fixture-money'],[$amountFixture]);
+orderCardCheck(is_array($verified)&&$verified['amount']==='999999999999999999.99','Order card must preserve exact authoritative decimal');
+foreach ([null,'1e309','1.234',''] as $amount) {
+    $amountFixture['amount']=$amount;
+    orderCardCheck(koshopNormalizePublicOrderCard(['orderId'=>'fixture-money'],[$amountFixture])===null,'Unknown or invalid order amount cannot be sent as a card.');
+}
+echo "PASS public order card exact and unknown amount policy." . PHP_EOL;
