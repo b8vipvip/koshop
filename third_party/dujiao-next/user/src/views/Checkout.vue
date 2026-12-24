@@ -888,15 +888,15 @@ const handleGuestCaptchaConfigStale = async () => {
   guestTurnstileToken.value = ''
 }
 
-const canSubmit = computed(() => {
-  if (syncingStock.value) return false
-  if (submitting.value) return false
+const canSubmitInputs = computed(() => {
+  if (syncingStock.value || previewLoading.value || !hasCurrentPreview()) return false
   if (cartItems.value.length === 0) return false
   if (!manualFormValidation.value.valid) return false
   if (cartItems.value.some((item) => itemStockExceeded(item))) return false
   if (cartItems.value.some((item) => itemMinNotMet(item))) return false
   if (walletOnlyPayment.value && expectedOnlinePayCents.value > 0) return false
-  if (!walletOnlyPayment.value && requiresOnlineChannel.value && !selectedChannelId.value) return false
+  if (!walletOnlyPayment.value && requiresOnlineChannel.value &&
+    (!selectedChannelId.value || !paymentChannels.value.some(channel => Number(channel?.id) === Number(selectedChannelId.value)))) return false
   if (requiresOnlineChannel.value && selectedChannelAmountHint.value) return false
   if (userAuthStore.isAuthenticated) return true
   if (checkoutMode.value !== 'guest') return false
@@ -910,6 +910,8 @@ const canSubmit = computed(() => {
   }
   return false
 })
+
+const canSubmit = computed(() => !submitting.value && canSubmitInputs.value)
 
 const submitBlockedReason = computed(() => {
   if (syncingStock.value) return t('checkout.stockSyncing')
@@ -975,32 +977,92 @@ const buildOrderPayload = () => ({
   manual_form_data: buildManualFormDataPayload(),
 })
 
+// The checkout view owns an exact cart/buy-now, manual fields, quote and
+// buyer/guest proof. An older preview or create receipt cannot be adopted by
+// an edited cart or a different account while a debounce or request is pending.
+let checkoutEpoch = 0
+let checkoutDisposed = false
+let previewScope: (() => boolean) | null = null
+let walletOwner: symbol | null = null
+const checkoutInputFingerprint = () => JSON.stringify([
+  isBuyNowMode.value, cartItems.value, manualFormFingerprint.value, normalizedCouponCode.value, checkoutMode.value,
+])
+const captureCheckoutScope = () => {
+  const epoch = checkoutEpoch
+  const member = userAuthStore.isAuthenticated
+  const token = userAuthStore.token
+  const source = isBuyNowMode.value
+  const email = guestEmail.value.trim()
+  const password = guestPassword.value
+  const fingerprint = checkoutInputFingerprint()
+  const identityCurrent = () => !checkoutDisposed && member === userAuthStore.isAuthenticated && (member
+    ? Boolean(token) && token === userAuthStore.token && token === localStorage.getItem('user_token')
+    : checkoutMode.value === 'guest' && email === guestEmail.value.trim() && password === guestPassword.value)
+  const current = () => identityCurrent() && epoch === checkoutEpoch && source === isBuyNowMode.value
+    && fingerprint === checkoutInputFingerprint()
+  return { current, identityCurrent, member, source, email, password }
+}
+type CheckoutScope = ReturnType<typeof captureCheckoutScope>
+const invalidateCheckoutInput = () => {
+  checkoutEpoch++
+  previewRequestId.value++
+  orderPaymentChannelsRequestId.value++
+  previewScope = null
+  preview.value = null
+  orderPaymentChannels.value = []
+  previewLoading.value = false
+  couponRefreshing.value = false
+  previewError.value = ''
+}
+const hasCurrentPreview = () => previewScope?.() === true && !!preview.value
+const quoteFingerprint = (data: any) => {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return ''
+  const total = amountToCents(data.total_amount)
+  if (total === null || total < 0) return ''
+  return JSON.stringify([
+    String(data.currency ?? ''), total, amountToCents(data.original_amount),
+    amountToCents(data.discount_amount), amountToCents(data.promotion_discount_amount),
+    amountToCents(data.wholesale_discount_amount), amountToCents(data.member_discount_amount),
+    Array.isArray(data.items) ? data.items.map((item: any) => [
+      item?.product_id, item?.sku_id, item?.quantity, amountToCents(item?.original_total_price),
+      amountToCents(item?.total_price), amountToCents(item?.coupon_discount_amount),
+    ]) : [],
+  ])
+}
+
 const loadOrderPaymentChannels = async () => {
-  if (!userAuthStore.isAuthenticated) {
+  const requestId = ++orderPaymentChannelsRequestId.value
+  const scope = captureCheckoutScope()
+  if (!scope.current() || !scope.member) {
     orderPaymentChannels.value = []
-    return
+    return false
   }
   if (!requiresOnlineChannel.value) {
     orderPaymentChannels.value = []
-    return
+    return true
   }
-  if (cartItems.value.length === 0 || !preview.value) {
+  if (cartItems.value.length === 0 || !hasCurrentPreview()) {
     orderPaymentChannels.value = []
-    return
+    return false
   }
-  const requestId = ++orderPaymentChannelsRequestId.value
+  const amount = expectedOnlinePayCents.value
+  const quote = quoteFingerprint(preview.value)
+  const current = () => scope.current() && hasCurrentPreview() && requestId === orderPaymentChannelsRequestId.value
+    && amount === expectedOnlinePayCents.value && quote === quoteFingerprint(preview.value)
   try {
     const response = await userOrderAPI.getPaymentChannels({
-      amount: centsToAmount(expectedOnlinePayCents.value),
+      amount: centsToAmount(amount),
       items: buildItemsPayload(),
     })
-    if (requestId !== orderPaymentChannelsRequestId.value) return
+    if (!current()) return false
     const channels = response.data.data
     orderPaymentChannels.value = Array.isArray(channels) ? channels : []
+    return Array.isArray(channels)
   } catch {
-    if (requestId !== orderPaymentChannelsRequestId.value) return
+    if (!current()) return false
     const fallback = preview.value?.payment_channels
     orderPaymentChannels.value = Array.isArray(fallback) ? fallback : []
+    return Array.isArray(fallback)
   }
 }
 
@@ -1017,76 +1079,50 @@ const syncCartStockSnapshots = async () => {
   }
 }
 
-const loadPreview = async () => {
-  if (syncingStock.value) {
-    preview.value = null
-    orderPaymentChannels.value = []
-    previewError.value = ''
-    couponRefreshing.value = false
-    return
-  }
-  if (cartItems.value.length === 0) {
-    preview.value = null
-    orderPaymentChannels.value = []
-    previewError.value = ''
-    couponRefreshing.value = false
-    return
-  }
-  if (isGuestCheckout.value && (!guestEmail.value.trim() || !guestPassword.value.trim() || !guestEmailValid.value)) {
-    preview.value = null
-    orderPaymentChannels.value = []
-    previewError.value = ''
-    couponRefreshing.value = false
-    return
-  }
-
-  if (cartItems.value.some((item) => itemStockExceeded(item))) {
-    preview.value = null
-    orderPaymentChannels.value = []
-    previewError.value = ''
-    couponRefreshing.value = false
-    return
-  }
-  if (cartItems.value.some((item) => itemMinNotMet(item))) {
-    preview.value = null
-    orderPaymentChannels.value = []
-    previewError.value = ''
-    couponRefreshing.value = false
-    return
-  }
-
+const loadPreview = async (options?: { scope: CheckoutScope; payload: ReturnType<typeof buildOrderPayload>; refreshChannels: boolean }) => {
+  const scope = options?.scope ?? captureCheckoutScope()
+  if (!scope.current()) return false
+  // Invalidate before every early exit, not only when a request is dispatched.
   const requestId = ++previewRequestId.value
+  const current = () => scope.current() && requestId === previewRequestId.value
+  const clearInvalid = () => {
+    previewScope = null
+    preview.value = null
+    orderPaymentChannels.value = []
+    orderPaymentChannelsRequestId.value++
+    previewError.value = ''
+    previewLoading.value = false
+    couponRefreshing.value = false
+    return false
+  }
+  if (syncingStock.value || cartItems.value.length === 0
+    || (isGuestCheckout.value && (!guestEmail.value.trim() || !guestPassword.value.trim() || !guestEmailValid.value))
+    || cartItems.value.some(item => itemStockExceeded(item)) || cartItems.value.some(item => itemMinNotMet(item))) {
+    return clearInvalid()
+  }
   previewLoading.value = true
   previewError.value = ''
-
   try {
-    const payload: any = buildOrderPayload()
-
-    let response
-    if (userAuthStore.isAuthenticated) {
-      response = await userOrderAPI.preview(payload)
-    } else {
-      response = await guestOrderAPI.preview({
-        ...payload,
-        email: guestEmail.value.trim(),
-        order_password: guestPassword.value,
-      })
-    }
-
-    if (requestId !== previewRequestId.value) return
+    const payload = options?.payload ?? buildOrderPayload()
+    const response = scope.member
+      ? await userOrderAPI.preview(payload)
+      : await guestOrderAPI.preview({ ...payload, email: scope.email, order_password: scope.password })
+    if (!current()) return false
+    if (!quoteFingerprint(response.data.data)) throw new Error(t('checkout.previewFailed'))
+    previewScope = scope.current
     preview.value = response.data.data
-    if (userAuthStore.isAuthenticated) {
-      debouncedLoadOrderPaymentChannels()
-    } else {
-      orderPaymentChannels.value = []
-    }
+    if (scope.member && options?.refreshChannels !== false) void debouncedLoadOrderPaymentChannels()
+    else if (!scope.member) orderPaymentChannels.value = []
+    return true
   } catch (err: any) {
-    if (requestId !== previewRequestId.value) return
+    if (!current()) return false
+    previewScope = null
     preview.value = null
     orderPaymentChannels.value = []
-    previewError.value = err.message || t('checkout.previewFailed')
+    previewError.value = err?.message || t('checkout.previewFailed')
+    return false
   } finally {
-    if (requestId === previewRequestId.value) {
+    if (current()) {
       previewLoading.value = false
       couponRefreshing.value = false
     }
@@ -1095,78 +1131,97 @@ const loadPreview = async () => {
 
 const debouncedLoadPreview = debounceAsync(loadPreview, 300)
 
-const loadPreviewNow = async () => {
+const loadPreviewNow = async (scope: CheckoutScope, payload: ReturnType<typeof buildOrderPayload>) => {
   debouncedLoadPreview.cancel()
   debouncedLoadOrderPaymentChannels.cancel()
-  await loadPreview()
+  if (!await loadPreview({ scope, payload, refreshChannels: false }) || !scope.current()) return false
+  debouncedLoadOrderPaymentChannels.cancel()
+  if (scope.member && !await loadOrderPaymentChannels()) return false
+  return scope.current() && hasCurrentPreview()
 }
 
-const clearSourceStore = () => {
-  if (isBuyNowMode.value) {
-    buyNowStore.clear()
-  } else {
-    cartStore.clear()
-  }
+const clearSourceStore = (buyNow: boolean) => {
+  if (buyNow) buyNowStore.clear()
+  else cartStore.clear()
 }
 
 const handleSubmit = async () => {
+  if (submitting.value) return
   submitAttempted.value = true
   error.value = ''
   previewError.value = ''
-  if (!canSubmit.value) {
+  if (!canSubmit.value || !hasCurrentPreview()) {
     error.value = submitBlockedReason.value || t('checkout.errors.submitFailed')
     return
   }
-
+  const scope = captureCheckoutScope()
+  if (!scope.current()) return
+  const requestPayload = buildOrderPayload()
+  const shownQuote = quoteFingerprint(preview.value)
+  const channelFingerprint = () => {
+    const channel = paymentChannels.value.find(item => Number(item?.id) === Number(selectedChannelId.value))
+    return channel ? JSON.stringify([channel.id, channel.provider_type, channel.channel_type, channel.fee_rate, channel.fixed_fee, channel.min_amount, channel.max_amount]) : ''
+  }
+  const choice = {
+    channel: selectedChannelId.value,
+    channelTerms: channelFingerprint(),
+    balance: useBalance.value,
+    online: expectedOnlinePayCents.value,
+    wallet: expectedWalletPaidCents.value,
+    captcha: scope.member ? undefined : getGuestCaptchaPayload(),
+  }
+  const sameChoice = () => choice.channel === selectedChannelId.value && choice.channelTerms === channelFingerprint()
+    && choice.balance === useBalance.value
+    && choice.online === expectedOnlinePayCents.value && choice.wallet === expectedWalletPaidCents.value
+    && (scope.member || JSON.stringify(choice.captcha) === JSON.stringify(getGuestCaptchaPayload()))
+  let sent = false
   submitting.value = true
   try {
-    await loadPreviewNow()
-    if (previewError.value) {
-      error.value = previewError.value
+    const refreshed = await loadPreviewNow(scope, requestPayload)
+    if (!scope.current()) return
+    if (!refreshed || previewError.value) {
+      error.value = previewError.value || t('checkout.errors.submitFailed')
       return
     }
-
+    // A refreshed quote or payment selection may differ from the user's
+    // displayed decision. Never create/pay on that unreviewed replacement.
+    if (shownQuote !== quoteFingerprint(preview.value) || !sameChoice() || !canSubmitInputs.value) {
+      error.value = t('checkout.errors.quoteChanged')
+      return
+    }
     const payload = {
-      ...buildOrderPayload(),
-      channel_id: requiresOnlineChannel.value ? (selectedChannelId.value || undefined) : undefined,
-      use_balance: useBalance.value,
+      ...requestPayload,
+      channel_id: requiresOnlineChannel.value ? (choice.channel || undefined) : undefined,
+      use_balance: choice.balance,
     }
-
-    let responseData: any
-
-    if (userAuthStore.isAuthenticated) {
-      const response = await userOrderAPI.createAndPay(payload)
-      responseData = response.data.data
-    } else {
-      const response = await guestOrderAPI.createAndPay({
-        ...payload,
-        email: guestEmail.value.trim(),
-        order_password: guestPassword.value,
-        captcha_payload: getGuestCaptchaPayload(),
-      })
-      localStorage.setItem('guest_order_auth', JSON.stringify({
-        email: guestEmail.value.trim(),
-        order_password: guestPassword.value,
-      }))
-      responseData = response.data.data
+    sent = true
+    const response = scope.member
+      ? await userOrderAPI.createAndPay(payload)
+      : await guestOrderAPI.createAndPay({ ...payload, email: scope.email, order_password: scope.password, captcha_payload: choice.captcha })
+    const responseData = response.data.data
+    if (!scope.current()) {
+      if (scope.identityCurrent()) error.value = t('checkout.errors.previousOrderChanged')
+      return
     }
-
-    if (!responseData?.order_no) {
-      throw new Error(t('checkout.errors.submitFailed'))
-    }
-
-    clearSourceStore()
-
-    // Redirect to the existing Payment page which handles all payment display
-    const query = userAuthStore.isAuthenticated
-      ? `order_no=${encodeURIComponent(responseData.order_no)}`
+    if (typeof responseData?.order_no !== 'string' || !responseData.order_no.trim()) throw new Error(t('checkout.errors.submitFailed'))
+    const query = scope.member ? `order_no=${encodeURIComponent(responseData.order_no)}`
       : `guest=1&order_no=${encodeURIComponent(responseData.order_no)}`
-    router.push(`/pay?${query}`)
-  } catch (err: any) {
-    error.value = err.message || t('checkout.errors.submitFailed')
-    if (guestCaptchaEnabled.value && captchaProvider.value === 'image') {
-      guestImageCaptchaRef.value?.refresh()
+    if (!scope.member) {
+      // A storage quota error must not turn a created order into a failed
+      // order or trigger a duplicate retry. Payment page can request proof.
+      try { localStorage.setItem('guest_order_auth', JSON.stringify({ email: scope.email, order_password: scope.password })) } catch {}
     }
+    // The order receipt is authoritative even if the local cart storage
+    // fails. Never turn an already-created order into an automatic retry.
+    try { clearSourceStore(scope.source) } catch {}
+    if (scope.identityCurrent()) await router.push(`/pay?${query}`)
+  } catch (err: any) {
+    if (!scope.current()) {
+      if (sent && scope.identityCurrent()) error.value = t('checkout.errors.previousOrderChanged')
+      return
+    }
+    error.value = err?.message || t('checkout.errors.submitFailed')
+    if (guestCaptchaEnabled.value && captchaProvider.value === 'image') guestImageCaptchaRef.value?.refresh()
     if (guestCaptchaEnabled.value && captchaProvider.value === 'turnstile') {
       guestTurnstileRef.value?.reset()
       guestTurnstileToken.value = ''
@@ -1177,11 +1232,13 @@ const handleSubmit = async () => {
 }
 
 watch(
-  () => [cartItems.value, manualFormFingerprint.value, normalizedCouponCode.value, checkoutMode.value, guestEmail.value, guestPassword.value, userAuthStore.isAuthenticated],
+  () => [isBuyNowMode.value, cartItems.value, manualFormFingerprint.value, normalizedCouponCode.value, checkoutMode.value,
+    guestEmail.value, guestPassword.value, userAuthStore.token, syncingStock.value],
   () => {
-    debouncedLoadPreview()
+    invalidateCheckoutInput()
+    void debouncedLoadPreview()
   },
-  { deep: true }
+  { deep: true, flush: 'sync' }
 )
 
 watch(walletOnlyPayment, (v) => {
@@ -1215,28 +1272,53 @@ watch(
 )
 
 const loadWalletBalance = async () => {
-  if (!userAuthStore.isAuthenticated) return
+  const token = userAuthStore.token
+  if (!token || token !== localStorage.getItem('user_token') || checkoutDisposed) return
+  const owner = Symbol()
+  walletOwner = owner
+  const current = () => !checkoutDisposed && walletOwner === owner && token === userAuthStore.token && token === localStorage.getItem('user_token')
   walletLoading.value = true
   try {
     const response = await walletAPI.account()
-    walletBalance.value = String(response.data.data?.balance || '0')
+    if (current()) walletBalance.value = String(response.data.data?.balance || '0')
   } catch {
-    walletBalance.value = '0'
+    if (current()) walletBalance.value = '0'
   } finally {
-    walletLoading.value = false
+    if (current()) { walletOwner = null; walletLoading.value = false }
   }
 }
+
+watch(() => userAuthStore.token, () => {
+  walletOwner = null
+  walletBalance.value = '0'
+  walletLoading.value = false
+  useBalance.value = walletOnlyPayment.value
+  selectedChannelId.value = null
+  guestEmail.value = ''
+  guestPassword.value = ''
+  guestCaptchaPayload.value = {}
+  guestTurnstileToken.value = ''
+  manualFormData.value = {}
+  void loadWalletBalance()
+}, { flush: 'sync' })
 
 onMounted(async () => {
   if (!appStore.config) {
     await appStore.loadConfig()
   }
+  if (checkoutDisposed) return
   await syncCartStockSnapshots()
+  if (checkoutDisposed) return
   debouncedLoadPreview()
   loadWalletBalance()
 })
 
 onUnmounted(() => {
+  checkoutDisposed = true
+  checkoutEpoch++
+  previewRequestId.value++
+  orderPaymentChannelsRequestId.value++
+  walletOwner = null
   debouncedLoadPreview.cancel()
   debouncedLoadOrderPaymentChannels.cancel()
 })
