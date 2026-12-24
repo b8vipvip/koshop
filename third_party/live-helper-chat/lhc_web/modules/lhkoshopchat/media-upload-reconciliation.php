@@ -163,8 +163,18 @@ function koshopRemoveGuardedMediaFiles($directory, $row)
  */
 function koshopRecoverFailedMediaUpload(PDO $db, $uploadDir, $uploadId)
 {
+    $locked = false;
+    $lockName = 'koshop_media_upload_cleanup';
     try {
         if ($db->inTransaction()) return false;
+        // Coordinate with the sweeper before touching shared storage. No
+        // wait on the request path; cron can recover a deferred orphan.
+        if ($db->getAttribute(PDO::ATTR_DRIVER_NAME) === 'mysql') {
+            $lock = $db->prepare('SELECT GET_LOCK(?, 0)');
+            $lock->execute(array($lockName));
+            $locked = (int)$lock->fetchColumn() === 1;
+            if (!$locked) return false;
+        }
         $stmt = $db->prepare('SELECT upload_id, file_name, thumbnail_name, state FROM lh_koshop_media_uploads WHERE upload_id = ? LIMIT 1');
         $stmt->execute(array((string)$uploadId));
         $row = $stmt->fetch(PDO::FETCH_ASSOC);
@@ -178,6 +188,13 @@ function koshopRecoverFailedMediaUpload(PDO $db, $uploadDir, $uploadId)
         if ((int)$row['state'] !== 0) return false;
         $directory = is_string($uploadDir) && is_dir($uploadDir) ? realpath($uploadDir) : false;
         if ($directory === false) return false;
+
+        // A pending SELECT is not authority to delete files: attachment
+        // might commit between the read and cleanup. Claim pending state
+        // atomically first, making state=1 attachment mutually exclusive.
+        $claim = $db->prepare('UPDATE lh_koshop_media_uploads SET state = 2, updated_at = ? WHERE upload_id = ? AND state = 0');
+        $claim->execute(array(time(), (string)$uploadId));
+        if ($claim->rowCount() !== 1) return false;
         $result = koshopRemoveGuardedMediaFiles($directory, $row);
         if (!$result['safe']) return false;
         return koshopDeleteMediaUploadManifest($db, $uploadId, $directory) === 1;
@@ -185,6 +202,13 @@ function koshopRecoverFailedMediaUpload(PDO $db, $uploadDir, $uploadId)
         // Never replace the original send error or destroy ambiguous media.
         error_log('[koshopchat] Failed to verify/recover media upload manifest: ' . $cleanupError->getMessage());
         return false;
+    } finally {
+        if ($locked) {
+            try {
+                $release = $db->prepare('SELECT RELEASE_LOCK(?)');
+                $release->execute(array($lockName));
+            } catch (Throwable $ignored) {}
+        }
     }
 }
 
