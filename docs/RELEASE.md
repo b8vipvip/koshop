@@ -20,6 +20,7 @@ Do not create a release tag until every production gate below has evidence attac
 - [ ] Media reconciliation has been manually exercised with a controlled stale fixture; attached and recent media remain intact. The timer stays disabled until manual verification passes.
 - [ ] 8- and 16-session seller polling has been measured through the real BFF/PHP-FPM/LHC ORM path. Record end-to-end P50/P95/P99, errors/timeouts, SQL count, cache refreshes and lock waits. Use the [bounded seller HTTP acceptance harness](deploy/SELLER_HTTP_ACCEPTANCE.md) in the explicitly authorized test environment; record server-side metrics separately. Also exercise expanded inbox windows, failed expansion retry and removal of rows no longer authorized or matching the filter.
 - [ ] Upload proxy size limits and timeouts have been verified on the production route.
+- [ ] Account and authorization acceptance is complete on the authorized actual runtime: two API instances, revocation, TOTP, controlled email delivery, and database/performance evidence. Follow [account acceptance](deploy/AUTH_ACCOUNT_ACCEPTANCE.md).
 - [ ] Upgrade and rollback have been rehearsed from a production-like backup, including code, database and uploaded media.
 
 Synthetic MariaDB benchmarks and GitHub CI are necessary but do not replace the production checks above.
