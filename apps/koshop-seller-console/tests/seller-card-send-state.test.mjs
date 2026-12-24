@@ -22,7 +22,8 @@ function fixture(fetchImpl, timedOut = false) {
   })
   const route = { value: { chatId: 'chat-44' } }
   const readOnly = { value: false }
-  const sendingCard = { value: false }
+  const cardSendOwners = { value: new Map() }
+  const sendingCard = { get value(){return cardSendOwners.value.has(String(route.value.chatId || ''))} }
   const picker = { value: 'products' }
   const choices = { value: [{ id: 'product-1' }] }
   const error = { value: '' }
@@ -33,10 +34,10 @@ function fixture(fetchImpl, timedOut = false) {
   const storage = { getItem: k => values.get(k) ?? null, setItem: (k, v) => values.set(k, v), removeItem: k => values.delete(k) }
   const durableKey = (chatId, action, payload) => getOrCreateIdempotencyKey(chatId, action, payload, storage)
   const clearKey = (chatId, action, payload, requestId) => clearIdempotencyKey(chatId, action, payload, requestId, storage)
-  const controls = new Function('route', 'readOnly', 'sendingCard', 'picker', 'choices', 'error',
+  const controls = new Function('route', 'readOnly', 'sendingCard', 'cardSendOwners', 'picker', 'choices', 'error',
     'beginOperation', 'appendMessages', 'fetch', 'reconcilePendingSends', 'isUncertainMessageRequest', 'uncertainMessageRequestText', 'getOrCreateIdempotencyKey', 'clearIdempotencyKey', 'isCommittedSellerMessage',
     'let readViewGeneration=0,choicesSequence=0,choicesController,choicesDebounceTimer;const choicesLoading={value:false},nextChoicePage={value:null};'+outputText+'; return {sendCard,newPicker(kind,items){choicesSequence++;picker.value=kind;choices.value=items},advanceView(){readViewGeneration++}}')(
-    route, readOnly, sendingCard, picker, choices, error, beginOperation, appendMessages, fetchImpl, () => {},
+    route, readOnly, sendingCard, cardSendOwners, picker, choices, error, beginOperation, appendMessages, fetchImpl, () => {},
     isUncertainMessageRequest, uncertainMessageRequestText, durableKey, clearKey, isCommittedSellerMessage,
   )
   return { ...controls, route, readOnly, sendingCard, picker, choices, error, appended }
@@ -316,4 +317,60 @@ test('seller keyword change invalidates the previous product page boundary befor
  f.fire(250);await new Promise(setImmediate)
  assert.equal(calls.length,2)
  assert.match(calls[1],/\?page=1&keyword=new$/)
+})
+
+
+test('pending seller card in chat A does not block chat B, and late A completion cannot release B',async()=>{
+ const a=deferred(),b=deferred(),calls=[]
+ const view=fixture((url,options)=>{calls.push({url,body:JSON.parse(options.body)});return calls.length===1?a.promise:b.promise})
+ const first=view.sendCard({id:'product-1',title:'A',price:'1.00'})
+ assert.equal(view.sendingCard.value,true)
+ view.route.value={chatId:'chat-B'};view.advanceView();view.newPicker('products',[{id:'product-2'}])
+ assert.equal(view.sendingCard.value,false,'A pending card must not block another conversation')
+ const second=view.sendCard({id:'product-2',title:'B',price:'2.00'})
+ assert.equal(calls.length,2)
+ assert.equal(view.sendingCard.value,true)
+ a.resolve({ok:true,status:200,json:async()=>({ok:true,message:{id:11,sender:'seller',type:'product_card',content:'A',card:{koshopType:'product_card',productId:'product-1'}}})})
+ await first
+ assert.equal(view.sendingCard.value,true,'Old A finally must not release B')
+ assert.deepEqual(view.appended,[])
+ assert.equal(view.picker.value,'products')
+ b.resolve({ok:true,status:200,json:async()=>({ok:true,message:{id:12,sender:'seller',type:'product_card',content:'B',card:{koshopType:'product_card',productId:'product-2'}}})})
+ await second
+ assert.equal(view.sendingCard.value,false)
+ assert.deepEqual(view.appended.map(x=>x.id),[12])
+ assert.equal(view.picker.value,'')
+})
+
+test('reopening chat A still prevents a duplicate attempt while A is unresolved',async()=>{
+ const pending=deferred(),ids=[]
+ const view=fixture(async(_url,options)=>{ids.push(JSON.parse(options.body).requestId);if(ids.length===1)return pending.promise
+   return {ok:true,status:200,json:async()=>({ok:true,message:{id:22,sender:'seller',type:'product_card',content:'A',card:{koshopType:'product_card',productId:'product-1'}}})}
+ })
+ const item={id:'product-1',title:'A',price:'1.00'}
+ const first=view.sendCard(item)
+ view.route.value={chatId:'chat-B'};view.advanceView()
+ view.route.value={chatId:'chat-44'};view.advanceView();view.newPicker('products',[item])
+ assert.equal(view.sendingCard.value,true)
+ await view.sendCard(item)
+ assert.equal(ids.length,1,'An unresolved same-conversation attempt stays single-flight')
+ pending.resolve({ok:true,status:200,json:async()=>({ok:true,message:{id:21,sender:'seller',type:'product_card',content:'A',card:{koshopType:'product_card',productId:'product-1'}}})})
+ await first
+ assert.equal(view.sendingCard.value,false)
+ assert.deepEqual(view.appended,[])
+ await view.sendCard(item)
+ assert.equal(ids.length,2)
+ assert.notEqual(ids[0],ids[1],'A later intentional send after success gets a fresh request ID')
+})
+
+test('definite failure from replaced picker cannot overwrite newer picker error',async()=>{
+ const pending=deferred()
+ const view=fixture(()=>pending.promise)
+ const running=view.sendCard({id:'product-1',title:'A',price:'1.00'})
+ view.newPicker('orders',[{id:'order-new'}]);view.error.value='new picker error'
+ pending.resolve({ok:false,status:422,json:async()=>({ok:false,message:'old card rejected'})})
+ await running
+ assert.equal(view.error.value,'new picker error')
+ assert.equal(view.picker.value,'orders')
+ assert.equal(view.sendingCard.value,false)
 })
