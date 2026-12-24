@@ -37,8 +37,8 @@ test('seller view binding rejects a stale tab with a different cookie before dis
   const closed=once(child,'close')
   let stderr='',timer
   child.stderr.setEncoding('utf8').on('data',s=>stderr+=s)
-  const request=(cookie,route,binding,method='GET',body)=>fetch('http://127.0.0.1:'+port+'/api/koshop-seller'+route,{
-    method,headers:{cookie:'koshop_seller_session='+cookie,...(binding!==undefined?{'x-koshop-seller-session-binding':binding}:{}),...(body?{'content-type':'application/json'}:{})},
+  const request=(cookie,route,binding,method='GET',body,extraHeaders={})=>fetch('http://127.0.0.1:'+port+'/api/koshop-seller'+route,{
+    method,headers:{cookie:'koshop_seller_session='+cookie,...(binding!==undefined?{'x-koshop-seller-session-binding':binding}:{}),...(body?{'content-type':'application/json'}:{}),...extraHeaders},
     body,signal:AbortSignal.timeout(5000)
   })
   try{
@@ -55,6 +55,18 @@ test('seller view binding rejects a stale tab with a different cookie before dis
     assert.notEqual(first.sessionBinding,second.sessionBinding)
     assert.notEqual(first.sessionBinding,a)
     assert.notEqual(first.sessionBinding,'fixture-0')
+    // Cookie and view binding are valid, but another same-site origin must
+    // not be able to dispatch a mutation or log the current seller out.
+    for(const route of ['/auth/logout','/products/7/status','/auth/login']){
+      const body=route.endsWith('/status')?'{"status":"on_sale"}':route.endsWith('/login')?'{"username":"fixture","password":"synthetic"}':undefined
+      const forged=await request(b,route,second.sessionBinding,'POST',body,{origin:'https://sibling.fixture.invalid','sec-fetch-site':'same-site'})
+      assert.equal(forged.status,403,route)
+      assert.equal(forged.headers.has('set-cookie'),false)
+    }
+    const nullOrigin=await request(b,'/auth/logout',second.sessionBinding,'POST',undefined,{origin:'null'})
+    assert.equal(nullOrigin.status,403)
+    assert.equal(upstreamRequests,0)
+    assert.equal((await request(b,'/auth/me')).status,200)
     for(const [route,method,body] of [['/dashboard','GET'],['/products/7/status','POST','{"status":"on_sale"}'],['/auth/logout','POST']]){
       const invalid=await request(b,route,first.sessionBinding,method,body)
       assert.equal(invalid.status,409,route)
@@ -75,6 +87,9 @@ test('seller view binding rejects a stale tab with a different cookie before dis
     assert.equal(logout.headers.has('set-cookie'),false,'late bound logout cannot erase a newer browser cookie')
     assert.equal((await request(a,'/auth/me')).status,401)
     assert.equal((await request(b,'/auth/me')).status,200)
+    const sameOrigin=await request(b,'/products/7/status',second.sessionBinding,'POST','{"status":"on_sale"}',{origin:'http://127.0.0.1:'+port,'sec-fetch-site':'same-origin'})
+    assert.equal(sameOrigin.status,200)
+    assert.equal(upstreamRequests,3)
     const legacy=await request(b,'/auth/logout',undefined,'POST')
     assert.equal(legacy.status,200)
     assert.match(legacy.headers.get('set-cookie'),/Max-Age=0/)
