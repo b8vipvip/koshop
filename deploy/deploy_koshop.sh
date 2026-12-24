@@ -41,7 +41,11 @@ if [[ "$buyer_deploy_changed" == true ]]; then
   # Build is prepared before touching LHC; expose the new frontend only
   # after the compatible PHP source sync and running API preflight succeed.
   if grep -Fq 'X-Koshop-Chat-Session' "$REPO/third_party/dujiao-next/user/src/components/CustomerChatOverlay.vue"; then
-    verify_buyer_chat_header_runtime "${KOSHOP_PUBLIC_CHAT_PREFLIGHT_URL:-https://kefu.cn12.vip/index.php/koshopchat/public}" "${KOSHOP_PUBLIC_CHAT_PREFLIGHT_ORIGIN:-https://shop.cn12.vip}"
+    buyer_pending_protocol=0
+    if grep -Fq 'X-Koshop-Chat-Pending-Protocol' "$REPO/third_party/dujiao-next/user/src/components/CustomerChatOverlay.vue"; then
+      buyer_pending_protocol=2
+    fi
+    verify_buyer_chat_header_runtime "${KOSHOP_PUBLIC_CHAT_PREFLIGHT_URL:-https://kefu.cn12.vip/index.php/koshopchat/public}" "${KOSHOP_PUBLIC_CHAT_PREFLIGHT_ORIGIN:-https://shop.cn12.vip}" "$buyer_pending_protocol"
   fi
   install -d -m 755 /var/www/dujiao-next-user
   rsync -a --delete "$REPO/third_party/dujiao-next/user/dist/" /var/www/dujiao-next-user/
