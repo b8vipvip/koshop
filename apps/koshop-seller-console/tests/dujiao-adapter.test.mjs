@@ -186,3 +186,22 @@ test('native order amount distinguishes planned payment, split payment and refun
  assert.equal(adapter.normalizeOrder({status:'fulfilling'}).statusText,'发货中')
  assert.equal(adapter.normalizeOrder({status:'partially_delivered'}).deliveryStatus,'partially_delivered')
 })
+
+test('mapped upstream stock uses native verified aggregate and preserves unlimited auto sentinel',()=>{
+ const {normalizeProduct}=adapter
+ // Go applyUpstreamDisplayTypes computes only active upstream mapping stock.
+ // A stale local SKU without a mapping must not be included a second time.
+ const manual={is_mapped:true,fulfillment_type:'manual',manual_stock_total:3,
+  skus:[{is_active:true,manual_stock_total:3},{is_active:true,manual_stock_total:999}]}
+ assert.equal(normalizeProduct(manual).stock,3)
+ assert.equal(normalizeProduct({...manual,manual_stock_total:-1}).stock,-1)
+ assert.equal(normalizeProduct({...manual,manual_stock_total:null}).stock,null)
+ assert.equal(normalizeProduct({...manual,manual_stock_total:undefined}).stock,null)
+ const auto={is_mapped:true,fulfillment_type:'auto',auto_stock_available:-1,manual_stock_total:999}
+ assert.equal(normalizeProduct(auto).stock,-1)
+ assert.equal(normalizeProduct({...auto,auto_stock_available:0}).stock,0)
+ assert.equal(normalizeProduct({...auto,is_mapped:false}).stock,null)
+ assert.equal(normalizeProduct({...auto,is_mapped:'invalid'}).stock,null)
+ assert.equal(normalizeProduct({...auto,auto_stock_available:null,stock:20}).stock,null)
+ assert.equal(normalizeProduct({...manual,is_mapped:false}).stock,1002)
+})
