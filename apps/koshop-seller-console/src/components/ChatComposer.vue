@@ -54,6 +54,11 @@ const tools: any[] = [
 ]
 let searchTimer: number | undefined
 let searchSequence = 0
+let searchController:AbortController|undefined
+function cancelSuggestionRead(){
+  if(searchTimer!==undefined){clearTimeout(searchTimer);searchTimer=undefined}
+  searchController?.abort()
+}
 
 watch(() => props.draft, value => {
   if (typeof value === 'string' && value !== text.value) text.value = value
@@ -135,33 +140,85 @@ async function upload(event: Event) {
   element.value = ''
 }
 
+async function readSuggestionResponse(response:Response,signal:AbortSignal){
+  // Five maximum-sized escaped rows plus their IDs/revisions fit 64 KiB.
+  const limit=64*1024
+  const advertised=response.headers.get('content-length')
+  const cancelBody=()=>{try{void response.body?.cancel().catch(()=>{})}catch{}}
+  if(signal.aborted||(advertised!==null&&Number(advertised)>limit)){
+    cancelBody();throw Error('快捷短语搜索响应无效')
+  }
+  if(!response.body)throw Error('快捷短语搜索响应为空')
+  const reader=response.body.getReader(),decoder=new TextDecoder('utf-8',{fatal:true})
+  const cancel=()=>{try{void reader.cancel().catch(()=>{})}catch{}}
+  signal.addEventListener('abort',cancel,{once:true})
+  let total=0,raw='',completed=false
+  try{
+    while(true){
+      const {done,value}=await reader.read()
+      if(signal.aborted)throw new DOMException('快捷短语搜索已取消','AbortError')
+      if(done)break
+      total+=value.byteLength
+      if(total>limit)throw Error('快捷短语搜索响应过大')
+      raw+=decoder.decode(value,{stream:true})
+    }
+    raw+=decoder.decode();completed=true
+    return JSON.parse(raw)
+  }finally{
+    signal.removeEventListener('abort',cancel)
+    if(!completed)cancel()
+    reader.releaseLock()
+  }
+}
+
 watch(text, value => {
   if (value.trim()) more.value = false
-  if (searchTimer !== undefined) clearTimeout(searchTimer)
+  cancelSuggestionRead()
   const sequence = ++searchSequence
   const keyword = value.trim()
-  if (!keyword) {
-    suggestions.value = []
-    return
-  }
+  // Old results cannot be selected while a different draft is being searched.
+  suggestions.value = []
+  if (!keyword || keyword.length>200) return
   searchTimer = window.setTimeout(async () => {
+    searchTimer=undefined
+    const controller=new AbortController()
+    searchController=controller
+    let onAbort:()=>void
+    const interrupted=new Promise<never>((_,reject)=>{
+      onAbort=()=>reject(new DOMException('快捷短语搜索已取消','AbortError'))
+      controller.signal.addEventListener('abort',onAbort,{once:true})
+    })
+    const timeout=window.setTimeout(()=>controller.abort(),5000)
     try {
-      const response = await fetch('/api/koshop-seller/quick-replies?keyword=' + encodeURIComponent(keyword), {
-        signal: AbortSignal.timeout(5000),
-      })
-      const data = await response.json().catch(() => ({}))
-      if (sequence !== searchSequence) return
-      if (!response.ok || !data.ok) throw new Error(data.message || '快捷短语搜索失败')
-      suggestions.value = (data.items || []).slice(0, 5)
+      const data=await Promise.race([(async()=>{
+        const response=await fetch('/api/koshop-seller/quick-replies?limit=5&keyword='+encodeURIComponent(keyword),{
+          signal:controller.signal
+        })
+        if(controller.signal.aborted||!response.ok){
+          try{void response.body?.cancel().catch(()=>{})}catch{}
+          throw Error('快捷短语搜索失败')
+        }
+        return readSuggestionResponse(response,controller.signal)
+      })(),interrupted])
+      if(sequence!==searchSequence||controller.signal.aborted)return
+      if(data?.ok!==true||!Array.isArray(data.items)||data.items.length>5||
+        data.items.some((row:any)=>!row||typeof row.id!=='string'||!row.id||row.id.length>128||typeof row.content!=='string'||!row.content.trim()||row.content.length>2000)||
+        new Set(data.items.map((row:any)=>row.id)).size!==data.items.length)throw Error('快捷短语搜索响应无效')
+      suggestions.value=data.items
     } catch {
       if (sequence === searchSequence) suggestions.value = []
+    } finally {
+      clearTimeout(timeout)
+      controller.signal.removeEventListener('abort',onAbort!)
+      if(searchController===controller)searchController=undefined
     }
   }, 180)
 })
 
 onBeforeUnmount(() => {
-  if (searchTimer !== undefined) clearTimeout(searchTimer)
   searchSequence++
+  cancelSuggestionRead()
+  suggestions.value=[]
 })
 
 defineExpose({ replace, send, openPhoto, openVideo })
