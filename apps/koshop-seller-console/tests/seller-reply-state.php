@@ -74,3 +74,44 @@ sellerReplyCheck(strpos($cards, 'koshopSellerOrderProofForCard($b)') !== false &
     'Card send must derive locked order authorization and exclude proof from message data.');
 
 echo "PASS text, media and card replies share activity, acceptance and unread cursor updates.\n";
+
+function koshopBuyerName($c) { return 'Fixture buyer'; }
+function koshopBuyerAvatar($c) { return ''; }
+function out($payload, $status=200) { $GLOBALS['sellerContextPayload']=$payload; }
+$projectionStart=strpos($source,'function koshopSellerConversationContext(');
+if($projectionStart!==false){
+    $projectionEnd=strpos($source,"\nfunction ",$projectionStart+1);
+    sellerReplyCheck($projectionEnd!==false,'Seller conversation projection helper must be bounded');
+    eval(substr($source,$projectionStart,$projectionEnd-$projectionStart));
+}
+$conversationStart=strpos($source,"if (\$action === 'conversation')");
+$conversationEnd=strpos($source,"if (\$action === 'upload'",$conversationStart+1);
+sellerReplyCheck($conversationStart!==false && $conversationEnd!==false,'Actual conversation route must exist');
+$conversationBranch=substr($source,$conversationStart,$conversationEnd-$conversationStart);
+function projectedConversation($branch,$vars,$hash) {
+    $action='conversation'; $id=17;
+    $c=(object)array('id'=>$id,'hash'=>$hash,'status'=>1,'vars'=>$vars);
+    eval($branch);
+    return $GLOBALS['sellerContextPayload']['conversation'];
+}
+$fixtureHash='synthetic-buyer-session-bearer-value';
+$registered=projectedConversation($conversationBranch,array(
+    'koshop_user_id'=>'9007199254740993','koshop_identity_verified'=>'1','koshop_guest_order_ids'=>array('guest-ignored'),
+    'koshop_buyer_name'=>'Fixture buyer','koshop_last_product_title'=>'Fixture product',
+    'koshop_browser_id'=>'private-browser-marker','arbitrary_token'=>'private-upstream-token',
+    'nested_unknown'=>array('session'=>$fixtureHash)
+),$fixtureHash);
+sellerReplyCheck($registered['buyerId']==='chat:17','Seller identifier must be a conversation alias, not the buyer bearer credential.');
+sellerReplyCheck(strpos(json_encode($registered),$fixtureHash)===false && strpos(json_encode($registered),'private-browser-marker')===false
+    && strpos(json_encode($registered),'private-upstream-token')===false,'Conversation route must not disclose raw bearer or arbitrary context.');
+sellerReplyCheck($registered['context']['koshop_user_id']==='9007199254740993' && $registered['context']['koshop_identity_verified']===1
+    && $registered['context']['koshop_guest_order_ids']===array(),'Retain exact verified registered scope only.');
+sellerReplyCheck($registered['context']['koshop_last_product_title']==='Fixture product','Approved display fields remain available.');
+$guest=projectedConversation($conversationBranch,array('koshop_user_id'=>'','koshop_guest_order_ids'=>array('KS-202',123,$fixtureHash,array('bad'))),$fixtureHash);
+sellerReplyCheck($guest['context']['koshop_guest_order_ids']===array('KS-202','123'),'Preserve canonical guest proofs only, never session bearer.');
+$invalid=projectedConversation($conversationBranch,array('koshop_user_id'=>array('bad'),'koshop_identity_verified'=>1,'koshop_guest_order_ids'=>array('KS-202')),$fixtureHash);
+sellerReplyCheck($invalid['context']['koshop_user_id']==='invalid' && $invalid['context']['koshop_identity_verified']===0
+    && $invalid['context']['koshop_guest_order_ids']===array(),'Malformed registered identity cannot acquire a guest scope.');
+$mapGuest=projectedConversation($conversationBranch,array('koshop_user_id'=>'','koshop_guest_order_ids'=>array('key'=>'KS-202')),$fixtureHash);
+sellerReplyCheck($mapGuest['context']['koshop_guest_order_ids']===array(),'Associative guest proof cannot turn into an authorized list.');
+echo "PASS seller conversation exposes least-privilege context, not buyer session credentials.\n";
