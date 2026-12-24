@@ -310,7 +310,25 @@ function verifyMediaClaimRace(MediaClaimRaceDb $db): void {
             'Attachment committed after pending read must preserve both message media and manifest');
         mediaReconcileCheck(koshopRecoverFailedMediaUpload($db,$dir,$uploadId),'Current attached state can resolve guard on retry');
         mediaReconcileCheck(is_file($dir.'/'.$file),'Resolving attached state must not remove media');
-        echo 'PASS pending media claim protects committed attachment (' . $driver . ')' . PHP_EOL;
+        // A committed row is not proof that its local guard can be removed.
+        $guard=$dir.'/'.koshopMediaUploadGuardName($uploadId);
+        file_put_contents($guard,'damaged fixture guard');
+        mediaReconcileCheck(!koshopRecoverFailedMediaUpload($db,$dir,$uploadId),'Damaged guard must defer attached cleanup');
+        mediaReconcileCheck(file_get_contents($guard)==='damaged fixture guard','Do not remove unverified guard');
+        file_put_contents($guard,str_repeat('x',8192));
+        mediaReconcileCheck(!koshopRecoverFailedMediaUpload($db,$dir,$uploadId),'Oversized invalid guard must be preserved');
+        mediaReconcileCheck(filesize($guard)===8192,'Invalid guard is not truncated');
+        unlink($guard);
+        $target=$dir.'/unrelated-fixture';
+        file_put_contents($target,'unrelated');
+        symlink($target,$guard);
+        mediaReconcileCheck(!koshopRemoveMediaUploadGuard($dir,$uploadId)&&is_link($guard),'Guard symlink must not be consumed');
+        mediaReconcileCheck(file_get_contents($target)==='unrelated','Other file remains untouched');
+        unlink($guard);
+        file_put_contents($guard,'koshop-media-upload:'.$uploadId."\\n");
+        mediaReconcileCheck(koshopRecoverFailedMediaUpload($db,$dir,$uploadId),'Correct guard can be removed on retry');
+        mediaReconcileCheck(!file_exists($guard)&&is_file($dir.'/'.$file)&&koshopMediaUploadState($db,$uploadId)===1,'Attached files and manifest remain untouched');
+        echo 'PASS pending media claim and verified attached guard cleanup (' . $driver . ')' . PHP_EOL;
     } finally {
         foreach(glob($dir.'/{,.}*',GLOB_BRACE)?:[] as $path) if(is_file($path)||is_link($path))unlink($path);
         rmdir($dir);

@@ -97,9 +97,16 @@ function koshopMarkMediaUploadAttached(PDO $db, $uploadId, $now = null)
 
 function koshopRemoveMediaUploadGuard($uploadDir, $uploadId)
 {
-    if (!is_string($uploadDir) || !is_dir($uploadDir)) return false;
-    $directory = realpath($uploadDir);
-    return $directory !== false && @unlink($directory . DIRECTORY_SEPARATOR . koshopMediaUploadGuardName($uploadId));
+    // The post-commit path must remove only its own verified guard just as
+    // the retention sweeper does. A missing guard is already resolved.
+    return koshopRemoveAttachedMediaUploadGuard($uploadDir, $uploadId);
+}
+function koshopMediaUploadGuardMatches($path,$uploadId)
+{
+    $expected='koshop-media-upload:' . $uploadId . "\\n";
+    clearstatcache(true,$path);
+    return !is_link($path) && is_file($path)
+        && @file_get_contents($path,false,null,0,strlen($expected)+1)===$expected;
 }
 
 function koshopDeleteMediaUploadManifest(PDO $db, $uploadId, $uploadDir = null)
@@ -109,7 +116,9 @@ function koshopDeleteMediaUploadManifest(PDO $db, $uploadId, $uploadDir = null)
     $deleted = $stmt->rowCount();
     if ($deleted === 1 && is_string($uploadDir) && is_dir($uploadDir)) {
         $directory = realpath($uploadDir);
-        if ($directory !== false) koshopRemoveMediaUploadGuard($directory, $uploadId);
+        if ($directory === false || !koshopRemoveMediaUploadGuard($directory, $uploadId)) {
+            error_log('[koshopchat] Deleted media manifest guard could not be verified/removed: ' . $uploadId);
+        }
     }
     return $deleted;
 }
@@ -132,8 +141,7 @@ function koshopRemoveGuardedMediaFiles($directory, $row)
     if (!is_string($directory) || !is_dir($directory)
         || preg_match('/\\A[a-f0-9]{32}\\z/D', (string)$row['upload_id']) !== 1) return $result;
     $guardPath = $directory . DIRECTORY_SEPARATOR . koshopMediaUploadGuardName($row['upload_id']);
-    if (is_link($guardPath) || !is_file($guardPath)
-        || @file_get_contents($guardPath) !== 'koshop-media-upload:' . $row['upload_id'] . "\\n") return $result;
+    if (!koshopMediaUploadGuardMatches($guardPath,$row['upload_id'])) return $result;
 
     $paths = array();
     foreach (array($row['file_name'], $row['thumbnail_name']) as $name) {
@@ -181,8 +189,7 @@ function koshopRecoverFailedMediaUpload(PDO $db, $uploadDir, $uploadId)
         if (!is_array($row)) return false;
 
         if ((int)$row['state'] === 1) {
-            koshopRemoveMediaUploadGuard($uploadDir, $uploadId);
-            return true;
+            return koshopRemoveMediaUploadGuard($uploadDir, $uploadId);
         }
         // A cleanup claim belongs to the sweeper, not the failed request.
         if ((int)$row['state'] !== 0) return false;
@@ -257,7 +264,7 @@ function koshopCleanupStaleMediaUploads(PDO $db, $uploadDir, $now = null, $grace
 
         $directory = is_dir($uploadDir) ? realpath($uploadDir) : false;
         if ($directory === false) {
-            $result['failed'] = $result['claimed'];
+            $result['failed'] = count($rows);
             return $result;
         }
         $delete = $db->prepare('DELETE FROM lh_koshop_media_uploads WHERE upload_id = ? AND state = 2');
@@ -268,11 +275,10 @@ function koshopCleanupStaleMediaUploads(PDO $db, $uploadDir, $now = null, $grace
                 $result['failed']++;
                 continue;
             }
-            $guardPath = $directory . DIRECTORY_SEPARATOR . koshopMediaUploadGuardName($row['upload_id']);
             $delete->execute(array($row['upload_id']));
             $deleted = $delete->rowCount();
             $result['removed_rows'] += $deleted;
-            if ($deleted === 1) @unlink($guardPath);
+            if ($deleted === 1 && !koshopRemoveMediaUploadGuard($directory,$row['upload_id'])) $result['failed']++;
         }
         return $result;
     } catch (Throwable $e) {
@@ -302,8 +308,7 @@ function koshopRemoveAttachedMediaUploadGuard($uploadDir, $uploadId)
     // treating a genuinely absent guard as a completed cleanup.
     if (is_link($guardPath)) return false;
     if (!file_exists($guardPath)) return true;
-    if (!is_file($guardPath)
-        || @file_get_contents($guardPath) !== 'koshop-media-upload:' . $uploadId . "\\n") return false;
+    if (!koshopMediaUploadGuardMatches($guardPath,$uploadId)) return false;
     return @unlink($guardPath);
 }
 
