@@ -52,6 +52,14 @@ of repeatedly retrying. It does not sign in, send messages, open orders, mark
 conversations read, change data or perform deployment. Existing session expiry
 may refresh as it does during normal authenticated polling.
 
+The default live inbox uses a complete bounded 100-row snapshot every 2.5 s.
+Expanded windows (up to 500 rows) and broad filters/search refresh their full
+bounded window at most once per 10 s, not a partial 100-row merge. Separately
+exercise explicit 100 → 200 → 500 expansion, a failed expansion retry, and
+revocation/status changes that remove a previously visible authorized row.
+The HTTP timing harness measures only the default reception/online path, not
+that expanded UI or the independent 5 s unread navigation badge.
+
 ## Evidence and release decision
 
 The output is aggregate JSON: operator-declared SHA, start time, 8/16 session
