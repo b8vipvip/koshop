@@ -72,13 +72,19 @@ function koshopSyncMediaDirectory($directory, $failureMessage)
  * before message persistence. A failure must be handled by the existing
  * manifest recovery path; this function never deletes or rewrites data.
  */
-function koshopSyncStoredMediaUpload($uploadDir, $fileName, $thumbnailName = null)
+function koshopSyncStoredMediaUpload($uploadDir, $fileName, $thumbnailName = null, $expectedFileBytes = null, $expectedThumbnailBytes = null)
 {
     $directory = is_string($uploadDir) && is_dir($uploadDir) ? realpath($uploadDir) : false;
     if ($directory === false) throw new KoshopMediaStorageException('Unable to persist uploaded media directory');
     if (!koshopSafeMediaUploadFilename($fileName)) throw new KoshopMediaStorageException('Invalid stored media filename');
-    foreach (array($fileName, $thumbnailName) as $name) {
-        if ($name === null) continue;
+    foreach (array(array($fileName,$expectedFileBytes),array($thumbnailName,$expectedThumbnailBytes)) as $part) {
+        list($name,$expectedBytes) = $part;
+        if ($name === null) {
+            if ($expectedBytes !== null) throw new KoshopMediaStorageException('Unexpected absent stored media file');
+            continue;
+        }
+        if ($expectedBytes !== null && (!is_int($expectedBytes) || $expectedBytes < 1))
+            throw new KoshopMediaStorageException('Invalid expected stored media byte length');
         if (!koshopSafeMediaUploadFilename($name)) throw new KoshopMediaStorageException('Invalid stored media filename');
         $path = $directory . DIRECTORY_SEPARATOR . $name;
         clearstatcache(true, $path);
@@ -92,9 +98,13 @@ function koshopSyncStoredMediaUpload($uploadDir, $fileName, $thumbnailName = nul
             if (!is_array($opened) || !is_array($current)
                 || ($opened['mode'] & 0170000) !== 0100000 || ($current['mode'] & 0170000) !== 0100000
                 || $opened['dev'] !== $current['dev'] || $opened['ino'] !== $current['ino']
-                || $opened['size'] <= 0 || !@fsync($handle)) {
+                || $opened['size'] <= 0 || $opened['size'] !== $current['size']
+                || ($expectedBytes !== null && $opened['size'] !== $expectedBytes) || !@fsync($handle)) {
                 throw new KoshopMediaStorageException('Unable to persist uploaded media file');
             }
+            $confirmed = fstat($handle);
+            if (!is_array($confirmed) || $confirmed['size'] !== $opened['size'])
+                throw new KoshopMediaStorageException('Stored media byte length changed during sync');
         } finally {
             fclose($handle);
         }

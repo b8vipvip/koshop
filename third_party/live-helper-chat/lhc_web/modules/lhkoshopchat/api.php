@@ -1125,7 +1125,8 @@ try {
                         if (is_link($thumbnailPath) || file_exists($thumbnailPath)) throw new KoshopMediaStorageException('Unable to persist uploaded thumbnail');
                     }
                 }
-                koshopSyncStoredMediaUpload($dir, $storedName, $movedThumbnailName);
+                koshopSyncStoredMediaUpload($dir, $storedName, $movedThumbnailName, (int)$f['size'],
+                    $movedThumbnailName !== null ? (int)$thumbnailFile['size'] : null);
                 koshopAutoAcceptChat($c, $sellerName, $operatorId);
                 $payload = array(
                     'koshopType' => $type, 'url' => $base . '/' . $storedName, 'thumbnailUrl' => $thumbUrl,
