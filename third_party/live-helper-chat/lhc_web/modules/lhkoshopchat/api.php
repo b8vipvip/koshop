@@ -15,7 +15,32 @@ if ($authError !== null) {
     exit;
 }
 
-$action = isset($Params['user_parameters_unordered']['action']) ? $Params['user_parameters_unordered']['action'] : 'conversations';
+/** Reject unknown or wrong-method actions before operator/ORM access.
+ * The shared API-token check above remains the first admission boundary.
+ */
+function koshopSellerRouteAdmission($params,$method) {
+    if (!is_array($params)) return array('ok'=>false,'status'=>404);
+    $container=$params['user_parameters_unordered']??array();
+    if (!is_array($container)) return array('ok'=>false,'status'=>404);
+    $action=$container['action']??null;
+    // LHC populates declared unordered URL parameters even when absent.
+    if ($action===null||$action===false||$action==='') $action='conversations';
+    $allowed=array(
+        'health'=>array('GET','HEAD'), 'unread'=>array('GET'), 'conversations'=>array('GET'),
+        'conversation'=>array('GET'), 'send-status'=>array('GET'), 'messages'=>array('GET','POST'),
+        'upload'=>array('POST'), 'cards'=>array('POST'), 'read'=>array('POST'),
+        'star'=>array('POST'), 'pin'=>array('POST')
+    );
+    if (!is_string($action)||!isset($allowed[$action])) return array('ok'=>false,'status'=>404);
+    if (!in_array($method,$allowed[$action],true)) return array('ok'=>false,'status'=>405,'allow'=>implode(', ',$allowed[$action]));
+    return array('ok'=>true,'action'=>$action);
+}
+$routeAdmission=koshopSellerRouteAdmission($Params,$_SERVER['REQUEST_METHOD']??'GET');
+if (!$routeAdmission['ok']) {
+    if ($routeAdmission['status']===405) header('Allow: '.$routeAdmission['allow']);
+    out(array('ok'=>false,'message'=>$routeAdmission['status']===405?'请求方法不支持':'接口不存在'),$routeAdmission['status']);
+}
+$action=$routeAdmission['action'];
 // List/health actions have no chat target. Every chat-bound action must
 // identify the exact positive ID before the ORM is reachable.
 $id = in_array($action,array('health','unread','conversations'),true)?0:koshopMessagePageInteger($Params['user_parameters_unordered']['id']??null);
