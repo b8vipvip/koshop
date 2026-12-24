@@ -1,6 +1,6 @@
 <?php
 header('Content-Type: application/json; charset=utf-8'); header('Cache-Control: no-store'); require_once __DIR__ . '/identity.php'; require_once __DIR__ . '/rate-limit.php'; require_once __DIR__ . '/order-card.php'; require_once __DIR__ . '/media-upload-reconciliation.php'; require_once __DIR__ . '/public-media-upload.php'; require_once __DIR__ . '/media-upload-validation.php'; require_once __DIR__ . '/public-request-guard.php'; require_once __DIR__ . '/public-product-policy.php'; require_once __DIR__ . '/public-dujiao-policy.php'; require_once __DIR__ . '/public-idempotency.php'; require_once __DIR__ . '/unread-cache.php'; require_once __DIR__ . '/chat-content-url.php'; require_once __DIR__ . '/message-page-request.php';
-$origin=$_SERVER['HTTP_ORIGIN']??''; if(in_array($origin,array('https://shop.cn12.vip','https://www.shop.cn12.vip'),true)||preg_match('#^https?://localhost(?::\d+)?$#',$origin)){header('Access-Control-Allow-Origin: '.$origin);header('Vary: Origin');} header('Access-Control-Allow-Methods: GET, POST, OPTIONS');header('Access-Control-Allow-Headers: Content-Type, Authorization, X-Koshop-Chat-Session, X-Koshop-Chat-Pending-Protocol');if(($_SERVER['REQUEST_METHOD']??'')==='OPTIONS'){http_response_code(204);exit;}
+$origin=$_SERVER['HTTP_ORIGIN']??''; if(in_array($origin,array('https://shop.cn12.vip','https://www.shop.cn12.vip'),true)||preg_match('#^https?://localhost(?::\d+)?$#',$origin)){header('Access-Control-Allow-Origin: '.$origin);header('Vary: Origin');} header('Access-Control-Allow-Methods: GET, POST, OPTIONS');header('Access-Control-Allow-Headers: Content-Type, Authorization, X-Koshop-Chat-Session, X-Koshop-Chat-Pending-Protocol, X-Koshop-Expected-Buyer-Id');if(($_SERVER['REQUEST_METHOD']??'')==='OPTIONS'){http_response_code(204);exit;}
 require_once __DIR__ . '/json-response.php';
 function pout($v,$code=200){$response=koshopEncodeJsonResponse($v,$code);http_response_code($response['status']);echo $response['body'];exit;}
 function pbody($maxBytes=16384){
@@ -144,7 +144,7 @@ if($action!=='start'){
     $hash=koshopPublicSessionCredential($_GET,$_SERVER);
     if($hash===null)pout(array('ok'=>false,'message'=>'会话无效'),403);
 }
-try{if($action==='start'){enforcePublicLimit('start',20,300);$b=pbody(16384);$name=ptext($b['name']??'','240')?:'访客';$avatar=purl($b['avatar']??'');$browserId=ptext($b['browserId']??'',128);$identity=koshopVerifyBuyerIdentity();$identityStatus=koshopPublicStartIdentityStatus($_SERVER['HTTP_AUTHORIZATION']??null,$identity);if($identityStatus!==200)pout(array('ok'=>false,'message'=>'无法确认登录身份，请检查登录状态后重试。'),$identityStatus);$verifiedUserId=$identity['id']??'';$product=is_array($b['product']??null)?$b['product']:array();$verifiedProductId=koshopPublicCanonicalNativeId($product['id']??null);$verifiedProduct=$verifiedProductId!==null?publicProductById($verifiedProductId):null;$c=new erLhcoreClassModelChat();$c->nick=koshopPublicNativeNick($name);$c->hash=bin2hex(random_bytes(20));$c->time=time();$c->status=1;$c->user_id=1;$c->dep_id=1;$c->user_status=1;$identity=array('koshop_buyer_name'=>$name,'koshop_buyer_avatar'=>$avatar,'koshop_user_id'=>$verifiedUserId,'koshop_identity_verified'=>$verifiedUserId!==''?1:0,'koshop_source'=>koshopPublicChatSource($b['source']??'storefront'),'koshop_browser_id'=>$browserId,'koshop_last_product_id'=>$verifiedProduct['productId']??'','koshop_last_product_title'=>$verifiedProduct['title']??'','koshop_last_product_price'=>$verifiedProduct['price']??'','koshop_last_product_cover'=>$verifiedProduct['cover']??'','koshop_last_product_url'=>$verifiedProduct['url']??'','koshop_guest_order_ids'=>array());pout(koshopPublicCreateSession(ezcDbInstance::get(),$c,$identity));}
+try{if($action==='start'){enforcePublicLimit('start',20,300);$b=pbody(16384);$name=ptext($b['name']??'','240')?:'访客';$avatar=purl($b['avatar']??'');$browserId=ptext($b['browserId']??'',128);$identity=koshopVerifyBuyerIdentity();$identityStatus=koshopPublicStartIdentityStatus($_SERVER['HTTP_AUTHORIZATION']??null,$identity);if($identityStatus!==200)pout(array('ok'=>false,'message'=>'无法确认登录身份，请检查登录状态后重试。'),$identityStatus);$verifiedUserId=$identity['id']??'';if(array_key_exists('expectedBuyerId',$b)){$expectedBuyer=koshopPublicCanonicalIdentity($b['expectedBuyerId']);if($expectedBuyer===null||$expectedBuyer===''||$verifiedUserId===''||!hash_equals($verifiedUserId,$expectedBuyer))pout(array('ok'=>false,'code'=>'CHAT_IDENTITY_MISMATCH','message'=>'当前登录身份与客服会话不匹配，请重新登录后重试。'),403);}$product=is_array($b['product']??null)?$b['product']:array();$verifiedProductId=koshopPublicCanonicalNativeId($product['id']??null);$verifiedProduct=$verifiedProductId!==null?publicProductById($verifiedProductId):null;$c=new erLhcoreClassModelChat();$c->nick=koshopPublicNativeNick($name);$c->hash=bin2hex(random_bytes(20));$c->time=time();$c->status=1;$c->user_id=1;$c->dep_id=1;$c->user_status=1;$identity=array('koshop_buyer_name'=>$name,'koshop_buyer_avatar'=>$avatar,'koshop_user_id'=>$verifiedUserId,'koshop_identity_verified'=>$verifiedUserId!==''?1:0,'koshop_source'=>koshopPublicChatSource($b['source']??'storefront'),'koshop_browser_id'=>$browserId,'koshop_last_product_id'=>$verifiedProduct['productId']??'','koshop_last_product_title'=>$verifiedProduct['title']??'','koshop_last_product_price'=>$verifiedProduct['price']??'','koshop_last_product_cover'=>$verifiedProduct['cover']??'','koshop_last_product_url'=>$verifiedProduct['url']??'','koshop_guest_order_ids'=>array());$response=koshopPublicCreateSession(ezcDbInstance::get(),$c,$identity);$response['verifiedBuyerId']=$verifiedUserId;pout($response);}
 // Native nonthrowing fetch treats every storage exception as a missing chat.
 try{$c=erLhcoreClassModelChat::fetch($id,false,true);}
 catch(ezcPersistentObjectNotFoundException $e){$c=false;}
@@ -160,10 +160,25 @@ if($action==='send-status'){
     pout(array_merge(array('ok'=>true),$status));
 }
 if($action==='context'){
-    enforcePublicLimit('order_lookup',60,300,$sessionRateKey,20,300);
-    $identity=koshopVerifyBuyerIdentity();$bound=koshopPublicBindOrderIdentity(ezcDbInstance::get(),$c,$hash,$identity);
+    $identityOnly=array_key_exists('identity_only',$_GET);
+    if($identityOnly&&$_GET['identity_only']!=='1')pout(array('ok'=>false,'message'=>'身份校验参数无效'),400);
+    // The lightweight gate verifies the native account/chat binding, but
+    // never waits for order summaries or product metadata.
+    enforcePublicLimit($identityOnly?'identity_verify':'order_lookup',60,300,$sessionRateKey,20,300);
+    $expectedBuyer=$identityOnly?koshopPublicCanonicalIdentity($_SERVER['HTTP_X_KOSHOP_EXPECTED_BUYER_ID']??null):null;
+    if($identityOnly&&($expectedBuyer===null||$expectedBuyer===''))
+        pout(array('ok'=>false,'message'=>'身份校验参数无效'),400);
+    $identity=koshopVerifyBuyerIdentity();
+    if($identityOnly&&$identity===null)pout(array('ok'=>false,'message'=>'请先登录后校验客服会话'),401);
+    if($identityOnly&&!hash_equals($expectedBuyer,$identity['id']))
+        pout(array('ok'=>false,'code'=>'CHAT_IDENTITY_MISMATCH','message'=>'当前登录身份与客服会话不匹配，请重新登录后重试。'),403);
+    $bound=koshopPublicBindOrderIdentity(ezcDbInstance::get(),$c,$hash,$identity);
     if(koshopPublicBoundBuyerMismatch($identity,$bound))pout(array('ok'=>false,'code'=>'CHAT_IDENTITY_MISMATCH','message'=>'当前登录身份与客服会话不匹配，请重新登录后重试。'),403);
     $v=$bound['variables'];$verifiedUserId=$bound['id'];
+    if($identityOnly){
+        if($verifiedUserId==='')pout(array('ok'=>false,'message'=>'无法确认登录身份'),401);
+        pout(array('ok'=>true,'identityVerified'=>true,'buyer'=>array('id'=>$verifiedUserId)));
+    }
     $orders=$verifiedUserId!==''?publicOrders($v,$verifiedUserId):array();
     if($verifiedUserId!==''){
         $bound=koshopPublicBindOrderIdentity(ezcDbInstance::get(),$c,$hash,$identity,count($orders));
