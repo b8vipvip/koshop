@@ -13,32 +13,45 @@ class erLhcoreClassModelChat {
     private static function matching(array $query): array {
         return array_values(array_filter(self::$rows, fn($r)=>
             (!isset($query['filter']['status']) || $query['filter']['status']===$r->status) &&
-            (!isset($query['filterlt']['status']) || $r->status<$query['filterlt']['status'])));
+            (!isset($query['filterlt']['status']) || $r->status<$query['filterlt']['status']) &&
+            (!isset($query['filterin']['id']) || in_array($r->id,$query['filterin']['id'],true))));
     }
 }
 function chatItem($c,$last=null,$unreadCount=0): array { return ['id'=>$c->id,'lastMessageTime'=>$c->latestMessageTime,'unreadCount'=>$unreadCount,'status'=>$c->status===2?'closed':'active','isOnline'=>$c->status!==2]; }
 function koshopChatItems($chats): array { return array_map(fn($chat)=>chatItem($chat),$chats); }
-// This pagination fixture isolates candidate-window behavior; authorization is covered separately.
-function koshopFilterChatsForOperator($chats, $operatorId): array { return $chats; }
-function koshopLoadOperatorContext($operatorId): array { return array('all_departments'=>1,'allow_open_remote'=>true,'allow_open_closed'=>true); }
+class erLhcoreClassModelUser {
+    public static function fetch($id,$cache=true) {
+        if(!in_array($id,[1,2,3,4],true))return null;
+        return new class($id) {
+            public int $disabled=0,$cache_version=1,$all_departments;
+            public function __construct(public int $id){$this->all_departments=$id===1?1:0;}
+            public function hasAccessTo($module,$permission){return $this->id===1||($this->id===4&&$permission==='allowopenclosedchats');}
+        };
+    }
+}
+class erLhcoreClassUserDep {
+    public static function getUserDepartaments($id,$version){return in_array($id,[2,4],true)?[5]:[];}
+    public static function getUserReadDepartments($id,$version){return [];}
+}
+class ezcDbInstance {public static $connection; public static function get(){return self::$connection;}}
 function out($payload,$status=200): never { throw new CapturedOutput(json_encode(['status'=>$status,'payload'=>$payload],JSON_THROW_ON_ERROR)); }
 function check($ok,string $why): void { if(!$ok) throw new RuntimeException($why); }
-function runPage(string $source,int $page,string $filter='online',bool $poll=false,int $pageSize=30): array {
+function runPage(string $source,int $page,string $filter='online',bool $poll=false,int $pageSize=30,int $operatorId=1): array {
     $action='conversations';
-    $operatorId=1;
     $_GET=['page'=>$page,'pageSize'=>$pageSize,'filter'=>$filter];
     if($poll) $_GET['poll']='1';
     try { eval($source); } catch(CapturedOutput $e) { return json_decode($e->getMessage(),true,flags:JSON_THROW_ON_ERROR)['payload']; }
     throw new RuntimeException('No conversations response.');
 }
 $source=file_get_contents($argv[1] ?? __DIR__.'/../../../third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/api.php');
+require_once dirname($argv[1] ?? __DIR__.'/../../../third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/api.php').'/operator-access.php';
 require_once dirname($argv[1] ?? __DIR__.'/../../../third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/api.php').'/conversation-filters.php';
 require_once dirname($argv[1] ?? __DIR__.'/../../../third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/api.php').'/message-page-request.php';
 $a=strpos($source, "    if (\$action === 'conversations') {");
 $b=strpos($source, '$c = erLhcoreClassModelChat::fetch($id);', $a);
 check($a!==false && $b!==false,'Could not find endpoint branch');
 $source=substr($source,$a,$b-$a);
-for($i=1;$i<=201;$i++) erLhcoreClassModelChat::$rows[]=(object)['id'=>$i,'time'=>$i,'last_msg_id'=>$i===71?9999:$i,'latestMessageTime'=>$i===71?999:$i,'status'=>$i<=70?2:1];
+for($i=1;$i<=201;$i++) erLhcoreClassModelChat::$rows[]=(object)['id'=>$i,'time'=>$i,'last_msg_id'=>$i===71?9999:$i,'latestMessageTime'=>$i===71?999:$i,'status'=>$i<=70?2:1,'user_id'=>0,'dep_id'=>0];
 $latest=runPage($source,1);
 check(($latest['items'][0]['id']??null)===71,'An older conversation with a new message must remain inside the latest-activity candidate window.');
 $closed=runPage($source,3,'closed');
@@ -64,3 +77,40 @@ foreach ([['page'=>'1.5'],['page'=>'1e2'],['page'=>['1']],['page'=>null],['page'
 }
 check(runPage($source,500,'online',false,1)['items']===[],'Canonical bounded page 500 remains supported');
 echo "PASS live inbox page validation and bounded offset before ORM.\n";
+
+function verifyScopedLiveWindow(PDO $db,string $source){
+    ezcDbInstance::$connection=$db;
+    $driver=$db->getAttribute(PDO::ATTR_DRIVER_NAME);
+    $db->exec('CREATE TEMPORARY TABLE lh_chat (id INTEGER PRIMARY KEY,user_id INTEGER,dep_id INTEGER,status INTEGER,last_msg_id INTEGER)'.($driver==='mysql'?' ENGINE=InnoDB':''));
+    $insert=$db->prepare('INSERT INTO lh_chat VALUES(?,?,?,?,?)');
+    erLhcoreClassModelChat::$rows=[];
+    // More than 500 higher-activity unrelated chats, including closed
+    // chats. Authorized open chats are older and must still poll/page.
+    for($i=1;$i<=700;$i++){
+        $status=($i<=7||$i>650)?2:1;
+        $dep=$i<=37?5:9;
+        $insert->execute([$i,0,$dep,$status,$i]);
+        erLhcoreClassModelChat::$rows[]=(object)['id'=>$i,'last_msg_id'=>$i,'latestMessageTime'=>$i,'status'=>$status,'user_id'=>0,'dep_id'=>$dep];
+    }
+    $r=runPage($source,1,'online',true,100,2);
+    check(array_column($r['items'],'id')===range(37,8),'Newest unrelated chats must not starve authorized live poll');
+    check($r['pagination']['total']===30&&$r['pagination']['availableTotal']===30&&$r['pagination']['truncated']===false,'Restricted metadata describes only authorized candidates');
+    $r=runPage($source,2,'online',false,10,2);
+    check(array_column($r['items'],'id')===range(27,18),'Restricted expanded live page is complete');
+    erLhcoreClassModelChat::$queries=0;
+    $r=runPage($source,1,'online',true,100,3);
+    check($r['items']===[]&&$r['pagination']['total']===0&&$r['pagination']['truncated']===false&&erLhcoreClassModelChat::$queries===0,'Empty authorized window must not query the native ORM or expose global truncation');
+    $r=runPage($source,1,'closed',false,100,4);
+    check(array_column($r['items'],'id')===range(7,1),'Closed permission selects older authorized closed conversations');
+    $r=runPage($source,1,'closed',false,100,2);
+    check($r['items']===[]&&$r['pagination']['total']===0,'No closed access remains denied');
+    // Simulate a row reassigned between scoped SQL and ORM hydration.
+    foreach(erLhcoreClassModelChat::$rows as $row)if($row->id===37)$row->dep_id=9;
+    $r=runPage($source,1,'online',true,100,2);
+    check(array_column($r['items'],'id')===range(36,8),'Canonical authorization after hydration must deny reassigned chat');
+    echo "PASS actual scoped live inbox before LIMIT and fresh hydrated row check ($driver).\n";
+}
+verifyScopedLiveWindow(new PDO('sqlite::memory:',null,null,[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]),$source);
+if(getenv('KOSHOP_TEST_BUYER_READ_MYSQL')==='1'){
+    verifyScopedLiveWindow(new PDO('mysql:host=127.0.0.1;port=3306;dbname=koshop_bench;charset=utf8mb4','root','root',[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION,PDO::ATTR_EMULATE_PREPARES=>false]),$source);
+}
