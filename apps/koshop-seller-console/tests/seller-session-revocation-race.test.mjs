@@ -3,9 +3,9 @@ import { readFileSync } from 'node:fs'
 import test from 'node:test'
 
 function deferred() {
-  let resolve
-  const promise = new Promise(done => { resolve = done })
-  return { promise, resolve }
+  let resolve,reject
+  const promise = new Promise((done,fail) => { resolve = done;reject=fail })
+  return { promise, resolve,reject }
 }
 function fixture({ expiresAt = 1030, delayedRefresh = true } = {}) {
   const source = readFileSync(new URL('../server/server.mjs', import.meta.url), 'utf8')
@@ -29,7 +29,7 @@ function fixture({ expiresAt = 1030, delayedRefresh = true } = {}) {
   const impl = new Function('sessions','Date','sessionTtl','validSellerSession','sellerSessionCookie','sessionStore',
     persistenceCode+sessionCode+authCode+';return { currentSession, auth, expire }')(
     sessions, Date, 1000, validSellerSession, sellerSessionCookie, sessionStore)
-  return { ...impl, sessions, snapshots, release: first.resolve, req:{id:'fixture-id'} }
+  return { ...impl, sessions, snapshots, release: first.resolve, reject:first.reject, req:{id:'fixture-id'} }
 }
 
 test('a refresh awaiting persistence cannot authorize after concurrent logout revokes that session', async () => {
@@ -65,4 +65,27 @@ test('valid session refresh still persists and returns the current record', asyn
   assert.equal(found.session.username,'synthetic')
   assert.equal(found.session.expiresAt,2000)
   assert.equal(f.snapshots.length,1)
+})
+
+
+test('concurrent auth waits for the same durable session refresh instead of accepting optimistic expiry',async()=>{
+ const f=fixture(),first=f.auth(f.req),second=f.auth(f.req)
+ let settled=false;second.then(()=>{settled=true},()=>{settled=true})
+ await new Promise(setImmediate)
+ assert.equal(settled,false,'second auth cannot accept an unpersisted refreshed expiry')
+ f.release()
+ const result=await Promise.all([first,second])
+ assert.equal(result.length,2)
+ assert.equal(f.snapshots.length,1,'one refresh persists for concurrent readers')
+})
+
+test('failed refresh rejects all waiting readers and restores previous expiry before retry',async()=>{
+ const f=fixture(),first=f.auth(f.req),second=f.auth(f.req)
+ f.reject(new Error('fixture durable failure'))
+ const results=await Promise.allSettled([first,second])
+ assert.ok(results.every(result=>result.status==='rejected'&&result.reason.status===503))
+ assert.equal(f.sessions['fixture-id'].expiresAt,1030)
+ assert.equal(f.snapshots.at(-1)['fixture-id'].expiresAt,1030,'corrective save restores previous expiry')
+ const retried=await f.auth(f.req)
+ assert.equal(retried.session.expiresAt,2000)
 })
