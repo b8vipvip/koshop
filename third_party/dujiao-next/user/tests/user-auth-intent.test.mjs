@@ -204,3 +204,55 @@ test('late auth success cannot overwrite a token changed by another tab even bef
   assert.equal(f.storage.getItem('user_token'),'fixture-b')
   assert.deepEqual(JSON.parse(f.storage.getItem('user_profile')),{id:2})
 })
+
+test('local authentication persistence writes bearer last and does not expose half-committed identity',async()=>{
+  for(const failedKey of ['user_profile','user_token']){
+    const f=fixture({login:async()=>response({token:'fixture-new',user:{id:2}})},
+      {user_token:'fixture-old',user_profile:'{"id":1}'})
+    const original=f.storage.setItem
+    let failed=false
+    f.storage.setItem=(key,value)=>{
+      if(key===failedKey&&!failed){failed=true;assert.equal(f.storage.getItem('user_token'),null);throw Error('synthetic storage failure')}
+      original(key,value)
+    }
+    await assert.rejects(f.store.login({}),error=>error.code==='AUTH_STORAGE_UNAVAILABLE')
+    assert.equal(f.store.token.value,'fixture-old')
+    assert.equal(f.store.user.value.id,1)
+    assert.equal(f.storage.getItem('user_token'),'fixture-old')
+    assert.deepEqual(JSON.parse(f.storage.getItem('user_profile')),{id:1})
+  }
+})
+
+test('if legacy storage restoration fails, no reactive session or mixed bearer survives',async()=>{
+  const f=fixture({login:async()=>response({token:'fixture-new',user:{id:2}})},
+    {user_token:'fixture-old',user_profile:'{"id":1}'})
+  const original=f.storage.setItem
+  f.storage.setItem=(key,value)=>{
+    if(key==='user_token'&&value==='fixture-new')throw Error('fixture write denied')
+    if(key==='user_profile'&&value==='{"id":1}')throw Error('fixture rollback denied')
+    original(key,value)
+  }
+  await assert.rejects(f.store.login({}),error=>error.code==='AUTH_STORAGE_UNAVAILABLE')
+  assert.equal(f.store.token.value,'')
+  assert.equal(f.store.user.value,null)
+  assert.equal(f.storage.getItem('user_token'),null)
+})
+
+test('persistence failure observing another tab pair never rolls that pair back',async()=>{
+  const f=fixture({login:async()=>response({token:'fixture-new',user:{id:2}})},
+    {user_token:'fixture-old',user_profile:'{"id":1}'})
+  const original=f.storage.setItem
+  f.storage.setItem=(key,value)=>{
+    if(key==='user_profile'&&value==='{"id":2}'){
+      original('user_profile','{"id":3}')
+      original('user_token','fixture-other-tab')
+      throw Error('synthetic competing write')
+    }
+    original(key,value)
+  }
+  await assert.rejects(f.store.login({}),error=>error.code==='AUTH_STORAGE_UNAVAILABLE')
+  assert.equal(f.store.token.value,'')
+  assert.equal(f.store.user.value,null)
+  assert.equal(f.storage.getItem('user_token'),'fixture-other-tab')
+  assert.deepEqual(JSON.parse(f.storage.getItem('user_profile')),{id:3})
+})
