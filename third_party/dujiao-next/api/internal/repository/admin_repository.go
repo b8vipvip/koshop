@@ -2,12 +2,24 @@ package repository
 
 import (
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/dujiao-next/internal/models"
 
 	"gorm.io/gorm"
 )
+
+const ProtectedAdminUsername = "admin"
+
+var ErrAdminIdentityProtected = errors.New("protected admin identity")
+
+// AdminAuthzPatch describes only fields explicitly changed by the operator.
+type AdminAuthzPatch struct {
+	Username *string
+	IsSuper *bool
+	PasswordHash *string
+}
 
 // AdminRepository 管理员数据访问接口
 type AdminRepository interface {
@@ -18,6 +30,7 @@ type AdminRepository interface {
 	Count() (int64, error)
 	Create(admin *models.Admin) error
 	Update(admin *models.Admin) error
+	UpdateAuthzFieldsIfCurrent(id uint, tokenVersion uint64, username string, isSuper bool, patch AdminAuthzPatch, at time.Time) (bool, error)
 	RecordLoginIfCurrent(id uint, tokenVersion uint64, totpEnabled bool, at time.Time) (bool, error)
 	Delete(id uint) error
 
@@ -220,5 +233,38 @@ func (r *GormAdminRepository) UpdatePasswordIfCurrent(adminID uint, tokenVersion
 			"token_version": gorm.Expr("token_version + 1"),
 			"token_invalid_before": gorm.Expr("CASE WHEN token_invalid_before IS NULL OR token_invalid_before < ? THEN ? ELSE token_invalid_before END", at, at),
 		})
+	return result.RowsAffected == 1, result.Error
+}
+
+// UpdateAuthzFieldsIfCurrent applies an explicit amendment without restoring
+// stale role, credential or 2FA state. The protected identity cannot be renamed
+// away to bypass its existing protection, or demoted.
+func (r *GormAdminRepository) UpdateAuthzFieldsIfCurrent(id uint, tokenVersion uint64, username string, isSuper bool, patch AdminAuthzPatch, at time.Time) (bool, error) {
+	if id == 0 || username == "" || at.IsZero() { return false, errors.New("invalid admin update snapshot") }
+	nextUsername, nextSuper := username, isSuper
+	fields := map[string]interface{}{}
+	if patch.Username != nil {
+		nextUsername = strings.TrimSpace(*patch.Username)
+		if nextUsername == "" { return false, errors.New("invalid admin username") }
+		fields["username"] = nextUsername
+	}
+	if patch.IsSuper != nil {
+		nextSuper = *patch.IsSuper
+		fields["is_super"] = nextSuper
+	}
+	if strings.EqualFold(strings.TrimSpace(username), ProtectedAdminUsername) && !strings.EqualFold(nextUsername, ProtectedAdminUsername) {
+		return false, ErrAdminIdentityProtected
+	}
+	if strings.EqualFold(nextUsername, ProtectedAdminUsername) && !nextSuper {
+		return false, ErrAdminIdentityProtected
+	}
+	if patch.PasswordHash != nil {
+		if *patch.PasswordHash == "" { return false, errors.New("invalid password hash") }
+		fields["password_hash"] = *patch.PasswordHash
+		fields["token_version"] = gorm.Expr("token_version + 1")
+		fields["token_invalid_before"] = gorm.Expr("CASE WHEN token_invalid_before IS NULL OR token_invalid_before < ? THEN ? ELSE token_invalid_before END", at, at)
+	}
+	if len(fields) == 0 { return false, errors.New("empty admin update") }
+	result := r.db.Model(&models.Admin{}).Where("id = ? AND token_version = ? AND username = ? AND is_super = ?", id, tokenVersion, username, isSuper).Updates(fields)
 	return result.RowsAffected == 1, result.Error
 }
