@@ -35,7 +35,7 @@ function koshopChatItems($chats): array {
             'hasProduct' => ((int)$chat->id % 7) === 0,
             'source' => ((int)$chat->id % 11) === 0 ? 'marketing' : 'storefront',
             'buyerName' => 'Buyer ' . (int)$chat->id,
-            'lastMessage' => 'Message ' . (int)$chat->id,
+            'lastMessage' => $chat->lastMessage ?? ('Message ' . (int)$chat->id),
             'buyerEmail' => '',
             'buyerPhone' => '',
             'lastMessageTime' => (int)$chat->id,
@@ -144,3 +144,10 @@ foreach ([0,'0',''] as $initial) {
     historyCheck($response['status']===200,'Legacy explicit initial cursor remains compatible');
 }
 echo "PASS history cursor and query validation before ORM.\n";
+
+erLhcoreClassModelChat::$rows=[(object)['id'=>900,'status'=>1,'lastMessage'=>str_repeat('汉',3000).'HISTORY_TAIL']];
+$preview=runHistoryPage($branch,['history'=>'1','pageSize'=>50,'filter'=>'all','keyword'=>'HISTORY_TAIL']);
+historyCheck(array_column($preview['payload']['items'],'id')===[900],'Historical search matches the original full preview text');
+$last=$preview['payload']['items'][0];
+historyCheck(strlen($last['lastMessage'])<=2048&&preg_match('//u',$last['lastMessage'])===1&&!empty($last['lastMessageTruncated']),'Historical list likewise bounds the serialized preview');
+echo "PASS read-only history preview cap does not truncate search.\n";
