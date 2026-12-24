@@ -78,12 +78,29 @@ function koshopPublicIdempotencyStatus(PDO $db, $chatId, $kind, $requestId) {
     return array('status' => 'committed', 'message' => $response['message']);
 }
 
+/** Lock the current chat and verify the supplied session before send/replay. */
+function koshopPublicReplyAuthorizer($chat, $sessionHash) {
+    return function (PDO $db) use ($chat, $sessionHash) {
+        if (!$db->inTransaction()) throw new KoshopPublicIdempotencyException(503, '消息发送事务状态异常，请稍后重试。');
+        $lock = $db->getAttribute(PDO::ATTR_DRIVER_NAME) === 'mysql' ? ' FOR UPDATE' : '';
+        $stmt = $db->prepare('SELECT * FROM lh_chat WHERE id = ? LIMIT 1' . $lock);
+        $stmt->execute(array((int)$chat->id));
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        if (!is_array($row) || !is_string($sessionHash) || $sessionHash === ''
+            || !hash_equals((string)($row['hash'] ?? ''), $sessionHash)) {
+            throw new KoshopPublicIdempotencyException(403, '会话无效');
+        }
+        // Refresh before each write and hold the row lock through commit.
+        $chat->setState($row);
+    };
+}
+
 /**
  * Execute inside an existing transaction. The message row, conversation
  * activity, idempotency response and (for media) attached manifest commit
  * together. A replay returns the original response without calling the writer.
  */
-function koshopPublicIdempotencyExecuteInTransaction(PDO $db, $chatId, $kind, $requestId, $payloadHash, callable $createResponse) {
+function koshopPublicIdempotencyExecuteInTransaction(PDO $db, $chatId, $kind, $requestId, $payloadHash, callable $createResponse, ?callable $authorize = null) {
     if (!$db->inTransaction()) throw new KoshopPublicIdempotencyException(503, '消息发送事务状态异常，请稍后重试。');
     $action = koshopPublicIdempotencyAction($kind);
     $requestId = koshopPublicRequireIdempotencyKey($requestId);
@@ -105,6 +122,7 @@ function koshopPublicIdempotencyExecuteInTransaction(PDO $db, $chatId, $kind, $r
         $select->execute(array((int)$chatId, $action, $requestId));
         $existing = $select->fetch(PDO::FETCH_ASSOC);
         if (!is_array($existing)) throw new RuntimeException('Could not read public message idempotency record');
+        if ($authorize !== null) $authorize($db);
         if (!hash_equals((string)$existing['payload_hash'], (string)$payloadHash)) {
             throw new KoshopPublicIdempotencyException(409, '该请求 ID 已用于不同内容，请重新发送当前内容。');
         }
@@ -141,7 +159,7 @@ function koshopPublicIdempotencyExecuteInTransaction(PDO $db, $chatId, $kind, $r
     }
 }
 
-function koshopPublicIdempotencyExecute(PDO $db, $chatId, $kind, $requestId, $payloadHash, callable $createResponse) {
+function koshopPublicIdempotencyExecute(PDO $db, $chatId, $kind, $requestId, $payloadHash, callable $createResponse, ?callable $authorize = null) {
     if ($db->inTransaction()) throw new KoshopPublicIdempotencyException(503, '消息发送事务状态异常，请稍后重试。');
     if ($db->getAttribute(PDO::ATTR_DRIVER_NAME) === 'mysql') {
         try {
@@ -153,7 +171,7 @@ function koshopPublicIdempotencyExecute(PDO $db, $chatId, $kind, $requestId, $pa
     }
     $db->beginTransaction();
     try {
-        $response = koshopPublicIdempotencyExecuteInTransaction($db, $chatId, $kind, $requestId, $payloadHash, $createResponse);
+        $response = koshopPublicIdempotencyExecuteInTransaction($db, $chatId, $kind, $requestId, $payloadHash, $createResponse, $authorize);
         $db->commit();
         return $response;
     } catch (Throwable $e) {
