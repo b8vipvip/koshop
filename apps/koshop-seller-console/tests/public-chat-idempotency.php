@@ -421,3 +421,48 @@ publicIdempotencyCheck($preflightDb->inTransaction(),'Failed rollback remains ob
 publicIdempotencyCheck(koshopPublicReplayCommittedCard($preflightDb,7,$preflightKey,$preflightIntent,$preflightAuth)['message']['id']===901,'Exact preflight recovers after error');
 publicIdempotencyCheck(koshopPublicReplayCommittedCard($preflightDb,7,'buyer-card-missing-fixture-123',$preflightIntent,$preflightAuth)===null,'Confirmed missing preflight remains null');
 echo "PASS buyer card preflight verified transaction hit/miss and primary error.\n";
+
+class BuyerStatusFaultDb extends PDO {
+    public string $fault='';
+    public function __construct(){
+        parent::__construct('sqlite::memory:',null,null,[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]);
+        $this->setAttribute(PDO::ATTR_STATEMENT_CLASS,[BuyerStatusFaultStatement::class,[$this]]);
+    }
+    public function prepare(string $query,array $options=[]):PDOStatement|false{
+        if($this->fault==='prepare-false'&&str_starts_with($query,'SELECT')&&strpos($query,'lh_koshop_message_idempotency')!==false)return false;
+        return parent::prepare($query,$options);
+    }
+}
+class BuyerStatusFaultStatement extends PDOStatement{
+    protected function __construct(private BuyerStatusFaultDb $db){}
+    private function targeted():bool{return str_starts_with($this->queryString,'SELECT')&&strpos($this->queryString,'lh_koshop_message_idempotency')!==false;}
+    public function execute(?array $params=null):bool{
+        if($this->targeted()&&$this->db->fault==='execute-false')return false;
+        return parent::execute($params);
+    }
+    public function fetch(int $mode=PDO::FETCH_DEFAULT,int $orientation=PDO::FETCH_ORI_NEXT,int $offset=0):mixed{
+        if($this->targeted()&&$this->db->fault==='fetch-error')return false;
+        return parent::fetch($mode,$orientation,$offset);
+    }
+    public function errorCode():?string{
+        if($this->targeted()&&$this->db->fault==='fetch-error')return 'HY000';
+        return parent::errorCode();
+    }
+}
+
+$statusDb=new BuyerStatusFaultDb();publicIdempotencyFixture($statusDb);
+$statusDb->exec('CREATE TABLE lh_chat(id INTEGER PRIMARY KEY,hash TEXT NOT NULL)');
+$statusDb->exec("INSERT INTO lh_chat VALUES(7,'fixture-current-hash')");
+$statusKey='buyer-status-missing-fixture';
+foreach(['execute-false','fetch-error','prepare-false'] as $fault){
+    $statusDb->fault=$fault;
+    foreach([null,'fixture-current-hash'] as $session){
+        try{koshopPublicIdempotencyStatus($statusDb,7,'text',$statusKey,$session);throw new RuntimeException('Unverified buyer status returned as missing');}
+        catch(KoshopPublicIdempotencyException $e){publicIdempotencyCheck($e->httpStatus===503,'Failed status query remains unavailable, not missing or unauthorized');}
+    }
+    try{koshopPublicReplayCommittedCard($statusDb,7,$statusKey,['type'=>'product_card','id'=>'42'],static function(PDO $db){});throw new RuntimeException('Unverified card lookup reported missing');}
+    catch(KoshopPublicIdempotencyException $e){publicIdempotencyCheck($e->httpStatus===503&&!$statusDb->inTransaction(),'Failed card lookup cannot allow a false miss or leave open transaction');}
+}
+$statusDb->fault='';
+publicIdempotencyCheck(koshopPublicIdempotencyStatus($statusDb,7,'text',$statusKey,'fixture-current-hash')['status']==='not_found','Verified missing buyer status remains distinct');
+echo "PASS buyer status and card preflight prepare/execute/fetch failure unavailable.\n";
