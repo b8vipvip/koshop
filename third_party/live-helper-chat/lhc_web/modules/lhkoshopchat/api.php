@@ -1096,21 +1096,22 @@ try {
         ));
         $db = ezcDbInstance::get();
         $dir = getenv('KOSHOP_UPLOAD_DIR') ?: dirname(__DIR__, 3) . '/var/koshop_uploads';
-        if (!is_dir($dir) && !mkdir($dir, 0750, true) && !is_dir($dir)) throw new Exception('上传目录不可用');
         $storedName = bin2hex(random_bytes(20)) . '.' . $validated['extension'];
         $thumbnailName = $thumbnailFile !== null ? bin2hex(random_bytes(20)) . $thumbnailExtension : null;
         // Commit a durable manifest before entering the message transaction. If
         // PHP is killed after moving a file, cron can still identify and reclaim it.
         try {
+            if (!is_dir($dir) && !@mkdir($dir, 0750, true) && !is_dir($dir)) throw new KoshopMediaStorageException('Media upload storage directory is unavailable');
             $uploadId = koshopRegisterMediaUpload($db, $id, $requestId, $storedName, $thumbnailName, null, $dir);
         } catch (Throwable $e) {
-            throw new Exception('媒体上传回收表不可用，请先将 LHC 数据库升级到 DB_VERSION 357');
+            $failure = koshopMediaUploadFailure($e, true);
+            throw new KoshopIdempotencyException($failure['status'], $failure['message']);
         }
         $uploadAttached = false;
         try {
             $response = koshopExecuteIdempotentSellerReply($id, 'media', $requestId, $payloadHash, function () use ($db, $c, $id, $f, $type, $mime, $fileName, $sellerName, $thumbnailFile, $storedName, $thumbnailName, $dir, &$uploadAttached, $uploadId, $operatorId) {
                 $filePath = $dir . '/' . $storedName;
-                if (!move_uploaded_file($f['tmp_name'], $filePath)) throw new Exception('保存失败');
+                if (!move_uploaded_file($f['tmp_name'], $filePath)) throw new KoshopMediaStorageException('Unable to persist uploaded primary media');
                 $base = rtrim(getenv('KOSHOP_UPLOAD_BASE_URL') ?: 'https://kefu.cn12.vip/var/koshop_uploads', '/');
                 $thumbUrl = $type === 'image' ? $base . '/' . $storedName : '';
                 $movedThumbnailName = null;
@@ -1121,7 +1122,7 @@ try {
                         $movedThumbnailName = $thumbnailName;
                     } else {
                         clearstatcache(true, $thumbnailPath);
-                        if (is_link($thumbnailPath) || file_exists($thumbnailPath)) throw new RuntimeException('Unable to persist uploaded thumbnail');
+                        if (is_link($thumbnailPath) || file_exists($thumbnailPath)) throw new KoshopMediaStorageException('Unable to persist uploaded thumbnail');
                     }
                 }
                 koshopSyncStoredMediaUpload($dir, $storedName, $movedThumbnailName);
@@ -1155,6 +1156,10 @@ try {
         } catch (Throwable $e) {
             if (!koshopRecoverFailedMediaUpload($db, $dir, $uploadId)) {
                 error_log('[koshopchat] Media upload recovery deferred for manifest ' . $uploadId);
+            }
+            if ($e instanceof KoshopMediaStorageException) {
+                $failure = koshopMediaUploadFailure($e, true);
+                throw new KoshopIdempotencyException($failure['status'], $failure['message']);
             }
             throw $e;
         }
