@@ -600,3 +600,79 @@ verifyBuyerMessageProjection(new PDO('sqlite::memory:',null,null,[PDO::ATTR_ERRM
 if(getenv('KOSHOP_TEST_BUYER_READ_MYSQL')==='1'){
     verifyBuyerMessageProjection(new PDO('mysql:host=127.0.0.1;port=3306;dbname=koshop_bench;charset=utf8mb4','root','root',[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION,PDO::ATTR_EMULATE_PREPARES=>false]));
 }
+
+class BuyerStartFixtureResult extends RuntimeException{
+    public function __construct(public int $status,public array $payload){parent::__construct('captured start response');}
+}
+function pout($payload,$status=200){throw new BuyerStartFixtureResult($status,$payload);}
+class BuyerSessionFaultDb extends PDO{
+    public string $fault='';
+    public function beginTransaction():bool{if($this->fault==='begin-false')return false;return parent::beginTransaction();}
+    public function commit():bool{if($this->fault==='commit-false')return false;if($this->fault==='committed-false'){parent::commit();return false;}return parent::commit();}
+}
+$startTail=strpos($publicSource,'pout(koshopPublicCreateSession(');
+if($startTail===false)$startTail=strpos($publicSource,'$c->identifier=\'koshop:\'.base64_encode');
+$startTailEnd=strpos($publicSource,'}', $startTail);
+publicIdempotencyCheck($startTail!==false&&$startTailEnd>$startTail,'Actual startup persistence/response tail exists');
+$startTailCode=substr($publicSource,$startTail,$startTailEnd-$startTail);
+function runBuyerStartPersistence($tail,$chat,$identity){
+    $c=$chat;
+    try{eval($tail);}
+    catch(BuyerStartFixtureResult $r){return ['status'=>$r->status,'payload'=>$r->payload];}
+    catch(KoshopPublicIdempotencyException $e){return ['status'=>$e->httpStatus,'payload'=>['ok'=>false]];}
+    throw new RuntimeException('Expected buyer startup result');
+}
+function verifyBuyerStartPersistence(BuyerSessionFaultDb $db,string $tail){
+    ezcDbInstance::$db=$db;
+    $driver=$db->getAttribute(PDO::ATTR_DRIVER_NAME);
+    $auto=$driver==='mysql'?'BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY':'INTEGER PRIMARY KEY AUTOINCREMENT';
+    $engine=$driver==='mysql'?' ENGINE=InnoDB':'';
+    $db->exec('CREATE TEMPORARY TABLE lh_chat(id '.$auto.',hash VARCHAR(40),chat_variables TEXT,nick VARCHAR(100),status INTEGER,user_id INTEGER,dep_id INTEGER,user_status INTEGER,time BIGINT)'.$engine);
+    $oldHash=str_repeat('a',40);
+    $db->prepare("INSERT INTO lh_chat(hash,chat_variables,nick,status,user_id,dep_id,user_status,time) VALUES(?,'{}','other',1,1,1,1,1000)")->execute([$oldHash]);
+    $oldId=(int)$db->lastInsertId();
+    $fixture=function($fault)use($db,$oldId){
+        return new class($db,$fault,$oldId){
+            public int $id=0,$status=1,$user_id=1,$dep_id=1,$user_status=1,$time=2000;
+            public string $hash,$chat_variables='',$identifier='',$nick='fixture buyer';
+            public function __construct(private PDO $db,private string $fault,private int $oldId){$this->hash=str_repeat('b',40);}
+            public function saveThis(){
+                if($this->fault==='throw')throw new RuntimeException('synthetic storage failure');
+                if($this->fault==='false')return false;
+                if($this->fault==='noop')return;
+                if($this->fault==='stale-id'){$this->id=$this->oldId;return;}
+                $hash=$this->fault==='wrong-hash'?str_repeat('c',40):$this->hash;
+                $vars=$this->fault==='partial-identity'?'{}':$this->chat_variables;
+                $this->db->prepare('INSERT INTO lh_chat(hash,chat_variables,nick,status,user_id,dep_id,user_status,time) VALUES(?,?,?,?,?,?,?,?)')->execute([$hash,$vars,$this->nick,$this->status,$this->user_id,$this->dep_id,$this->user_status,$this->time]);
+                $this->id=(int)$this->db->lastInsertId();
+            }
+        };
+    };
+    $identity=['koshop_buyer_name'=>'fixture buyer','koshop_user_id'=>'123','koshop_identity_verified'=>1];
+    foreach(['noop','false','throw','stale-id','wrong-hash','partial-identity','begin-false','commit-false'] as $fault){
+        $db->fault=$fault;
+        $chat=$fixture($fault);
+        $reply=runBuyerStartPersistence($tail,$chat,$identity);
+        $db->fault='';
+        publicIdempotencyCheck($reply['status']===503&&empty($reply['payload']['session']),'Unverified startup must never expose a session: '.$fault);
+        publicIdempotencyCheck((int)$db->query('SELECT COUNT(*) FROM lh_chat')->fetchColumn()===1&&!$db->inTransaction(),'Failed startup must retain only pre-existing chat: '.$fault);
+    }
+    $db->fault='committed-false';$chat=$fixture('');
+    $ambiguous=runBuyerStartPersistence($tail,$chat,$identity);$db->fault='';
+    publicIdempotencyCheck($ambiguous['status']===503&&empty($ambiguous['payload']['session'])&&!$db->inTransaction()
+        &&(int)$db->query('SELECT COUNT(*) FROM lh_chat')->fetchColumn()===2,'Ambiguous actual commit must not expose a claimed session');
+    // Discard only the disposable fixture row before testing a normal start.
+    $db->prepare('DELETE FROM lh_chat WHERE id<>?')->execute([$oldId]);
+    $chat=$fixture('');
+    $reply=runBuyerStartPersistence($tail,$chat,$identity);
+    $id=$reply['payload']['session']['id']??0;
+    $session=$reply['payload']['session']['hash']??null;
+    publicIdempotencyCheck($reply['status']===200&&$id>0&&$id!==$oldId&&$session===$chat->hash,'Only the exact new committed session succeeds');
+    $row=$db->query('SELECT hash,chat_variables FROM lh_chat WHERE id='.(int)$id)->fetch(PDO::FETCH_ASSOC);
+    publicIdempotencyCheck($row['hash']===$session&&json_decode($row['chat_variables'],true)===$identity&&!$db->inTransaction(),'Session response matches persisted identity and committed row');
+    echo "PASS buyer startup verifies exact persisted session and transaction ($driver).\n";
+}
+verifyBuyerStartPersistence(new BuyerSessionFaultDb('sqlite::memory:',null,null,[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]),$startTailCode);
+if(getenv('KOSHOP_TEST_BUYER_READ_MYSQL')==='1'){
+    verifyBuyerStartPersistence(new BuyerSessionFaultDb('mysql:host=127.0.0.1;port=3306;dbname=koshop_bench;charset=utf8mb4','root','root',[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION,PDO::ATTR_EMULATE_PREPARES=>false]),$startTailCode);
+}

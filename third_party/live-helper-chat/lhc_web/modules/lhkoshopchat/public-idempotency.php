@@ -237,11 +237,48 @@ function koshopPublicReplayCommittedCard(PDO $db,$chatId,$requestId,$intent,call
     }
 }
 
-/**
- * Execute inside an existing transaction. The message row, conversation
- * activity, idempotency response and (for media) attached manifest commit
- * together. A replay returns the original response without calling the writer.
- */
+/** Issue a session capability only after the new native chat and its exact
+ * identity are persisted and committed. A failed or unconfirmed insert must
+ * never return an HTTP success carrying a nonexistent/stale chat ID. */
+function koshopPublicCreateSession(PDO $db,$chat,array $identity){
+    if($db->inTransaction())throw new KoshopPublicIdempotencyException(503,'会话创建事务暂不可用，请稍后重试。');
+    try{
+        $hash=$chat->hash??null;
+        if(!is_string($hash)||preg_match('/^[0-9a-f]{40}$/D',$hash)!==1)
+            throw new RuntimeException('Invalid new session credential');
+        $variables=json_encode($identity,JSON_THROW_ON_ERROR);
+        $chat->identifier='koshop:'.base64_encode($variables);
+        $chat->chat_variables=$variables;
+        $expected=array('nick'=>$chat->nick,'status'=>$chat->status,'user_id'=>$chat->user_id,'dep_id'=>$chat->dep_id,'user_status'=>$chat->user_status,'time'=>$chat->time);
+        if($db->beginTransaction()!==true||!$db->inTransaction())
+            throw new RuntimeException('Could not start chat creation transaction');
+        if($chat->saveThis()===false||!$db->inTransaction())
+            throw new RuntimeException('Chat creation not confirmed');
+        $id=koshopPublicLedgerMessageId($chat->id??null);
+        if($id===null)throw new RuntimeException('New chat ID unavailable');
+        $stmt=$db->prepare('SELECT hash,chat_variables,nick,status,user_id,dep_id,user_status,time FROM lh_chat WHERE id=? LIMIT 1');
+        if(!$stmt||$stmt->execute(array((int)$id))!==true)
+            throw new RuntimeException('Could not verify new chat');
+        $row=$stmt->fetch(PDO::FETCH_ASSOC);
+        if(!is_array($row)||($stmt->errorCode()!==null&&$stmt->errorCode()!=='00000')
+            ||!is_string($row['hash']??null)||!hash_equals($hash,$row['hash'])
+            ||!is_string($row['chat_variables']??null)||!hash_equals($variables,$row['chat_variables']))
+            throw new RuntimeException('New session identity not persisted');
+        foreach($expected as $field=>$value){
+            $actual=$row[$field]??null;
+            if((!is_int($actual)&&!is_string($actual))||(string)$actual!==(string)$value)
+                throw new RuntimeException('New chat state not persisted');
+        }
+        if($db->commit()!==true)throw new RuntimeException('New chat commit not confirmed');
+        return array('ok'=>true,'session'=>array('id'=>(int)$id,'hash'=>$hash));
+    }catch(Throwable $e){
+        try{if($db->inTransaction()&&$db->rollBack()!==true)error_log('[koshopchat] Buyer chat startup rollback unconfirmed');}
+        catch(Throwable $rollbackError){error_log('[koshopchat] Buyer chat startup rollback failed');}
+        // Never log identity, credential or raw persistence errors.
+        error_log('[koshopchat] Buyer chat startup persistence unavailable');
+        throw new KoshopPublicIdempotencyException(503,'会话创建结果暂不可用，请稍后重试。');
+    }
+}
 
 /** Every buyer message kind advances the same native chat projection as text.
  * In the owning locked transaction, confirm the persisted result before the
@@ -273,6 +310,11 @@ function koshopPublicPersistBuyerMessageState(PDO $db,$chat,$messageId,$now){
     }
 }
 
+/**
+ * Execute inside an existing transaction. The message row, conversation
+ * activity, idempotency response and (for media) attached manifest commit
+ * together. A replay returns the original response without calling the writer.
+ */
 function koshopPublicIdempotencyExecuteInTransaction(PDO $db, $chatId, $kind, $requestId, $payloadHash, callable $createResponse, ?callable $authorize = null, $cardIntent = null) {
     if (!$db->inTransaction()) throw new KoshopPublicIdempotencyException(503, '消息发送事务状态异常，请稍后重试。');
     $action = koshopPublicIdempotencyAction($kind);
