@@ -33,7 +33,7 @@ class SellerReadResponse extends RuntimeException {
     public function __construct(int $status) { $this->status = $status; parent::__construct('captured read response'); }
 }
 function out($payload, $status = 200) { throw new SellerReadResponse((int)$status); }
-function koshopAutoAcceptChat(...$args) { throw new RuntimeException('A non-POST read must not accept a conversation'); }
+function koshopAutoAcceptChat(...$args) { if (empty($GLOBALS['readFixtureReady'])) throw new RuntimeException('A non-POST read must not accept a conversation'); $GLOBALS['readAccepted']++; }
 function koshopOperatorDisplayName($operatorId) { return 'fixture'; }
 
 $action = 'read';
@@ -50,3 +50,73 @@ foreach (array('GET', 'HEAD', 'PUT', 'DELETE') as $method) {
 }
 
 echo "PASS seller auto-accept and explicit-read persistence failures are observable.\n";
+
+class ezcDbInstance {
+    public static PDO $db;
+    public static function get(): PDO { return self::$db; }
+}
+function koshopSafeProp($c,$key,$default) { return $c->$key ?? $default; }
+function koshopChatVariables($c) { return json_decode($c->chat_variables,true) ?: []; }
+function koshopInvalidateUnreadTotalCache($db) {}
+function koshopOperatorCanReadChat($chat,$operatorId){return (int)$chat->user_id===(int)$operatorId;}
+function koshopOperatorCanWriteChat($chat,$operatorId){return koshopOperatorCanReadChat($chat,$operatorId)&&(int)$chat->status!==2;}
+class erLhcoreClassChat {
+    public static int $readCalls=0;
+    public static function markAsRead($c){self::$readCalls++;$c->user_status=1;$c->updateThis(['update'=>['user_status']]);}
+}
+#[AllowDynamicProperties]
+class FixtureSellerReadChat {
+    public int $id=7;
+    public function setState(array $row): void { foreach($row as $key=>$value) $this->$key=$value; }
+    public function updateThis(array $params=[]): void {
+        $fields=$params['update']??array('chat_variables','user_status','has_unread_messages','has_unread_op_messages','last_msg_id','user_id','dep_id','status');
+        $values=array_map(fn($name)=>$this->$name,$fields);$values[]=$this->id;
+        ezcDbInstance::get()->prepare('UPDATE lh_chat SET '.implode(',',array_map(fn($name)=>$name.'=?',$fields)).' WHERE id=?')->execute($values);
+    }
+}
+$helperStart=strpos($source,'function koshopSaveChatVariables(');
+$helperEnd=strpos($source,'function koshopMarkBuyerRead(',$helperStart);
+eval(substr($source,$helperStart,$helperEnd-$helperStart));
+$authStart=strpos($source,'class KoshopIdempotencyException');
+$authEnd=strpos($source,'function koshopExecuteIdempotentSellerReply(',$authStart);
+eval(substr($source,$authStart,$authEnd-$authStart));
+$readFixtureBranch=str_replace("'php://input'",'$GLOBALS["readFixtureInput"]',$read);
+$GLOBALS['readFixtureInput']=tempnam(sys_get_temp_dir(),'koshop-read-fixture-');
+function runSellerReadFixture($branch,$c,$payload){
+    $operatorId=7;$action='read';$_SERVER['REQUEST_METHOD']='POST';
+    file_put_contents($GLOBALS['readFixtureInput'],json_encode((object)$payload));
+    try { eval($branch); } catch(SellerReadResponse $e) { return $e->status; }
+    catch(KoshopIdempotencyException $e) { return $e->httpStatus; }
+    throw new RuntimeException('Expected explicit read response');
+}
+function runSellerReadStorage(PDO $db,$branch){
+    ezcDbInstance::$db=$db;$GLOBALS['readFixtureReady']=true;$GLOBALS['readAccepted']=0;erLhcoreClassChat::$readCalls=0;
+    $db->exec('CREATE TEMPORARY TABLE lh_chat(id INTEGER PRIMARY KEY,user_id INTEGER,dep_id INTEGER,status INTEGER,chat_variables TEXT,user_status INTEGER,has_unread_messages INTEGER,has_unread_op_messages INTEGER,last_msg_id INTEGER)');
+    $db->exec('CREATE TEMPORARY TABLE lh_msg(id INTEGER PRIMARY KEY,chat_id INTEGER)');
+    $db->prepare('INSERT INTO lh_chat VALUES(7,7,1,1,?,0,1,1,20)')->execute(['{"koshop_starred":1,"koshop_seller_read_message_id":5}']);
+    $db->exec('INSERT INTO lh_msg VALUES(10,7),(20,7),(25,8)');
+    $chat=new FixtureSellerReadChat();$chat->setState($db->query('SELECT * FROM lh_chat WHERE id=7')->fetch(PDO::FETCH_ASSOC));
+    $stored=fn()=> $db->query('SELECT * FROM lh_chat WHERE id=7')->fetch(PDO::FETCH_ASSOC);
+    sellerReadLogCheck(runSellerReadFixture($branch,$chat,['messageId'=>10])===200,'Displayed older message read must succeed');
+    $row=$stored();$vars=json_decode($row['chat_variables'],true);
+    sellerReadLogCheck($vars['koshop_seller_read_message_id']===10 && $vars['koshop_starred']===1 && (int)$row['user_status']===0 && (int)$row['has_unread_messages']===1 && erLhcoreClassChat::$readCalls===0,
+        'Reading displayed message 10 must not mark newer message 20 read or clear unread');
+    sellerReadLogCheck(runSellerReadFixture($branch,$chat,['messageId'=>25])===400,'Message ID from a different chat must be rejected');
+    sellerReadLogCheck(runSellerReadFixture($branch,$chat,['messageId'=>20])===200 && erLhcoreClassChat::$readCalls===1,'Current latest read clears unread normally');
+    $row=$stored();sellerReadLogCheck((int)$row['user_status']===1 && (int)$row['has_unread_messages']===0,'Latest read clears legacy indicators');
+    $db->exec('INSERT INTO lh_msg VALUES(30,7)');$db->exec('UPDATE lh_chat SET last_msg_id=30,user_status=0,has_unread_messages=1,has_unread_op_messages=1 WHERE id=7');
+    sellerReadLogCheck(runSellerReadFixture($branch,$chat,['messageId'=>10])===200,'Late old read must be idempotent');
+    $row=$stored();$vars=json_decode($row['chat_variables'],true);
+    sellerReadLogCheck($vars['koshop_seller_read_message_id']===20&&(int)$row['user_status']===0&&(int)$row['has_unread_messages']===1,'Late older read must not regress cursor or clear a new message');
+    $db->exec('UPDATE lh_chat SET user_id=8 WHERE id=7');
+    sellerReadLogCheck(runSellerReadFixture($branch,$chat,['messageId'=>30])===404,'Transferred session cannot mark read');
+    $row=$stored();sellerReadLogCheck((int)$row['user_status']===0 && !$db->inTransaction(),'Denied read must roll back');
+    echo 'PASS explicit visible read cursor and current ownership (' . $db->getAttribute(PDO::ATTR_DRIVER_NAME) . ')' . PHP_EOL;
+}
+try {
+    runSellerReadStorage(new PDO('sqlite::memory:',null,null,[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]),$readFixtureBranch);
+    if(getenv('KOSHOP_TEST_BUYER_READ_MYSQL')==='1'){
+        $db=new PDO('mysql:host=127.0.0.1;port=3306;dbname=koshop_bench;charset=utf8mb4','root','root',[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION,PDO::ATTR_EMULATE_PREPARES=>false]);
+        runSellerReadStorage($db,$readFixtureBranch);
+    }
+} finally {@unlink($GLOBALS['readFixtureInput']);}
