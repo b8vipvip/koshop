@@ -81,6 +81,21 @@ test('context distinguishes stalled body from invalid JSON', { timeout: 12000 },
     })
     const denied = await fetch(url(3), { signal: AbortSignal.timeout(5000) })
     assert.equal(denied.status, 401, 'DUJIAO_ADMIN_TOKEN must never bypass seller-session authentication')
+    // Send invalid JSON shapes to the actual BFF, not the upstream login.
+    const login = raw => fetch('http://127.0.0.1:'+bffPort+'/api/koshop-seller/auth/login', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: raw, signal: AbortSignal.timeout(5000),
+    })
+    for (const raw of ['null', '[]', 'true', '"text"']) {
+      const invalid = await login(raw)
+      assert.equal(invalid.status, 400, raw)
+      assert.equal((await invalid.json()).ok, false)
+    }
+    for (const raw of ['{"username":42,"password":"fixture"}', '{"username":"fixture","password":42}', '{}']) {
+      const invalid = await login(raw)
+      assert.equal(invalid.status, 422, raw)
+      assert.equal((await invalid.json()).ok, false)
+    }
     const malformed = await get(2)
     assert.equal(malformed.status, 502)
     assert.equal((await malformed.json()).ok, false)
