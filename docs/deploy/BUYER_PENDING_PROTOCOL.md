@@ -20,7 +20,12 @@ gate, not a deduplication heuristic or permission bypass.
    Do not ask buyers to clear browser storage. With the gate active, a legacy
    page cannot issue new send/card/upload writes. Current clients import their
    existing legacy pending tokens once, use shared durable IndexedDB state,
-   and can query old committed/processing attempts.
+   and can query old committed/processing attempts. The import compares two
+   snapshots of pending keys and values, refusing observed concurrent changes
+   even when the number of localStorage entries is unchanged. This is not an
+   atomic lock with legacy code and does not replace the v2 server write gate.
+   If conflict is reported, close or refresh old pages before retrying; do not
+   delete the legacy record.
 4. With authorized test buyer accounts, verify old header rejection and no
    ledger/message insertion, old send-status remains available, current
    header normal text/card/media, two actual tabs under the same browser
