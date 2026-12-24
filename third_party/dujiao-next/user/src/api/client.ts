@@ -98,107 +98,123 @@ function createClient(injectAuth: boolean) {
         const controller = new AbortController()
         const timer = setTimeout(() => controller.abort(), timeout)
 
-        let response: Response
-        try {
-            response = await fetch(url, {
-                method,
-                headers,
-                body: body instanceof FormData ? body : body !== undefined ? JSON.stringify(body) : undefined,
-                signal: controller.signal,
-            })
-        } catch (err: any) {
-            if (err.name === 'AbortError') {
-                const message = t('common.api.networkError')
-                console.error('Request Timeout:', message)
-                return Promise.reject(new Error(message))
-            }
+        const networkFailure = (error?: unknown) => {
             const message = t('common.api.networkError')
-            console.error('Network Error:', message)
-            return Promise.reject(new Error(message))
-        } finally {
-            clearTimeout(timer)
+            console.error(controller.signal.aborted || (error as Error | undefined)?.name === 'AbortError'
+                ? 'Request Timeout:' : 'Network Error:', message)
+            return new Error(message)
         }
 
-        // A late response belongs only to the token that dispatched it.
-        // Reject before interpreting denial or handing private data to views,
-        // and recheck after the asynchronous response-body read.
+        // Fetch resolves after headers; retain the same end-to-end deadline
+        // until the JSON/blob completes or the request fails on any path.
         try {
-            assertCurrentAuthScope()
-        } catch (error) {
-            void response.body?.cancel().catch(() => {})
-            throw error
-        }
-
-        // Blob response
-        if (opts.blob) {
-            if (!response.ok) {
-                const message = getHttpErrorMessage(response.status)
-                console.error('HTTP Error:', message)
-                return Promise.reject(new Error(message))
+            let response: Response
+            try {
+                response = await fetch(url, {
+                    method,
+                    headers,
+                    body: body instanceof FormData ? body : body !== undefined ? JSON.stringify(body) : undefined,
+                    signal: controller.signal,
+                })
+            } catch (err: any) {
+                assertCurrentAuthScope()
+                throw networkFailure(err)
             }
-            const blob = await response.blob()
-            assertCurrentAuthScope()
-            return { data: blob }
-        }
 
-        // Parse JSON
-        let data: ApiResponse
-        try {
-            data = await response.json()
-        } catch {
+            // A late response belongs only to the token that dispatched it.
+            // Reject before interpreting denial or handing private data to views,
+            // and recheck after the asynchronous response-body read.
+            try {
+                assertCurrentAuthScope()
+            } catch (error) {
+                void response.body?.cancel().catch(() => {})
+                throw error
+            }
+
+            // Blob response
+            if (opts.blob) {
+                if (!response.ok) {
+                    void response.body?.cancel().catch(() => {})
+                    const message = getHttpErrorMessage(response.status)
+                    console.error('HTTP Error:', message)
+                    return Promise.reject(new Error(message))
+                }
+                let blob: Blob
+                try {
+                    blob = await response.blob()
+                } catch (error) {
+                    assertCurrentAuthScope()
+                    throw networkFailure(error)
+                }
+                assertCurrentAuthScope()
+                if (controller.signal.aborted) throw networkFailure()
+                return { data: blob }
+            }
+
+            // Parse JSON
+            let data: ApiResponse
+            try {
+                data = await response.json()
+            } catch {
+                assertCurrentAuthScope()
+                if (!response.ok) {
+                    const status = response.status
+                    const message = getHttpErrorMessage(status)
+                    if (status === 401) {
+                        if (injectAuth && !isAuthEndpoint(path)) {
+                            localStorage.removeItem('user_token')
+                            localStorage.removeItem('user_profile')
+                            window.location.href = '/auth/login'
+                        }
+                    }
+                    console.error('HTTP Error:', message)
+                    return Promise.reject(new Error(message))
+                }
+                if (controller.signal.aborted) throw networkFailure()
+                console.error('API Error: No response data')
+                return Promise.reject(new Error(t('common.api.responseMissing')))
+            }
+
             assertCurrentAuthScope()
+
+            if (response.ok && controller.signal.aborted) throw networkFailure()
+
+            // HTTP error with JSON body
             if (!response.ok) {
                 const status = response.status
-                const message = getHttpErrorMessage(status)
-                if (status === 401) {
-                    if (injectAuth && !isAuthEndpoint(path)) {
-                        localStorage.removeItem('user_token')
-                        localStorage.removeItem('user_profile')
-                        window.location.href = '/auth/login'
-                    }
+                const message = data?.msg || getHttpErrorMessage(status)
+                if (status === 401 && injectAuth && !isAuthEndpoint(path)) {
+                    localStorage.removeItem('user_token')
+                    localStorage.removeItem('user_profile')
+                    window.location.href = '/auth/login'
                 }
                 console.error('HTTP Error:', message)
                 return Promise.reject(new Error(message))
             }
-            console.error('API Error: No response data')
-            return Promise.reject(new Error(t('common.api.responseMissing')))
-        }
 
-        assertCurrentAuthScope()
-
-        // HTTP error with JSON body
-        if (!response.ok) {
-            const status = response.status
-            const message = data?.msg || getHttpErrorMessage(status)
-            if (status === 401 && injectAuth && !isAuthEndpoint(path)) {
-                localStorage.removeItem('user_token')
-                localStorage.removeItem('user_profile')
-                window.location.href = '/auth/login'
+            // Business error check
+            if (typeof data.status_code !== 'undefined' && data.status_code !== 0) {
+                if (data.status_code === 401 && injectAuth && !isAuthEndpoint(path)) {
+                    localStorage.removeItem('user_token')
+                    localStorage.removeItem('user_profile')
+                    window.location.href = '/auth/login'
+                    return Promise.reject(new Error(t('common.api.unauthorized')))
+                }
+                const fallbackMessage = t('common.api.requestFailed')
+                const errorMessage = data.msg || fallbackMessage
+                const silentBusinessError = Boolean(opts.silentBusinessError)
+                if (!silentBusinessError) {
+                    console.error('API Error:', errorMessage)
+                }
+                const businessError = new Error(errorMessage) as Error & { silentBusinessError?: boolean }
+                businessError.silentBusinessError = silentBusinessError
+                return Promise.reject(businessError)
             }
-            console.error('HTTP Error:', message)
-            return Promise.reject(new Error(message))
-        }
 
-        // Business error check
-        if (typeof data.status_code !== 'undefined' && data.status_code !== 0) {
-            if (data.status_code === 401 && injectAuth && !isAuthEndpoint(path)) {
-                localStorage.removeItem('user_token')
-                localStorage.removeItem('user_profile')
-                window.location.href = '/auth/login'
-                return Promise.reject(new Error(t('common.api.unauthorized')))
-            }
-            const fallbackMessage = t('common.api.requestFailed')
-            const errorMessage = data.msg || fallbackMessage
-            const silentBusinessError = Boolean(opts.silentBusinessError)
-            if (!silentBusinessError) {
-                console.error('API Error:', errorMessage)
-            }
-            const businessError = new Error(errorMessage) as Error & { silentBusinessError?: boolean }
-            businessError.silentBusinessError = silentBusinessError
-            return Promise.reject(businessError)
+            return { data }
+        } finally {
+            clearTimeout(timer)
         }
-
-        return { data }
     }
 
     return {
