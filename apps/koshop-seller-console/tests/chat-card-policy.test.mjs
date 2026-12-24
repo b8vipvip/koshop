@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { buildVerifiedOrderCard, buildVerifiedProductCard, findOwnedOrder } from '../server/chat-card-policy.mjs'
+import { buildVerifiedOrderCard, buildVerifiedProductCard, findOwnedOrder, filterOwnedOrders, verifiedOrderScope } from '../server/chat-card-policy.mjs'
 
 const orders = [
   { id: 101, user_id: 7, order_no: 'KS-101', amount: '129.90' },
@@ -73,4 +73,26 @@ test('product cards use the server catalog record and internal product URL', () 
     text: '[商品] Catalog product',
   })
   assert.equal(buildVerifiedProductCard({ productId: '10' }, { id: 9, title: 'Catalog product' }), null)
+})
+
+test('registered order list and card lookup share verified ownership with no guest fallback', () => {
+  for (const ctx of [
+    { koshop_user_id: '7', koshop_guest_order_ids: ['101'] },
+    { koshop_user_id: '7', koshop_identity_verified: 0 },
+    { koshop_user_id: '7', koshop_identity_verified: [1] },
+    { koshop_user_id: ['7'], koshop_identity_verified: 1 },
+    { koshop_user_id: 9007199254740992, koshop_identity_verified: 1 },
+  ]) {
+    assert.deepEqual(verifiedOrderScope(ctx), { allowed: false, userId: '', guestOrderIds: [] })
+  }
+  const scope = verifiedOrderScope({ koshop_user_id: '7', koshop_identity_verified: 1, koshop_guest_order_ids: ['202'] })
+  assert.deepEqual(scope, { allowed: true, userId: '7', guestOrderIds: [] })
+  const candidates = [...orders, {id:303,user_id:0,user:{id:7}}, {id:404,user_id:[7]}, {id:505,user:{id:7}}]
+  assert.deepEqual(filterOwnedOrders(candidates,scope.userId,scope.guestOrderIds).map(x=>x.id), [101,505])
+  assert.equal(findOwnedOrder(candidates,303,scope.userId,scope.guestOrderIds),null)
+  assert.equal(findOwnedOrder(candidates,404,scope.userId,scope.guestOrderIds),null)
+  assert.deepEqual(verifiedOrderScope({koshop_user_id:'',koshop_guest_order_ids:'101'}), {allowed:true,userId:'',guestOrderIds:[]})
+  const guest = verifiedOrderScope({koshop_user_id:'',koshop_guest_order_ids:['KS-101',null,[202]]})
+  assert.deepEqual(guest.guestOrderIds,['KS-101'])
+  assert.deepEqual(filterOwnedOrders(orders,guest.userId,guest.guestOrderIds).map(x=>x.id),[101])
 })

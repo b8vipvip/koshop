@@ -1,16 +1,42 @@
-export function findOwnedOrder(orders, requestedId, verifiedUserId, guestOrderIds = []) {
-  const id = String(requestedId ?? '').trim()
-  if (!id || id.length > 80) return null
-  const userId = String(verifiedUserId ?? '').trim()
-  const guestIds = new Set((Array.isArray(guestOrderIds) ? guestOrderIds : []).map(value => String(value)))
-  return (Array.isArray(orders) ? orders : []).find(order => {
-    if (String(order?.id ?? '') !== id) return false
+// Accept IDs without coercing arrays, booleans or unsafe JavaScript numbers.
+function exactId(value) {
+  return typeof value === 'string' ? value : Number.isSafeInteger(value) ? String(value) : ''
+}
+
+export function verifiedOrderScope(context) {
+  const raw = context?.koshop_user_id
+  const guestOrderIds = (Array.isArray(context?.koshop_guest_order_ids) ? context.koshop_guest_order_ids : [])
+    .map(exactId).filter(id => id.length > 0)
+  if (raw === undefined || raw === null || raw === '') {
+    return { allowed: true, userId: '', guestOrderIds }
+  }
+  const userId = exactId(raw)
+  const verified = context?.koshop_identity_verified
+  if (!/^[1-9][0-9]*$/.test(userId) || (verified !== 1 && verified !== '1')) {
+    return { allowed: false, userId: '', guestOrderIds: [] }
+  }
+  return { allowed: true, userId, guestOrderIds: [] }
+}
+
+export function filterOwnedOrders(orders, verifiedUserId, guestOrderIds = []) {
+  const userId = exactId(verifiedUserId).trim()
+  const guestIds = new Set((Array.isArray(guestOrderIds) ? guestOrderIds : []).map(exactId).filter(Boolean))
+  return (Array.isArray(orders) ? orders : []).filter(order => {
+    if (!order || typeof order !== 'object' || !exactId(order.id)) return false
     if (userId) {
-      const ownerId = String(order?.user_id ?? order?.user?.id ?? order?.buyer_id ?? '')
+      // An explicitly present owner cannot be overridden by a nested fallback.
+      const ownerId = exactId(order.user_id ?? order.user?.id ?? order.buyer_id)
       return ownerId === userId
     }
-    return guestIds.has(id) || guestIds.has(String(order?.order_no ?? ''))
-  }) || null
+    return guestIds.has(exactId(order.id)) || guestIds.has(exactId(order.order_no))
+  })
+}
+
+export function findOwnedOrder(orders, requestedId, verifiedUserId, guestOrderIds = []) {
+  const id = exactId(requestedId).trim()
+  if (!id || id.length > 80) return null
+  return filterOwnedOrders(orders, verifiedUserId, guestOrderIds)
+    .find(order => exactId(order.id) === id) || null
 }
 
 export function buildVerifiedOrderCard(payload, order) {
