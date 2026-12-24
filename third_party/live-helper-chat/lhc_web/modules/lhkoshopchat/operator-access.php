@@ -193,6 +193,30 @@ function koshopBuildOperatorChatScope($operatorContext, $operatorId, $alias = ''
     return array('where' => implode(' AND ', $parts), 'params' => $params);
 }
 
+/** Select the bounded live inbox window inside the operator's authority,
+ * not the newest global chats followed by a filter. Otherwise a busy
+ * unrelated department can hide every one of this operator's live chats.
+ * Hydration and canonical read checks remain separate safeguards.
+ */
+function koshopGetOperatorLiveChatIds($operatorContext,$operatorId,$closed,$limit){
+    $scope=koshopBuildOperatorChatScope($operatorContext,$operatorId);
+    $limit=min(500,max(1,(int)$limit));
+    $status=$closed?'status = 2':'status < 2';
+    $stmt=ezcDbInstance::get()->prepare('SELECT id FROM lh_chat WHERE ('.$scope['where'].') AND '.$status.' ORDER BY last_msg_id DESC, id DESC LIMIT '.$limit);
+    if(!$stmt||$stmt->execute($scope['params'])!==true)
+        throw new RuntimeException('Could not select operator live inbox');
+    $rows=$stmt->fetchAll(PDO::FETCH_COLUMN);
+    if(!is_array($rows)||($stmt->errorCode()!==null&&$stmt->errorCode()!=='00000')||count($rows)>$limit)
+        throw new RuntimeException('Could not fetch operator live inbox');
+    $ids=array();
+    foreach($rows as $row){
+        $id=koshopOperatorNonNegativeId($row);
+        if(!$id||isset($ids[$id]))throw new RuntimeException('Invalid operator live inbox ID');
+        $ids[$id]=$id;
+    }
+    return array_values($ids);
+}
+
 function koshopGetOperatorChatBatchPage($operatorId, $beforeId = null, $limit = 500) {
     $operatorContext = koshopLoadOperatorContext($operatorId);
     if ($operatorContext === null) return array('chats'=>array(),'rawCount'=>0,'nextBeforeId'=>null,'hasMore'=>false);
