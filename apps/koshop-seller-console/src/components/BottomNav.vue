@@ -4,7 +4,8 @@ import { onBeforeUnmount, onMounted, ref } from 'vue';
 import { House, MessageCircle, ClipboardList, Package, Wallet, Settings } from 'lucide-vue-next';
 import { navigate, route } from '../router';
 
-const unread = ref(0);
+// null means the current operator is not authorized to see a count.
+const unread = ref<number | null>(0);
 const items: any[] = [['/', '首页', House], ['/messages', '消息', MessageCircle], ['/orders', '订单', ClipboardList], ['/products', '商品', Package], ['/finance', '财务', Wallet], ['/settings', '设置', Settings]]
   .map(([path, label, icon]) => ({ path, label, icon }));
 let timer: number | undefined;
@@ -16,9 +17,16 @@ async function load() {
   request = current;
   try {
     const response = await fetch('/api/koshop-seller/messages/unread-count', { signal: current.signal });
+    // Authorization failure remains authoritative even if its body is invalid.
+    if (!current.signal.aborted && request === current && !document.hidden && (response.status === 401 || response.status === 403)) {
+      unread.value = null;
+      void response.body?.cancel().catch(() => {});
+      return;
+    }
     const result = await response.json();
+    if (current.signal.aborted || request !== current || document.hidden) return;
     const count = result?.count;
-    if (!current.signal.aborted && response.ok && typeof count === 'number' && Number.isSafeInteger(count) && count >= 0) {
+    if (response.ok && result?.ok === true && typeof count === 'number' && Number.isSafeInteger(count) && count >= 0) {
       unread.value = count;
     }
   } catch {
@@ -34,13 +42,20 @@ function stop() {
     timer = undefined;
   }
 }
+function cancelRequest() {
+  const current = request;
+  request = undefined;
+  current?.abort();
+}
 function start() {
   stop();
   if (!document.hidden) timer = window.setInterval(load, 5000);
 }
 function visibility() {
-  if (document.hidden) stop();
-  else {
+  if (document.hidden) {
+    stop();
+    cancelRequest();
+  } else {
     void load();
     start();
   }
@@ -53,7 +68,7 @@ onMounted(() => {
 });
 onBeforeUnmount(() => {
   stop();
-  request?.abort();
+  cancelRequest();
   document.removeEventListener('visibilitychange', visibility);
 });
 </script>
