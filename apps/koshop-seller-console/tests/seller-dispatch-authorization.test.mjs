@@ -6,6 +6,9 @@ const source=readFileSync(new URL('../server/server.mjs',import.meta.url),'utf8'
 const from=source.includes('function sellerDispatchAllowed(')?source.indexOf('function sellerDispatchAllowed('):source.indexOf('async function lrequest(')
 const end=source.indexOf('await loadSessions();',from)
 assert.ok(from>=0&&end>from)
+const helperStart=source.indexOf('function isDefinitiveLhcReadDenial(')
+const helperEnd=source.indexOf('const quickFile=',helperStart)
+assert.ok(helperStart>=0&&helperEnd>helperStart)
 function fixture(){
  let current=true,fetchCalls=0,mutations=0,respondBody,respondRead,respondList
  const session={},req={koshopSellerSession:session,koshopLhcOperatorId:7,method:'GET'}
@@ -19,7 +22,7 @@ function fixture(){
   replace:async()=>{mutations++;return []},remove:async()=>{mutations++}
  }
  const run=new Function('isCurrentSellerSession','lhc','json','fetchWithTimeout','fetch','readTextWithTimeout','upstreamResponseMaxBytes','lhcRequestTimeoutMs','mapUpstreamHttpStatus','safeUpstreamErrorMessage','body','quickReplies','fail','quickRepliesImportMaxBytes',
-  source.slice(from,end)+';return {lrequest,quickRepliesApi}')(
+  source.slice(helperStart,helperEnd)+source.slice(from,end)+';return {lrequest,quickRepliesApi}')(
   found=>current&&found===session,{base:'https://fixture.invalid'},json,async()=>{fetchCalls++;return {ok:true,status:200,headers:new Headers()}},null,readTextWithTimeout,1024,1000,x=>x,()=>'',body,quickReplies,(_r,e)=>({status:e.status||502}),7*1024*1024
  )
  return {...run,req,revoke:()=>{current=false},read:()=>respondRead?.('{"ok":true,"items":[{"id":1}]}'),body:()=>respondBody?.({content:'fixture',items:['fixture']}),list:()=>respondList?.([{id:1,content:'fixture'}]),fetchCalls:()=>fetchCalls,mutations:()=>mutations}
