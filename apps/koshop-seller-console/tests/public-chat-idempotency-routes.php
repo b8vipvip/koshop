@@ -22,7 +22,7 @@ publicIdempotencyRouteCheck(strpos($public, "require_once __DIR__ . '/public-ide
 publicIdempotencyRouteCheck(strpos($guard, "'send-status'") !== false,
     'The explicit public action resolver must allow send-status.');
 publicIdempotencyRouteCheck(strpos($public, $sendStatusAnchor) !== false
-    && strpos($public, 'koshopPublicIdempotencyStatus(ezcDbInstance::get(),$id,$kind,$requestId)') !== false,
+    && strpos($public, 'koshopPublicIdempotencyStatus(ezcDbInstance::get(),$id,$kind,$requestId,$hash)') !== false,
     'Status reconciliation must be scoped to the validated buyer chat session.');
 publicIdempotencyRouteCheck(strpos($public, $cardAnchor) !== false,
     'Product and order cards must persist idempotency with their verified server payload.');
