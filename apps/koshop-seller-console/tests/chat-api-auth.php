@@ -100,3 +100,5 @@ try{
 }finally{@unlink($GLOBALS['fixtureBodyPath']);}
 echo "PASS bounded seller JSON and typed text validation.\n";
 function koshopRequireIdempotencyKey($value){return $value;}
+
+require __DIR__ . '/json-response-boundary.php';

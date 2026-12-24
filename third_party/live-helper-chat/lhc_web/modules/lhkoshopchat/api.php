@@ -3,6 +3,7 @@ header('Content-Type: application/json; charset=utf-8'); require_once __DIR__ . 
 header('Cache-Control: no-store');
 
 require_once __DIR__ . '/auth.php';
+require_once __DIR__ . '/json-response.php';
 require_once __DIR__ . '/operator-access.php';
 $expected = getenv('KOSHOP_CHAT_API_TOKEN');
 $auth = isset($_SERVER['HTTP_AUTHORIZATION']) && is_string($_SERVER['HTTP_AUTHORIZATION'])
@@ -52,8 +53,9 @@ function koshopBeijingDate($timestamp, $format = 'm-d H:i') {
 }
 
 function out($v, $status = 200) {
-    if ((int)$status !== 200) http_response_code((int)$status);
-    echo json_encode($v, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    $response=koshopEncodeJsonResponse($v,$status);
+    http_response_code($response['status']);
+    echo $response['body'];
     exit;
 }
 
