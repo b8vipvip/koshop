@@ -26,8 +26,17 @@ function koshopPublicResolveAction($params, $uri) {
     return null;
 }
 
+/** Only methods used by deployed clients are allowed, before any session lookup.
+ * Legacy GET context/orders/messages can still bind identity or update read state.
+ * HEAD and other unsupported methods must not execute those paths.
+ */
+function koshopPublicAllowedMethod($action) {
+    if (in_array($action, array('start', 'send', 'send-card', 'upload'), true)) return 'POST';
+    if (in_array($action, array('messages', 'context', 'products', 'orders', 'send-status'), true)) return 'GET';
+    return null;
+}
 function koshopPublicStartMethodAllowed($method) {
-    return strtoupper((string)$method) === 'POST';
+    return koshopPublicAllowedMethod('start') === $method;
 }
 
 /** Prefer the request header so new clients do not put session credentials in access URLs. */
