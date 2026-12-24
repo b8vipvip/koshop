@@ -4,6 +4,9 @@ import {navigate} from './router'
 export const authReady=ref(false)
 export const currentUser=ref<any>(null)
 export const authMessage=ref('')
+export const logoutPending=ref(false)
+export const logoutError=ref('')
+let logoutGeneration:number|null=null
 
 const originalFetch=window.fetch.bind(window)
 let authGeneration=0
@@ -14,8 +17,17 @@ function replaceAuthenticatedUser(user:any, newSession=false){
   currentUser.value=user
 }
 
+function validSellerUser(user:any){
+  return Boolean(user&&typeof user==='object'&&!Array.isArray(user)&&typeof user.username==='string'&&user.username.trim())
+}
+
 export function acceptLogin(user:any){
+  if(!validSellerUser(user))return false
   replaceAuthenticatedUser(user,true)
+  logoutGeneration=null
+  logoutPending.value=false
+  logoutError.value=''
+  return true
 }
 
 function withCredentials(init?:RequestInit):RequestInit{
@@ -40,7 +52,7 @@ export async function checkAuth(){
   try{
     const r=await originalFetch('/api/koshop-seller/auth/me',withCredentials())
     const j=await r.json().catch(()=>({}))
-    user=r.ok?j.user:null
+    user=r.ok&&j?.ok===true&&validSellerUser(j.user)?j.user:null
   }catch{
     user=null
   }finally{
@@ -57,8 +69,28 @@ export async function checkAuth(){
 
 export async function logout(){
   const generation=authGeneration
-  await originalFetch('/api/koshop-seller/auth/logout',withCredentials({method:'POST'}))
-  if(generation!==authGeneration)return
-  replaceAuthenticatedUser(null,true)
-  navigate('/login')
+  if(logoutGeneration===generation)return false
+  logoutGeneration=generation
+  logoutPending.value=true
+  logoutError.value=''
+  try{
+    const r=await originalFetch('/api/koshop-seller/auth/logout',withCredentials({method:'POST',signal:AbortSignal.timeout(10000)}))
+    const j=await r.json().catch(()=>null)
+    if(generation!==authGeneration)return false
+    if(!r.ok||j?.ok!==true){
+      logoutError.value='退出登录结果尚未确认，请重试。'
+      return false
+    }
+    replaceAuthenticatedUser(null,true)
+    navigate('/login')
+    return true
+  }catch{
+    if(generation===authGeneration)logoutError.value='退出登录结果尚未确认，请重试。'
+    return false
+  }finally{
+    if(logoutGeneration===generation){
+      logoutGeneration=null
+      logoutPending.value=false
+    }
+  }
 }

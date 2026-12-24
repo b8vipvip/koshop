@@ -45,7 +45,6 @@
         <p><b>支付配置</b><span>{{data.paymentConfigured?'已配置':'未确认'}}</span></p>
         <p><b>发货配置</b><span>{{data.fulfillmentConfigured?'已配置':'未确认'}}</span></p>
       </section>
-      <button class="logout" @click="logout">退出登录</button>
     </template>
 
     <template v-else>
@@ -77,6 +76,10 @@
         <button type="button" :disabled="loading || pagination.page >= totalPages" @click="changePage(1)">下一页</button>
       </div>
     </template>
+    <section v-if="kind==='settings'" class="logout-controls">
+      <p v-if="logoutError" role="alert" class="error">{{logoutError}}</p>
+      <button type="button" class="logout" :disabled="logoutPending" @click="logout">{{logoutPending?'退出中...':'退出登录'}}</button>
+    </section>
   </div>
 </template>
 
@@ -84,7 +87,7 @@
 import {computed,onBeforeUnmount,onMounted,ref,watch} from 'vue'
 import TopBar from '../components/TopBar.vue'
 import {navigate,route} from '../router'
-import {logout} from '../auth'
+import {logout,logoutPending,logoutError} from '../auth'
 
 const props=defineProps<{kind:string,title:string}>()
 
