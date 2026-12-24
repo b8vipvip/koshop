@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { readFileSync } from 'node:fs'
 import * as policy from '../server/chat-card-policy.mjs'
-import { listOf, normalizeOrder } from '../server/dujiao-adapter.mjs'
+import { listOf } from '../server/dujiao-adapter.mjs'
+import { sellerOrderPickerItem } from '../server/seller-order-card.mjs'
 
 const source=readFileSync(new URL('../server/server.mjs',import.meta.url),'utf8')
 const start=source.indexOf("if(a==='context'||a==='orders'){")
@@ -10,10 +11,10 @@ const end=source.indexOf("if(a==='send-status')",start)
 assert.ok(start>=0&&end>start)
 const route=Object.getPrototypeOf(async function(){}).constructor(
   'a','req','id','sellerSession','isCurrentSellerSession','getChatContext','verifiedOrderScope',
-  'sameVerifiedOrderScope','dujiao','paths','listOf','filterOwnedOrders','normalizeOrder','json','res',
+  'sameVerifiedOrderScope','dujiao','paths','listOf','filterOwnedOrders','sellerOrderPickerItem','json','res',
   'URLSearchParams',source.slice(start,end))
 const user=id=>({koshop_user_id:id,koshop_identity_verified:1})
-const orders=[{id:9,user_id:42,order_no:'ORDER-9',items:[{title:'fixture'}],total_amount:'2.00',status:'paid'},
+const orders=[{id:9,user_id:42,order_no:'ORDER-9',items:[{title:'fixture'}],total_amount:'2.00',status:'paid',user:{id:42,email:'private-fixture'},guest_email:'private-fixture',payments:[{secret:'fixture'}],fulfillment:{payload:'secret-fixture'},logs:[{note:'internal'}],admin_note:'private-fixture'},
   {id:10,user_id:99,order_no:'ORDER-10',items:[{title:'other'}],total_amount:'3.00',status:'paid'}]
 
 async function run(before,after,{revokeAt=0,action='orders',failAt=0}={}){
@@ -32,7 +33,7 @@ async function run(before,after,{revokeAt=0,action='orders',failAt=0}={}){
   }
   const result=await route(action,req,'1',session,found=>found===session&&current,get,
     policy.verifiedOrderScope,policy.sameVerifiedOrderScope,dujiao,{orders:'/orders'},listOf,
-    policy.filterOwnedOrders,normalizeOrder,(_res,status,data)=>({status,...data}),{},URLSearchParams)
+    policy.filterOwnedOrders,sellerOrderPickerItem,(_res,status,data)=>({status,...data}),{},URLSearchParams)
   return {result,calls,lookups}
 }
 test('order read revalidates registered identity after upstream response; no stale buyer rows',async()=>{
@@ -41,6 +42,9 @@ test('order read revalidates registered identity after upstream response; no sta
   assert.equal(stable.lookups,1)
   assert.equal(stable.result.status,200)
   assert.deepEqual(stable.result.items.map(row=>String(row.id)),['9'])
+  assert.deepEqual(Object.keys(stable.result.items[0]).sort(),['amount','createdAt','id','orderNo','productTitle','statusText'])
+  assert.ok(!JSON.stringify(stable.result.items).includes('private-fixture'))
+  assert.ok(!JSON.stringify(stable.result.items).includes('secret-fixture'))
   for(const after of [user('99'),{koshop_user_id:'42',koshop_identity_verified:0},{koshop_guest_order_ids:['ORDER-9']}]){
     const x=await run(user('42'),after)
     assert.equal(x.result.status,403)
