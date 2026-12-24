@@ -501,3 +501,101 @@ verifyMediaRegisterFaults(new MediaRegisterFaultDb());
 if(getenv('KOSHOP_TEST_BUYER_READ_MYSQL')==='1'){
     verifyMediaRegisterFaults(new MediaRegisterFaultDb('mysql:host=127.0.0.1;port=3306;dbname=koshop_bench;charset=utf8mb4','root','root'));
 }
+
+class MediaCleanupFaultDb extends PDO{
+    public string $fault='';
+    public function __construct($dsn='sqlite::memory:',$username=null,$password=null){
+        parent::__construct($dsn,$username,$password,[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]);
+        $this->setAttribute(PDO::ATTR_STATEMENT_CLASS,[MediaCleanupFaultStatement::class,[$this]]);
+    }
+    public function beginTransaction():bool{
+        if($this->fault==='begin-false')return false;
+        return parent::beginTransaction();
+    }
+    public function commit():bool{
+        if($this->fault==='commit-false')return false;
+        if($this->fault==='committed-false'){parent::commit();return false;}
+        return parent::commit();
+    }
+}
+class MediaCleanupFaultStatement extends PDOStatement{
+    protected function __construct(private MediaCleanupFaultDb $db){}
+    public function execute(?array $params=null):bool{
+        if($this->db->fault==='claim-false'&&str_starts_with($this->queryString,'UPDATE lh_koshop_media_uploads SET state = 2'))return false;
+        if($this->db->fault==='select-false'&&str_starts_with($this->queryString,'SELECT upload_id, file_name, thumbnail_name FROM lh_koshop_media_uploads'))return false;
+        if($this->db->fault==='lock-false'&&str_starts_with($this->queryString,'SELECT GET_LOCK'))return false;
+        if($this->db->fault==='delete-false'&&str_starts_with($this->queryString,'DELETE FROM lh_koshop_media_uploads WHERE upload_id'))return false;
+        return parent::execute($params);
+    }
+    public function fetchAll(int $mode=PDO::FETCH_DEFAULT,mixed ...$args):array{
+        if($this->db->fault==='fetch-error'&&str_starts_with($this->queryString,'SELECT upload_id, file_name, thumbnail_name FROM lh_koshop_media_uploads'))return [];
+        $rows=parent::fetchAll($mode,...$args);
+        if($this->db->fault==='attach-after-selection'&&$rows&&str_starts_with($this->queryString,'SELECT upload_id, file_name, thumbnail_name FROM lh_koshop_media_uploads')){
+            // Deterministically simulate the selected row losing eligibility
+            // before the compare-and-claim update; do not modify other rows.
+            $this->db->prepare('UPDATE lh_koshop_media_uploads SET state=1,updated_at=1001 WHERE upload_id=?')->execute([$rows[0]['upload_id']]);
+        }
+        return $rows;
+    }
+    public function errorCode():?string{
+        if($this->db->fault==='fetch-error'&&str_starts_with($this->queryString,'SELECT upload_id, file_name, thumbnail_name FROM lh_koshop_media_uploads'))return 'HY000';
+        return parent::errorCode();
+    }
+}
+function verifySafeSweeperClaims($dsn,$username=null,$password=null){
+    $faults=['attach-after-selection','caller-transaction','begin-false','select-false','fetch-error','claim-false','commit-false','committed-false','delete-false'];
+    if(str_starts_with($dsn,'mysql:'))$faults[]='lock-false';
+    foreach($faults as $fault){
+        $db=new MediaCleanupFaultDb($dsn,$username,$password);
+        $driver=$db->getAttribute(PDO::ATTR_DRIVER_NAME);
+        $db->exec($driver==='mysql'
+            ? 'CREATE TEMPORARY TABLE lh_koshop_media_uploads(id BIGINT PRIMARY KEY AUTO_INCREMENT,upload_id VARCHAR(32) NOT NULL UNIQUE,chat_id BIGINT NOT NULL,request_id VARCHAR(128) NOT NULL,file_name VARCHAR(255) NOT NULL,thumbnail_name VARCHAR(255),state INTEGER NOT NULL DEFAULT 0,created_at BIGINT NOT NULL,updated_at BIGINT NOT NULL) ENGINE=InnoDB'
+            : 'CREATE TEMPORARY TABLE lh_koshop_media_uploads(id INTEGER PRIMARY KEY AUTOINCREMENT,upload_id TEXT NOT NULL UNIQUE,chat_id INTEGER NOT NULL,request_id TEXT NOT NULL,file_name TEXT NOT NULL,thumbnail_name TEXT,state INTEGER NOT NULL DEFAULT 0,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL)');
+        $dir=sys_get_temp_dir().'/koshop-sweeper-claim-'.bin2hex(random_bytes(6));mkdir($dir,0700,true);
+        try{
+            $name=str_repeat('e',40).'.jpg';
+            $upload=koshopRegisterMediaUpload($db,7,'sweep-fault-fixture',$name,null,1000,$dir);
+            file_put_contents($dir.'/'.$name,'synthetic media');
+            $guard=$dir.'/'.koshopMediaUploadGuardName($upload);
+            if($fault==='attach-after-selection'){
+                $secondName=str_repeat('f',40).'.jpg';
+                $second=koshopRegisterMediaUpload($db,7,'sweep-valid-fixture',$secondName,null,1001,$dir);
+                file_put_contents($dir.'/'.$secondName,'orphan');
+            }
+            if($fault==='caller-transaction')$db->beginTransaction();
+            $db->fault=$fault;
+            if(in_array($fault,['attach-after-selection','delete-false'],true)){
+                $result=koshopCleanupStaleMediaUploads($db,$dir,200000,3600,100);
+                $db->fault='';
+                if($fault==='attach-after-selection'){
+                    mediaReconcileCheck(koshopMediaUploadState($db,$upload)===1&&is_file($dir.'/'.$name)&&is_file($guard),'Lost compare-and-claim must never delete attached media');
+                    mediaReconcileCheck($result['claimed']===1&&$result['failed']===1&&$result['removed_rows']===1&&koshopMediaUploadState($db,$second)===null&&!is_file($dir.'/'.$secondName),'Other durably claimed rows remain reclaimable');
+                }else{
+                    mediaReconcileCheck($result['failed']===1&&koshopMediaUploadState($db,$upload)===2&&is_file($guard),'Failed row deletion retains retryable manifest and guard');
+                    $retry=koshopCleanupStaleMediaUploads($db,$dir,200001,3600,100);
+                    mediaReconcileCheck($retry['removed_rows']===1&&koshopMediaUploadState($db,$upload)===null,'Retry can remove verified orphan metadata');
+                }
+            }else{
+                $failed=false;
+                try{koshopCleanupStaleMediaUploads($db,$dir,200000,3600,100);}catch(RuntimeException $e){$failed=true;}
+                mediaReconcileCheck($failed&&is_file($dir.'/'.$name)&&is_file($guard),'Unconfirmed claim transaction must leave both files untouched: '.$fault);
+                $db->fault='';
+                if($fault==='caller-transaction'){
+                    mediaReconcileCheck($db->inTransaction(),'Cleanup must not roll back caller-owned transaction');
+                    $db->rollBack();
+                }else mediaReconcileCheck(!$db->inTransaction(),'Cleanup rolls back only its own transaction');
+                $expected=$fault==='committed-false'?2:0;
+                mediaReconcileCheck(koshopMediaUploadState($db,$upload)===$expected,'Claim DB state must reflect actual commit only');
+                $retry=koshopCleanupStaleMediaUploads($db,$dir,200001,3600,100);
+                mediaReconcileCheck($retry['removed_rows']===1&&!is_file($dir.'/'.$name)&&!file_exists($guard),'Next verified attempt cleans orphan normally');
+            }
+        }finally{
+            $db->fault='';if($db->inTransaction())$db->rollBack();
+            foreach(glob($dir.'/{,.}*',GLOB_BRACE)?:[] as $path)if(is_file($path))unlink($path);
+            rmdir($dir);
+        }
+    }
+    echo 'PASS sweeper deletes only durably claimed pending rows, preserves attached files and retries failures ('.$driver.").\n";
+}
+verifySafeSweeperClaims('sqlite::memory:');
+if(getenv('KOSHOP_TEST_BUYER_READ_MYSQL')==='1')verifySafeSweeperClaims('mysql:host=127.0.0.1;port=3306;dbname=koshop_bench;charset=utf8mb4','root','root');
