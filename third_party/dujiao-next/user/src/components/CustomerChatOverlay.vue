@@ -46,12 +46,13 @@
                 class="rounded-2xl px-3.5 py-2.5 text-[15px] leading-6 shadow-sm"
                 :class="message.sender === 'buyer' ? 'koshop-buyer-bubble bg-orange-500 text-white' : 'koshop-seller-bubble bg-white text-slate-900'"
               >
-                <a v-if="message.type==='image'" :href="message.url" target="_blank">
-                  <img :src="message.thumbnailUrl || message.url" class="max-h-60 max-w-full rounded-lg" alt="图片">
+                <a v-if="message.type==='image' && safePublicChatMediaURL(message.url)" :href="safePublicChatMediaURL(message.url)" target="_blank" rel="noopener noreferrer">
+                  <img  :src="safePublicChatMediaURL(message.thumbnailUrl) || safePublicChatMediaURL(message.url)" class="max-h-60 max-w-full rounded-lg" alt="图片">
                 </a>
-                <video v-else-if="message.type==='video'" :src="message.url" :poster="message.thumbnailUrl" controls preload="metadata" class="max-w-full rounded-lg"></video>
-                <a v-else-if="message.type==='file'" :href="message.url" target="_blank">📎 {{message.fileName||message.content}}</a>
-                <div v-else-if="message.type==='product_card'" class="text-left"><img v-if="message.card?.cover" :src="message.card.cover" class="mb-2 max-h-32 rounded"><b>{{message.card?.title}}</b><p>¥{{message.card?.price}}</p><button class="underline" @click="openCard(message.card?.url)" v-if="message.card?.url">查看商品</button></div><div v-else-if="message.type==='order_card'" class="text-left"><b>订单 {{message.card?.orderNo}}</b><p>{{message.card?.productTitle}}</p><p>¥{{message.card?.amount}} · {{message.card?.statusText}}</p><p>{{message.card?.createdAt}}</p><button class="underline" @click="openOrder(message.card)" v-if="message.card?.orderNo">查看订单</button></div><template v-else>{{ message.content }}</template>
+                <video v-else-if="message.type==='video' && safePublicChatMediaURL(message.url)" :src="safePublicChatMediaURL(message.url)" :poster="safePublicChatMediaURL(message.thumbnailUrl)||undefined" controls preload="metadata" class="max-w-full rounded-lg"></video>
+                <a v-else-if="message.type==='file' && safePublicChatMediaURL(message.url)" :href="safePublicChatMediaURL(message.url)" target="_blank" rel="noopener noreferrer">📎 {{message.fileName||message.content}}</a>
+                <span v-else-if="['image','video','file'].includes(message.type)">{{message.fileName||message.content||'附件'}} · 地址不可用</span>
+                <div v-else-if="message.type==='product_card'" class="text-left"><img v-if="safePublicChatMediaURL(message.card?.cover)" :src="safePublicChatMediaURL(message.card?.cover)" class="mb-2 max-h-32 rounded"><b>{{message.card?.title}}</b><p>¥{{message.card?.price}}</p><button class="underline" @click="openCard(message.card?.url)" v-if="message.card?.url">查看商品</button></div><div v-else-if="message.type==='order_card'" class="text-left"><b>订单 {{message.card?.orderNo}}</b><p>{{message.card?.productTitle}}</p><p>¥{{message.card?.amount}} · {{message.card?.statusText}}</p><p>{{message.card?.createdAt}}</p><button class="underline" @click="openOrder(message.card)" v-if="message.card?.orderNo">查看订单</button></div><template v-else>{{ message.content }}</template>
               </div>
               <p v-if="message.sender === 'buyer'" class="mt-1 text-right text-xs text-gray-400">{{ message.readText || (message.read ? '已读' : '未读') }}</p>
             </div>
@@ -158,6 +159,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useUserAuthStore } from '../stores/userAuth'
 import { compressImage, getVideoThumbnail } from '../utils/chatMedia'
+import { safePublicChatMediaURL } from '../utils/publicChatMediaURL.mjs'
 import { publicChatOrderRoute, publicChatProductRoute } from '../utils/publicChatCardRoute.mjs'
 import { publicChatSessionKey } from '../utils/publicChatSession.mjs'
 import { listPublicChatRetryWarnings, recordPublicChatRetryWarning, clearObservedPublicChatRetryWarnings, publicChatRetryWarningPrefix } from '../utils/publicChatRetryWarning.mjs'
@@ -374,7 +376,7 @@ function isCommittedBuyerMessage(message: any, kind?: string, expected?: any) {
     return Boolean(id)&&(!expected||expected.koshopType===message.type&&id===exactId(expected[key]))
   }
   if(kind==='media'){
-    if(!['image','video'].includes(message.type)||typeof message.url!=='string'||!message.url.trim()||typeof message.fileName!=='string'||!message.fileName||!Number.isSafeInteger(message.size)||message.size<=0)return false
+    if(!['image','video'].includes(message.type)||!safePublicChatMediaURL(message.url)||typeof message.fileName!=='string'||!message.fileName||!Number.isSafeInteger(message.size)||message.size<=0)return false
     return !expected||message.type===expected.type&&message.size===expected.size&&(!expected.fileName||message.fileName===expected.fileName)
   }
   return false
