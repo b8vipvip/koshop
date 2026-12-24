@@ -234,9 +234,19 @@ const timer = ref<number>()
 let messageCursor = 0
 let messagesLoaded = false
 let messageLoadInFlight = false
-let identityVersion = 0
 let identityController = new AbortController()
 let previousBodyOverflow = ''
+
+// Capture before any asynchronous preparation. Request-level abort alone
+// cannot protect a send that starts after the account or chat has changed.
+function captureChatOperation(requireSameSession = false) {
+  const controller = identityController
+  const identity = identityKey.value
+  const owner = session.value
+  return () => controller === identityController && !controller.signal.aborted
+    && identity === identityKey.value
+    && (!requireSameSession || (owner?.id === session.value?.id && owner?.hash === session.value?.hash))
+}
 
 const buyerName = computed(() => auth.isAuthenticated ? (auth.user?.nickname || auth.user?.email || `买家 ${auth.user?.id}`) : '访客')
 const buyerInitial = computed(() => buyerName.value.slice(0, 1))
@@ -283,6 +293,7 @@ const appendEmoji = (value: string) => {
 
 const request = async (action: string, options: RequestInit = {}) => {
   const controller = identityController
+  const isCurrent = captureChatOperation(true)
   const s = session.value
   const url = new URL(`${apiBase}/${action}`)
 
@@ -302,7 +313,7 @@ const request = async (action: string, options: RequestInit = {}) => {
       }
     })
     const data = await r.json().catch(() => ({ message: '客服接口返回异常' }))
-    if (controller.signal.aborted) throw new DOMException('身份已切换', 'AbortError')
+    if (!isCurrent()) throw new DOMException('身份已切换', 'AbortError')
 
     if (!r.ok || data.ok === false) {
       const error: any = new Error(data.message || '客服连接失败')
@@ -311,6 +322,7 @@ const request = async (action: string, options: RequestInit = {}) => {
     }
     return data
   } catch (error: any) {
+    if (!isCurrent()) throw new DOMException('身份已切换', 'AbortError')
     if (error?.name !== 'AbortError') console.warn('[KoshopChat]', action, { status: error?.status || 0 })
     throw error
   }
@@ -340,14 +352,16 @@ function clearPendingRequest(pending: { key: string; requestId: string }) {
 }
 
 async function reconcilePendingRequest(kind: 'text' | 'card' | 'media', pending: { key: string; requestId: string }) {
+  const isCurrent = captureChatOperation(true)
   try {
     const result = await request(`send-status?kind=${kind}&requestId=${encodeURIComponent(pending.requestId)}`)
+    if (!isCurrent()) return false
     if (result.status === 'committed' && result.message) {
       messages.value = mergePublicChatMessages(messages.value, [result.message])
       messageCursor = Math.max(messageCursor, latestPublicChatMessageId(messages.value))
       clearPendingRequest(pending)
       await scroll()
-      return true
+      return isCurrent()
     }
     if (result.status === 'processing') status.value = '正在确认上一条消息是否已发送…'
   } catch {
@@ -358,8 +372,10 @@ async function reconcilePendingRequest(kind: 'text' | 'card' | 'media', pending:
 
 async function reconcilePendingRequests() {
   if (!session.value) return
+  const isCurrent = captureChatOperation(true)
   const pendingRequests = listPendingPublicChatRequests(pendingStorage(), session.value.id)
   for (const pending of pendingRequests) {
+    if (!isCurrent()) return
     if (pending.requestId) await reconcilePendingRequest(pending.kind, pending)
   }
 }
@@ -393,6 +409,7 @@ const upload = async (e: Event, type: string) => {
     return
   }
 
+  const isCurrent = captureChatOperation(true)
   let pending: { key: string; requestId: string } | null = null
   sendingUpload.value = true
   status.value = '正在上传...'
@@ -400,6 +417,7 @@ const upload = async (e: Event, type: string) => {
     const uploadFile = type === 'image' ? await compressImage(f) : f
     const thumbnail = type === 'video' ? await getVideoThumbnail(f) : null
     const sourceFileHash = await sha256File(f)
+    if (!isCurrent()) return
     const currentPending = pendingRequest('media', { type, sourceFileHash, fileName: f.name, size: f.size, lastModified: f.lastModified })
     pending = currentPending
     const fd = new FormData()
@@ -409,19 +427,23 @@ const upload = async (e: Event, type: string) => {
     fd.append('requestId', currentPending.requestId)
 
     const data = await request('upload', { method: 'POST', body: fd, headers: {} })
+    if (!isCurrent()) return
     clearPendingRequest(currentPending)
     messages.value = mergePublicChatMessages(messages.value, [data.message])
     more.value = false
     await scroll()
   } catch (err: any) {
-    if (err?.name !== 'AbortError') {
+    if (isCurrent() && err?.name !== 'AbortError') {
       const reconciled = pending ? await reconcilePendingRequest('media', pending) : false
+      if (!isCurrent()) return
       status.value = reconciled ? '上传成功' : (err.message || '上传失败，请重试')
     }
   } finally {
     sendingUpload.value = false
-    emoji.value = false
-    more.value = false
+    if (isCurrent()) {
+      emoji.value = false
+      more.value = false
+    }
     el.value = ''
   }
 }
@@ -522,11 +544,11 @@ const onVisibilityChange = () => {
 }
 
 const start = async () => {
+  const isCurrent = captureChatOperation()
   try {
     if (timer.value) clearInterval(timer.value)
 
     if (!session.value) session.value = readSession()
-    const startVersion = identityVersion
 
     if (!session.value) {
       const data = await request('start', {
@@ -538,21 +560,23 @@ const start = async () => {
         })
       })
 
-      if (startVersion !== identityVersion) return
+      if (!isCurrent()) return
       if (!data.session?.id || !data.session?.hash) throw new Error('客服接口未返回有效会话')
       session.value = data.session
       saveSession()
     }
 
-    if (startVersion !== identityVersion) return
+    if (!isCurrent()) return
     await loadContext()
+    if (!isCurrent()) return
     await load()
+    if (!isCurrent()) return
     await reconcilePendingRequests()
 
-    if (startVersion !== identityVersion) return
+    if (!isCurrent()) return
     startPolling()
   } catch (error: any) {
-    if (error?.name === 'AbortError') return
+    if (!isCurrent() || error?.name === 'AbortError') return
     console.warn('[KoshopChat]', 'start', { status: error?.status || 0 })
     status.value = '客服连接失败，请稍后重试'
   }
@@ -580,11 +604,13 @@ const close = () => {
 const send = async (canRebuildSession: boolean | Event = true) => {
   const content = draft.value.trim()
   if (!content || isComposing.value || sending.value) return
+  const isCurrent = captureChatOperation()
   sending.value = true
   let pending: { key: string; requestId: string } | null = null
 
   try {
     if (!session.value) await start()
+    if (!isCurrent()) return
     if (!session.value) throw new Error('客服连接失败，请稍后重试')
     const currentPending = pendingRequest('text', { content })
     pending = currentPending
@@ -597,6 +623,7 @@ const send = async (canRebuildSession: boolean | Event = true) => {
     try {
       data = await postMessage()
     } catch (error: any) {
+      if (!isCurrent()) return
       const invalidSession = error?.status === 403 || String(error?.message).includes('会话无效')
       if (canRebuildSession !== false && invalidSession) {
         clearSession()
@@ -604,9 +631,11 @@ const send = async (canRebuildSession: boolean | Event = true) => {
         messagesLoaded = false
         messageCursor = 0
         await start()
+        if (!isCurrent()) return
         if (!session.value) throw error
         data = await postMessage()
       } else if (await reconcilePendingRequest('text', currentPending)) {
+        if (!isCurrent()) return
         if (draft.value.trim() === content) draft.value = ''
         status.value = '店铺客服在线，您可以直接留言'
         return
@@ -615,6 +644,7 @@ const send = async (canRebuildSession: boolean | Event = true) => {
       }
     }
 
+    if (!isCurrent()) return
     if (!data.ok || !data.message) throw new Error(data.message || '消息发送失败，请重试')
     clearPendingRequest(currentPending)
     messages.value = mergePublicChatMessages(messages.value, [data.message])
@@ -623,10 +653,12 @@ const send = async (canRebuildSession: boolean | Event = true) => {
     status.value = '店铺客服在线，您可以直接留言'
     await scroll()
   } catch (e: any) {
+    if (!isCurrent()) return
     if (e?.code === 'IDEMPOTENCY_STORAGE_UNAVAILABLE') {
       status.value = e.message
     } else if (e?.name !== 'AbortError') {
       const reconciled = pending ? await reconcilePendingRequest('text', pending) : false
+      if (!isCurrent()) return
       if (!reconciled) {
         console.warn('[KoshopChat]', 'send', { status: e?.status || 0 })
         status.value = '消息发送失败，请稍后重试'
@@ -641,10 +673,29 @@ const send = async (canRebuildSession: boolean | Event = true) => {
 const browserId=()=>{let x=localStorage.getItem('koshop_browser_id');if(!x){x=crypto.randomUUID();localStorage.setItem('koshop_browser_id',x)}return x}
 const recentProduct=()=>{try{return JSON.parse(localStorage.getItem('koshop_last_product')||'null')}catch{return null}}
 
-async function loadContext(){try{context.value=await request('context')}catch{context.value={}}}
-async function openPicker(kind:string){try{const d=await request(kind);choices.value=d.items||[];picker.value=kind}catch{picker.value=''}}
+async function loadContext(){
+  const isCurrent = captureChatOperation(true)
+  try {
+    const data = await request('context')
+    if (isCurrent()) context.value = data
+  } catch {
+    if (isCurrent()) context.value = {}
+  }
+}
+async function openPicker(kind:string){
+  const isCurrent = captureChatOperation(true)
+  try {
+    const d = await request(kind)
+    if (!isCurrent()) return
+    choices.value = d.items || []
+    picker.value = kind
+  } catch {
+    if (isCurrent()) picker.value = ''
+  }
+}
 async function sendCard(x:any){
   if(sendingCard.value)return
+  const isCurrent = captureChatOperation(true)
   sendingCard.value=true
   let pending:{key:string;requestId:string}|null=null
   try{
@@ -657,13 +708,15 @@ async function sendCard(x:any){
     pending=currentPending
     payload.requestId=currentPending.requestId
     const d=await request('send-card',{method:'POST',body:JSON.stringify(payload)})
+    if (!isCurrent()) return
     clearPendingRequest(currentPending)
     messages.value=mergePublicChatMessages(messages.value,[d.message])
     picker.value=''
     await scroll()
   }catch(error:any){
-    if(error?.name!=='AbortError'){
+    if(isCurrent() && error?.name!=='AbortError'){
       const reconciled=pending?await reconcilePendingRequest('card',pending):false
+      if (!isCurrent()) return
       if(reconciled)picker.value=''
       else status.value=error.message||'卡片发送失败，请重试'
     }
@@ -682,11 +735,14 @@ const goShop = () => {
 }
 
 watch(identityKey, () => {
-  identityVersion++
   identityController.abort()
   identityController = new AbortController()
   stopPolling()
   session.value = readSession()
+  draft.value = ''
+  isComposing.value = false
+  emoji.value = false
+  more.value = false
   messages.value = []
   messageCursor = 0
   messagesLoaded = false
