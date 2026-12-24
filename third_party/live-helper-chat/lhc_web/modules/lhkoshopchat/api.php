@@ -345,7 +345,7 @@ function koshopGetSellerReplyStatus($chatId, $kind, $requestId, $operatorId = nu
             );
             $stmt->execute(array((string)$kind,(string)$requestId,(int)$chatId));
             $record = $stmt->fetch(PDO::FETCH_ASSOC);
-            if (!is_array($record) || !koshopOperatorCanReadChat((object)$record,$operatorId)) {
+            if (!is_array($record) || !koshopOperatorCanReadChat((object)$record,$operatorId,true)) {
                 throw new KoshopIdempotencyException(404,'会话不存在');
             }
             if ($record['match_request_id']===null) return array('status'=>'not_found');
@@ -442,7 +442,7 @@ function koshopSellerReplyAuthorizer($chat, $operatorId, $orderProof = null) {
         $stmt = $db->prepare('SELECT * FROM lh_chat WHERE id = ? LIMIT 1' . $lock);
         $stmt->execute(array((int)$chat->id));
         $row = $stmt->fetch(PDO::FETCH_ASSOC);
-        if (!is_array($row) || !koshopOperatorCanReadChat((object)$row, $operatorId)) {
+        if (!is_array($row) || !koshopOperatorCanReadChat((object)$row, $operatorId,true)) {
             throw new KoshopIdempotencyException(404, '会话不存在');
         }
         if (!koshopOperatorCanWriteChat((object)$row, $operatorId)) {
@@ -728,12 +728,11 @@ try {
             // Apply the LHC operator's owner/department/remote/closed scope in
             // SQL first, then re-check each returned row through the canonical
             // permission policy before counting unread messages.
-            $batch = koshopGetOperatorChatBatch($operatorId, $beforeId, 500);
-            if (!$batch) break;
-            $count += array_sum(koshopUnreadCounts($batch));
-            $oldestChat = end($batch);
-            $beforeId = (int)$oldestChat->id;
-        } while (count($batch) === 500);
+            $page=koshopGetOperatorChatBatchPage($operatorId,$beforeId,500);
+            if($page['rawCount']===0)break;
+            if($page['chats'])$count+=array_sum(koshopUnreadCounts($page['chats']));
+            $beforeId=$page['nextBeforeId'];
+        } while ($page['hasMore']);
         out(array('ok' => true, 'count' => (int)$count));
     }
 

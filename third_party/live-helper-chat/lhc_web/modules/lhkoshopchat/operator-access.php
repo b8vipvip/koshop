@@ -6,23 +6,50 @@
  */
 function koshopOperatorIdFromRequest($value = null) {
     if ($value === null) $value = $_SERVER['HTTP_X_KOSHOP_OPERATOR_ID'] ?? '';
-    if (!is_scalar($value)) return 0;
-    $value = trim((string)$value);
-    if ($value === '' || !preg_match('/^[1-9][0-9]{0,9}$/', $value)) return 0;
+    if (!is_string($value)&&!is_int($value))return 0;
+    $value=(string)$value;
+    if(preg_match('/^[1-9][0-9]{0,9}$/D',$value)!==1)return 0;
     $id = (int)$value;
     return $id > 0 ? $id : 0;
 }
 
+/** Reload department memberships without request/session cache when a
+ * locked write or status result must use current authority. This mirrors
+ * the native getUserDepartaments query and read-only minus writable rule.
+ */
+function koshopCurrentOperatorDepartments($operatorId){
+    $stmt=ezcDbInstance::get()->prepare('SELECT dep_id, ro FROM lh_userdep WHERE user_id = ? ORDER BY id ASC');
+    if(!$stmt||!$stmt->execute(array($operatorId)))throw new RuntimeException('Could not verify operator departments');
+    $departments=array();$readOnly=array();$writable=array();
+    foreach($stmt->fetchAll(PDO::FETCH_ASSOC) as $row){
+        $dep=koshopOperatorNonNegativeId($row['dep_id']??null);
+        $ro=koshopOperatorNonNegativeId($row['ro']??null);
+        if($dep===null||!in_array($ro,array(0,1),true))throw new RuntimeException('Invalid department permission metadata');
+        $departments[]=$dep;
+        if($ro===1)$readOnly[]=$dep;else $writable[]=$dep;
+    }
+    return array($departments,array_values(array_diff($readOnly,$writable)));
+}
+function koshopOperatorNonNegativeId($value){
+    if(is_int($value))return $value>=0?$value:null;
+    if(!is_string($value)||preg_match('/^(0|[1-9][0-9]*)$/D',$value)!==1)return null;
+    $max=(string)PHP_INT_MAX;
+    if(strlen($value)>strlen($max)||(strlen($value)===strlen($max)&&strcmp($value,$max)>0))return null;
+    return (int)$value;
+}
+
 /** Load the current, enabled LHC operator and its actual permission flags. */
-function koshopLoadOperatorContext($operatorId) {
+function koshopLoadOperatorContext($operatorId,$refresh=false) {
     static $cache = array();
     $operatorId = (int)$operatorId;
     if ($operatorId <= 0) return null;
-    if (array_key_exists($operatorId, $cache)) return $cache[$operatorId];
+    if (!$refresh&&array_key_exists($operatorId, $cache)) return $cache[$operatorId];
 
     try {
         if (!class_exists('erLhcoreClassModelUser') || !class_exists('erLhcoreClassUserDep')) return $cache[$operatorId] = null;
-        $user = erLhcoreClassModelUser::fetch($operatorId);
+        // Native fetch(..., false) bypasses the request's cached user model
+        // and therefore its cached hasAccessTo role array as well.
+        $user = erLhcoreClassModelUser::fetch($operatorId,!$refresh);
         if (!is_object($user) || (int)($user->id ?? 0) !== $operatorId || (int)($user->disabled ?? 1) !== 0) {
             return $cache[$operatorId] = null;
         }
@@ -31,9 +58,13 @@ function koshopLoadOperatorContext($operatorId) {
             || !method_exists('erLhcoreClassUserDep', 'getUserReadDepartments')) {
             return $cache[$operatorId] = null;
         }
-        $cacheVersion = (int)($user->cache_version ?? 0);
-        $departments = erLhcoreClassUserDep::getUserDepartaments($operatorId, $cacheVersion);
-        $readOnlyDepartments = erLhcoreClassUserDep::getUserReadDepartments($operatorId, $cacheVersion);
+        if($refresh){
+            [$departments,$readOnlyDepartments]=koshopCurrentOperatorDepartments($operatorId);
+        }else{
+            $cacheVersion = (int)($user->cache_version ?? 0);
+            $departments = erLhcoreClassUserDep::getUserDepartaments($operatorId, $cacheVersion);
+            $readOnlyDepartments = erLhcoreClassUserDep::getUserReadDepartments($operatorId, $cacheVersion);
+        }
         if (!is_array($departments) || !is_array($readOnlyDepartments)) return $cache[$operatorId] = null;
         return $cache[$operatorId] = array(
             'id' => $operatorId,
@@ -54,17 +85,19 @@ function koshopLoadOperatorContext($operatorId) {
  * Mirrors Live Helper Chat hasAccessToRead() without relying on a PHP-FPM
  * browser session. All role and department data comes from the mapped LHC user.
  */
-function koshopOperatorCanReadChat($chat, $operatorId) {
-    return koshopOperatorContextCanReadChat($chat, koshopLoadOperatorContext($operatorId));
+function koshopOperatorCanReadChat($chat, $operatorId,$refresh=false) {
+    return koshopOperatorContextCanReadChat($chat, koshopLoadOperatorContext($operatorId,$refresh));
 }
 
 /** The canonical read decision depends only on owner, department and status. */
 function koshopOperatorContextCanReadChat($chat, $operator) {
     if (!is_array($operator) || !is_object($chat)) return false;
 
-    $chatOwner = (int)($chat->user_id ?? 0);
-    $departmentId = (int)($chat->dep_id ?? 0);
-    $status = (int)($chat->status ?? 0);
+    // Missing/malformed fields are not evidence of an unassigned chat.
+    $chatOwner=koshopOperatorNonNegativeId($chat->user_id??null);
+    $departmentId=koshopOperatorNonNegativeId($chat->dep_id??null);
+    $status=koshopOperatorNonNegativeId($chat->status??null);
+    if($chatOwner===null||$departmentId===null||$status===null)return false;
     $closedStatus = defined('erLhcoreClassModelChat::STATUS_CLOSED_CHAT')
         ? (int)constant('erLhcoreClassModelChat::STATUS_CLOSED_CHAT') : 2;
     $operatorChatStatus = defined('erLhcoreClassModelChat::STATUS_OPERATORS_CHAT')
@@ -90,10 +123,9 @@ function koshopOperatorContextCanReadChat($chat, $operator) {
 }
 
 /** LHC write permission: owner, or a department not marked read-only. */
-function koshopOperatorCanWriteChat($chat, $operatorId) {
-    if (!koshopOperatorCanReadChat($chat, $operatorId)) return false;
-    $operator = koshopLoadOperatorContext($operatorId);
-    if ($operator === null) return false;
+function koshopOperatorCanWriteChat($chat, $operatorId,$refresh=false) {
+    $operator=koshopLoadOperatorContext($operatorId,$refresh);
+    if(!koshopOperatorContextCanReadChat($chat,$operator))return false;
     $chatOwner = (int)($chat->user_id ?? 0);
     if ($chatOwner > 0 && $chatOwner === $operator['id']) return true;
     return !in_array((int)($chat->dep_id ?? 0), $operator['read_only_departments'], true);
@@ -106,7 +138,9 @@ function koshopBuildOperatorChatScope($operatorContext, $operatorId, $alias = ''
     $prefix = $alias === '' ? '' : $alias . '.';
     $owner = $prefix . 'user_id'; $department = $prefix . 'dep_id'; $status = $prefix . 'status';
     $operatorId = (int)$operatorId;
-    $parts = array();
+    // Match the canonical fail-closed metadata boundary for native numeric
+    // columns, including NULL/negative rows in grouped/scoped SQL reads.
+    $parts = array($owner.' >= 0',$department.' >= 0',$status.' >= 0');
     $params = array();
     $allDepartments = !empty($operatorContext['all_departments']);
     $allowRemote = !empty($operatorContext['allow_open_remote']);
@@ -146,9 +180,9 @@ function koshopBuildOperatorChatScope($operatorContext, $operatorId, $alias = ''
     return array('where' => implode(' AND ', $parts), 'params' => $params);
 }
 
-function koshopGetOperatorChatBatch($operatorId, $beforeId = null, $limit = 500) {
+function koshopGetOperatorChatBatchPage($operatorId, $beforeId = null, $limit = 500) {
     $operatorContext = koshopLoadOperatorContext($operatorId);
-    if ($operatorContext === null) return array();
+    if ($operatorContext === null) return array('chats'=>array(),'rawCount'=>0,'nextBeforeId'=>null,'hasMore'=>false);
     $scope = koshopBuildOperatorChatScope($operatorContext, $operatorId);
     $where = $scope['where'];
     $params = $scope['params'];
@@ -163,9 +197,19 @@ function koshopGetOperatorChatBatch($operatorId, $beforeId = null, $limit = 500)
         throw new RuntimeException('Could not load operator-scoped unread chat batch');
     }
     $chats = array_map(function ($row) { return (object)$row; }, $stmt->fetchAll(PDO::FETCH_ASSOC));
-    // Keep the canonical policy as a second, fail-closed check if LHC semantics
-    // evolve independently from the SQL scope builder.
-    return koshopFilterChatsForOperator($chats, $operatorId);
+    // Authorization may remove rows from a complete raw batch (including
+    // malformed legacy authority metadata). Advance by the raw database
+    // boundary, never by the last visible row or visible batch count.
+    $rawCount=count($chats);
+    $last=$rawCount?end($chats):null;
+    $cursor=$last?koshopOperatorNonNegativeId($last->id??null):null;
+    if($rawCount&&(!$cursor||($beforeId!==null&&(int)$beforeId>0&&$cursor>=(int)$beforeId)))
+        throw new RuntimeException('Operator unread scan cursor did not advance');
+    return array('chats'=>koshopFilterChatsForOperator($chats,$operatorId),
+        'rawCount'=>$rawCount,'nextBeforeId'=>$cursor,'hasMore'=>$rawCount===$limit);
+}
+function koshopGetOperatorChatBatch($operatorId,$beforeId=null,$limit=500){
+    return koshopGetOperatorChatBatchPage($operatorId,$beforeId,$limit)['chats'];
 }
 
 function koshopFilterChatsForOperator($chats, $operatorId) {

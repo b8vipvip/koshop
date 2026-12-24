@@ -56,10 +56,12 @@ function koshopChatVariables($chat) { return $chat->vars ?? []; }
 function koshopSafeProp($chat, $key, $default) { return $chat->$key ?? $default; }
 function koshopLoadOperatorContext($operatorId) { return array('all_departments'=>0,'allow_open_remote'=>false,'allow_open_closed'=>false); }
 function koshopFilterChatsForOperator($chats, $operatorId) { return $chats; }
-function koshopGetOperatorChatBatch($operatorId, $beforeId = null, $limit = 500) {
+function koshopGetOperatorChatBatchPage($operatorId, $beforeId = null, $limit = 500) {
     $params = array('sort' => 'id DESC', 'limit' => $limit);
     if ($beforeId !== null) $params['filterlt'] = array('id' => $beforeId);
-    return erLhcoreClassModelChat::getList($params);
+    $rows=erLhcoreClassModelChat::getList($params);
+    $rawCount=count($rows);
+    return ['chats'=>$rows,'rawCount'=>$rawCount,'nextBeforeId'=>$rawCount?(int)end($rows)->id:null,'hasMore'=>$rawCount===$limit];
 }
 function out($body) { return $body; }
 
