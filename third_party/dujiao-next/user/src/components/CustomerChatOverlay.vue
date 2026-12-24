@@ -357,6 +357,39 @@ let identityController = new AbortController()
 let previousBodyOverflow = ''
 const chatIdentityMismatchText='当前登录身份与客服会话不匹配，请重新登录后重试。'
 let rejectedChatScope: {identity:string;id:number;hash:string}|null=null
+type BuyerVerificationScope = {controller:AbortController;identity:string;token:string;id:number;hash:string}
+let verifiedBuyerScope:BuyerVerificationScope|null=null
+let buyerVerificationFlight:{scope:BuyerVerificationScope;promise:Promise<void>}|null=null
+function buyerVerificationScopeCurrent(scope:BuyerVerificationScope){
+  return auth.isAuthenticated&&!accountIdentityPending()&&scope.controller===identityController
+    &&!scope.controller.signal.aborted&&scope.identity===identityKey.value&&scope.token===auth.token
+    &&scope.id===session.value?.id&&scope.hash===session.value?.hash
+}
+function hasVerifiedBuyerScope(){
+  return Boolean(verifiedBuyerScope&&buyerVerificationScopeCurrent(verifiedBuyerScope))
+}
+async function ensureVerifiedBuyerScope():Promise<void>{
+  if(!auth.isAuthenticated)return
+  if(accountIdentityPending()||!session.value||!auth.token)throw Object.assign(new Error(awaitingAccountIdentity),{status:503})
+  if(hasVerifiedBuyerScope())return
+  if(buyerVerificationFlight&&buyerVerificationScopeCurrent(buyerVerificationFlight.scope))return buyerVerificationFlight.promise
+  const scope:BuyerVerificationScope={controller:identityController,identity:identityKey.value,token:auth.token,id:session.value.id,hash:session.value.hash}
+  const expected=currentUserId()
+  const promise=(async()=>{
+    const data=await request('context?identity_only=1',{headers:{'X-Koshop-Expected-Buyer-Id':expected}})
+    if(!buyerVerificationScopeCurrent(scope))throw new DOMException('身份已切换','AbortError')
+    if(data.identityVerified!==true||typeof data.buyer?.id!=='string')
+      throw Object.assign(new Error('客服身份验证暂不可用，请稍后重试。'),{status:503})
+    if(data.buyer.id!==expected){
+      rejectCurrentChatIdentity()
+      throw new DOMException('身份已切换','AbortError')
+    }
+    verifiedBuyerScope=scope
+    if(hasRejectedChatScope())rejectedChatScope=null
+  })()
+  buyerVerificationFlight={scope,promise}
+  try{await promise}finally{if(buyerVerificationFlight?.promise===promise)buyerVerificationFlight=null}
+}
 function hasRejectedChatScope(){
   return Boolean(rejectedChatScope && rejectedChatScope.identity===identityKey.value
     && rejectedChatScope.id===session.value?.id && rejectedChatScope.hash===session.value?.hash)
@@ -365,6 +398,8 @@ function rejectCurrentChatIdentity(){
   const active=session.value
   if(!active)return
   rejectedChatScope={identity:identityKey.value,id:active.id,hash:active.hash}
+  verifiedBuyerScope=null
+  buyerVerificationFlight=null
   // The server has expressly refused this verified account/chat pairing.
   // Hide local details and abort obsolete reads, but keep durable session
   // and pending tokens; an inconclusive send cannot be silently retried.
@@ -388,9 +423,10 @@ function rejectCurrentChatIdentity(){
 function captureChatOperation(requireSameSession = false) {
   const controller = identityController
   const identity = identityKey.value
+  const token = auth.token
   const owner = session.value
   return () => !accountIdentityPending() && controller === identityController && !controller.signal.aborted
-    && identity === identityKey.value
+    && identity === identityKey.value && token===auth.token
     && (!requireSameSession || (owner?.id === session.value?.id && owner?.hash === session.value?.hash))
 }
 
@@ -470,6 +506,10 @@ const request = async (action: string, options: RequestInit = {}, expected?: any
   const url = new URL(`${apiBase}/${action}`)
   const operation = action.split('?', 1)[0] ?? ''
   if(hasRejectedChatScope()&&operation!=='context')throw Object.assign(new Error(chatIdentityMismatchText),{status:403,code:'CHAT_IDENTITY_MISMATCH'})
+  if(auth.isAuthenticated&&operation!=='start'&&action!=='context?identity_only=1'&&!hasVerifiedBuyerScope()){
+    await ensureVerifiedBuyerScope()
+    if(!isCurrent())throw new DOMException('身份已切换','AbortError')
+  }
   const timeoutMs = operation === 'upload' ? 90000 : operation === 'send-status' ? 5000 : 15000
   const requestController = new AbortController()
   const abortOnIdentityChange = () => requestController.abort()
@@ -550,6 +590,10 @@ async function pendingRequest(kind: 'text' | 'card' | 'media', payload: unknown)
   const chatId=session.value.id
   const isCurrent=captureChatOperation(true)
   const signal=identityController.signal
+  if(auth.isAuthenticated&&!hasVerifiedBuyerScope()){
+    await ensureVerifiedBuyerScope()
+    if(!isCurrent())throw new DOMException('身份已切换','AbortError')
+  }
   try {
     return await getPendingPublicChatRequestAtomic(pendingStorage(),chatId,kind,payload,()=>crypto.randomUUID(),{
       indexedDB:window.indexedDB,signal,isCurrent
@@ -594,8 +638,12 @@ async function reconcilePendingRequest(kind: 'text' | 'card' | 'media', pending:
 }
 
 async function reconcilePendingRequests() {
-  if (accountIdentityPending()||!session.value) return
+  if (accountIdentityPending()||hasRejectedChatScope()||!session.value) return
   const isCurrent = captureChatOperation(true)
+  if(auth.isAuthenticated&&!hasVerifiedBuyerScope()){
+    try{await ensureVerifiedBuyerScope()}catch{return}
+    if(!isCurrent())return
+  }
   let pendingRequests:any[]
   try{
     pendingRequests=await listPendingPublicChatRequestsAtomic(pendingStorage(),session.value.id,{
@@ -804,46 +852,58 @@ const stopPolling = () => {
 
 const startPolling = () => {
   stopPolling()
-  if (open.value && !document.hidden && session.value && !hasRejectedChatScope()&&!accountIdentityPending()) timer.value = window.setInterval(() => void load(), 2500)
+  if (open.value && !document.hidden && session.value && !hasRejectedChatScope()&&!accountIdentityPending()&&(!auth.isAuthenticated||hasVerifiedBuyerScope())) timer.value = window.setInterval(() => void load(), 2500)
 }
 
 const onVisibilityChange = () => {
   if (document.hidden) stopPolling()
   else if (open.value) {
-    void load()
-    startPolling()
+    if(auth.isAuthenticated&&!hasVerifiedBuyerScope())void start()
+    else {void load();startPolling()}
   }
 }
 
 // Opening the panel, clicking send while it opens and a session recovery
 // may all need a session. Only one POST may create a chat for this context.
-let sessionCreation: { controller: AbortController; identity: string; promise: Promise<void> } | null = null
+let sessionCreation: { controller: AbortController; identity: string; token:string; promise: Promise<void> } | null = null
 
 async function ensureChatSession() {
   if(accountIdentityPending())throw new Error(awaitingAccountIdentity)
   if (session.value) return
   const controller = identityController
   const identity = identityKey.value
-  if (sessionCreation?.controller === controller && sessionCreation.identity === identity) {
+  const token=auth.token
+  if (sessionCreation?.controller === controller && sessionCreation.identity === identity && sessionCreation.token===token) {
     return sessionCreation.promise
   }
   const isCurrent = captureChatOperation(true)
+  const expectedBuyer=currentUserId()
   const promise = (async () => {
     const data = await request('start', {
       method: 'POST',
       body: JSON.stringify({
         name: buyerName.value,
         avatar: currentUserId()?auth.user?.avatar_url || '':'',
-        browserId: browserId(), product: recentProduct(), source: new URLSearchParams(window.location.search).get('chat_source') === 'marketing' ? 'marketing' : 'storefront'
+        browserId: browserId(), product: recentProduct(), source: new URLSearchParams(window.location.search).get('chat_source') === 'marketing' ? 'marketing' : 'storefront',
+        ...(expectedBuyer?{expectedBuyerId:expectedBuyer}:{})
       })
     })
     if (!isCurrent()) return
     const verifiedSession=normalizePublicChatSession(data.session)
     if (!verifiedSession) throw new Error('客服接口未返回有效会话')
+    // The server verified this token before creating the session. Do not
+    // persist a credential under a different or unconfirmed local account.
+    if(expectedBuyer&&data.verifiedBuyerId!==expectedBuyer)
+      throw Object.assign(new Error('客服会话登录身份尚未确认，请刷新后重试。'),{status:503})
+    if(!expectedBuyer&&data.verifiedBuyerId!==undefined&&data.verifiedBuyerId!=='')
+      throw Object.assign(new Error(chatIdentityMismatchText),{status:403})
     session.value = verifiedSession
+    if(expectedBuyer){
+      verifiedBuyerScope={controller,identity,token,id:verifiedSession.id,hash:verifiedSession.hash}
+    }
     saveSession()
   })()
-  sessionCreation = { controller, identity, promise }
+  sessionCreation = { controller, identity, token, promise }
   try {
     await promise
   } finally {
@@ -862,8 +922,8 @@ const start = async () => {
     if (!session.value) await ensureChatSession()
 
     if (!isCurrent() || !session.value) return
-    await loadContext()
-    if (!isCurrent() || hasRejectedChatScope()) return
+    const contextReady=await loadContext()
+    if (!isCurrent() || hasRejectedChatScope() || !contextReady) return
     await load()
     if (!isCurrent()) return
     await reconcilePendingRequests()
@@ -886,6 +946,8 @@ const show = () => {
 }
 
 const close = () => {
+  verifiedBuyerScope=null
+  buyerVerificationFlight=null
   invalidateSendOperations()
   resetHistoryRequests()
   resetPicker()
@@ -1018,22 +1080,29 @@ async function loadContext(){
   const isCurrent = captureChatOperation(true)
   try {
     const data = await request('context')
-    if (!isCurrent()) return
+    if (!isCurrent()) return false
     const expectedBuyer=currentUserId()
     const returnedBuyer=data?.buyer?.id
     // Successful context can also prove a stale local profile disagrees
     // with the authenticated account. Never continue into message history.
     if(expectedBuyer&&returnedBuyer!==undefined&&returnedBuyer!==null&&returnedBuyer!==''&&String(returnedBuyer)!==expectedBuyer){
       rejectCurrentChatIdentity()
-      return
+      return false
     }
     if(hasRejectedChatScope()){
-      if(!expectedBuyer||String(returnedBuyer??'')!==expectedBuyer){status.value=chatIdentityMismatchText;return}
+      if(!expectedBuyer||String(returnedBuyer??'')!==expectedBuyer){status.value=chatIdentityMismatchText;return false}
       rejectedChatScope=null
     }
     context.value = data
-  } catch {
-    if (isCurrent()) context.value = {}
+    return true
+  } catch(error:any) {
+    if (!isCurrent()) return false
+    context.value = {}
+    if(auth.isAuthenticated&&!hasVerifiedBuyerScope()){
+      if(error?.name!=='AbortError')status.value=error?.message||'客服身份验证暂不可用，请稍后重试。'
+      return false
+    }
+    return true
   }
 }
 function validPickerItems(data:any){
@@ -1137,8 +1206,10 @@ const goShop = () => {
   void router.push('/')
 }
 
-watch(identityKey, () => {
+watch([identityKey,()=>auth.token], () => {
   rejectedChatScope=null
+  verifiedBuyerScope=null
+  buyerVerificationFlight=null
   invalidateSendOperations()
   resetHistoryRequests()
   identityController.abort()
