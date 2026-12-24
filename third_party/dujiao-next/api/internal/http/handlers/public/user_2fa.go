@@ -181,7 +181,7 @@ func (h *Handler) VerifyUser2FA(c *gin.Context) {
 		return
 	}
 	claims, err := h.UserAuthService.ParseUserChallengeToken(req.ChallengeToken)
-	if err != nil || claims == nil || claims.UserID == 0 || claims.JTI == "" {
+	if err != nil || claims == nil || claims.UserID == 0 || claims.JTI == "" || claims.TokenVersion == nil {
 		h.recordUserLogin(c, "", 0, constants.LoginLogStatusFailed, constants.LoginLogFailReasonChallengeInvalid, constants.LoginLogSourceWeb)
 		shared.RespondError(c, response.CodeUnauthorized, "error.totp_challenge_invalid", nil)
 		return
@@ -194,7 +194,7 @@ func (h *Handler) VerifyUser2FA(c *gin.Context) {
 		shared.RespondError(c, response.CodeUnauthorized, "error.totp_challenge_invalid", nil)
 		return
 	}
-	verifyErr := h.verifyUserChallengeAttempt(claims.UserID, req.Code, req.RecoveryCode)
+	verifyErr := h.verifyUserChallengeAttempt(claims.UserID, *claims.TokenVersion, req.Code, req.RecoveryCode)
 	failCnt, finishErr := attempt.Finish(ctx, verifyErr == nil)
 	if finishErr != nil {
 		shared.RespondError(c, response.CodeUnauthorized, "error.totp_challenge_invalid", nil)
@@ -229,8 +229,12 @@ func (h *Handler) VerifyUser2FA(c *gin.Context) {
 		}
 		return
 	}
-	loginRes, err := h.UserAuthService.CompleteLoginAfter2FA(claims.UserID, claims.RememberMe)
+	loginRes, err := h.UserAuthService.CompleteChallengeLogin(claims.UserID, *claims.TokenVersion, claims.RememberMe)
 	if err != nil {
+		if errors.Is(err, service.ErrInvalidCredentials) || errors.Is(err, service.ErrNotFound) {
+			shared.RespondError(c, response.CodeUnauthorized, "error.totp_challenge_invalid", nil)
+			return
+		}
 		shared.RespondError(c, response.CodeInternal, "error.login_failed", err)
 		return
 	}
@@ -243,9 +247,9 @@ func (h *Handler) VerifyUser2FA(c *gin.Context) {
 	})
 }
 
-func (h *Handler) verifyUserChallengeAttempt(userID uint, code, recoveryCode string) error {
+func (h *Handler) verifyUserChallengeAttempt(userID uint, tokenVersion uint64, code, recoveryCode string) error {
 	if recoveryCode != "" {
-		return h.UserTOTPService.VerifyChallengeRecoveryCode(userID, recoveryCode)
+		return h.UserTOTPService.VerifyChallengeRecoveryCode(userID, tokenVersion, recoveryCode)
 	}
-	return h.UserTOTPService.VerifyChallengeCode(userID, code)
+	return h.UserTOTPService.VerifyChallengeCode(userID, tokenVersion, code)
 }

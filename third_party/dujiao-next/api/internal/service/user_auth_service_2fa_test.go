@@ -112,6 +112,10 @@ func TestUserLoginStep1WithTOTPReturnsChallenge(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse challenge: %v", err)
 	}
+	current, err := repo.GetByID(user.ID)
+	if err != nil || current == nil || claims.TokenVersion == nil || *claims.TokenVersion != current.TokenVersion {
+		t.Fatal("challenge must bind the verified account version")
+	}
 	if claims.UserID != user.ID {
 		t.Fatalf("user id mismatch: %d vs %d", claims.UserID, user.ID)
 	}
@@ -172,7 +176,7 @@ func TestUserParseUserJWTRejectsChallengeToken(t *testing.T) {
 	// 不能再被当作访问 token；中间件会进一步基于 typ 拒绝。
 	authSvc, _, repo, _ := newUser2FATestServices(t)
 	user := createActiveUser(t, repo, "sniff@example.com", "secret123")
-	challenge, _, _, err := authSvc.IssueUserChallengeToken(user.ID, false)
+	challenge, _, _, err := authSvc.IssueUserChallengeToken(user.ID, user.TokenVersion, false)
 	if err != nil {
 		t.Fatalf("issue challenge: %v", err)
 	}
