@@ -118,7 +118,36 @@ const oldCodeCooldown = ref(0)
 const newCodeCooldown = ref(0)
 const telegramSectionRef = ref<InstanceType<typeof TelegramBindingSection> | null>(null)
 let cooldownTimer: number | null = null
-const telegramCallbackName = '__dujiaoSecurityTelegramBind'
+let telegramCallbackName: string | null = null
+let viewEpoch = 0
+let emailEpoch = 0
+let newEmailEpoch = 0
+let viewMounted = false
+let viewDisposed = false
+const oidcStarting = ref(false)
+watch(() => [securityForm.newEmail, securityForm.oldCode, securityForm.newCode], () => { emailEpoch++ }, { flush: 'sync' })
+watch(() => securityForm.newEmail, () => { newEmailEpoch++; securityForm.newCode = '' }, { flush: 'sync' })
+const captureSecurityView = () => {
+  const generation = viewEpoch
+  const token = userAuthStore.token
+  return () => !viewDisposed && !!token && token === userAuthStore.token
+    && token === localStorage.getItem('user_token') && generation === viewEpoch
+}
+const clearCooldown = () => {
+  if (cooldownTimer !== null) window.clearInterval(cooldownTimer)
+  cooldownTimer = null
+  oldCodeCooldown.value = 0
+  newCodeCooldown.value = 0
+}
+const invalidateSecurityView = () => {
+  viewEpoch++
+  securityAlert.value = null
+  securityForm.newEmail = securityForm.oldCode = securityForm.newCode = ''
+  passwordForm.oldPassword = passwordForm.newPassword = passwordForm.confirmPassword = ''
+  clearCooldown()
+  clearTelegramWidget()
+}
+
 
 const telegramConfig = computed(() => appStore.config?.telegram_auth || null)
 const telegramBotUsername = computed(() => String(telegramConfig.value?.bot_username || '').trim())
@@ -179,6 +208,8 @@ const startCooldown = (kind: 'old' | 'new') => {
 }
 
 const handleSendOldCode = async () => {
+  const current = captureSecurityView()
+  if (!current()) return
   securityAlert.value = null
   if (!requiresOldEmailCode.value) {
     securityAlert.value = {
@@ -188,6 +219,7 @@ const handleSendOldCode = async () => {
     return
   }
   const ok = await userProfileStore.sendChangeEmailCode({ kind: 'old' })
+  if (!current()) return
   if (!ok) {
     securityAlert.value = {
       level: 'error',
@@ -203,6 +235,8 @@ const handleSendOldCode = async () => {
 }
 
 const handleSendNewCode = async () => {
+  const current = captureSecurityView()
+  if (!current()) return
   securityAlert.value = null
   const newEmail = securityForm.newEmail.trim()
   if (!newEmail) {
@@ -212,7 +246,11 @@ const handleSendNewCode = async () => {
     }
     return
   }
+  const emailIntent = newEmailEpoch
   const ok = await userProfileStore.sendChangeEmailCode({ kind: 'new', new_email: newEmail })
+  if (!current()) return
+  if (ok) startCooldown('new')
+  if (emailIntent !== newEmailEpoch || newEmail !== securityForm.newEmail.trim()) return
   if (!ok) {
     securityAlert.value = {
       level: 'error',
@@ -220,7 +258,6 @@ const handleSendNewCode = async () => {
     }
     return
   }
-  startCooldown('new')
   securityAlert.value = {
     level: 'success',
     message: t('personalCenter.security.sendNewCodeSuccess'),
@@ -228,6 +265,8 @@ const handleSendNewCode = async () => {
 }
 
 const handleChangeEmail = async () => {
+  const current = captureSecurityView()
+  if (!current()) return
   securityAlert.value = null
   const requiresOldCode = requiresOldEmailCode.value
   const oldCode = securityForm.oldCode.trim()
@@ -246,7 +285,9 @@ const handleChangeEmail = async () => {
     return
   }
 
+  const emailIntent = emailEpoch
   const ok = await userProfileStore.changeEmail(payload)
+  if (!current()) return
   if (!ok) {
     securityAlert.value = {
       level: 'error',
@@ -255,11 +296,12 @@ const handleChangeEmail = async () => {
     return
   }
 
-  securityForm.newEmail = ''
-  securityForm.oldCode = ''
-  securityForm.newCode = ''
-  oldCodeCooldown.value = 0
-  newCodeCooldown.value = 0
+  if (emailIntent === emailEpoch) {
+    securityForm.newEmail = ''
+    securityForm.oldCode = ''
+    securityForm.newCode = ''
+    clearCooldown()
+  }
   securityAlert.value = {
     level: 'success',
     message: requiresOldCode
@@ -269,6 +311,8 @@ const handleChangeEmail = async () => {
 }
 
 const handleChangePassword = async () => {
+  const current = captureSecurityView()
+  if (!current()) return
   securityAlert.value = null
   const oldPassword = passwordForm.oldPassword.trim()
   const newPassword = passwordForm.newPassword.trim()
@@ -298,6 +342,7 @@ const handleChangePassword = async () => {
     new_password: newPassword,
   }
   const ok = await userProfileStore.changePassword(payload)
+  if (!current()) return
 
   if (!ok) {
     securityAlert.value = {
@@ -324,7 +369,7 @@ const buildTelegramPayload = (raw: any): TelegramAuthPayload | null => {
   const id = Number(raw?.id)
   const authDate = Number(raw?.auth_date)
   const hash = String(raw?.hash || '').trim()
-  if (!Number.isFinite(id) || id <= 0 || !Number.isFinite(authDate) || authDate <= 0 || hash === '') {
+  if (!Number.isSafeInteger(id) || id <= 0 || !Number.isSafeInteger(authDate) || authDate <= 0 || hash === '') {
     return null
   }
   return {
@@ -339,6 +384,9 @@ const buildTelegramPayload = (raw: any): TelegramAuthPayload | null => {
 }
 
 const clearTelegramWidget = () => {
+  const win = window as Window & Record<string, any>
+  if (telegramCallbackName) delete win[telegramCallbackName]
+  telegramCallbackName = null
   const widgetEl = telegramSectionRef.value?.telegramWidgetRef
   if (widgetEl) {
     widgetEl.innerHTML = ''
@@ -346,7 +394,8 @@ const clearTelegramWidget = () => {
 }
 
 const renderTelegramWidget = () => {
-  if (telegramLoginMode.value === 'oidc') {
+  const current = captureSecurityView()
+  if (!viewMounted || !current() || telegramLoginMode.value === 'oidc') {
     clearTelegramWidget()
     return
   }
@@ -356,6 +405,11 @@ const renderTelegramWidget = () => {
     return
   }
   clearTelegramWidget()
+  const callback = '__dujiaoSecurityTelegramBind_' + (globalThis.crypto?.randomUUID?.() || (Date.now() + '_' + Math.random().toString(36).slice(2))).replace(/-/g, '')
+  telegramCallbackName = callback
+  const win = window as Window & Record<string, any>
+  const owns = () => current() && telegramCallbackName === callback && showTelegramWidget.value
+  win[callback] = (raw: any) => { if (owns()) void handleTelegramBind(raw) }
   const script = document.createElement('script')
   script.async = true
   script.src = 'https://telegram.org/js/telegram-widget.js?22'
@@ -363,8 +417,9 @@ const renderTelegramWidget = () => {
   script.setAttribute('data-size', 'large')
   script.setAttribute('data-userpic', 'false')
   script.setAttribute('data-request-access', 'write')
-  script.setAttribute('data-onauth', `${telegramCallbackName}(user)`)
+  script.setAttribute('data-onauth', `${callback}(user)`)
   script.onerror = () => {
+    if (!owns()) return
     securityAlert.value = {
       level: 'error',
       message: t('personalCenter.security.telegramWidgetLoadFailed'),
@@ -374,6 +429,8 @@ const renderTelegramWidget = () => {
 }
 
 const handleTelegramBind = async (raw: any) => {
+  const current = captureSecurityView()
+  if (!current()) return
   securityAlert.value = null
   const payload = buildTelegramPayload(raw)
   if (!payload) {
@@ -384,6 +441,7 @@ const handleTelegramBind = async (raw: any) => {
     return
   }
   const ok = await userProfileStore.bindTelegram(payload)
+  if (!current()) return
   if (!ok) {
     securityAlert.value = {
       level: 'error',
@@ -399,6 +457,8 @@ const handleTelegramBind = async (raw: any) => {
 }
 
 const handleTelegramMiniAppBind = async () => {
+  const current = captureSecurityView()
+  if (!current()) return
   securityAlert.value = null
   if (miniAppInitData.value === '') {
     securityAlert.value = {
@@ -409,6 +469,7 @@ const handleTelegramMiniAppBind = async () => {
   }
 
   const ok = await userProfileStore.bindTelegramMiniApp(miniAppInitData.value)
+  if (!current()) return
   if (!ok) {
     securityAlert.value = {
       level: 'error',
@@ -424,10 +485,13 @@ const handleTelegramMiniAppBind = async () => {
 }
 
 const startTelegramOidcBind = async () => {
+  const current = captureSecurityView()
+  if (!current() || oidcStarting.value) return
+  oidcStarting.value = true
   securityAlert.value = null
   try {
-    sessionStorage.setItem('tg_oidc_intent', 'bind')
     const res = await userProfileAPI.telegramOidcBindStart()
+    if (!current()) return
     const url = String(res?.data?.data?.auth_url || '')
     if (!url) {
       securityAlert.value = {
@@ -436,18 +500,22 @@ const startTelegramOidcBind = async () => {
       }
       return
     }
+    sessionStorage.setItem('tg_oidc_intent', 'bind')
     window.location.href = url
   } catch (err: any) {
-    securityAlert.value = {
+    if (current()) securityAlert.value = {
       level: 'error',
       message: err?.message || t('personalCenter.security.telegramOidcBindFailed'),
     }
-  }
+  } finally { oidcStarting.value = false }
 }
 
 const handleUnbindTelegram = async () => {
+  const current = captureSecurityView()
+  if (!current()) return
   securityAlert.value = null
   const ok = await userProfileStore.unbindTelegram()
+  if (!current()) return
   if (!ok) {
     securityAlert.value = {
       level: 'error',
@@ -469,19 +537,21 @@ const formatDate = (raw?: string | null) => {
   return date.toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })
 }
 
-onMounted(async () => {
+const initializeSecurityView = async (allowBoundReceipt = false) => {
+  const current = captureSecurityView()
+  if (!current()) return
   await Promise.all([
     appStore.loadConfig(),
     userProfileStore.loadRecentLoginLogs(10),
     userProfileStore.loadTelegramBinding(),
   ])
-  const win = window as Window & Record<string, any>
-  win[telegramCallbackName] = handleTelegramBind
+  if (!current()) return
   renderTelegramWidget()
 
-  if (route.query.tgBound === '1') {
+  if (allowBoundReceipt && route.query.tgBound === '1') {
     await userProfileStore.loadTelegramBinding()
-    securityAlert.value = {
+    if (!current()) return
+    if (userProfileStore.telegramBinding?.bound) securityAlert.value = {
       level: 'success',
       message: t('personalCenter.security.telegramBoundOk'),
     }
@@ -489,16 +559,20 @@ onMounted(async () => {
     delete nextQuery.tgBound
     router.replace({ path: route.path, query: nextQuery })
   }
+}
+onMounted(() => {
+  viewMounted = true
+  void initializeSecurityView(true)
 })
+watch(() => userAuthStore.token, () => {
+  invalidateSecurityView()
+  if (viewMounted) void initializeSecurityView()
+}, { flush: 'sync' })
 
 onUnmounted(() => {
-  const win = window as Window & Record<string, any>
-  delete win[telegramCallbackName]
-  clearTelegramWidget()
-  if (cooldownTimer !== null) {
-    window.clearInterval(cooldownTimer)
-    cooldownTimer = null
-  }
+  viewMounted = false
+  viewDisposed = true
+  invalidateSecurityView()
 })
 
 watch([showTelegramWidget, telegramBotUsername], () => {
