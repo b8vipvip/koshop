@@ -908,8 +908,7 @@ try {
         }
         $payload = json_decode((string)file_get_contents('php://input'), true);
         if (!is_array($payload)) $payload = array();
-        $update = koshopConversationFlagUpdate(koshopChatVariables($c), $action, $payload);
-        koshopSaveChatVariables($c, $update['variables']);
+        $update = koshopPersistConversationFlag(ezcDbInstance::get(), (int)$c->id, $action, $payload);
         out(array('ok' => true, 'value' => $update['value']));
     }
 
