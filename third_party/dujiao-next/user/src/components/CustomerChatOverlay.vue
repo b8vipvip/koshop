@@ -497,7 +497,7 @@ async function pendingRequest(kind: 'text' | 'card' | 'media', payload: unknown)
   const signal=identityController.signal
   try {
     return await getPendingPublicChatRequestAtomic(pendingStorage(),chatId,kind,payload,()=>crypto.randomUUID(),{
-      lockManager:window.navigator?.locks,indexedDB:window.indexedDB,signal,isCurrent
+      indexedDB:window.indexedDB,signal,isCurrent
     })
   } catch (error: any) {
     if(isCurrent()&&error?.code==='IDEMPOTENCY_STORAGE_UNAVAILABLE')status.value=error.message
@@ -510,7 +510,7 @@ async function clearPendingRequest(pending: { key: string; requestId: string }) 
   const chatId=session.value.id
   try{
     await clearPendingPublicChatRequestAtomic(pendingStorage(),chatId,pending,{
-      lockManager:window.navigator?.locks,indexedDB:window.indexedDB,
+      indexedDB:window.indexedDB,
       signal:identityController.signal,isCurrent:captureChatOperation(true)
     })
   }catch{
@@ -544,7 +544,7 @@ async function reconcilePendingRequests() {
   let pendingRequests:any[]
   try{
     pendingRequests=await listPendingPublicChatRequestsAtomic(pendingStorage(),session.value.id,{
-      lockManager:window.navigator?.locks,indexedDB:window.indexedDB,
+      indexedDB:window.indexedDB,
       signal:identityController.signal,isCurrent
     })
   }catch{
@@ -676,8 +676,18 @@ const load = async () => {
     if (e.status === 403 && e.message === '会话无效') {
       // A background poll can invalidate a session even when the user has
       // already closed/reloaded after an uncertain earlier text attempt.
-      if (session.value && listPendingPublicChatRequests(pendingStorage(), session.value.id,Date.now(),false).some(pending => pending.kind === 'text')) {
-        markUncertainTextSession()
+      if(session.value){
+        try{
+          const pending=await listPendingPublicChatRequestsAtomic(pendingStorage(),session.value.id,{
+            indexedDB:window.indexedDB,signal:identityController.signal,isCurrent
+          })
+          if(!isCurrent())return
+          if(pending.some(item=>item.kind==='text'))markUncertainTextSession()
+        }catch{
+          if(!isCurrent())return
+          // Unavailable authoritative pending state is not proof no text was sent.
+          markUncertainTextSession()
+        }
       }
       clearSession()
       session.value = null
