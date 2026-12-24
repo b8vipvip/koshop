@@ -227,19 +227,21 @@ $contextBranch=str_replace('koshopVerifyBuyerIdentity()','fixtureVerifyBuyerIden
 function runFixtureContext($c,$branch,$buyer) {
     $action='context';$hash='fixture-hash';$sessionRateKey='fixture';
     $GLOBALS['fixtureVerifiedIdentity']=['id'=>$buyer];
-    try { eval($branch); } catch (CapturedStartResponse $response) { return $response->payload; }
+    try { eval($branch); } catch (CapturedStartResponse $response) { return $response->payload+['fixtureStatus'=>$response->status]; }
     throw new RuntimeException('Expected captured context response');
 }
 $contextDb=new PDO('sqlite::memory:',null,null,[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]);
 ezcDbInstance::$db=$contextDb;
 $contextDb->exec('CREATE TABLE lh_chat (id INTEGER PRIMARY KEY,hash TEXT,chat_variables TEXT,identifier TEXT)');
-$contextRaw='{"koshop_user_id":"","koshop_starred":1}';
+$contextRaw='{"koshop_user_id":"","koshop_starred":1,"koshop_buyer_name":"FIRST_BUYER_FIXTURE"}';
 $contextDb->prepare('INSERT INTO lh_chat VALUES(1,?,?,NULL)')->execute(['fixture-hash',$contextRaw]);
 $one=new FixtureContextChat($contextRaw);$two=new FixtureContextChat($contextRaw);
 $r1=runFixtureContext($one,$contextBranch,'42');$r2=runFixtureContext($two,$contextBranch,'43');
 $stored=json_decode($contextDb->query('SELECT chat_variables FROM lh_chat')->fetchColumn(),true);
-checkOwnership($r1['buyer']['id']==='42' && $r2['buyer']['id']==='' && $stored['koshop_user_id']==='42',
-    'Two stale context requests must not rebind the verified first account or query another identity.');
+checkOwnership($r1['buyer']['id']==='42' && $r2['fixtureStatus']===403 &&
+    ($r2['code']??null)==='CHAT_IDENTITY_MISMATCH'&&!isset($r2['buyer'])&&!isset($r2['product'])&&
+    !str_contains(json_encode($r2),'FIRST_BUYER_FIXTURE')&&$stored['koshop_user_id']==='42',
+    'A second verified account must not rebind or read first buyer context metadata.');
 // Assert the actual context/order/card branches leave the existing durable
 // verified account intact and never query orders when verification failed.
 $ordersStart=strpos($publicSource,"if(\$action==='orders'){");
@@ -263,8 +265,22 @@ foreach($actualBuyerBranches as $action=>$branch){
             'Account denial/unavailability must not mutate bound identity or query orders');
     }
 }
+foreach($actualBuyerBranches as $action=>$branch){
+    $_GET=[];$_SERVER['REQUEST_METHOD']=$action==='send-card'?'POST':'GET';
+    $c=new FixtureContextChat($verifiedRaw);$hash='fixture-hash';$sessionRateKey='fixture';$id=1;
+    $GLOBALS['fixtureVerifiedIdentity']=['id'=>'43'];$GLOBALS['fixtureOrderLookups']=0;
+    $GLOBALS['fixtureCardBody']=['koshopType'=>'order_card','orderId'=>'42','requestId'=>'buyer-mismatch-fixture-0001'];
+    try{eval($branch);throw new RuntimeException('Different account reached buyer route');}
+    catch(CapturedStartResponse $e){
+        checkOwnership($e->status===403&&($e->payload['code']??null)==='CHAT_IDENTITY_MISMATCH'&&
+            !isset($e->payload['buyer'])&&!isset($e->payload['items'])&&!isset($e->payload['product']),
+            'Verified mismatch must not expose data or imply a guest: '.$action);
+    }
+    checkOwnership($contextDb->query('SELECT chat_variables FROM lh_chat')->fetchColumn()===$verifiedRaw&&$GLOBALS['fixtureOrderLookups']===0,
+        'Verified mismatch must not change bound identity or query account data');
+}
 unset($GLOBALS['fixtureCardBody']);
-echo "PASS verified identity denial/unavailability preserved across actual buyer start/context/orders/order-card routes.\n";
+echo "PASS verified identity denial/unavailability and mismatch preserved across actual buyer start/context/orders/order-card routes.\n";
 
 
 function verifyOrderBinding(PDO $db): void {

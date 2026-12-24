@@ -1066,3 +1066,61 @@ test('authenticated storage with missing profile at mount cannot load a guest ch
  assert.equal(f.calls.length,0)
  assert.match(f.status.value,/身份尚未确认/)
 })
+
+
+test('confirmed buyer/chat identity mismatch hides context and blocks history or sends without deleting session',async()=>{
+ let denied=true
+ const f=fixture({reply:call=>{
+  if(call.action==='context')return denied?{ok:false,fixtureHttpStatus:403,code:'CHAT_IDENTITY_MISMATCH',message:'fixture denied'}:{ok:true,buyer:{id:'101'}}
+  if(call.action==='messages')return historyPage([])
+  return {ok:true}
+ }})
+ f.messages.value=[{id:10,sender:'seller',type:'text',content:'private synthetic fixture'}]
+ await f.start()
+ assert.deepEqual(f.calls.map(c=>c.action),['context'])
+ assert.deepEqual(f.messages.value,[])
+ assert.equal(f.session.value.id,1)
+ assert.equal(JSON.parse(f.localStorage.getItem('koshop_public_chat:user:101')).id,1)
+ f.draft.value='do not send';await f.send()
+ await f.openPicker('orders');await f.load();await f.reconcilePendingRequests()
+ assert.deepEqual(f.calls.map(c=>c.action),['context'])
+ assert.deepEqual(f.allocated,[])
+ assert.match(f.status.value,/身份与客服会话不匹配/)
+ denied=false
+ await f.start()
+ assert.ok(f.calls.some(c=>c.action==='messages'),'Verified matching buyer may resume same saved chat')
+})
+
+test('successful context with different verified buyer ID blocks stale local profile before history',async()=>{
+ const f=fixture({reply:call=>call.action==='context'?{ok:true,buyer:{id:'202'},product:{title:'other account fixture'}}:historyPage([])})
+ await f.start()
+ assert.deepEqual(f.calls.map(c=>c.action),['context'])
+ assert.deepEqual(f.context.value,{})
+ assert.equal(f.session.value.id,1)
+ assert.match(f.status.value,/身份与客服会话不匹配/)
+})
+
+test('temporary context outage is not a confirmed identity mismatch',async()=>{
+ const f=fixture({reply:call=>call.action==='context'?{ok:false,fixtureHttpStatus:503,message:'fixture unavailable'}:historyPage([])})
+ await f.start()
+ assert.ok(f.calls.some(c=>c.action==='messages'),'Temporary context failure retains existing authorized session history behavior')
+ assert.equal(f.session.value.id,1)
+})
+
+test('late mismatch from prior buyer cannot quarantine the current account',async()=>{
+ const old=deferred()
+ const f=fixture({reply:call=>{
+  if(call.action==='context'&&call.chat==='1')return old.promise
+  if(call.action==='context')return {ok:true,buyer:{id:'202'}}
+  return historyPage([])
+ }})
+ const pending=f.loadContext()
+ f.switchAccount(202)
+ await f.loadContext()
+ old.resolve({ok:false,fixtureHttpStatus:403,code:'CHAT_IDENTITY_MISMATCH'})
+ await pending
+ assert.equal(f.session.value.id,2)
+ assert.equal(f.context.value.buyer.id,'202')
+ await f.load()
+ assert.ok(f.calls.some(c=>c.chat==='2'&&c.action==='messages'))
+})
