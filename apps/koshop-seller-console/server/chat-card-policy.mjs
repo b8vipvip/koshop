@@ -3,6 +3,11 @@ function exactId(value) {
   return typeof value === 'string' ? value : Number.isSafeInteger(value) ? String(value) : ''
 }
 
+function exactNativeId(value){
+  const id=exactId(value)
+  return /^[1-9]/.test(id)&&!/[^0-9]/.test(id)&&id.length<=20&&(id.length<20||id<='18446744073709551615')?id:''
+}
+
 export function verifiedOrderScope(context) {
   const raw = context?.koshop_user_id
   const guestOrderIds = (Array.isArray(context?.koshop_guest_order_ids) ? context.koshop_guest_order_ids : [])
@@ -10,9 +15,9 @@ export function verifiedOrderScope(context) {
   if (raw === undefined || raw === null || raw === '') {
     return { allowed: true, userId: '', guestOrderIds }
   }
-  const userId = exactId(raw)
+  const userId=exactNativeId(raw)
   const verified = context?.koshop_identity_verified
-  if (!/^[1-9][0-9]*$/.test(userId) || (verified !== 1 && verified !== '1')) {
+  if (!userId || (verified !== 1 && verified !== '1')) {
     return { allowed: false, userId: '', guestOrderIds: [] }
   }
   return { allowed: true, userId, guestOrderIds: [] }
@@ -28,16 +33,17 @@ export function sameVerifiedOrderScope(before, after) {
 }
 
 export function filterOwnedOrders(orders, verifiedUserId, guestOrderIds = []) {
-  const userId = exactId(verifiedUserId).trim()
+  const userId=exactNativeId(verifiedUserId)
+  if(verifiedUserId!==undefined&&verifiedUserId!==null&&verifiedUserId!==''&&!userId)return []
   const guestIds = new Set((Array.isArray(guestOrderIds) ? guestOrderIds : []).map(exactId).filter(Boolean))
   return (Array.isArray(orders) ? orders : []).filter(order => {
-    if (!order || typeof order !== 'object' || !exactId(order.id)) return false
+    if (!order || typeof order !== 'object' || !exactNativeId(order.id)) return false
     if (userId) {
       // An explicitly present owner cannot be overridden by a nested fallback.
       const nested = order.user
       const owner = Object.hasOwn(order, 'user_id') ? order.user_id
         : nested && typeof nested === 'object' && Object.hasOwn(nested, 'id') ? nested.id : order.buyer_id
-      const ownerId = exactId(owner)
+      const ownerId=exactNativeId(owner)
       return ownerId === userId
     }
     return guestIds.has(exactId(order.id)) || guestIds.has(exactId(order.order_no))
@@ -45,15 +51,15 @@ export function filterOwnedOrders(orders, verifiedUserId, guestOrderIds = []) {
 }
 
 export function findOwnedOrder(orders, requestedId, verifiedUserId, guestOrderIds = []) {
-  const id = exactId(requestedId).trim()
-  if (!id || id.length > 80) return null
+  const id=exactNativeId(requestedId)
+  if(!id)return null
   return filterOwnedOrders(orders, verifiedUserId, guestOrderIds)
-    .find(order => exactId(order.id) === id) || null
+    .find(order => exactNativeId(order.id) === id) || null
 }
 
 export function buildVerifiedOrderCard(payload, order) {
-  const requestedId = String(payload?.orderId ?? '').trim()
-  if (!order || !requestedId || String(order.id ?? '') !== requestedId) return null
+  const requestedId=exactNativeId(payload?.orderId)
+  if(!order||!requestedId||exactNativeId(order.id)!==requestedId)return null
   const orderNo = String(order.orderNo ?? '').trim()
   const productTitle = String(order.productTitle ?? '').trim()
   const amount = String(order.amount ?? '').trim()
@@ -72,8 +78,8 @@ export function buildVerifiedOrderCard(payload, order) {
 }
 
 export function buildVerifiedProductCard(payload, product) {
-  const requestedId = String(payload?.productId ?? '').trim()
-  if (!product || !requestedId || String(product.id ?? '') !== requestedId) return null
+  const requestedId=exactNativeId(payload?.productId)
+  if(!product||!requestedId||exactNativeId(product.id)!==requestedId)return null
   const title = String(product.title ?? '').trim()
   if (!title) return null
   const id = String(product.id)
