@@ -304,7 +304,8 @@ if($action==='upload'){
                 if(is_link($thumbnailPath)||file_exists($thumbnailPath))throw new KoshopMediaStorageException('Unable to persist uploaded thumbnail');
             }
         }
-        koshopSyncStoredMediaUpload($dir,$storedName,$movedThumbnailName);
+        koshopSyncStoredMediaUpload($dir,$storedName,$movedThumbnailName,(int)$f['size'],
+            $movedThumbnailName!==null?(int)$thumbnailFile['size']:null);
     } catch(Throwable $e) {
         if(!koshopRecoverFailedMediaUpload($db,$dir,$uploadId))
             error_log('[koshopchat] Buyer media storage recovery deferred for manifest '.$uploadId);

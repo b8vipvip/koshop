@@ -459,6 +459,8 @@ foreach(['api.php','public.php'] as $route){
  $persist=strpos($source,$route==='api.php'?'koshopAutoAcceptChat(':'koshopPersistPublicMediaUpload(', $move);
  mediaReconcileCheck($move>$manifest&&$sync>$move&&$persist>$sync,
      'Actual '.$route.' must sync moved media bytes before committing the message');
+ mediaReconcileCheck(strpos(substr($source,$sync,$persist-$sync),"(int)\$f['size']")!==false,
+     'Actual '.$route.' supplies validated primary byte length to storage confirmation');
 
 }
 echo "PASS multipart shape, actual uploaded file/size/MIME and controlled failure before durable manifest.\n";
@@ -475,6 +477,25 @@ try{
     file_put_contents($syncDir.'/'.$primary,'fixture-video');file_put_contents($syncDir.'/'.$thumb,'fixture-thumb');
     koshopSyncStoredMediaUpload($syncDir,$primary,$thumb);
     mediaReconcileCheck(file_get_contents($syncDir.'/'.$primary)==='fixture-video','File sync preserves primary bytes');
+    koshopSyncStoredMediaUpload($syncDir,$primary,$thumb,strlen('fixture-video'),strlen('fixture-thumb'));
+    foreach(array(
+        array(strlen('fixture-video')+1,strlen('fixture-thumb')),
+        array(strlen('fixture-video'),strlen('fixture-thumb')+1),
+    ) as $expected){
+        $failed=false;
+        try{koshopSyncStoredMediaUpload($syncDir,$primary,$thumb,$expected[0],$expected[1]);}catch(RuntimeException $e){$failed=true;}
+        mediaReconcileCheck($failed,'Stored media byte length must match the validated primary and thumbnail before commit');
+    }
+
+    $sizeFaultSource=file_get_contents($lhcRoot.'/modules/lhkoshopchat/media-upload-reconciliation.php');
+    eval('namespace KoshopMediaSizeChangesDuringSync; use \PDO; use \RuntimeException; use \Throwable; '
+        . 'function fsync($handle){$synced=\fsync($handle);$uri=\stream_get_meta_data($handle)["uri"]??"";if(str_ends_with($uri,".mp4"))\file_put_contents($uri,"x");return $synced;} '
+        . substr($sizeFaultSource,strlen('<?php')));
+    $changedSize=false;
+    try { \KoshopMediaSizeChangesDuringSync\koshopSyncStoredMediaUpload($syncDir,$primary,$thumb,strlen('fixture-video'),strlen('fixture-thumb')); }
+    catch(RuntimeException $e) { $changedSize=true; }
+    mediaReconcileCheck($changedSize,'A stored primary file changing size during physical sync must not be reported durable');
+    file_put_contents($syncDir.'/'.$primary,'fixture-video');
     foreach (array('missing.jpg','../fixture.jpg',str_repeat('c',40).'.png') as $invalid) {
         $failed=false;
         try{koshopSyncStoredMediaUpload($syncDir,$invalid);}catch(RuntimeException $e){$failed=true;}
@@ -499,7 +520,7 @@ try{
     mediaReconcileCheck(koshopRecoverFailedMediaUpload($syncDb,$syncDir,$syncId),'Verified pending upload can recover after a physical sync failure');
     mediaReconcileCheck(koshopMediaUploadState($syncDb,$syncId)===null&&!file_exists($syncDir.'/'.$primary)&&!file_exists($syncDir.'/'.$thumb),'Recovery removes only the guarded failed payload and manifest');
 }finally{
-    foreach(glob($syncDir.'/*')?:array() as $path)@unlink($path);
+    foreach(glob($syncDir.'/{,.}*',GLOB_BRACE)?:array() as $path)if(is_file($path)||is_link($path))@unlink($path);
     rmdir($syncDir);
 }
 echo "PASS media payload physical sync and route commit ordering.\n";
