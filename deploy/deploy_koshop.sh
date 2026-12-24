@@ -12,13 +12,23 @@ source "$REPO/deploy/lib/seller-bff-runtime.sh"
 
 changed=$(git -C "$REPO" diff --name-only "$BASE_REF" "$TARGET_REF")
 
+seller_deploy_changed=false
+if grep -Eq '^(apps/koshop-seller-console/|deploy/deploy_koshop\.sh$|deploy/lib/seller-bff-runtime\.sh$|deploy/systemd/koshop-seller-bff\.service$|deploy/nginx/sell\.cn12\.vip\.conf$)' <<<"$changed"; then
+  seller_deploy_changed=true
+fi
+
+if [[ "$seller_deploy_changed" == true ]]; then
+  echo '[koshop] validating seller BFF runtime paths'
+  assert_seller_bff_runtime_paths "$DEPLOY_ROOT" "$REPO/deploy/systemd/koshop-seller-bff.service" "$REPO/deploy/nginx/sell.cn12.vip.conf"
+fi
+
+buyer_deploy_changed=false
 if grep -q '^third_party/dujiao-next/user/' <<<"$changed"; then
+  buyer_deploy_changed=true
   echo '[koshop] building Dujiao-Next buyer frontend'
   cd "$REPO/third_party/dujiao-next/user"
   npm ci
   npm run build
-  install -d -m 755 /var/www/dujiao-next-user
-  rsync -a --delete dist/ /var/www/dujiao-next-user/
 fi
 
 if grep -q '^third_party/live-helper-chat/' <<<"$changed"; then
@@ -27,15 +37,17 @@ if grep -q '^third_party/live-helper-chat/' <<<"$changed"; then
   rm -rf /var/www/live-helper-chat/lhc_web/cache/cacheconfig/* /var/www/live-helper-chat/lhc_web/cache/compiledtemplates/*
 fi
 
-seller_deploy_changed=false
-if grep -Eq '^(apps/koshop-seller-console/|deploy/deploy_koshop\.sh$|deploy/lib/seller-bff-runtime\.sh$|deploy/systemd/koshop-seller-bff\.service$)' <<<"$changed"; then
-  seller_deploy_changed=true
+if [[ "$buyer_deploy_changed" == true ]]; then
+  # Build is prepared before touching LHC; expose the new frontend only
+  # after the compatible PHP source sync and running API preflight succeed.
+  if grep -Fq 'X-Koshop-Chat-Session' "$REPO/third_party/dujiao-next/user/src/components/CustomerChatOverlay.vue"; then
+    verify_buyer_chat_header_runtime "${KOSHOP_PUBLIC_CHAT_PREFLIGHT_URL:-https://kefu.cn12.vip/index.php/koshopchat/public}" "${KOSHOP_PUBLIC_CHAT_PREFLIGHT_ORIGIN:-https://shop.cn12.vip}"
+  fi
+  install -d -m 755 /var/www/dujiao-next-user
+  rsync -a --delete "$REPO/third_party/dujiao-next/user/dist/" /var/www/dujiao-next-user/
 fi
 
 if [[ "$seller_deploy_changed" == true ]]; then
-  echo '[koshop] validating seller BFF runtime paths'
-  assert_seller_bff_runtime_paths "$DEPLOY_ROOT" "$REPO/deploy/systemd/koshop-seller-bff.service" "$REPO/deploy/nginx/sell.cn12.vip.conf"
-
   echo '[koshop] building seller console'
   cd "$REPO/apps/koshop-seller-console"
   npm ci

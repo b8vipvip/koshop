@@ -6,7 +6,9 @@ The LHC cron entry point is:
 php cron.php -s site_admin -c cron/koshop_media_uploads
 ```
 
-It reclaims only stale pending manifests (24-hour grace, at most 100 per run). Attached uploads are retained. Cleanup requires the per-upload guard file in the selected storage directory; a CLI process pointed at a different directory must leave the manifest and files untouched.
+It reclaims stale pending manifests (24-hour grace, at most 100 per run). Old **attached metadata only** is purged separately after the configured retention (default 30 days, at most 500 per run); attached media files and messages are never removed by this phase. Pending cleanup requires the per-upload guard file in the selected storage directory; a CLI process pointed at a different directory must leave the pending manifest and files untouched.
+
+The attached metadata sweep now persists a bounded keyset checkpoint in an owned hidden internal row of the existing `lh_chat_config` table. It retries blocked guards on subsequent sweeps without modifying attachment timestamps, so permanently invalid rows do not monopolize a batch. This needs the ordinary LHC database user's permission to read/write that table; no additional schema migration is required. Do not overwrite or remove the owned checkpoint as part of normal cleanup. It stores scan progress only, not message content. An unexpected conflicting record or failed write must be investigated rather than silently bypassed.
 
 
 ## Apply and verify the media manifest schema (existing installations)
@@ -119,7 +121,7 @@ After schema and runtime parity are verified:
 
 1. Keep the systemd timer disabled. Run one manual reconciliation with a backed-up database and upload directory.
 2. Confirm the cron reports zero failed items and that no attached media, recent upload, thumbnail or referenced file is removed.
-3. Verify one controlled stale pending upload is reclaimed and its manifest/guard are removed; do not use customer media as a test fixture.
+3. Verify one controlled stale pending upload is reclaimed and its manifest/guard are removed; do not use customer media as a test fixture. In a disposable production-like database with the timer disabled, also verify a batch of damaged attached guards does not starve a later clean attachment record, the sweep wraps to retry repaired guards, and neither attached media nor original attachment timestamps change. Do not intentionally damage customer guard files. A hosted MariaDB/SQLite test does not establish actual cron configuration or permissions.
 4. Exercise seller text, card, image and video sends through the actual BFF/PHP-FPM/LHC path. Simulate a committed send whose HTTP response is lost, then retry the same request ID; verify exactly one LHC message and the original response is returned.
 5. Run 8- and 16-session seller polling through the real BFF/PHP-FPM/LHC path using representative production-like data. Record end-to-end P50/P95/P99, timeout/error rate, SQL query count, cache refreshes and lock waits. The existing MariaDB synthetic benchmark excludes HTTP/BFF/PHP-FPM/LHC ORM and is not a production SLA.
 6. Only after all checks pass, enable the hourly media reconciliation timer and monitor systemd failures and application logs.

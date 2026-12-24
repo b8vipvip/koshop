@@ -1,34 +1,22 @@
 # sell.cn12.vip unified seller console deployment
 
-Cloudflare Tunnel route has been created:
+The repository's intended Cloudflare Tunnel route is sell.cn12.vip to the local HTTP origin on US02T. Verify the actual tunnel and virtual host on the deployment host.
 
-- sell.cn12.vip -> US02T localhost:80
+Use the maintained configuration [deploy/nginx/sell.cn12.vip.conf](../../deploy/nginx/sell.cn12.vip.conf), with the document root matching the seller BFF service deployment root. The default is `/var/www/koshop/apps/koshop-seller-console/dist`.
 
-Recommended Nginx route after building seller console:
+The API location must preserve the full prefix:
 
 ```nginx
-server {
-    listen 80;
-    server_name sell.cn12.vip;
-
-    root /var/www/koshop-seller-console;
-    index index.html;
-
-    location / {
-        try_files $uri $uri/ /index.html;
-    }
-
-    # Future server-side proxy for seller console APIs.
-    # Never expose DB credentials or API secrets to browser code.
-    location /api/koshop-seller/ {
-        proxy_pass http://127.0.0.1:18100/;
-        proxy_http_version 1.1;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        # Cloudflare Tunnel terminates TLS before the local HTTP origin.
-        # Keep the external HTTPS scheme so the BFF emits Secure cookies.
-        proxy_set_header X-Forwarded-Proto https;
-    }
+location /api/koshop-seller/ {
+    proxy_pass http://127.0.0.1:18100;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto https;
+    # Use the maintained template's trusted local Tunnel client-IP handling.
 }
 ```
+
+Do not append a trailing slash or any URI to `proxy_pass`: Nginx would replace the API location prefix, while the BFF expects `/api/koshop-seller/...`. The deployed Tunnel terminates public TLS before the local HTTP origin; preserve the original Host and public HTTPS scheme for origin checks and Secure cookies. Do not accept arbitrary forwarded client IP headers from external sources.
+
+The deployment script validates the checked-in Nginx and systemd templates before changing frontend assets. It does not prove that the active Nginx virtual host matches the template or install/reload it automatically. Verify the active configuration, proxy path, TLS scheme, and BFF deep health before real seller acceptance. Keep credentials out of browser code and diagnostic exports.
+
+For the coordinated seller/buyer/LHC security update, see [CHAT_API_AUTH.md](CHAT_API_AUTH.md) and the mandatory [release gates](../RELEASE.md).

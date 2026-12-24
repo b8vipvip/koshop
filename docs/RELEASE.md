@@ -4,7 +4,7 @@
 
 The repository-level `VERSION` file is the KoShop product version. The first coordinated release candidate is `0.1.0`; component versions remain independently versioned and are recorded in the release manifest. Do not rewrite upstream component version files merely to make their numbers match the KoShop product version.
 
-A release tag must be named `koshop-v<VERSION>`, for example `koshop-v0.1.0`. Pushing that tag runs the release workflow, which verifies the exact version and requires a successful `koshop CI` run for the tagged commit before publishing assets.
+A release tag must be named `koshop-v<VERSION>`, for example `koshop-v0.1.0`. Pushing that tag runs the release workflow, which verifies the exact version and requires the tagged commit to be reachable from `main`, the latest exact main-push `koshop CI` run and all seven required jobs to have completed successfully, with no unresolved run for that commit. The technical CI gate is checked again immediately before publishing assets; PR-only checks and older successful runs cannot substitute. This does not replace any production gate below.
 
 ## Mandatory go/no-go checklist
 
