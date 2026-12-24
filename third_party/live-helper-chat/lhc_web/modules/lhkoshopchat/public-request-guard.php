@@ -29,3 +29,21 @@ function koshopPublicResolveAction($params, $uri) {
 function koshopPublicStartMethodAllowed($method) {
     return strtoupper((string)$method) === 'POST';
 }
+
+/** Prefer the request header so new clients do not put session credentials in access URLs. */
+function koshopPublicSessionCredential($query, $server) {
+    $hasQuery = array_key_exists('hash', $query);
+    $hasHeader = array_key_exists('HTTP_X_KOSHOP_CHAT_SESSION', $server);
+    $queryValue = $query['hash'] ?? null;
+    $headerValue = $server['HTTP_X_KOSHOP_CHAT_SESSION'] ?? null;
+    $valid = static function($value) {
+        return is_string($value) && strlen($value) > 0 && strlen($value) <= 128
+            && preg_match('/[\x00-\x20\x7f,]/', $value) === 0;
+    };
+    if ($hasHeader) {
+        if (!$valid($headerValue)) return null;
+        if ($hasQuery && (!$valid($queryValue) || !hash_equals($headerValue, $queryValue))) return null;
+        return $headerValue;
+    }
+    return $hasQuery && $valid($queryValue) ? $queryValue : null;
+}
