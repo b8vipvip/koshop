@@ -216,6 +216,16 @@ func (s *UserAuthService) loginWithVerifiedTelegram(verified *TelegramIdentityVe
 		}
 	}
 
+	// Check the resolved owner again immediately before issuing either
+	// credential. A transfer/unbind also retires that owner's token version,
+	// so a race after this read cannot grant access with the old snapshot.
+	if identity == nil || user == nil || identity.UserID != user.ID {
+		return nil, ErrUserOAuthIdentityExists
+	}
+	current, err := s.userOAuthIdentityRepo.IsCurrent(identity)
+	if err != nil { return nil, err }
+	if !current { return nil, ErrUserOAuthIdentityExists }
+
 	// 已启用 2FA → 仅签发挑战 token
 	if user.TOTPEnabledAt != nil {
 		challenge, jti, expiresAt, err := s.IssueUserChallengeToken(user.ID, user.TokenVersion, false)
@@ -358,7 +368,7 @@ func (s *UserAuthService) UnbindTelegram(userID uint) error {
 	if identity == nil {
 		return ErrUserOAuthNotBound
 	}
-	changed, err := s.userOAuthIdentityRepo.DeleteIfCurrent(identity)
+	changed, err := s.userOAuthIdentityRepo.DeleteIfCurrent(identity, user)
 	if err != nil { return err }
 	if !changed { return ErrUserOAuthNotBound }
 	return nil
