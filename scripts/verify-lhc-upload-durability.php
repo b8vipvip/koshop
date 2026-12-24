@@ -35,8 +35,6 @@ function koshopVerifyLhcUploadDurability($runProbe = false)
             $payload = "KoShop private synthetic durability probe\n";
             if (fwrite($handle,$payload) !== strlen($payload) || !fflush($handle) || !@fsync($handle))
                 throw new RuntimeException('Probe file sync failed');
-            if (!fclose($handle)) throw new RuntimeException('Probe close failed');
-            $handle = null;
             $checks['file_sync'] = true;
             // The production Linux helper is shared with actual media writes.
             if (PHP_OS_FAMILY !== 'Windows') {
@@ -47,8 +45,15 @@ function koshopVerifyLhcUploadDurability($runProbe = false)
             $current = @lstat($path);
             if (is_array($current) && ($current['mode'] & 0170000) === 0100000
                 && $current['dev'] === $owned['dev'] && $current['ino'] === $owned['ino']) {
-                $checks['exact_readback'] = @file_get_contents($path,false,null,0,strlen($payload)+1) === $payload;
+                // Read only the original exclusive descriptor. A pathname
+                // can change between lstat and open; never reopen it.
+                $checks['exact_readback'] = rewind($handle) && fread($handle,strlen($payload)+1) === $payload;
             }
+            if (!fclose($handle)) {
+                $checks['file_sync'] = false;
+                throw new RuntimeException('Probe close failed');
+            }
+            $handle = null;
         } catch (Throwable $e) {
             // Fail closed; emit check names only, never the path or raw error.
         } finally {
