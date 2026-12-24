@@ -1,6 +1,7 @@
 package service
 
 import (
+	"errors"
 	"context"
 	"encoding/json"
 	"strings"
@@ -243,6 +244,16 @@ func (s *PaymentService) CreatePayment(input CreatePaymentInput) (*CreatePayment
 
 		paymentRepo := s.paymentRepo.WithTx(tx)
 		channelRepo := s.channelRepo.WithTx(tx)
+        unsettled,err:=paymentRepo.ListUnsettledAttempts(lockedOrder.ID)
+        if err!=nil{return ErrPaymentCreateFailed}
+        if len(unsettled)>1{return ErrPaymentInProgress}
+        var existing *models.Payment
+        if len(unsettled)==1{
+            existing=&unsettled[0]
+            if input.ChannelID==0||existing.ChannelID!=input.ChannelID||!hasProviderResult(existing)||(existing.ExpiredAt!=nil&&!existing.ExpiredAt.After(time.Now()))||(!input.UseBalance&&lockedOrder.WalletPaidAmount.Decimal.GreaterThan(decimal.Zero)){
+                return ErrPaymentInProgress
+            }
+        }
 		if input.ChannelID != 0 {
 			if channel == nil {
 				// 事务内必须使用 tx 绑定仓储，避免在单连接池下发生自锁等待。
@@ -273,11 +284,7 @@ func (s *PaymentService) CreatePayment(input CreatePaymentInput) (*CreatePayment
 				return err
 			}
 
-			existing, err := paymentRepo.GetLatestPendingByOrderChannel(lockedOrder.ID, channel.ID, time.Now())
-			if err != nil {
-				return ErrPaymentCreateFailed
-			}
-			if existing != nil && hasProviderResult(existing) {
+			if existing != nil {
 				reusedPending = true
 				payment = existing
 				order = &lockedOrder
@@ -431,24 +438,23 @@ func (s *PaymentService) CreatePayment(input CreatePaymentInput) (*CreatePayment
 	}
 
 	if err := s.applyProviderPayment(input, order, channel, payment); err != nil {
+        if errors.Is(err,ErrPaymentInProgress){return nil,ErrPaymentInProgress}
 		rollbackErr := s.paymentRepo.Transaction(func(tx *gorm.DB) error {
-			paymentRepo := s.paymentRepo.WithTx(tx)
-			payment.Status = constants.PaymentStatusFailed
-			payment.UpdatedAt = time.Now()
-			if updateErr := paymentRepo.Update(payment); updateErr != nil {
-				return updateErr
-			}
-			if s.walletSvc == nil {
-				return nil
-			}
-			preloaded, findErr := s.orderRepo.WithTx(tx).GetByIDForUpdate(order.ID)
-			if findErr != nil {
-				return findErr
-			}
-			if preloaded == nil {
-				return ErrOrderNotFound
-			}
-			lockedOrder := *preloaded
+            // Preserve a callback that won while the provider was in flight.
+            // Keep lock order consistent with the payment creation transaction.
+            preloaded,findErr:=s.orderRepo.WithTx(tx).GetByIDForUpdate(order.ID)
+            if findErr!=nil{return findErr}
+            if preloaded==nil{return ErrOrderNotFound}
+            lockedOrder:=*preloaded
+            paymentRepo:=s.paymentRepo.WithTx(tx)
+            current,findErr:=paymentRepo.GetByIDForUpdate(payment.ID)
+            if findErr!=nil{return findErr}
+            if current==nil{return ErrPaymentNotFound}
+            if current.Status!=constants.PaymentStatusInitiated||lockedOrder.Status!=constants.OrderStatusPendingPayment{return nil}
+            current.Status=constants.PaymentStatusFailed
+            current.UpdatedAt=time.Now()
+            if updateErr:=paymentRepo.Update(current);updateErr!=nil{return updateErr}
+            if s.walletSvc==nil{return nil}
 			_, refundErr := s.walletSvc.ReleaseOrderBalance(tx, &lockedOrder, constants.WalletTxnTypeOrderRefund, "在线支付创建失败，退回余额")
 			return refundErr
 		})
@@ -613,19 +619,25 @@ func (s *PaymentService) CreateWalletRechargePayment(input CreateWalletRechargeP
 		ReturnBizType:    "recharge",
 		ReturnBusinessNo: recharge.RechargeNo,
 	}, virtualOrder, channel, payment); err != nil {
+        if errors.Is(err,ErrPaymentInProgress){
+            if s.queueClient!=nil{
+                delay:=time.Duration(s.resolveExpireMinutes())*time.Minute
+                if queueErr:=s.queueClient.EnqueueWalletRechargeExpire(queue.WalletRechargeExpirePayload{PaymentID:payment.ID},delay);queueErr!=nil{logger.Errorw("wallet_recharge_uncertain_expire_enqueue_failed","payment_id",payment.ID)}
+            }
+            return nil,ErrPaymentInProgress
+        }
 		_ = s.paymentRepo.Transaction(func(tx *gorm.DB) error {
 			rechargeRepo := s.walletRepo.WithTx(tx)
 			paymentRepo := s.paymentRepo.WithTx(tx)
-			failedAt := time.Now()
-			payment.Status = constants.PaymentStatusFailed
-			payment.UpdatedAt = failedAt
-			if updateErr := paymentRepo.Update(payment); updateErr != nil {
-				return updateErr
-			}
+            current,lockErr:=paymentRepo.GetByIDForUpdate(payment.ID)
+            if lockErr!=nil{return lockErr}
+            if current==nil{return ErrPaymentNotFound}
 			lockedRecharge, getErr := rechargeRepo.GetRechargeOrderByPaymentIDForUpdate(payment.ID)
-			if getErr != nil || lockedRecharge == nil {
-				return getErr
-			}
+			if getErr != nil || lockedRecharge == nil {return getErr}
+            if current.Status!=constants.PaymentStatusInitiated||lockedRecharge.Status!=constants.WalletRechargeStatusPending{return nil}
+            failedAt:=time.Now()
+            current.Status=constants.PaymentStatusFailed;current.UpdatedAt=failedAt
+            if updateErr:=paymentRepo.Update(current);updateErr!=nil{return updateErr}
 			lockedRecharge.Status = constants.WalletRechargeStatusFailed
 			lockedRecharge.UpdatedAt = failedAt
 			return rechargeRepo.UpdateRechargeOrder(lockedRecharge)
@@ -643,26 +655,8 @@ func (s *PaymentService) CreateWalletRechargePayment(input CreateWalletRechargeP
 				"delay_minutes", int(delay/time.Minute),
 				"error", err,
 			)
-			_ = s.paymentRepo.Transaction(func(tx *gorm.DB) error {
-				rechargeRepo := s.walletRepo.WithTx(tx)
-				paymentRepo := s.paymentRepo.WithTx(tx)
-				failedAt := time.Now()
-				payment.Status = constants.PaymentStatusFailed
-				payment.UpdatedAt = failedAt
-				if updateErr := paymentRepo.Update(payment); updateErr != nil {
-					return updateErr
-				}
-				lockedRecharge, getErr := rechargeRepo.GetRechargeOrderByPaymentIDForUpdate(payment.ID)
-				if getErr != nil || lockedRecharge == nil {
-					return getErr
-				}
-				if lockedRecharge.Status == constants.WalletRechargeStatusSuccess {
-					return nil
-				}
-				lockedRecharge.Status = constants.WalletRechargeStatusFailed
-				lockedRecharge.UpdatedAt = failedAt
-				return rechargeRepo.UpdateRechargeOrder(lockedRecharge)
-			})
+            // The external provider already accepted this attempt. Keep its
+            // durable receipt for reconciliation rather than marking failed.
 			return nil, ErrQueueUnavailable
 		}
 	}

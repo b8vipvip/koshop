@@ -229,6 +229,7 @@ var paymentProviderGatewayErrorRules = []mappedHandlerError{
 var paymentCreateErrorRules = concatMappedHandlerErrors(
 	[]mappedHandlerError{
 		{target: service.ErrPaymentInvalid, code: response.CodeBadRequest, key: "error.payment_invalid"},
+        {target:service.ErrPaymentInProgress,code:409,key:"error.payment_in_progress"},
 		{target: service.ErrOrderNotFound, code: response.CodeNotFound, key: "error.order_not_found"},
 		{target: service.ErrOrderStatusInvalid, code: response.CodeBadRequest, key: "error.order_status_invalid"},
 		{target: service.ErrPaymentChannelNotFound, code: response.CodeNotFound, key: "error.payment_channel_not_found"},

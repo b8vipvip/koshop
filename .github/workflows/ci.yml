@@ -390,6 +390,20 @@ jobs:
           KOSHOP_TEST_POSTGRES_DSN: postgres://koshop_ci:koshop_ci_synthetic_only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/koshop_ci_ephemeral?sslmode=disable
         run: go test -count=1 -v -run '^TestCI(PostgresReserveSendSingleWinner|PostgresMemberRankSingleWinner|PostgresAdminDeleteKeepsAccount|PostgresOAuthMoveSingleBinding|PostgresEmailVerifyClaimSingleWinner|PostgresOAuthCreateSingleBinding|PostgresChannelTelemetryAndRotation)$' ./internal/repository
 
+      - name: Verify generation-scoped enrollment budget against Redis
+        working-directory: third_party/dujiao-next/api
+        env:
+          KOSHOP_TEST_REDIS_ADDR: 127.0.0.1:${{ job.services.redis.ports[6379] }}
+        run: go test -count=1 -v -run '^TestTOTPEnrollmentAttemptBudgetRedis$' ./internal/service
+
+      - name: Verify two-instance authorization and measure isolated PostgreSQL policy snapshots
+        working-directory: third_party/dujiao-next/api
+        env:
+          KOSHOP_TEST_POSTGRES_DSN: postgres://koshop_ci:koshop_ci_synthetic_only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/koshop_ci_ephemeral?sslmode=disable
+        run: |
+          go test -count=1 -v -run '^TestCIPostgresPolicy(RevocationAcrossInstances|SnapshotConcurrentReaders)$' ./internal/authz
+          go test -count=1 -v -run '^TestAuthorityPolicySnapshotWithConcurrentReaders$' ./internal/authz
+
       - name: Run API tests
         working-directory: third_party/dujiao-next/api
         env:
