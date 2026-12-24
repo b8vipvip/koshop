@@ -99,11 +99,11 @@ function fixture({ firstSession = true, secondSession = true, compress = async f
     latestPublicChatMessageId: messages => Math.max(0, ...messages.map(m => Number(m.id))),
     localStorage,
     sessionStorage,
-    window: { localStorage, location: { search: '' }, setInterval: () => 1, removeEventListener: () => {},
+    window: { localStorage, location: { search: '' }, setInterval: () => 1, addEventListener: () => {}, removeEventListener: () => {},
       setTimeout: (callback,delay)=>{const id=++timerSeq;timeouts.set(id,{callback,delay});return id},
       clearTimeout: id=>timeouts.delete(id) },
     location: { search: '' },
-    document: { hidden: false, body: { style: {} } },
+    document: { hidden: false, body: { style: { overflow: '' } } },
     fetch: async (url, options) => {
       const call = { action: url.pathname.split('/').at(-1), chat: url.searchParams.get('id'), requestId: url.searchParams.get('requestId'), body: options.body, signal: options.signal, queryHash:url.searchParams.get('hash'),afterId:url.searchParams.get('after_id'),beforeId:url.searchParams.get('before_id'),page:url.searchParams.get('page'),limit:url.searchParams.get('limit'),sessionHeader:new Headers(options.headers).get('X-Koshop-Chat-Session'),accountAuth:new Headers(options.headers).get('Authorization'),pendingProtocol:new Headers(options.headers).get('X-Koshop-Chat-Pending-Protocol'),redirect:options.redirect }
       if(call.action==='context'&&url.searchParams.get('identity_only')==='1'){
@@ -132,14 +132,14 @@ function fixture({ firstSession = true, secondSession = true, compress = async f
     },
   }
   const component = new Function(...Object.keys(deps), stripTypeScriptTypes(script) +
-    '\nreturn { tools, context, loadContext, session, draft, isComposing, sendingUpload, sendingCard, sending, messages, status, upload, send, sendCard, picker, choices, openPicker, loadMoreOrderChoices, nextOrderPickerPage, loadingOrderPickerPage, load, loadOlderMessages, hasOlderMessages, getCursor:()=>messageCursor, reconcilePendingRequests, more, emoji, close, start, uncertainTextSessionNotice, confirmUncertainTextRetry }')(...Object.values(deps))
+    '\nreturn { tools, context, loadContext, session, draft, isComposing, sendingUpload, sendingCard, sending, messages, status, upload, send, sendCard, picker, choices, openPicker, loadMoreOrderChoices, nextOrderPickerPage, loadingOrderPickerPage, load, loadOlderMessages, hasOlderMessages, getCursor:()=>messageCursor, reconcilePendingRequests, more, emoji, open, show, close, start, uncertainTextSessionNotice, confirmUncertainTextRetry }')(...Object.values(deps))
   function switchAccount(id = 202) {
     auth.user = { id }
     auth.token = 'fixture-token-b'
     onIdentityChange()
   }
   function switchToken(token) {auth.token=token;onIdentityChange()}
-  return { ...component, auth, switchAccount, switchToken, calls, verificationCalls, allocated, cleared, localStorage, sessionStorage, timeouts,
+  return { ...component, document:deps.document, auth, switchAccount, switchToken, calls, verificationCalls, allocated, cleared, localStorage, sessionStorage, timeouts,
     fireTimeout:delay=>{const item=[...timeouts.values()].find(x=>x.delay===delay);assert.ok(item,'expected bounded request timer: '+delay);item.callback()} }
 }
 
@@ -1265,4 +1265,39 @@ test('obsolete context flight cannot release or overwrite the new account flight
  assert.deepEqual(await Promise.all([second,third,fourth]),[true,true,true])
  assert.equal(f.calls.filter(c=>c.chat==='2').length,1)
  assert.equal(f.context.value.product.title,'new fixture')
+})
+
+
+test('repeated open owns only one body scroll lock and one start lifecycle', async () => {
+  const context = deferred()
+  const f = fixture({reply: call => call.action==='context'?context.promise:call.action==='messages'?historyPage([]):{ok:true}})
+  f.document.body.style.overflow='auto'
+  f.show()
+  await waitForDispatch(f,'context')
+  f.show()
+  assert.equal(f.open.value,true)
+  assert.equal(f.document.body.style.overflow,'hidden')
+  f.close()
+  assert.equal(f.document.body.style.overflow,'auto','duplicate open must restore the original body scroll policy')
+  assert.equal(f.open.value,false)
+  context.resolve({ok:true})
+  await Promise.resolve()
+  f.document.body.style.overflow='scroll'
+  f.close()
+  assert.equal(f.document.body.style.overflow,'scroll','repeated close must not replace another body policy')
+  f.show()
+  assert.equal(f.document.body.style.overflow,'hidden')
+  f.close()
+  assert.equal(f.document.body.style.overflow,'scroll','reopen must acquire the current body policy')
+  f.show()
+  f.document.body.style.overflow='clip'
+  f.close()
+  assert.equal(f.document.body.style.overflow,'clip','release must not overwrite an explicit later body policy')
+})
+
+test('closing an overlay that never acquired the body lock leaves the page policy untouched', () => {
+  const f=fixture()
+  f.document.body.style.overflow='clip'
+  f.close()
+  assert.equal(f.document.body.style.overflow,'clip')
 })
