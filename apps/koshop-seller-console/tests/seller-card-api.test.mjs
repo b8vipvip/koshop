@@ -79,3 +79,14 @@ test('actual order card route binds server-derived registered and guest proof, n
     assert.equal(card.amount,({0:'0.00','000.00':'0.00','2.1':'2.10','999999999999999999.99':'999999999999999999.99'})[amount])
   }
 })
+
+test('seller product card retains native decimal(20,2) price and rejects ambiguous money', () => {
+  const raw={id:9,is_active:true,title:'fixture',price_amount:'0.00'}
+  for(const [amount,expected] of [['999999999999999999.99','999999999999999999.99'],['90071992547409.91','90071992547409.91'],['00012.5','12.50'],[12.5,'12.50'],[0,'0.00']]){
+    assert.equal(buildVerifiedSellerCatalogCard({productId:'9'},{...raw,price_amount:amount})?.price,expected)
+  }
+  assert.equal(buildVerifiedSellerCatalogCard({productId:'9'},{...raw,price_amount:null,price:'1.00'}),null)
+  for(const price of ['1e309','1e2','3.141','1000000000000000000.00','\u002d0.01',true,NaN,Infinity,1e13,1.234]){
+    assert.equal(buildVerifiedSellerCatalogCard({productId:'9'},{...raw,price_amount:price}),null)
+  }
+})

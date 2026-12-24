@@ -19,11 +19,17 @@ function titleOf(value) {
   }
   return Object.values(value).find(v=>typeof v==='string'&&v.trim())?.trim() ?? ''
 }
-function validPrice(value) {
-  if (typeof value !== 'number' && typeof value !== 'string') return false
-  if (typeof value === 'string' && !/^\d+(?:\.\d+)?$/.test(value.trim())) return false
-  const numeric=Number(value)
-  return Number.isFinite(numeric)&&numeric>=0&&Number.isSafeInteger(Math.round(numeric*100))
+function exactPrice(value) {
+  // Native Money is a decimal(20,2) string. Preserve cents without converting
+  // to a floating-point number; only retain unambiguous legacy numeric values.
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value) || value < 0 || value > 1e12) return null
+    value=String(value)
+  }
+  if (typeof value !== 'string') return null
+  const match=/^(\d{1,18})(?:\.(\d{1,2}))?$/.exec(value.trim())
+  if (!match) return null
+  return match[1].replace(/^0+(?=\d)/,'')+'.'+(match[2]??'').padEnd(2,'0')
 }
 function safeCover(value) {
   if (typeof value !== 'string') return ''
@@ -41,8 +47,8 @@ export function buildVerifiedSellerCatalogCard(payload, raw) {
   if (!id || id!==sellerCatalogId(Object.hasOwn(raw,'id')?raw.id:raw.ID)) return null
   if (!Object.hasOwn(raw,'is_active') || !isExplicitlyActive(raw.is_active)) return null
   const title=titleOf(raw.title??raw.name??raw.goods_name??raw.product_name)
-  const price=raw.price_amount??raw.price??raw.amount??raw.sale_price
-  if (!title || !validPrice(price)) return null
+  const price=exactPrice(Object.hasOwn(raw,'price_amount')?raw.price_amount:raw.price??raw.amount??raw.sale_price)
+  if (!title || price===null) return null
   const normalized=normalizeProduct(raw)
-  return buildVerifiedProductCard({productId:id},{...normalized,id,title,price:Number(price).toFixed(2),cover:safeCover(normalized.cover)})
+  return buildVerifiedProductCard({productId:id},{...normalized,id,title,price,cover:safeCover(normalized.cover)})
 }
