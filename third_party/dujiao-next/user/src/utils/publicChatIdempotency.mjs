@@ -20,7 +20,6 @@ function validPendingRecord(record, now = Date.now()) {
     && typeof record.requestId === 'string' && record.requestId
     && typeof record.signature === 'string' && record.signature
     && Number.isFinite(Number(record.createdAt))
-    && now >= Number(record.createdAt)
     && now - Number(record.createdAt) <= MAX_PENDING_AGE_MS)
 }
 
@@ -102,7 +101,16 @@ export function readPendingPublicChatRequest(storage, chatId, kind, payload, now
 export function getPendingPublicChatRequest(storage, chatId, kind, payload, createId, now = Date.now()) {
   const signature = payloadFingerprint(payload)
   const existing = readPendingPublicChatRequest(storage, chatId, kind, payload, now)
-  if (existing) return { key: existing.key, requestId: existing.requestId }
+  if (existing) {
+    // A clock rollback does not prove that the previous send failed. Retain
+    // its ID for status reconciliation and do not issue another send yet.
+    if (now < Number(existing.createdAt)) {
+      const error = new Error('系统时间发生回退，上一条发送尚未确认，请校准时间或等待发送结果后重试。')
+      error.code = 'IDEMPOTENCY_STORAGE_UNAVAILABLE'
+      throw error
+    }
+    return { key: existing.key, requestId: existing.requestId }
+  }
 
   const key = publicChatPendingKey(chatId, kind, signature)
   const requestId = createId()
