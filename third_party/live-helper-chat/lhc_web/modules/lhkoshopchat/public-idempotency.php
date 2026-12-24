@@ -51,6 +51,25 @@ function koshopPublicIdempotencyMissingTable(Throwable $e) {
         || stripos($e->getMessage(), 'no such table') !== false;
 }
 
+
+
+/** Accept only canonical positive database message IDs without coercion. */
+function koshopPublicLedgerMessageId($value) {
+    if (is_int($value)) return $value > 0 ? (string)$value : null;
+    if (!is_string($value) || !preg_match('/^[1-9][0-9]*$/D',$value)) return null;
+    $max=(string)PHP_INT_MAX;
+    return strlen($value)>strlen($max)||(strlen($value)===strlen($max)&&strcmp($value,$max)>0) ? null : $value;
+}
+function koshopPublicLedgerResponseId($response) {
+    if (!is_array($response) || ($response['ok']??null)!==true || !is_array($response['message']??null)) return null;
+    return koshopPublicLedgerMessageId($response['message']['id']??null);
+}
+function koshopPublicLedgerStoredResponse($record) {
+    $response=json_decode($record['response_json'],true,512,JSON_BIGINT_AS_STRING);
+    $expected=koshopPublicLedgerMessageId($record['message_id']??null);
+    if ($expected===null || koshopPublicLedgerResponseId($response)!==$expected) return null;
+    return $response;
+}
 function koshopPublicIdempotencyStatus(PDO $db, $chatId, $kind, $requestId, $sessionHash = null) {
     $action = koshopPublicIdempotencyAction($kind);
     $requestId = koshopPublicRequireIdempotencyKey($requestId);
@@ -91,8 +110,8 @@ function koshopPublicIdempotencyStatus(PDO $db, $chatId, $kind, $requestId, $ses
     if (!is_string($record['response_json']) || $record['response_json'] === '') {
         return array('status' => 'processing');
     }
-    $response = json_decode($record['response_json'], true);
-    if (!is_array($response) || empty($response['ok']) || empty($response['message']['id'])) {
+    $response = koshopPublicLedgerStoredResponse($record);
+    if ($response === null) {
         throw new RuntimeException('Stored public message idempotency response is invalid');
     }
     return array('status' => 'committed', 'message' => $response['message']);
@@ -158,8 +177,8 @@ function koshopPublicIdempotencyExecuteInTransaction(PDO $db, $chatId, $kind, $r
             if (!is_string($existing['response_json']) || $existing['response_json'] === '') {
                 throw new KoshopPublicIdempotencyException(409, '相同发送请求仍在处理中，请稍后查询发送结果。');
             }
-            $cached = json_decode($existing['response_json'], true);
-            if (!is_array($cached) || empty($cached['ok']) || empty($cached['message']['id'])) {
+            $cached = koshopPublicLedgerStoredResponse($existing);
+            if ($cached === null) {
                 throw new RuntimeException('Stored public message idempotency response is invalid');
             }
             $cached['idempotentReplay'] = true;
@@ -167,7 +186,8 @@ function koshopPublicIdempotencyExecuteInTransaction(PDO $db, $chatId, $kind, $r
         }
 
         $response = $createResponse();
-        if (!is_array($response) || empty($response['ok']) || empty($response['message']['id'])) {
+        $messageId = koshopPublicLedgerResponseId($response);
+        if ($messageId === null) {
             throw new RuntimeException('Public message creation did not return a persisted message');
         }
         $responseJson = json_encode($response, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
@@ -175,7 +195,7 @@ function koshopPublicIdempotencyExecuteInTransaction(PDO $db, $chatId, $kind, $r
             'UPDATE lh_koshop_message_idempotency SET message_id = ?, response_json = ?, updated_at = ? ' .
             'WHERE chat_id = ? AND action = ? AND request_id = ?'
         );
-        $update->execute(array((int)$response['message']['id'], $responseJson, time(), (int)$chatId, $action, $requestId));
+        $update->execute(array((int)$messageId, $responseJson, time(), (int)$chatId, $action, $requestId));
         if ($update->rowCount() !== 1) throw new RuntimeException('Could not persist public message idempotency response');
         return $response;
     } catch (Throwable $e) {
