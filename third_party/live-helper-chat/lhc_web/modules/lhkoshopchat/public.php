@@ -390,4 +390,14 @@ if($action==='messages'){
         'nextAfterId'=>$lastId
     )));
 }}
-catch(Throwable $e){error_log('koshop public chat: '.$e->getMessage());$isIdempotencyError=$e instanceof KoshopPublicIdempotencyException;$status=$isIdempotencyError?$e->httpStatus:500;$message=$isIdempotencyError?$e->getMessage():'客服服务暂时不可用';pout(array('ok'=>false,'message'=>$message),$status);}pout(array('ok'=>false,'message'=>'接口不存在'),404);
+catch(Throwable $e){
+    // Known business failures already carry safe, controlled HTTP/JSON
+    // outcomes. Unexpected provider/storage errors can include private
+    // payloads, SQL values or credentials, so never log raw exception text.
+    if($e instanceof KoshopPublicIdempotencyException){
+        pout(array('ok'=>false,'message'=>$e->getMessage()),$e->httpStatus);
+    }
+    error_log('[koshopchat] Unexpected public chat API failure');
+    pout(array('ok'=>false,'message'=>'客服服务暂时不可用'),500);
+}
+pout(array('ok'=>false,'message'=>'接口不存在'),404);
