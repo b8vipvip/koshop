@@ -14,7 +14,7 @@ Do not create a release tag until every production gate below has evidence attac
 - [ ] Production database backup is complete and restore has been rehearsed.
 - [ ] LHC database updater reports no pending required migrations or blocking index conflicts; stored DB_VERSION is 358. Capture the [read-only schema evidence](deploy/LHC_SCHEMA_ACCEPTANCE.md) from the actual authorized runtime.
 - [ ] Idempotency ledger has the exact unique key `(chat_id, action, request_id)`; media manifest and unread cache tables/indexes match the deployment guide.
-- [ ] PHP-FPM and CLI use the intended same LHC database; PHP-FPM and media reconciliation CLI resolve the upload directory to the same real path and mount.
+- [ ] PHP-FPM and CLI use the intended same LHC database; PHP-FPM and media reconciliation CLI resolve the upload directory to the same real path and mount. Capture the [read-only mount comparison](deploy/LHC_SCHEMA_ACCEPTANCE.md#compare-actual-upload-directory-and-mount) independently in both runtimes.
 - [ ] Real shop text, card, image and video sends pass; a committed send with a lost HTTP response retries using the same request ID and produces exactly one message.
 - [ ] Media reconciliation has been manually exercised with a controlled stale fixture; attached and recent media remain intact. The timer stays disabled until manual verification passes.
 - [ ] 8- and 16-session seller polling has been measured through the real BFF/PHP-FPM/LHC ORM path. Record end-to-end P50/P95/P99, errors/timeouts, SQL count, cache refreshes and lock waits. Use the [bounded seller HTTP acceptance harness](deploy/SELLER_HTTP_ACCEPTANCE.md) in the explicitly authorized test environment; record server-side metrics separately.
