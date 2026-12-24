@@ -2,6 +2,12 @@
 class erLhcoreClassModelChat {
     public const STATUS_CLOSED_CHAT = 2;
     public const STATUS_OPERATORS_CHAT = 4;
+    public static bool $fetchFault=false;
+    public static $fixtureRow=null;
+    public static function fetch($id,$useCache=true,$throwException=false){
+        if(self::$fetchFault){if($throwException)throw new RuntimeException('native chat storage fixture unavailable');return false;}
+        return self::$fixtureRow??false;
+    }
 }
 class OperatorFixtureUser {
     public int $id;
@@ -21,7 +27,9 @@ class OperatorFixtureUser {
 class erLhcoreClassModelUser {
     public static array $users = array();
     public static array $cached=array(),$fetchModes=array();
-    public static function fetch($id,$useCache=true) {
+    public static bool $fetchFault=false;
+    public static function fetch($id,$useCache=true,$throwException=false) {
+        if(self::$fetchFault){if($throwException)throw new RuntimeException('fixture native storage unavailable');return false;}
         self::$fetchModes[]=[$id,$useCache];
         if($useCache&&isset(self::$cached[$id]))return self::$cached[$id];
         $user=isset(self::$users[$id])?clone self::$users[$id]:null;
@@ -114,7 +122,9 @@ operatorAccessCheck(count($visible) === 1 && (int)$visible[0]->user_id === 10, '
 
 $apiSource = file_get_contents(dirname(__DIR__, 3) . '/third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/api.php');
 operatorAccessCheck(is_string($apiSource) && strpos($apiSource, "require_once __DIR__ . '/operator-access.php';") !== false, 'The chat API must load the operator policy.');
-operatorAccessCheck(strpos($apiSource, 'if (!$c || !koshopOperatorCanReadChat($c, $operatorId))') < strpos($apiSource, "if (" . '$action' . " === 'send-status'"), 'Missing and unauthorized conversation IDs must share a fail-closed response before every action.');
+operatorAccessCheck(strpos($apiSource, 'if(!$c||!koshopSellerFreshReadAuthority($c,$operatorId))')!==false
+    &&strpos($apiSource, 'if(!$c||!koshopSellerFreshReadAuthority($c,$operatorId))') < strpos($apiSource, "if (" . '$action' . " === 'send-status'")
+    &&strpos($apiSource,'erLhcoreClassModelChat::fetch($id,false,true)')!==false,'Mutation and status entry must distinguish storage failure before the hidden conversation response.');
 operatorAccessCheck(strpos($apiSource, 'koshopOperatorCanWriteChat($c, $operatorId)') !== false, 'Write actions must require write permission.');
 operatorAccessCheck(strpos($apiSource, 'koshopFilterChatsForOperator($candidateChats, $operatorId)') !== false, 'Inbox results must be filtered before serialization.');
 operatorAccessCheck(strpos($apiSource, 'koshopFilterChatsForOperator($batch, $operatorId)') !== false, 'Unread aggregates must exclude unauthorized conversations.');
@@ -367,6 +377,20 @@ class SellerAuthorizationFaultStatement extends PDOStatement{
     }
 }
 
+class CapturedSellerEntry extends RuntimeException {
+    public function __construct(public int $status){parent::__construct('captured seller authority entry');}
+}
+function out($payload,$status=200){throw new CapturedSellerEntry((int)$status);}
+function strictSellerEntryFixture($operatorId){
+    global $apiSource;
+    $start=strpos($apiSource,'$c = erLhcoreClassModelChat::fetch($id);');
+    $end=strpos($apiSource,"if (\$action === 'send-status'",$start);
+    operatorAccessCheck($start!==false&&$end>$start,'Actual seller mutation/status authority entry exists');
+    $action='send-status';$id=7;$_SERVER['REQUEST_METHOD']='GET';
+    try{eval(substr($apiSource,$start,$end-$start));return 200;}
+    catch(CapturedSellerEntry $e){return $e->status;}
+    catch(KoshopIdempotencyException $e){return $e->httpStatus;}
+}
 function verifyOperatorAuthFault(SellerAuthorizationFaultDb $authDb,$operatorId){
 ezcDbInstance::$connection=$authDb;
 $driver=$authDb->getAttribute(PDO::ATTR_DRIVER_NAME);
@@ -392,6 +416,34 @@ foreach(['execute-false','fetch-error','prepare-false'] as $fault){
 $authDb->fault='';$authDb->beginTransaction();
 try{koshopSellerReplyAuthorizer($chat,$operatorId)($authDb);operatorAccessCheck($chat->refreshed,'Authorized retry refreshes current chat');}
 finally{$authDb->rollBack();}
+$authDb->exec('CREATE TEMPORARY TABLE lh_koshop_message_idempotency(chat_id INTEGER,action VARCHAR(16),request_id VARCHAR(128),message_id INTEGER,response_json TEXT)'.($driver==='mysql'?' ENGINE=InnoDB':''));
+$authDb->exec('CREATE TEMPORARY TABLE lh_msg(id INTEGER PRIMARY KEY,chat_id INTEGER,user_id INTEGER)'.($driver==='mysql'?' ENGINE=InnoDB':''));
+$authDb->prepare('INSERT INTO lh_msg VALUES(77,7,?)')->execute([$operatorId]);
+$key='committed-fault-fixture-key';
+$authDb->prepare('INSERT INTO lh_koshop_message_idempotency VALUES(?,?,?,?,?)')->execute([7,'text',$key,77,'{"ok":true,"message":{"id":77,"content":"fixture"}}']);
+foreach(['department-fetch-error','native-user-fetch-error'] as $fault){
+    $authDb->fault=$fault;erLhcoreClassModelUser::$fetchFault=$fault==='native-user-fetch-error';
+    try{
+        try{koshopGetSellerReplyStatus(7,'text',$key,$operatorId);throw new RuntimeException('Unverified current authority revealed status');}
+        catch(KoshopIdempotencyException $e){operatorAccessCheck($e->httpStatus===503,'Unavailable current authority cannot become a definitive 404/403 send status');}
+        $authDb->beginTransaction();$chat->refreshed=false;
+        try{koshopSellerReplyAuthorizer($chat,$operatorId)($authDb);throw new RuntimeException('Unverified current authority granted reply');}
+        catch(KoshopIdempotencyException $e){operatorAccessCheck($e->httpStatus===503&&!$chat->refreshed,'Unavailable current authority must not acknowledge a definite send denial');}
+        finally{$authDb->rollBack();}
+    }finally{erLhcoreClassModelUser::$fetchFault=false;$authDb->fault='';}
+    operatorAccessCheck(koshopGetSellerReplyStatus(7,'text',$key,$operatorId)['status']==='committed','Verified recovery must reconcile original committed token');
+}
+erLhcoreClassModelChat::$fixtureRow=(object)$authDb->query('SELECT * FROM lh_chat WHERE id=7')->fetch(PDO::FETCH_ASSOC);
+erLhcoreClassModelChat::$fetchFault=true;
+operatorAccessCheck(strictSellerEntryFixture($operatorId)===503,'Native nonthrowing chat fetch must not mask storage failure as definite 404 at status entry');
+erLhcoreClassModelChat::$fetchFault=false;
+operatorAccessCheck(strictSellerEntryFixture($operatorId)===200,'Verified current status entry recovers after storage is available');
+$authDb->fault='department-fetch-error';
+operatorAccessCheck(strictSellerEntryFixture($operatorId)===503,'Entry permission failure remains unavailable before loading send result');
+$authDb->fault='';
+erLhcoreClassModelChat::$fixtureRow=null;
+operatorAccessCheck(strictSellerEntryFixture($operatorId)===404,'Confirmed absent chat remains hidden as 404');
+echo 'PASS current role/department storage faults retain uncertain seller outcome ('.$driver.").\n";
 echo 'PASS failed department fetch remains fail-closed and seller authorization storage unavailable ('.$driver.").\n";
 }
 verifyOperatorAuthFault(new SellerAuthorizationFaultDb(),901);
