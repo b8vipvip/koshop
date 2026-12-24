@@ -70,6 +70,24 @@ try {
     mediaReconcileCheck($missingTableFailed, 'Missing manifest table must fail the upload registration');
     mediaReconcileCheck(count(glob($dir . '/.koshop-media-*.guard') ?: array()) === 0, 'Failed manifest preparation must remove its guard file');
 
+    // Load the actual registration implementation into an isolated namespace,
+    // allowing a deterministic short fwrite (e.g. filesystem capacity reached).
+    $mediaSource = file_get_contents($lhcRoot . '/modules/lhkoshopchat/media-upload-reconciliation.php');
+    eval('namespace KoshopShortGuardWrite; use \PDO; use \RuntimeException; use \Throwable; '
+        . 'function fwrite($handle, $contents) { return \fwrite($handle, substr($contents, 0, 1)); } '
+        . substr($mediaSource, strlen('<?php')));
+    $shortWriteRejected = false;
+    try {
+        \KoshopShortGuardWrite\koshopRegisterMediaUpload($db, 44, 'short-guard-write', str_repeat('f', 40) . '.jpg', null, 1000, $dir);
+    } catch (RuntimeException $e) {
+        $shortWriteRejected = strpos($e->getMessage(), 'Unable to persist media upload storage guard') !== false;
+    }
+    mediaReconcileCheck($shortWriteRejected, 'Short guard writes must fail registration');
+    mediaReconcileCheck((int)$db->query('SELECT COUNT(*) FROM lh_koshop_media_uploads')->fetchColumn() === 0,
+        'Short guard writes must not create a manifest');
+    mediaReconcileCheck(count(glob($dir . '/.koshop-media-*.guard') ?: array()) === 0,
+        'Short guard writes must remove their incomplete guard');
+
     $file = str_repeat('a', 40) . '.mp4';
     $thumb = str_repeat('b', 40) . '.jpg';
     file_put_contents($dir . '/' . $file, 'video');
@@ -128,6 +146,23 @@ try {
     mediaReconcileCheck($purgedAgain['deleted_rows'] === 0, 'No additional old attached metadata should remain in this fixture');
     mediaReconcileCheck(file_exists($dir . '/' . $recentAttachedFile), 'Recent attached media must remain');
     $db->prepare('DELETE FROM lh_koshop_media_uploads WHERE upload_id = ?')->execute(array($pendingRetainId));
+
+    // A dangling guard is not an absent guard. It must preserve metadata,
+    // even though file_exists() returns false for the symbolic link.
+    $danglingId = koshopRegisterMediaUpload($db, 44, 'attached-dangling-guard', str_repeat('8', 40) . '.jpg', null, 1000, $dir);
+    koshopMarkMediaUploadAttached($db, $danglingId, 1001);
+    $danglingPath = $dir . '/' . koshopMediaUploadGuardName($danglingId);
+    unlink($danglingPath);
+    if (!symlink($dir . '/nonexistent-target', $danglingPath)) throw new RuntimeException('Could not create dangling guard fixture');
+    $danglingPurge = koshopPurgeAttachedMediaUploadMetadata($db, $dir, 200000, 86400, 500);
+    mediaReconcileCheck($danglingPurge['failed'] === 1 && $danglingPurge['deleted_rows'] === 0,
+        'A dangling guard must block attached metadata purge');
+    mediaReconcileCheck(is_link($danglingPath) && koshopMediaUploadState($db, $danglingId) === 1,
+        'A dangling guard and its attached manifest must remain for recovery');
+    unlink($danglingPath);
+    $recoveredPurge = koshopPurgeAttachedMediaUploadMetadata($db, $dir, 200001, 86400, 500);
+    mediaReconcileCheck($recoveredPurge['deleted_rows'] === 1 && koshopMediaUploadState($db, $danglingId) === null,
+        'Resolved guard can be purged normally');
 
     // A response-path error may occur after commit while the DB is temporarily
     // unreachable. The recovery handler must preserve the attached bytes and
