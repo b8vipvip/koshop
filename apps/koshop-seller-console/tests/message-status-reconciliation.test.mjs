@@ -75,7 +75,7 @@ test('a committed card response after switching chats does not touch the new cha
   const view = fixture('card')
   const pending = view.reconcile('chat-a')
   view.route.value = { chatId: 'chat-b' }
-  view.finish({ id: 2, sender: 'seller', type: 'product_card', content: '[商品] 旧商品' })
+  view.finish({ id: 2, sender: 'seller', type: 'product_card', content: '[商品] 旧商品', card:{koshopType:'product_card',productId:'old-product'} })
   await pending
   assert.equal(view.picker.value, 'products')
   assert.deepEqual(view.choices.value, [{ id: 'new-card' }])
@@ -89,7 +89,7 @@ test('background card confirmation does not close a newly opened picker in the s
   const pending = view.reconcile('chat-a')
   view.picker.value = 'orders'
   view.choices.value = [{ id: 'new-order' }]
-  view.finish({ id: 2, sender: 'seller', type: 'product_card', content: '[商品] 旧商品' })
+  view.finish({ id: 2, sender: 'seller', type: 'product_card', content: '[商品] 旧商品', card:{koshopType:'product_card',productId:'old-product'} })
   await pending
   assert.equal(view.picker.value, 'orders')
   assert.deepEqual(view.choices.value, [{ id: 'new-order' }])
@@ -111,4 +111,16 @@ test('committed flag with invalid message does not clear the pending send or dra
     const view=fixture(),p=view.reconcile('chat-a');view.finish(message);await p
     assert.deepEqual(view.removals,[]);assert.deepEqual(view.appended,[]);assert.equal(view.draft('chat-a'),'旧回复')
   }
+})
+
+test('committed status for a different action or incomplete attachment never clears a pending ID',async()=>{
+ const text={id:1,sender:'seller',type:'text',content:'旧回复'}
+ const card={id:2,sender:'seller',type:'product_card',content:'商品',card:{koshopType:'product_card',productId:'42'}}
+ const media={id:3,sender:'seller',type:'image',content:'图片',url:'/fixture.png',fileName:'fixture.png',size:123}
+ for(const [action,message] of [['text',card],['card',text],['media',card],['card',{...card,card:null}],['media',{...media,url:''}]]){
+  const view=fixture(action),pending=view.reconcile('chat-a');view.finish(message);await pending
+  assert.equal(view.removals.length,0);assert.equal(view.appended.length,0)
+ }
+ const view=fixture('media'),pending=view.reconcile('chat-a');view.finish(media);await pending
+ assert.equal(view.removals.length,1);assert.equal(view.appended.length,1)
 })

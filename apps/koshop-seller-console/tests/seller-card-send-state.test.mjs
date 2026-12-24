@@ -51,12 +51,12 @@ test('card sends are single-flight while a request is pending', async () => {
   assert.equal(calls, 1)
   assert.equal(view.sendingCard.value, true)
 
-  pending.resolve({ ok: true, json: async () => ({ ok: true, message: { id: 901, sender: 'seller', type: 'product_card', content: '[商品] 商品 A' } }) })
+  pending.resolve({ ok: true, json: async () => ({ ok: true, message: { id: 901, sender: 'seller', type: 'product_card', content: '[商品] 商品 A', card:{koshopType:'product_card',productId:'product-1'} } }) })
   await Promise.all([first, second])
 
   assert.equal(view.sendingCard.value, false)
   assert.equal(view.picker.value, '')
-  assert.deepEqual(view.appended, [{ id: 901, sender: 'seller', type: 'product_card', content: '[商品] 商品 A' }])
+  assert.deepEqual(view.appended, [{ id: 901, sender: 'seller', type: 'product_card', content: '[商品] 商品 A', card:{koshopType:'product_card',productId:'product-1'} }])
 })
 
 test('a failed card send releases the lock and preserves the selected card picker', async () => {
@@ -91,7 +91,7 @@ test('retrying the same uncertain card send reuses its idempotency key', async (
     requestIds.push(JSON.parse(options.body).requestId)
     calls++
     if (calls === 1) throw new DOMException('aborted', 'AbortError')
-    return { ok: true, status: 200, json: async () => ({ ok: true, message: { id: 903, sender: 'seller', type: 'product_card', content: '[商品] 商品 A' } }) }
+    return { ok: true, status: 200, json: async () => ({ ok: true, message: { id: 903, sender: 'seller', type: 'product_card', content: '[商品] 商品 A', card:{koshopType:'product_card',productId:'product-1'} } }) }
   }, true)
   const item = { id: 'product-1', title: '商品 A', price: '10.00', cover: '/a.png' }
 
@@ -105,9 +105,21 @@ test('malformed card acknowledgement preserves picker and reuses pending ID', as
   const ids=[]
   const view=fixture(async (_url,options)=>{
     ids.push(JSON.parse(options.body).requestId)
-    return {ok:true,status:200,json:async()=>({ok:true,message:ids.length===1?'invalid':{id:30,sender:'seller',type:'product_card',content:'[商品]'}})}
+    return {ok:true,status:200,json:async()=>({ok:true,message:ids.length===1?'invalid':{id:30,sender:'seller',type:'product_card',content:'[商品]',card:{koshopType:'product_card',productId:'product-1'}}})}
   })
   const item={id:'product-1',title:'商品 A',price:'10.00'}
   await view.sendCard(item);assert.equal(view.picker.value,'products');assert.match(view.error.value,/结果尚未确认/)
   await view.sendCard(item);assert.equal(view.picker.value,'');assert.equal(ids[0],ids[1])
+})
+
+test('a different card identity or action cannot acknowledge the selected card',async()=>{
+ const ids=[],valid={id:30,sender:'seller',type:'product_card',content:'[商品] A',card:{koshopType:'product_card',productId:'product-1'}}
+ const acks=[{...valid,card:{koshopType:'product_card',productId:'product-2'}},{...valid,type:'order_card',card:{koshopType:'order_card',orderId:'product-1'}},{...valid,card:null},valid]
+ const view=fixture(async(_url,options)=>{ids.push(JSON.parse(options.body).requestId);return{ok:true,status:200,json:async()=>({ok:true,message:acks.shift()})}})
+ const item={id:'product-1',title:'商品 A',price:'10.00'}
+ for(let i=0;i<4;i++){
+  await view.sendCard(item)
+  if(i<3){assert.equal(view.picker.value,'products');assert.match(view.error.value,/结果尚未确认/)}
+ }
+ assert.equal(view.picker.value,'');assert.equal(view.appended.length,1);assert.equal(new Set(ids).size,1)
 })
