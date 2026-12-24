@@ -1,4 +1,6 @@
 <?php
+require_once __DIR__ . '/identity.php';
+require_once __DIR__ . '/public-money.php';
 
 /** Dujiao Admin uses HTTP status and an explicit business response code. */
 function koshopPublicDujiaoResponseData($httpCode, $raw) {
@@ -25,4 +27,29 @@ function koshopPublicDujiaoOrderOwner($order) {
     if (array_key_exists('user_id',$order)) return $order['user_id'];
     $user=$order['user']??null;
     return is_array($user)&&array_key_exists('id',$user)?$user['id']:null;
+}
+
+
+/** Exact native uint64 order ID; never round via a PHP float. */
+function koshopPublicCanonicalOrderId($value) {
+    if (!is_string($value)&&!is_int($value)) return null;
+    $id=(string)$value;
+    if (preg_match('/^[1-9][0-9]*$/D',$id)!==1||strlen($id)>20||
+        (strlen($id)===20&&strcmp($id,'18446744073709551615')>0)) return null;
+    return $id;
+}
+
+/** Share the same verified owner and exact money projection for list/detail. */
+function koshopPublicDujiaoOrderSummary($o,$uid) {
+    if (!is_array($o)||koshopPublicCanonicalIdentity(koshopPublicDujiaoOrderOwner($o))!==$uid) return null;
+    $orderId=koshopPublicCanonicalOrderId($o['id']??null);
+    if ($orderId===null) return null;
+    $item=(array)($o['items'][0]??array());
+    $title=$o['product_title']??$item['product_title']??$item['title']??'';
+    if(is_array($title))$title=$title['zh-CN']??reset($title);
+    $status=array('pending_payment'=>'待付款','paid'=>'已支付','processing'=>'待发货','pending_delivery'=>'待发货','delivered'=>'已发货','completed'=>'已完成','closed'=>'已关闭','refunded'=>'已退款');
+    return array('id'=>$orderId,'orderNo'=>is_string($o['order_no']??null)?$o['order_no']:'','productTitle'=>is_string($title)?$title:'',
+        'amount'=>koshopPublicExactMoney(array_key_exists('total_amount',$o)?$o['total_amount']:($o['amount']??null)),
+        'statusText'=>$status[strtolower(is_string($o['status']??null)?$o['status']:'')]??(is_string($o['status']??null)?$o['status']:''),
+        'createdAt'=>is_string($o['created_at']??null)?$o['created_at']:'');
 }
