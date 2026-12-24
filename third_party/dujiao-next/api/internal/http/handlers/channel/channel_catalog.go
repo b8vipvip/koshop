@@ -114,6 +114,11 @@ func normalizeChannelWholesalePrices(tiers models.WholesalePriceTiers) []channel
 
 // GetProducts GET /api/v1/channel/catalog/products?locale=zh-CN&category_id=1&page=1&page_size=5
 func (h *Handler) GetProducts(c *gin.Context) {
+    if _,ok:=channelUserIDQuery(c);!ok{
+        respondChannelError(c,400,400,"validation_error","error.bad_request",nil)
+        return
+    }
+
 	locale := c.DefaultQuery("locale", "zh-CN")
 	defaultLocale := "zh-CN"
 	categoryID := c.DefaultQuery("category_id", "")
@@ -153,9 +158,11 @@ func (h *Handler) GetProducts(c *gin.Context) {
 		user, _, err := h.UserAuthService.ResolveTelegramChannelIdentity(service.TelegramChannelIdentityInput{
 			ChannelUserID: cuid,
 		})
-		if err == nil && user != nil {
-			memberLevelID = user.MemberLevelID
-		}
+		if err != nil {
+            respondChannelIdentityServiceError(c,err)
+            return
+        }
+        if user != nil { memberLevelID = user.MemberLevelID }
 	}
 
 	type productItem struct {
@@ -226,6 +233,11 @@ func (h *Handler) GetProducts(c *gin.Context) {
 
 // GetProductDetail GET /api/v1/channel/catalog/products/:id?locale=zh-CN
 func (h *Handler) GetProductDetail(c *gin.Context) {
+    if _,ok:=channelUserIDQuery(c);!ok{
+        respondChannelError(c,400,400,"validation_error","error.bad_request",nil)
+        return
+    }
+
 	locale := c.DefaultQuery("locale", "zh-CN")
 	defaultLocale := "zh-CN"
 	id := c.Param("id")
@@ -274,9 +286,11 @@ func (h *Handler) GetProductDetail(c *gin.Context) {
 		user, _, err := h.UserAuthService.ResolveTelegramChannelIdentity(service.TelegramChannelIdentityInput{
 			ChannelUserID: cuid,
 		})
-		if err == nil && user != nil {
-			memberLevelID = user.MemberLevelID
-		}
+		if err != nil {
+            respondChannelIdentityServiceError(c,err)
+            return
+        }
+        if user != nil { memberLevelID = user.MemberLevelID }
 	}
 
 	type skuItem struct {
