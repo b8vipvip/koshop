@@ -89,13 +89,13 @@ function fixture({ firstSession = true, secondSession = true, compress = async f
     },
   }
   const component = new Function(...Object.keys(deps), stripTypeScriptTypes(script) +
-    '\nreturn { session, draft, isComposing, sendingUpload, sending, messages, status, upload, send, sendCard, picker, choices, openPicker, loadMoreOrderChoices, nextOrderPickerPage, loadingOrderPickerPage, load, loadOlderMessages, hasOlderMessages, getCursor:()=>messageCursor, reconcilePendingRequests, more, emoji, close, start, uncertainTextSessionNotice, confirmUncertainTextRetry }')(...Object.values(deps))
+    '\nreturn { tools, context, loadContext, session, draft, isComposing, sendingUpload, sending, messages, status, upload, send, sendCard, picker, choices, openPicker, loadMoreOrderChoices, nextOrderPickerPage, loadingOrderPickerPage, load, loadOlderMessages, hasOlderMessages, getCursor:()=>messageCursor, reconcilePendingRequests, more, emoji, close, start, uncertainTextSessionNotice, confirmUncertainTextRetry }')(...Object.values(deps))
   function switchAccount(id = 202) {
     auth.user = { id }
     auth.token = 'fixture-token-b'
     onIdentityChange()
   }
-  return { ...component, switchAccount, calls, allocated, cleared, localStorage, timeouts,
+  return { ...component, auth, switchAccount, calls, allocated, cleared, localStorage, timeouts,
     fireTimeout:delay=>{const item=[...timeouts.values()].find(x=>x.delay===delay);assert.ok(item,'expected bounded request timer: '+delay);item.callback()} }
 }
 
@@ -820,4 +820,31 @@ test('malformed buyer order page preserves previous choices and retry boundary',
  await f.loadMoreOrderChoices()
  assert.deepEqual(f.choices.value.map(x=>x.id),['101','102'])
  assert.equal(f.nextOrderPickerPage.value,null)
+})
+
+test('buyer order entry is not hidden by sparse legacy summary or unavailable context',async()=>{
+ const f=fixture({reply:call=>{
+   if(call.action==='context')return {ok:true,buyer:{id:'101'},hasOrders:false,orderCount:0}
+   if(call.action==='orders'&&call.page==='1')return {ok:true,page:1,nextPage:2,items:[]}
+   if(call.action==='orders'&&call.page==='2')return {ok:true,page:2,nextPage:null,items:[{id:'900',orderNo:'owned'}]}
+   return {ok:true,items:[]}
+ }})
+ await f.loadContext()
+ assert.equal(f.context.value.hasOrders,false)
+ assert.ok(f.tools.value.some(tool=>tool.name==='订单'),'A bounded summary cannot hide an authenticated buyer order picker')
+ await f.openPicker('orders')
+ assert.equal(f.nextOrderPickerPage.value,2)
+ assert.deepEqual(f.choices.value,[])
+ await f.loadMoreOrderChoices()
+ assert.deepEqual(f.choices.value.map(x=>x.id),['900'])
+ const unavailable=fixture({reply:()=>({ok:false,fixtureHttpStatus:503,message:'fixture unavailable'})})
+ await unavailable.loadContext()
+ assert.deepEqual(unavailable.context.value,{})
+ assert.ok(unavailable.tools.value.some(tool=>tool.name==='订单'))
+ f.auth.isAuthenticated=false;f.auth.user=null
+ f.context.value={hasOrders:true}
+ assert.ok(!f.tools.value.some(tool=>tool.name==='订单'),'Stale summary must not expose the order entry to guests')
+ const calls=f.calls.length
+ await f.openPicker('orders')
+ assert.equal(f.calls.length,calls,'Guest cannot issue a picker request')
 })
