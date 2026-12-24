@@ -76,6 +76,12 @@ if ($mode === 'locked-session') {
     }
     $current=koshopPublicIdempotencyStatus($db,9000,'text','buyer-locked-auth-0001','new-hash');
     if (($current['status']??null)!=='committed' || koshopPublicIdempotencyStatus($db,9000,'text','buyer-locked-auth-missing','new-hash')['status']!=='not_found') throw new RuntimeException('Current authorization status lookup failed');
+    $cached=$db->prepare("UPDATE lh_koshop_message_idempotency SET response_json=? WHERE chat_id=9000 AND request_id='buyer-locked-auth-0001'");
+    $cached->execute([json_encode(['ok'=>true,'message'=>['id'=>$current['message']['id']+1000]],JSON_THROW_ON_ERROR)]);
+    try{koshopPublicIdempotencyStatus($db,9000,'text','buyer-locked-auth-0001','new-hash');throw new RuntimeException('Corrupt status unexpectedly returned');}
+    catch(RuntimeException $e){if($e->getMessage()!=='Stored public message idempotency response is invalid')throw $e;}
+    $cached->execute([json_encode(['ok'=>true,'message'=>$current['message']],JSON_THROW_ON_ERROR)]);
+    if(koshopPublicIdempotencyStatus($db,9000,'text','buyer-locked-auth-0001','new-hash')['message']['id']!==$current['message']['id'])throw new RuntimeException('Restored buyer status failed');
     echo json_encode(['authorized'=>true]);
     exit;
 }
