@@ -176,7 +176,7 @@ test('historical scroll correction cannot move another conversation after render
   let release, notify
   const tickReached=new Promise(resolve=>notify=resolve)
   const nextTick=()=>new Promise(resolve=>{release=resolve;notify()})
-  const api=new Function('route','messages','hasOlder','loadingOlder','error','document','window','clearTimeout','fetch','mergeMessages','nextTick','scrollTo','validateSellerMessagePage','let olderController,scrollY=100,readViewGeneration=0;'+script+';return {loadOlder,cancel:()=>{readViewGeneration++;olderController?.abort();olderController=undefined;loadingOlder.value=false}}')(
+  const api=new Function('route','messages','hasOlder','loadingOlder','error','document','window','clearTimeout','fetch','mergeMessages','nextTick','scrollTo','validateSellerMessagePage','let olderController,scrollY=100,readViewGeneration=0,oldestFetchedMessageId=11;'+script+';return {loadOlder,cancel:()=>{readViewGeneration++;olderController?.abort();olderController=undefined;loadingOlder.value=false}}')(
     route,messages,hasOlder,loadingOlder,error,document,{setTimeout:()=>1},()=>{},
     async()=>({ok:true,json:async()=>({ok:true,items:[{id:10}],pagination:{mode:'older',limit:50,hasOlder:false,hasMore:false,nextBeforeId:10,nextAfterId:10}})}),
     (old,current)=>[...old,...current],nextTick,(x,y)=>scrolls.push([x,y]),validateSellerMessagePage)

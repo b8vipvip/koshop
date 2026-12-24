@@ -86,6 +86,8 @@ const loadingOlder = ref(false)
 const messageStream = ref<HTMLElement>()
 const initialLoaded = ref(false)
 const lastMessageId = ref(0)
+// Both directions use fetched page boundaries, not locally acknowledged rows.
+let oldestFetchedMessageId: number | null = null
 let timer: number | undefined
 let lastRead: any
 let readViewGeneration = 0
@@ -341,9 +343,10 @@ async function load(force = false) {
     const result = await conversationLoader.load(id)
     if (!result || !isCurrent()) return
     conversation.value = result.conversation
-    messages.value = mergeMessages([], result.messages)
-    hasOlder.value = Boolean(result.messagePagination?.hasOlder)
-    lastMessageId.value = latestMessageId(messages.value)
+    messages.value = mergeMessages(messages.value, result.messages)
+    hasOlder.value = result.messagePagination.hasOlder===true
+    oldestFetchedMessageId = result.messagePagination.nextBeforeId===null?null:Number(result.messagePagination.nextBeforeId)
+    lastMessageId.value = Number(result.messagePagination.nextAfterId)
     initialLoaded.value = true
     error.value = ''
     void presentTail(String(id), shouldScroll)
@@ -389,8 +392,8 @@ async function pollNewer() {
 
 async function loadOlder() {
   const id = route.value.chatId
-  const beforeId = Number(messages.value[0]?.id)
-  if (!id || !Number.isSafeInteger(beforeId) || beforeId<=0 || !hasOlder.value || loadingOlder.value) return
+  const beforeId=oldestFetchedMessageId
+  if (!id || beforeId===null || !Number.isSafeInteger(beforeId) || beforeId<=0 || !hasOlder.value || loadingOlder.value) return
 
   const controller = new AbortController()
   olderController = controller
@@ -413,6 +416,7 @@ async function loadOlder() {
     const page=validateSellerMessagePage(data,{mode:'older',limit:50,cursor:beforeId})
     messages.value = mergeMessages(page.items, messages.value)
     hasOlder.value = page.pagination.hasOlder===true
+    oldestFetchedMessageId=page.pagination.nextBeforeId===null?null:Number(page.pagination.nextBeforeId)
     await nextTick()
     if (!isOwner() || controller.signal.aborted) return
     const heightDelta = document.documentElement.scrollHeight - previousHeight
@@ -674,6 +678,7 @@ function open() {
   loadingOlder.value = false
   initialLoaded.value = false
   lastMessageId.value = 0
+  oldestFetchedMessageId=null
   lastRead = undefined
 
   const chatId = String(route.value.chatId || '')
