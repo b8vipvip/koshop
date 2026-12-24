@@ -24,10 +24,10 @@
         </div>
       </button>
       <div v-if="!readOnly" class="conversation-actions">
-        <button type="button" :aria-label="(c.isStarred?'取消星标':'添加星标') + '：' + (String(c.buyerName ?? '').trim() || '访客')" :title="c.isStarred?'取消星标':'添加星标'" @click.stop="$emit('toggle-star',c)">
+        <button type="button" :aria-label="(c.isStarred?'取消星标':'添加星标') + '：' + (String(c.buyerName ?? '').trim() || '访客')" :title="c.isStarred?'取消星标':'添加星标'" :disabled="flagPending?.[`${c.id}:star`] === true" :aria-busy="flagPending?.[`${c.id}:star`] === true" @click.stop="$emit('toggle-star',c)">
           <Star :fill="c.isStarred?'currentColor':'none'" :class="{marked:c.isStarred}"/>
         </button>
-        <button type="button" :aria-label="(c.isPinned?'取消置顶':'置顶会话') + '：' + (String(c.buyerName ?? '').trim() || '访客')" :title="c.isPinned?'取消置顶':'置顶会话'" @click.stop="$emit('toggle-pin',c)">
+        <button type="button" :aria-label="(c.isPinned?'取消置顶':'置顶会话') + '：' + (String(c.buyerName ?? '').trim() || '访客')" :title="c.isPinned?'取消置顶':'置顶会话'" :disabled="flagPending?.[`${c.id}:pin`] === true" :aria-busy="flagPending?.[`${c.id}:pin`] === true" @click.stop="$emit('toggle-pin',c)">
           <Pin :fill="c.isPinned?'currentColor':'none'" :class="{marked:c.isPinned}"/>
         </button>
       </div>
@@ -41,7 +41,7 @@ import { computed } from 'vue'
 import { navigate } from '../router'
 import { Pin, Star } from 'lucide-vue-next'
 
-const props = defineProps<{ items: any[]; activeId?: string | number; readOnly?: boolean }>()
+const props = defineProps<{ items: any[]; activeId?: string | number; readOnly?: boolean; flagPending?: Record<string,boolean> }>()
 const readOnly = computed(() => Boolean(props.readOnly))
 defineEmits<{
   (event: 'toggle-star', chat: any): void

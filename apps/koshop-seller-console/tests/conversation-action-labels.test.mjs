@@ -13,6 +13,7 @@ test('conversation flag buttons name their buyer and current action', async () =
     components: { Star: { render: () => null }, Pin: { render: () => null } },
     data: () => ({
       activeId: 1,
+      flagPending: {'1:star':true,'2:pin':true},
       items: [
         { id: 1, buyerName: '测试甲' },
         { id: 2, buyerName: '测试乙', isStarred: true, isPinned: true },
@@ -29,4 +30,10 @@ test('conversation flag buttons name their buyer and current action', async () =
     '添加星标：访客', '置顶会话：访客',
     '添加星标：访客', '置顶会话：访客',
   ])
+  const flags=[...html.matchAll(/<button[^>]*aria-label="([^"]+)"[^>]*>/g)]
+  for(const flag of flags){
+    const pending=['添加星标：测试甲','取消置顶：测试乙'].includes(flag[1])
+    assert.equal(flag[0].includes(' disabled'),pending)
+    assert.equal(flag[0].includes('aria-busy="true"'),pending)
+  }
 })
