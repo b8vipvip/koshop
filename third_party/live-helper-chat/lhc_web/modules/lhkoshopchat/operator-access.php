@@ -21,7 +21,11 @@ function koshopCurrentOperatorDepartments($operatorId){
     $stmt=ezcDbInstance::get()->prepare('SELECT dep_id, ro FROM lh_userdep WHERE user_id = ? ORDER BY id ASC');
     if(!$stmt||!$stmt->execute(array($operatorId)))throw new RuntimeException('Could not verify operator departments');
     $departments=array();$readOnly=array();$writable=array();
-    foreach($stmt->fetchAll(PDO::FETCH_ASSOC) as $row){
+    $rows=$stmt->fetchAll(PDO::FETCH_ASSOC);
+    // A failed fetch must never be interpreted as an empty read-only list.
+    if(!is_array($rows)||($stmt->errorCode()!==null&&$stmt->errorCode()!=='00000'))
+        throw new RuntimeException('Could not fetch current operator departments');
+    foreach($rows as $row){
         $dep=koshopOperatorNonNegativeId($row['dep_id']??null);
         $ro=koshopOperatorNonNegativeId($row['ro']??null);
         if($dep===null||!in_array($ro,array(0,1),true))throw new RuntimeException('Invalid department permission metadata');
@@ -50,9 +54,13 @@ function koshopLoadOperatorContext($operatorId,$refresh=false) {
         // Native fetch(..., false) bypasses the request's cached user model
         // and therefore its cached hasAccessTo role array as well.
         $user = erLhcoreClassModelUser::fetch($operatorId,!$refresh);
-        if (!is_object($user) || (int)($user->id ?? 0) !== $operatorId || (int)($user->disabled ?? 1) !== 0) {
+        if (!is_object($user)
+            || koshopOperatorNonNegativeId($user->id??null)!==$operatorId
+            || koshopOperatorNonNegativeId($user->disabled??null)!==0) {
             return $cache[$operatorId] = null;
         }
+        $allDepartments=koshopOperatorNonNegativeId($user->all_departments??null);
+        if($allDepartments===null)return $cache[$operatorId]=null;
         if (!method_exists($user, 'hasAccessTo')
             || !method_exists('erLhcoreClassUserDep', 'getUserDepartaments')
             || !method_exists('erLhcoreClassUserDep', 'getUserReadDepartments')) {
@@ -66,12 +74,17 @@ function koshopLoadOperatorContext($operatorId,$refresh=false) {
             $readOnlyDepartments = erLhcoreClassUserDep::getUserReadDepartments($operatorId, $cacheVersion);
         }
         if (!is_array($departments) || !is_array($readOnlyDepartments)) return $cache[$operatorId] = null;
+        // Native IDs are integers or canonical decimal strings. A damaged
+        // cached department value must not be coerced to another shop.
+        $departmentIds=array_map('koshopOperatorNonNegativeId',$departments);
+        $readOnlyIds=array_map('koshopOperatorNonNegativeId',$readOnlyDepartments);
+        if(in_array(null,$departmentIds,true)||in_array(null,$readOnlyIds,true))return $cache[$operatorId]=null;
         return $cache[$operatorId] = array(
             'id' => $operatorId,
             'user' => $user,
-            'all_departments' => (int)($user->all_departments ?? 0),
-            'departments' => array_map('intval', $departments),
-            'read_only_departments' => array_map('intval', $readOnlyDepartments),
+            'all_departments' => $allDepartments,
+            'departments' => $departmentIds,
+            'read_only_departments' => $readOnlyIds,
             'allow_open_closed' => (bool)$user->hasAccessTo('lhchat', 'allowopenclosedchats'),
             'allow_open_remote' => (bool)$user->hasAccessTo('lhchat', 'allowopenremotechat'),
         );
