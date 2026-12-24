@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
+import { buildVerifiedSellerOrderCard } from '../server/seller-order-card.mjs'
 import { buildVerifiedSellerCatalogCard, sellerCatalogId } from '../server/seller-product-card.mjs'
 import { buildVerifiedProductCard, buildVerifiedOrderCard, findOwnedOrder, verifiedOrderScope } from '../server/chat-card-policy.mjs'
 import { normalizeProduct, normalizeOrder } from '../server/dujiao-adapter.mjs'
@@ -11,7 +12,7 @@ test('seller card endpoint verifies the target chat buyer and fetches server cat
   assert.equal((server.match(/verifiedOrderScope\(ctx\)/g) || []).length, 2)
   assert.ok(server.includes("filterOwnedOrders(listOf(raw),uid,guests)"))
   assert.ok(server.includes("findOwnedOrder(listOf(raw),input.orderId,userId,guestOrderIds)"))
-  assert.ok(server.includes("buildVerifiedOrderCard(input,normalizeOrder(order))"))
+  assert.ok(server.includes("buildVerifiedSellerOrderCard(input,order)"))
   assert.ok(server.includes("paths.productDetail.replace(':id',encodeURIComponent(productId))"))
   assert.ok(server.includes("const productId=sellerCatalogId(input.productId)"))
   assert.ok(server.includes("buildVerifiedSellerCatalogCard(input,unwrap(raw))"))
@@ -54,14 +55,27 @@ test('actual order card route binds server-derived registered and guest proof, n
   const start=server.indexOf("if(input.koshopType==='order_card'){")
   const end=server.indexOf("else{const productId=",start)
   assert.ok(start>=0&&end>start)
-  const route=Object.getPrototypeOf(async function(){}).constructor('input','req','id','getChatContext','verifiedOrderScope','dujiao','paths','findOwnedOrder','listOf','buildVerifiedOrderCard','normalizeOrder','json','res','URLSearchParams','let card; '+server.slice(start,end)+';return card')
+  const route=Object.getPrototypeOf(async function(){}).constructor('input','req','id','getChatContext','verifiedOrderScope','dujiao','paths','findOwnedOrder','listOf','buildVerifiedOrderCard','normalizeOrder','buildVerifiedSellerOrderCard','json','res','URLSearchParams','let card; '+server.slice(start,end)+';return card')
   const order={id:9,user_id:42,order_no:'ORDER-9',items:[{title:'fixture'}],total_amount:'2.00',status:'paid'}
   // The exact card route is executed with isolated, synthetic upstream responses.
-  const run=(ctx,input={koshopType:'order_card',orderId:'9',koshopOrderAuthorization:{kind:'registered',userId:'999'}})=>route(input,{},'1',async()=>ctx,verifiedOrderScope,async()=>[order],{orders:'/orders'},findOwnedOrder,x=>x,buildVerifiedOrderCard,normalizeOrder,(_res,status,data)=>({status,...data}),{},URLSearchParams)
+  const run=(ctx,input={koshopType:'order_card',orderId:'9',koshopOrderAuthorization:{kind:'registered',userId:'999'}},rawOrder=order)=>route(input,{},'1',async()=>ctx,verifiedOrderScope,async()=>[rawOrder],{orders:'/orders'},findOwnedOrder,x=>x,buildVerifiedOrderCard,normalizeOrder,buildVerifiedSellerOrderCard,(_res,status,data)=>({status,...data}),{},URLSearchParams)
   const registered=await run({koshop_user_id:'42',koshop_identity_verified:'1'})
   assert.deepEqual(registered.koshopOrderAuthorization,{kind:'registered',userId:'42'})
   const guest=await run({koshop_guest_order_ids:['ORDER-9']})
   assert.deepEqual(guest.koshopOrderAuthorization,{kind:'guest',proof:'ORDER-9'})
   assert.equal((await run({koshop_user_id:'99',koshop_identity_verified:'1'})).status,403)
   assert.equal((await run({koshop_guest_order_ids:['foreign']})).status,403)
+  for(const invalid of [
+    {...order,total_amount:undefined},{...order,total_amount:null,amount:'2.00'},
+    {...order,total_amount:false},{...order,total_amount:[]},{...order,total_amount:'not money'},
+    {...order,total_amount:'2.001'},{...order,status:undefined},{...order,status:false},
+    {...order,items:[{title:{'zh-CN':true}}]},{...order,order_no:null}
+  ]){
+    const result=await run({koshop_user_id:'42',koshop_identity_verified:1},undefined,invalid)
+    assert.equal(result.status,422,'Unreliable order cannot produce a customer-visible card')
+  }
+  for(const amount of ['0','000.00','2.1','999999999999999999.99']){
+    const card=await run({koshop_user_id:'42',koshop_identity_verified:1},undefined,{...order,total_amount:amount})
+    assert.equal(card.amount,({0:'0.00','000.00':'0.00','2.1':'2.10','999999999999999999.99':'999999999999999999.99'})[amount])
+  }
 })
