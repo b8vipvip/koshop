@@ -51,16 +51,36 @@ function koshopPublicIdempotencyMissingTable(Throwable $e) {
         || stripos($e->getMessage(), 'no such table') !== false;
 }
 
-function koshopPublicIdempotencyStatus(PDO $db, $chatId, $kind, $requestId) {
+function koshopPublicIdempotencyStatus(PDO $db, $chatId, $kind, $requestId, $sessionHash = null) {
     $action = koshopPublicIdempotencyAction($kind);
     $requestId = koshopPublicRequireIdempotencyKey($requestId);
     try {
-        $stmt = $db->prepare(
-            'SELECT message_id, response_json FROM lh_koshop_message_idempotency ' .
-            'WHERE chat_id = ? AND action = ? AND request_id = ? LIMIT 1'
-        );
-        $stmt->execute(array((int)$chatId, $action, $requestId));
-        $record = $stmt->fetch(PDO::FETCH_ASSOC);
+        if ($sessionHash !== null) {
+            // In the HTTP path, authorization and ledger status come from one
+            // current DB snapshot. A rotated hash cannot see cached content
+            // (or even whether a request exists) after the entrance check.
+            $stmt = $db->prepare(
+                'SELECT c.hash AS session_hash, i.request_id AS match_request_id, i.message_id, i.response_json ' .
+                'FROM lh_chat c LEFT JOIN lh_koshop_message_idempotency i ' .
+                'ON i.chat_id = c.id AND i.action = ? AND i.request_id = ? WHERE c.id = ? LIMIT 1'
+            );
+            $stmt->execute(array($action,$requestId,(int)$chatId));
+            $record = $stmt->fetch(PDO::FETCH_ASSOC);
+            if (!is_array($record) || !is_string($sessionHash) || $sessionHash === ''
+                || !hash_equals((string)($record['session_hash'] ?? ''),$sessionHash)) {
+                throw new KoshopPublicIdempotencyException(403,'会话无效');
+            }
+            if ($record['match_request_id'] === null) return array('status'=>'not_found');
+        } else {
+            // Internal ledger verification helpers use this branch; the
+            // public route always provides the validated session hash.
+            $stmt = $db->prepare(
+                'SELECT message_id, response_json FROM lh_koshop_message_idempotency ' .
+                'WHERE chat_id = ? AND action = ? AND request_id = ? LIMIT 1'
+            );
+            $stmt->execute(array((int)$chatId, $action, $requestId));
+            $record = $stmt->fetch(PDO::FETCH_ASSOC);
+        }
     } catch (Throwable $e) {
         if (koshopPublicIdempotencyMissingTable($e)) {
             throw new KoshopPublicIdempotencyException(503, '消息发送保护尚未初始化，请先完成客服数据库升级。');
