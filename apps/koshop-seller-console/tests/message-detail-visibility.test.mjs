@@ -96,3 +96,20 @@ test('hiding the seller chat pauses polling, not an explicit send; route exit an
   assert.equal(calls.length, 3)
   assert.deepEqual(outcomes, [true, false, false])
 })
+
+test('explicit seller read sends the displayed message ID and ignores late responses', async () => {
+  const file=fs.readFileSync(new URL('../src/pages/MessageDetailPage.vue',import.meta.url),'utf8')
+  const source=stripTypeScriptTypes(file.slice(file.indexOf('async function read('),file.indexOf('async function load(')))
+  const calls=[]
+  const route={value:{chatId:'fixture'}}
+  const fetch=(url,init)=>new Promise(resolve=>calls.push({url,init,resolve}))
+  const read=new Function('readOnly','route','fetch','beginOperation', 'let lastRead;'+source+';return read')(
+    {value:false},route,fetch,()=>({controller:new AbortController(),finish(){}}))
+  const first=read('fixture',10), second=read('fixture',20)
+  assert.deepEqual(calls.map(x=>JSON.parse(x.init.body)),[{messageId:10},{messageId:20}])
+  calls[1].resolve({ok:true});await second
+  calls[0].resolve({ok:true});await first
+  await read('fixture',10)
+  await read('fixture',20)
+  assert.equal(calls.length,2,'Late response cannot regress acknowledged cursor')
+})

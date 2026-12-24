@@ -4,7 +4,7 @@ function sellerCursorCheck(bool $condition, string $message): void {
 }
 function koshopChatVariables($chat): array { return $chat->vars; }
 function koshopSafeProp($chat, $key, $default) { return $chat->$key ?? $default; }
-function koshopSaveChatVariables($chat, $vars): void { $chat->vars = $vars; $chat->updateThis(); }
+function koshopSaveChatVariables($chat, $vars, $columns=array()): void { $chat->vars = $vars; $chat->chat_variables=json_encode($vars); $chat->updateThis(); }
 
 $source = file_get_contents(dirname(__DIR__, 3) . '/third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/api.php');
 $start = strpos($source, 'function koshopMarkSellerRead(');
@@ -16,6 +16,7 @@ $chat = new class {
     public int $last_msg_id = 901;
     public int $user_status = 0;
     public array $vars = array('unrelated' => 'preserved');
+    public string $chat_variables = '{"unrelated":"preserved"}';
     public int $updates = 0;
     public function updateThis(): void { $this->updates++; }
 };
@@ -25,6 +26,11 @@ sellerCursorCheck(($chat->vars['koshop_seller_read_message_id'] ?? 0) === 901,
     'Seller read cursor must advance through the newly sent seller message.');
 sellerCursorCheck(($chat->vars['koshop_seller_read_at'] ?? 0) > 0, 'Legacy timestamp cursor must also advance.');
 sellerCursorCheck(($chat->vars['unrelated'] ?? null) === 'preserved', 'Unrelated chat variables must remain intact.');
+
+$chat->user_status=0;
+koshopMarkSellerRead($chat, 800, false);
+sellerCursorCheck($chat->vars['koshop_seller_read_message_id'] === 901 && $chat->user_status === 0,
+    'Late visible cursor must not regress or mark newer messages read.');
 
 $sendStart = strpos($source, "if (\$action === 'messages' && \$_SERVER['REQUEST_METHOD'] === 'POST')");
 $sendEnd = strpos($source, 'if ($action === ' . "'messages')", $sendStart + 1);

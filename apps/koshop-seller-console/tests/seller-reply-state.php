@@ -4,7 +4,7 @@ function sellerReplyCheck(bool $condition, string $message): void {
 }
 function koshopChatVariables($chat): array { return $chat->vars; }
 function koshopSafeProp($chat, $key, $default) { return $chat->$key ?? $default; }
-function koshopSaveChatVariables($chat, $vars): void { $chat->vars = $vars; $chat->updateThis(); }
+function koshopSaveChatVariables($chat, $vars, $columns=array()): void { $chat->vars = $vars; $chat->chat_variables=json_encode($vars); $chat->updateThis(); }
 
 $apiPath = dirname(__DIR__, 3) . '/third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/api.php';
 $source = file_get_contents($apiPath);
@@ -23,6 +23,7 @@ function sellerReplyFixture(int $id, int $time): array {
         public int $time = 0;
         public int $user_status = 0;
         public array $vars = array('keep' => 'me');
+        public string $chat_variables = '{"keep":"me"}';
         public int $updates = 0;
         public function updateThis(): void { $this->updates++; }
     };
