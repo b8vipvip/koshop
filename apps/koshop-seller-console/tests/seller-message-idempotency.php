@@ -270,3 +270,44 @@ $db->exec('UPDATE lh_chat SET status=2 WHERE id=200');
 idempotencyCheck(koshopGetSellerReplyStatus(200,'text',$authKey,8)['status']==='committed','Read-only operator with read permission may reconcile status');
 idempotencyCheck(strpos($source,'koshopGetSellerReplyStatus($id, $kind, $requestId, $operatorId)')!==false,'HTTP status route must pass mapped operator');
 echo "PASS seller status authorization uses current owner/department/status snapshot.\n";
+
+$corruptWriterCalls=0;
+$badResponses=[
+    '{"ok":true,"message":{"id":999}}',
+    '{"ok":"true","message":{"id":1}}',
+    '{"ok":true,"message":{"id":"01"}}',
+    '{"ok":true,"message":{"id":true}}',
+    '{"ok":true,"message":{"id":1.0}}',
+    '{"ok":true,"message":{"id":"9999999999999999999999999999"}}',
+];
+$updateCached=$db->prepare("UPDATE lh_koshop_message_idempotency SET response_json=? WHERE chat_id=44 AND action='text' AND request_id=?");
+foreach($badResponses as $bad){
+    $updateCached->execute([$bad,$requestId]);
+    foreach([
+        fn()=>koshopGetSellerReplyStatus(44,'text',$requestId),
+        function()use($requestId,$payloadHash,&$corruptWriterCalls){
+            return koshopExecuteIdempotentSellerReply(44,'text',$requestId,$payloadHash,function()use(&$corruptWriterCalls){$corruptWriterCalls++;return ['ok'=>true,'message'=>['id'=>999]];});
+        }
+    ] as $lookup){
+        try{$lookup();throw new RuntimeException('Invalid ledger was accepted');}
+        catch(RuntimeException $e){idempotencyCheck($e->getMessage()==='Stored seller message idempotency response is invalid','Corrupt response must fail closed without replay');}
+    }
+    idempotencyCheck($db->query("SELECT response_json FROM lh_koshop_message_idempotency WHERE chat_id=44 AND action='text' AND request_id='$requestId'")->fetchColumn()===$bad,'Corrupt reservation must remain; no retry or reconstruction');
+}
+idempotencyCheck($corruptWriterCalls===0,'Never run the writer on a corrupt replay');
+$legacy=$first;$legacy['message']['id']='1';
+$updateCached->execute([json_encode($legacy,JSON_THROW_ON_ERROR),$requestId]);
+idempotencyCheck(koshopGetSellerReplyStatus(44,'text',$requestId)['message']['id']==='1','Canonical legacy decimal string ID equals the stored numeric ID');
+$updateCached->execute([json_encode($first,JSON_THROW_ON_ERROR),$requestId]);
+idempotencyCheck(koshopGetSellerReplyStatus(44,'text',$requestId)['message']['id']===1,'Restored valid response is accepted');
+$invalidNew='seller-invalid-result-0001';$count=(int)$db->query('SELECT COUNT(*) FROM lh_msg')->fetchColumn();
+try{
+    koshopExecuteIdempotentSellerReply(44,'text',$invalidNew,$payloadHash,function()use($db){
+        $db->exec("INSERT INTO lh_msg(chat_id,msg) VALUES(44,'invalid synthetic write')");
+        return ['ok'=>true,'message'=>['id'=>true]];
+    });
+    throw new RuntimeException('Invalid new message accepted');
+}catch(RuntimeException $e){idempotencyCheck($e->getMessage()==='Seller message creation did not return a persisted message','Invalid message ID must roll back');}
+idempotencyCheck((int)$db->query('SELECT COUNT(*) FROM lh_msg')->fetchColumn()===$count,'Invalid create result must roll back actual insert');
+idempotencyCheck(koshopGetSellerReplyStatus(44,'text',$invalidNew)['status']==='not_found','Invalid create result must not reserve ID forever');
+echo "PASS seller cached response identity and strict success validation.\n";
