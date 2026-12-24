@@ -110,6 +110,7 @@ type CreatePaymentInput struct {
 	ReturnBizType    string
 	ReturnBusinessNo string
 	ReturnGuest      bool
+	DownstreamScope *DownstreamOrderScope // internal, already signature-authenticated
 }
 
 // CreatePaymentResult 创建支付结果
@@ -235,6 +236,17 @@ func (s *PaymentService) CreatePayment(input CreatePaymentInput) (*CreatePayment
 		if lockedOrder.ParentID != nil {
 			return ErrPaymentInvalid
 		}
+        if input.DownstreamScope != nil {
+            // Upstream orders are wallet-only. Revalidate the authenticated
+            // account, exact live credential and durable order reference
+            // inside this very transaction before any wallet operation.
+            if !input.UseBalance || input.ChannelID != 0 {
+                return ErrDownstreamOrderAuthority
+            }
+            if err := guardDownstreamPaymentTx(tx,input.DownstreamScope,&lockedOrder); err != nil {
+                return err
+            }
+        }
 		if lockedOrder.Status != constants.OrderStatusPendingPayment {
 			return ErrOrderStatusInvalid
 		}
