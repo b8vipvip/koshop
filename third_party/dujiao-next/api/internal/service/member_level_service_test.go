@@ -313,3 +313,7 @@ func (r *concurrentUserRepository) UpdateTOTPEnabledIfCurrent(id uint, tokenVers
 func (r *concurrentUserRepository) UpdateTOTPPendingIfCurrent(id uint,version uint64,previousSecret string,previousExpiry *time.Time,secret string,expiry *time.Time)(bool,error){
     return r.base.UpdateTOTPPendingIfCurrent(id,version,previousSecret,previousExpiry,secret,expiry)
 }
+
+func (r *concurrentUserRepository) ClearTOTPIfCurrent(id uint,version uint64,enabledAt time.Time,secret string)(bool,error){
+    return r.base.ClearTOTPIfCurrent(id,version,enabledAt,secret)
+}

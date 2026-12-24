@@ -428,17 +428,32 @@ func (h *Handler) CreateOrder(c *gin.Context) {
 		OrderID:    order.ID,
 		UseBalance: true,
 		ClientIP:   c.ClientIP(),
+        DownstreamScope: input.Downstream,
 	})
+    // Final response must still belong to the verified credential. A debit
+    // that committed before revocation remains durable, but cannot reveal
+    // receipts to the retired credential.
+    current,receiptErr:=h.ApiCredentialRepo.RecordUseIfCurrent(credential,time.Now())
+    if receiptErr!=nil{errorResponse(c,http.StatusInternalServerError,"internal_error","credential authority unavailable");return}
+    if !current{errorResponse(c,http.StatusForbidden,"invalid_api_key","credential retired");return}
 	if payErr != nil {
+        if errors.Is(payErr,service.ErrDownstreamOrderAuthority) {
+            // A revoked or moved credential cannot cancel the order either.
+            errorResponse(c,http.StatusForbidden,"invalid_api_key","credential retired")
+            return
+        }
 		logger.Errorw("upstream_auto_wallet_pay_failed",
 			"order_id", order.ID,
 			"error", payErr,
 		)
-		// 支付失败，自动取消订单避免遗留未支付订单
-		if _, cancelErr := h.OrderService.CancelOrder(order.ID, userID); cancelErr != nil {
-			logger.Warnw("upstream_cancel_unpaid_order_failed", "order_id", order.ID, "error", cancelErr)
-		}
+        // The committed order and reference are durable. A failed/uncertain
+        // payment result is not authority to cancel it or release stock in a
+        // second transaction. Re-read current state; normal expiry/recovery
+        // handles a genuinely unpaid order.
         persisted,statusErr:=h.OrderService.GetOrderByUser(order.ID,userID)
+        current,receiptErr:=h.ApiCredentialRepo.RecordUseIfCurrent(credential,time.Now())
+        if receiptErr!=nil{errorResponse(c,http.StatusInternalServerError,"internal_error","credential authority unavailable");return}
+        if !current{errorResponse(c,http.StatusForbidden,"invalid_api_key","credential retired");return}
         if statusErr!=nil||persisted==nil{
             c.JSON(http.StatusOK,gin.H{"ok":false,"order_id":order.ID,"order_no":order.OrderNo,"error_code":"payment_unconfirmed","error_message":"payment result requires reconciliation"})
             return
