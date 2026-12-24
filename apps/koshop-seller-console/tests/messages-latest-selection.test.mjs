@@ -27,7 +27,8 @@ function fixture() {
     return {}
   }
   const fetch = (url, { signal }) => new Promise((resolve, reject) => {
-    requests.push({ url, signal, reject, resolve, reply: id => resolve({ ok: true, json: async () => ({ ok: true, items: [{ id }] }) }) })
+    const size=Number(new URL(url,'http://fixture.invalid').searchParams.get('pageSize'))
+    requests.push({ url, signal, reject, resolve, reply: id => resolve({ ok: true, json: async () => ({ ok: true, items: [{ id }],pagination:{page:1,pageSize:size,total:1,availableTotal:1,candidateLimit:size,truncated:false}}) }) })
   })
   const state = new Function('require', 'exports', 'fetch', 'document', 'window', 'clearInterval', 'clearTimeout',
     outputText + '\nreturn { select, items, error: tip, visibility, load,displayLimit,loading };')(
@@ -47,10 +48,10 @@ test('switching filters immediately fetches the new selection and rejects a late
   assert.equal(page.requests[0].signal.aborted, true)
   page.poll()
   assert.equal(page.requests.length, 2, 'the same selection is not fetched twice')
-  page.requests[1].reply('new')
-  page.requests[0].reply('old')
+  page.requests[1].reply(2)
+  page.requests[0].reply(1)
   await settle()
-  assert.deepEqual(page.items.value, [{ id: 'new' }])
+  assert.deepEqual(page.items.value, [{ id: 2 }])
 })
 
 test('late errors and hidden or unmounted responses do not update the page', async () => {
@@ -61,14 +62,14 @@ test('late errors and hidden or unmounted responses do not update the page', asy
   assert.equal(page.error.value, '')
   page.document.hidden = true
   page.visibility()
-  page.requests[1].reply('hidden')
+  page.requests[1].reply(3)
   await settle()
   assert.deepEqual(page.items.value, [])
   page.document.hidden = false
   page.visibility()
   assert.match(page.requests[2].url, /tab=important/)
   page.unmount()
-  page.requests[2].reply('unmounted')
+  page.requests[2].reply(4)
   await settle()
   assert.deepEqual(page.items.value, [])
 })
@@ -83,17 +84,17 @@ test('rapid tab and filter changes invalidate all older requests', async () => {
   assert.equal(page.requests[1].signal.aborted, true)
   assert.match(page.requests[2].url, /tab=important&filter=starred/)
 
-  page.requests[2].reply('latest')
-  page.requests[1].reply('stale-tab')
-  page.requests[0].reply('stale-default')
+  page.requests[2].reply(5)
+  page.requests[1].reply(6)
+  page.requests[0].reply(7)
   await settle()
 
-  assert.deepEqual(page.items.value, [{ id: 'latest' }])
+  assert.deepEqual(page.items.value, [{ id: 5 }])
 })
 
 test('current inbox read denial clears old snapshot before body decode',async()=>{
- const page=fixture();page.requests[0].reply('old');await settle()
- assert.deepEqual(page.items.value,[{id:'old'}])
+ const page=fixture();page.requests[0].reply(1);await settle()
+ assert.deepEqual(page.items.value,[{id:1}])
  const request=page.load(false)
  let readBody=false,cancelled=false
  page.requests[1].resolve({ok:false,status:403,body:{cancel:async()=>{cancelled=true}},json:()=>{readBody=true;return new Promise(()=>{})}})
@@ -107,7 +108,7 @@ test('current inbox read denial clears old snapshot before body decode',async()=
 })
 test('inbox deadline releases stalled fetch or body, preserves snapshot and retries',async()=>{
  for(const stage of ['fetch','body']){
-  const page=fixture();page.requests[0].reply('old');await settle()
+  const page=fixture();page.requests[0].reply(1);await settle()
   const request=page.load(false,200);const old=page.requests[1]
   let finishBody
   if(stage==='body')old.resolve({ok:true,status:200,json:()=>new Promise(resolve=>{finishBody=resolve})})
@@ -116,12 +117,12 @@ test('inbox deadline releases stalled fetch or body, preserves snapshot and retr
   assert.ok(deadline,'live inbox fetch and body must both have an absolute deadline')
   deadline.fn();await request
   assert.equal(old.signal.aborted,true);assert.equal(page.loading.value,false)
-  assert.deepEqual(page.items.value,[{id:'old'}]);assert.equal(page.displayLimit.value,100)
+  assert.deepEqual(page.items.value,[{id:1}]);assert.equal(page.displayLimit.value,100)
   assert.match(page.error.value,/超时/)
-  const retry=page.load(false,200);page.requests[2].reply('new');await retry
-  if(stage==='fetch')old.reply('late');else finishBody({ok:true,items:[{id:'late'}]})
+  const retry=page.load(false,200);page.requests[2].reply(2);await retry
+  if(stage==='fetch')old.reply(8);else finishBody({ok:true,items:[{id:8}]})
   await settle()
-  assert.deepEqual(page.items.value,[{id:'new'}]);assert.equal(page.displayLimit.value,200)
+  assert.deepEqual(page.items.value,[{id:2}]);assert.equal(page.displayLimit.value,200)
   page.unmount()
  }
 })

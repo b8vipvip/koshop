@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import ts from 'typescript'
-import { canLoadMoreConversations, isConversationScanLimited, mergeConversationItems, conversationRefreshPlan } from '../src/utils/conversation-list.mjs'
+import { canLoadMoreConversations, isConversationScanLimited, mergeConversationItems, conversationRefreshPlan, validateLiveConversationPage } from '../src/utils/conversation-list.mjs'
 
 test('poll refresh merges conversations without duplicates and keeps pinned rows first', () => {
   const merged = mergeConversationItems(
@@ -63,8 +63,8 @@ test('default poll remains a complete 100-item window; expanded and broad views 
 test('inbox replaces authorized snapshot and commits requested expansion only after success',()=>{
   const page=readFileSync(new URL('../src/pages/MessagesPage.vue',import.meta.url),'utf8')
   assert.ok(!page.includes('mergeConversationItems(items.value'))
-  assert.ok(page.indexOf('if (!response.ok || !data.ok)')<page.indexOf('displayLimit.value = plan.pageSize'))
-  assert.ok(page.includes('items.value = data.items || []'))
+  assert.ok(page.indexOf('if (!verified) throw')<page.indexOf('displayLimit.value = verified.pageSize'))
+  assert.ok(page.includes('items.value = verified.items'))
   assert.ok(page.includes('[401,403,404].includes(response.status)'))
   assert.ok(page.includes('if (denied) resetPagination()'))
   assert.ok(page.includes('await load(false, Math.min(500, displayLimit.value + 100))'))
@@ -83,14 +83,34 @@ test('actual inbox script keeps expansion retryable and replaces revoked or abse
     return {ok:current.status===200,status:current.status,json:async()=>current.body}
   }
   const instantiate=new Function('ref','computed','onMounted','onBeforeUnmount',
-    'conversationRefreshPlan','canLoadMoreConversations','isConversationScanLimited',
+    'conversationRefreshPlan','canLoadMoreConversations','isConversationScanLimited','validateLiveConversationPage',
     'fetch','performance','window','document',outputText)
   const state=instantiate(value=>({value}),getter=>({get value(){return getter()}}),()=>{},()=>{},
-    conversationRefreshPlan,canLoadMoreConversations,isConversationScanLimited,
+    conversationRefreshPlan,canLoadMoreConversations,isConversationScanLimited,validateLiveConversationPage,
     fixtureFetch,{now:()=>now},{setTimeout:()=>1},{hidden:false})
-  const success=(ids,limit,truncated=true)=>({status:200,body:{ok:true,items:ids.map(id=>({id})),pagination:{availableTotal:limit,candidateLimit:limit,truncated}}})
+  const success=(ids,limit,truncated=true)=>({status:200,body:{ok:true,items:ids.map(id=>({id})),pagination:{page:1,pageSize:limit,total:ids.length,availableTotal:ids.length,candidateLimit:limit,truncated}}})
   response=success([1,2],100);await state.load()
   assert.deepEqual(state.items.value.map(x=>x.id),[1,2])
+  // A nominal HTTP200 must not wipe a valid snapshot or commit an
+  // expansion when the body/page contract is incomplete or inconsistent.
+  for(const bad of [
+    {ok:true,items:[]},
+    {...success([1,2],100).body,items:null},
+    {...success([1,2],100).body,items:[{id:1},{id:'1'}]},
+    {...success([1,2],100).body,items:[{id:1,buyerName:123},{id:2}]},
+    {...success([1,2],100).body,pagination:{...success([1,2],100).body.pagination,pageSize:200}},
+    {...success([1,2],100).body,pagination:{...success([1,2],100).body.pagination,availableTotal:'2'}},
+    {...success([1,2],100).body,pagination:{...success([1,2],100).body.pagination,availableTotal:3}},
+    {...success([1,2],100).body,pagination:{...success([1,2],100).body.pagination,truncated:'false'}},
+  ]){
+    response={status:200,body:bad};await state.load(true)
+    assert.deepEqual(state.items.value.map(x=>x.id),[1,2])
+    assert.equal(state.availableTotal.value,2)
+    assert.equal(state.displayLimit.value,100)
+    assert.match(state.tip.value,/分页响应异常/)
+  }
+  response={status:200,body:success([1,2],100).body};await state.loadMore()
+  assert.equal(state.displayLimit.value,100,'Wrong expansion page must not be committed')
   response=success([2],100);await state.load(true)
   assert.equal(calls.at(-1).get('poll'),'1')
   assert.deepEqual(state.items.value.map(x=>x.id),[2])
@@ -110,4 +130,21 @@ test('actual inbox script keeps expansion retryable and replaces revoked or abse
   response={status:403,body:{ok:false,message:'fixture revoked'}};await state.load()
   assert.deepEqual(state.items.value,[])
   assert.equal(state.displayLimit.value,100)
+})
+
+test('live snapshot accepts bounded sparse and expanded server windows but rejects invalid numeric metadata',()=>{
+ const plan={pageSize:100,poll:false}
+ const ids=Array.from({length:100},(_,i)=>({id:i+1,buyerName:'fixture',isOnline:false,unreadCount:0}))
+ const expanded={ok:true,items:ids,pagination:{page:1,pageSize:100,total:90,availableTotal:150,candidateLimit:500,truncated:true}}
+ assert.equal(validateLiveConversationPage(expanded,plan).items.length,100,'Independent native total may change concurrently; snapshot bounds are authoritative')
+ assert.equal(validateLiveConversationPage(expanded,{pageSize:100,poll:true}),null,'Normal polling cannot substitute a wider candidate scan')
+ const sparse={ok:true,items:[],pagination:{page:1,pageSize:100,total:120,availableTotal:0,candidateLimit:500,truncated:true}}
+ assert.deepEqual(validateLiveConversationPage(sparse,plan).items,[])
+ const empty={ok:true,items:[],pagination:{page:1,pageSize:100,total:0,availableTotal:0,candidateLimit:100,truncated:false}}
+ assert.equal(validateLiveConversationPage(empty,{pageSize:100,poll:true}).availableTotal,0)
+ for(const patch of [{total:NaN},{candidateLimit:501},{candidateLimit:99},{availableTotal:501},{page:2},{truncated:1}]){
+  assert.equal(validateLiveConversationPage({...empty,pagination:{...empty.pagination,...patch}},plan),null)
+ }
+ const invalid={...empty,items:[{id:'01'}],pagination:{...empty.pagination,availableTotal:1}}
+ assert.equal(validateLiveConversationPage(invalid,plan),null)
 })

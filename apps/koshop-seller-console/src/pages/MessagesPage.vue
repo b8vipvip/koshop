@@ -33,7 +33,7 @@ import { onBeforeUnmount, onMounted, ref, computed } from 'vue'
 import { route, navigate } from '../router'
 import { Search } from 'lucide-vue-next'
 import ConversationList from '../components/ConversationList.vue'
-import { conversationRefreshPlan, canLoadMoreConversations, isConversationScanLimited } from '../utils/conversation-list.mjs'
+import { conversationRefreshPlan, canLoadMoreConversations, isConversationScanLimited, validateLiveConversationPage } from '../utils/conversation-list.mjs'
 
 const tabs = [
   { key: 'reception', label: '接待' },
@@ -130,13 +130,15 @@ async function load(background = false, requestedLimit = displayLimit.value) {
       if (denied) resetPagination()
       throw new Error(denied?'会话授权已变更，请重新查询。':(data.message || '会话加载失败'))
     }
-    // Each successful response represents the entire selected bounded window.
-    // Never keep rows absent from the worker's current authorized snapshot.
-    items.value = data.items || []
-    displayLimit.value = plan.pageSize
-    availableTotal.value = Number(data.pagination?.availableTotal || 0)
-    candidateLimit.value = Number(data.pagination?.candidateLimit || plan.pageSize)
-    truncated.value = Boolean(data.pagination?.truncated)
+    const verified=validateLiveConversationPage(data,plan)
+    if (!verified) throw new Error('会话分页响应异常，请重试')
+    // Only a verified complete response may replace the authorized snapshot
+    // or commit an expanded window; never interpret invalid data as empty.
+    items.value = verified.items
+    displayLimit.value = verified.pageSize
+    availableTotal.value = verified.availableTotal
+    candidateLimit.value = verified.candidateLimit
+    truncated.value = verified.truncated
     tip.value = ''
   } catch (error: any) {
     if (active === controller && (timedOut || error?.name !== 'AbortError')) {

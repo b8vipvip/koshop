@@ -1,3 +1,5 @@
+import { isConversationSnapshotItem } from './conversation-list.mjs'
+
 export function mergeHistoryConversations(existing = [], incoming = []) {
   const byId = new Map()
   for (const item of [...existing, ...incoming]) {
@@ -26,7 +28,8 @@ export function validateHistoryPage(data,beforeId=0) {
   if(pagination.hasMore&&(cursor===0||(before>0&&cursor>=before)))return null
   const ids=new Set()
   for(const item of data.items){
-    const id=exactHistoryId(item?.id)
+    if(!isConversationSnapshotItem(item))return null
+    const id=exactHistoryId(item.id)
     if(id===null||ids.has(id)||(before>0&&id>=before)||(pagination.hasMore&&id<cursor))return null
     ids.add(id)
   }
