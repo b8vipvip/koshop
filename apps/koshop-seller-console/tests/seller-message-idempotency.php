@@ -311,3 +311,48 @@ try{
 idempotencyCheck((int)$db->query('SELECT COUNT(*) FROM lh_msg')->fetchColumn()===$count,'Invalid create result must roll back actual insert');
 idempotencyCheck(koshopGetSellerReplyStatus(44,'text',$invalidNew)['status']==='not_found','Invalid create result must not reserve ID forever');
 echo "PASS seller cached response identity and strict success validation.\n";
+
+$variablesStart=strpos($source,'function koshopSafeProp(');
+$variablesEnd=strpos($source,'function ',strpos($source,'function koshopChatVariables(')+strlen('function '));
+eval(substr($source,$variablesStart,$variablesEnd-$variablesStart));
+$db->exec("UPDATE lh_chat SET status=1,user_id=8,chat_variables='{\"koshop_user_id\":\"7\",\"koshop_identity_verified\":1}' WHERE id=200");
+$registeredProof=['kind'=>'registered','userId'=>'42'];
+$writerCalls=0;
+$cardWriter=function()use($db,&$writerCalls){
+    $writerCalls++;
+    $db->exec("INSERT INTO lh_msg(chat_id,msg) VALUES(200,'synthetic card')");
+    return ['ok'=>true,'message'=>['id'=>(int)$db->lastInsertId()]];
+};
+$cardKey='seller-order-proof-0001';
+$cardHash=koshopSellerReplyPayloadHash('card',['orderId'=>'order-1']);
+try {
+    koshopExecuteIdempotentSellerReply(200,'card',$cardKey,$cardHash,$cardWriter,koshopSellerReplyAuthorizer($stale,8,$registeredProof));
+    throw new RuntimeException('Wrong buyer card was accepted');
+}catch(KoshopIdempotencyException $e){idempotencyCheck($e->httpStatus===403,'Changed buyer scope must deny card before writer');}
+idempotencyCheck($writerCalls===0,'Wrong buyer scope cannot call writer');
+$registeredProof=['kind'=>'registered','userId'=>'7'];
+$cardSent=koshopExecuteIdempotentSellerReply(200,'card',$cardKey,$cardHash,$cardWriter,koshopSellerReplyAuthorizer($stale,8,$registeredProof));
+idempotencyCheck($cardSent['ok']&&$writerCalls===1,'Correct locked buyer scope can send');
+$db->exec("UPDATE lh_chat SET chat_variables='{\"koshop_user_id\":\"8\",\"koshop_identity_verified\":1}' WHERE id=200");
+try{
+    koshopExecuteIdempotentSellerReply(200,'card',$cardKey,$cardHash,$cardWriter,koshopSellerReplyAuthorizer($stale,8,$registeredProof));
+    throw new RuntimeException('Wrong buyer card replay accepted');
+}catch(KoshopIdempotencyException $e){idempotencyCheck($e->httpStatus===403,'Replayed card still must check buyer scope');}
+$db->exec("UPDATE lh_chat SET chat_variables='{\"koshop_user_id\":\"\",\"koshop_guest_order_ids\":[\"order-1\"]}' WHERE id=200");
+$guestProof=['kind'=>'guest','proof'=>'order-1'];$guestKey='seller-order-guest-00001';
+$guest=koshopExecuteIdempotentSellerReply(200,'card',$guestKey,$cardHash,$cardWriter,koshopSellerReplyAuthorizer($stale,8,$guestProof));
+idempotencyCheck($guest['ok']&&$writerCalls===2,'Exact current guest order proof allows send');
+$db->exec("UPDATE lh_chat SET chat_variables='{\"koshop_user_id\":\"\",\"koshop_guest_order_ids\":\"order-1\"}' WHERE id=200");
+try{
+    koshopExecuteIdempotentSellerReply(200,'card',$guestKey,$cardHash,$cardWriter,koshopSellerReplyAuthorizer($stale,8,$guestProof));
+    throw new RuntimeException('Malformed guest proof replay accepted');
+}catch(KoshopIdempotencyException $e){idempotencyCheck($e->httpStatus===403,'Scalar guest proof must not authorize');}
+$db->exec("UPDATE lh_chat SET chat_variables='{\"koshop_user_id\":\"7\",\"koshop_identity_verified\":1,\"koshop_guest_order_ids\":[\"order-1\"]}' WHERE id=200");
+try{
+    koshopExecuteIdempotentSellerReply(200,'card',$guestKey,$cardHash,$cardWriter,koshopSellerReplyAuthorizer($stale,8,$guestProof));
+    throw new RuntimeException('Guest replay after account bind accepted');
+}catch(KoshopIdempotencyException $e){idempotencyCheck($e->httpStatus===403,'Bound account must not use old guest proof');}
+try{koshopSellerOrderProofForCard(['koshopType'=>'order_card','orderId'=>'order-1']);throw new RuntimeException('Missing BFF scope accepted');}
+catch(KoshopIdempotencyException $e){idempotencyCheck($e->httpStatus===403,'Order card proof required');}
+idempotencyCheck(strpos($source,"unset(\$b['koshopOrderAuthorization'])")!==false,'Authorization proof must be stripped from card');
+echo "PASS seller order card locks exact current buyer identity/guest proof, including replay.\n";
