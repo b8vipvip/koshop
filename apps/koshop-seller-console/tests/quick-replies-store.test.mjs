@@ -62,3 +62,16 @@ test('serializes concurrent creates and does not hide corrupted storage', async 
     await fs.rm(f.root, { recursive: true, force: true })
   }
 })
+
+test('rejects unaddressable dot-segment import IDs without replacing existing phrases',async()=>{
+ const f=await fixture()
+ try{
+  const before=await f.store.list()
+  for(const id of ['.','..',' .. ']){
+   await assert.rejects(async()=>f.store.replace([{id,content:'fixture'}]),/ID 无效/)
+   assert.deepEqual(await f.store.list(),before)
+  }
+  const result=await f.store.replace([{id:'a/b?c#d',content:'route encoded by UI'}])
+  assert.deepEqual(await f.store.update(result[0].id,'updated'),{id:'a/b?c#d',content:'updated'})
+ }finally{await fs.rm(f.root,{recursive:true,force:true})}
+})
