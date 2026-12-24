@@ -378,7 +378,7 @@ func (s *UserAuthService) ParseUserChallengeToken(tokenString string) (*UserChal
 	if !ok || !tok.Valid {
 		return nil, errors.New("invalid challenge token")
 	}
-	if claims.Purpose != UserChallengePurpose2FA || claims.Typ != TokenTyp2FAChallenge || claims.UserID == 0 || claims.TokenVersion == nil || claims.JTI == "" || claims.ID != claims.JTI || claims.ExpiresAt == nil {
+	if claims.Purpose != UserChallengePurpose2FA || claims.Typ != TokenTyp2FAChallenge || claims.UserID == 0 || claims.TokenVersion == nil || claims.JTI == "" || claims.ExpiresAt == nil {
 		return nil, errors.New("invalid challenge purpose")
 	}
 	return claims, nil

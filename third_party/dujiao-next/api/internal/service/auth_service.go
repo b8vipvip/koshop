@@ -228,7 +228,7 @@ func (s *AuthService) ParseChallengeToken(tokenString string) (*ChallengeClaims,
 	if !ok || !tok.Valid {
 		return nil, errors.New("invalid challenge token")
 	}
-	if claims.Purpose != ChallengePurpose2FA || claims.Typ != TokenTyp2FAChallenge || claims.AdminID == 0 || claims.TokenVersion == nil || claims.JTI == "" || claims.ID != claims.JTI || claims.ExpiresAt == nil {
+	if claims.Purpose != ChallengePurpose2FA || claims.Typ != TokenTyp2FAChallenge || claims.AdminID == 0 || claims.TokenVersion == nil || claims.JTI == "" || claims.ExpiresAt == nil {
 		return nil, errors.New("invalid challenge purpose")
 	}
 	return claims, nil
