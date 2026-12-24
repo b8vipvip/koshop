@@ -527,3 +527,48 @@ test('first durable transaction fails closed when legacy storage cannot be inspe
  assert.deepEqual(restored,saved,'Initialized authority does not re-read inaccessible legacy state')
  assert.equal(allocated,1)
 })
+
+test('same-length legacy key replacement during initial import must not allocate a duplicate token',async()=>{
+  const storage=memoryStorage(),seed=memoryStorage(),indexedDB=fixtureIndexedDb()
+  const payload={content:'existing send'}
+  const prior=getPendingPublicChatRequest(seed,7,'text',payload,()=> 'legacy-in-flight-fixture',1000)
+  const raw=seed.getItem(prior.key)
+  storage.setItem('unrelated-key','fixture')
+  const originalKey=storage.key
+  let changed=false,allocated=0
+  storage.key=index=>{
+    const key=originalKey(index)
+    if(!changed&&key==='unrelated-key'){
+      changed=true
+      storage.removeItem(key)
+      storage.setItem(prior.key,raw)
+    }
+    return key
+  }
+  const create=()=>{allocated++;return 'duplicate-fixture-token'}
+  await assert.rejects(getPendingPublicChatRequestAtomic(storage,7,'text',payload,create,{indexedDB,now:()=>2000}),e=>e.code==='IDEMPOTENCY_STORAGE_UNAVAILABLE')
+  assert.equal(allocated,0)
+  assert.equal(storage.getItem(prior.key),raw)
+  const retry=await getPendingPublicChatRequestAtomic(storage,7,'text',payload,create,{indexedDB,now:()=>2000})
+  assert.deepEqual(retry,prior)
+  assert.equal(allocated,0)
+})
+test('legacy token value replacement at the same key rejects migration before an obsolete token can become authoritative',async()=>{
+  const storage=memoryStorage(),indexedDB=fixtureIndexedDb()
+  const payload={content:'existing send'}
+  const prior=getPendingPublicChatRequest(storage,7,'text',payload,()=> 'old-legacy-fixture',1000)
+  const first=storage.getItem(prior.key),replacement=JSON.stringify({...JSON.parse(first),requestId:'new-legacy-fixture',createdAt:1500})
+  const originalRead=storage.getItem
+  let changed=false,allocated=0
+  storage.getItem=key=>{
+    const value=originalRead(key)
+    if(!changed&&key===prior.key){changed=true;storage.setItem(key,replacement)}
+    return value
+  }
+  const create=()=>{allocated++;return 'duplicate-fixture-token'}
+  await assert.rejects(getPendingPublicChatRequestAtomic(storage,7,'text',payload,create,{indexedDB,now:()=>2000}),e=>e.code==='IDEMPOTENCY_STORAGE_UNAVAILABLE')
+  assert.equal(allocated,0)
+  assert.equal(originalRead(prior.key),replacement)
+  assert.deepEqual(await getPendingPublicChatRequestAtomic(storage,7,'text',payload,create,{indexedDB,now:()=>2000}),{key:prior.key,requestId:'new-legacy-fixture'})
+  assert.equal(allocated,0)
+})

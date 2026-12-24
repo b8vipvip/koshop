@@ -221,19 +221,36 @@ function pendingStateStorage(records) {
     removeItem:key=>records.delete(key)
   }
 }
-function importLegacyPending(storage,prefix){
-  const records=new Map()
+function snapshotLegacyPending(storage,prefix){
+  const records=new Map(),seen=new Set()
   const count=storage.length
   if(!Number.isSafeInteger(count)||count<0||typeof storage.key!=='function')
     throw pendingStorageError('无法读取旧版发送凭证，不能安全开始新的发送。')
   for(let i=0;i<count;i++){
     const key=storage.key(i)
-    if(typeof key!=='string'||!key.startsWith(prefix))continue
+    // Concurrent Storage index movement may repeat or skip an entry.
+    if(typeof key!=='string'||seen.has(key))
+      throw pendingStorageError('旧版发送凭证正在变化，请关闭旧页面后重试。')
+    seen.add(key)
+    if(!key.startsWith(prefix))continue
     const value=storage.getItem(key)
-    if(typeof value==='string')records.set(key,value)
+    if(typeof value!=='string')
+      throw pendingStorageError('旧版发送凭证正在变化，请关闭旧页面后重试。')
+    records.set(key,value)
   }
   if(storage.length!==count)throw pendingStorageError('旧版发送凭证正在变化，请关闭旧页面后重试。')
   return records
+}
+function importLegacyPending(storage,prefix){
+  const first=snapshotLegacyPending(storage,prefix)
+  const second=snapshotLegacyPending(storage,prefix)
+  // A constant storage.length is not evidence that the same pending keys or
+  // values were observed. Fail closed before committing authoritative state.
+  // This detects observed changes, not atomicity with a legacy writer: the
+  // server's protocol rollout gate still must exclude old sending pages.
+  if(first.size!==second.size||[...first].some(([key,value])=>second.get(key)!==value))
+    throw pendingStorageError('旧版发送凭证正在变化，请关闭旧页面后重试。')
+  return second
 }
 function readPendingState(record,prefix,legacyStorage){
   if(record===undefined)return importLegacyPending(legacyStorage,prefix)

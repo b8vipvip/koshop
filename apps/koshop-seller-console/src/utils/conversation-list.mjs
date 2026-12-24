@@ -27,3 +27,14 @@ export function isConversationScanLimited({ availableTotal = 0, displayLimit = 0
     && Number(candidateLimit) >= 500
     && Number(availableTotal) <= Number(displayLimit)
 }
+
+/** A default live poll is a complete bounded 100-row snapshot. A larger
+ * window or broad filter requires the same expanded query that initially
+ * produced it, not an incomplete top-100 merge that retains revoked rows.
+ * Keep expanded refresh traffic bounded to one start per 10 seconds. */
+export function conversationRefreshPlan({background=false,displayLimit=100,tab='reception',filter='online',keyword='',now=0,lastExpandedAt=-Infinity}={}) {
+  const limit=Math.max(100,Math.min(500,Number(displayLimit)||100))
+  const expanded=limit>100||tab!=='reception'||!['online','all'].includes(filter)||String(keyword).trim()!==''
+  if(background&&expanded&&now-lastExpandedAt<10000)return null
+  return {pageSize:limit,poll:background&&!expanded,expanded}
+}
