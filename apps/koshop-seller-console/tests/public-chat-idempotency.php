@@ -396,3 +396,28 @@ foreach(['begin-false','commit-false','committed-false','rollback-throw','rollba
     if($fault==='committed-false')publicIdempotencyCheck(!empty($retry['idempotentReplay'])&&$writes===1,'Ambiguous buyer commit replays existing message');
 }
 echo "PASS buyer false begin/commit, ambiguous commit replay, rollback failure and exact retry.\n";
+
+$preflightDb=new BuyerTxnFaultPDO('sqlite::memory:',null,null,[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]);
+publicIdempotencyFixture($preflightDb);
+$preflightCard=['koshopType'=>'product_card','productId'=>'42','title'=>'fixture','price'=>'1.00'];
+$preflightIntent=['type'=>'product_card','id'=>'42'];$preflightAuth=static function(PDO $db){};
+$preflightKey='buyer-card-txn-fixture-123';
+koshopPublicIdempotencyExecute($preflightDb,7,'card',$preflightKey,koshopPublicIdempotencyPayloadHash('card',$preflightCard),function()use($preflightDb,$preflightCard){
+    $preflightDb->prepare('INSERT INTO lh_msg VALUES(901,7,0,?)')->execute([json_encode($preflightCard)]);
+    return ['ok'=>true,'message'=>['id'=>901,'sender'=>'buyer','type'=>'product_card','card'=>$preflightCard]];
+},$preflightAuth,$preflightIntent);
+foreach(['begin-false','commit-false','committed-false'] as $fault){
+    foreach([$preflightKey,'buyer-card-missing-fixture-123'] as $key){
+        $preflightDb->fault=$fault;
+        try{koshopPublicReplayCommittedCard($preflightDb,7,$key,$preflightIntent,$preflightAuth);throw new RuntimeException('Unconfirmed card preflight returned success or miss');}
+        catch(KoshopPublicIdempotencyException $e){publicIdempotencyCheck($e->httpStatus===503,'Preflight must not report hit/miss from an unconfirmed transaction');}
+        publicIdempotencyCheck(!$preflightDb->inTransaction(),'Failed read commit cannot leave an open preflight transaction');
+    }
+}
+$preflightDb->fault='rollback-throw';
+try{koshopPublicReplayCommittedCard($preflightDb,7,$preflightKey,$preflightIntent,static function(PDO $db){throw new RuntimeException('primary card authorization failure');});throw new RuntimeException('Unconfirmed preflight rollback accepted');}
+catch(RuntimeException $e){publicIdempotencyCheck($e->getMessage()==='primary card authorization failure','Preserve card authorization error when rollback fails');}
+publicIdempotencyCheck($preflightDb->inTransaction(),'Failed rollback remains observable');$preflightDb->fixtureRollback();$preflightDb->fault='';
+publicIdempotencyCheck(koshopPublicReplayCommittedCard($preflightDb,7,$preflightKey,$preflightIntent,$preflightAuth)['message']['id']===901,'Exact preflight recovers after error');
+publicIdempotencyCheck(koshopPublicReplayCommittedCard($preflightDb,7,'buyer-card-missing-fixture-123',$preflightIntent,$preflightAuth)===null,'Confirmed missing preflight remains null');
+echo "PASS buyer card preflight verified transaction hit/miss and primary error.\n";
