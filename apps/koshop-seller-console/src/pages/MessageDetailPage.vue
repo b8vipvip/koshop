@@ -420,10 +420,12 @@ async function loadOlder() {
 
 async function send(content: string, complete: (success: boolean) => void = () => {}) {
   const id = route.value.chatId
-  if (!id) {
+  if (!id || readOnly.value) {
     complete(false)
     return
   }
+  const viewOwner=readViewGeneration
+  const isCurrent=()=>route.value.chatId===id && readViewGeneration===viewOwner && !readOnly.value
   error.value = ''
   const operation = beginOperation(15000)
   let responseStatus: number | undefined
@@ -452,7 +454,7 @@ async function send(content: string, complete: (success: boolean) => void = () =
       throw new Error('发送结果尚未确认')
     }
     clearIdempotencyKey(id, 'text', requestPayload, requestId)
-    if (route.value.chatId === id) {
+    if (isCurrent()) {
       complete(true)
       if (data.message) appendMessages([data.message], true, false)
     } else complete(false)
@@ -461,7 +463,7 @@ async function send(content: string, complete: (success: boolean) => void = () =
     const blockedBeforeSend = !requestId && e?.code === 'IDEMPOTENCY_STORAGE_UNAVAILABLE'
     const uncertain = !blockedBeforeSend && isUncertainMessageRequest({ timedOut: operation.timedOut(), status: responseStatus, responseParsed, errorName: e?.name })
     if (!uncertain && e?.name !== 'AbortError' && requestId) clearIdempotencyKey(id, 'text', requestPayload, requestId)
-    if (route.value.chatId === id) {
+    if (isCurrent()) {
       if (uncertain) {
         error.value = uncertainMessageRequestText('发送')
         void reconcilePendingSends(id, 3)
@@ -482,10 +484,12 @@ async function upload(file: File, done: () => void) {
     done()
   }
   const id = route.value.chatId
-  if (!id) {
+  if (!id || readOnly.value) {
     finish()
     return
   }
+  const viewOwner=readViewGeneration
+  const isCurrent=()=>route.value.chatId===id && readViewGeneration===viewOwner && !readOnly.value
   const operation = beginOperation(60000)
   let responseStatus: number | undefined
   let responseParsed = true
@@ -501,8 +505,8 @@ async function upload(file: File, done: () => void) {
     error.value = '正在上传...'
     const uploadFile = type === 'image' ? await compressImage(file) : file
     const thumbnail = type === 'video' ? await getVideoThumbnail(file) : null
-    if (operation.controller.signal.aborted || route.value.chatId !== id) {
-      if (route.value.chatId === id && operation.timedOut()) error.value = '上传准备超时，文件尚未提交，请重新选择文件。'
+    if (operation.controller.signal.aborted || !isCurrent()) {
+      if (isCurrent() && operation.timedOut()) error.value = '上传准备超时，文件尚未提交，请重新选择文件。'
       return
     }
     const form = new FormData()
@@ -530,7 +534,7 @@ async function upload(file: File, done: () => void) {
       throw new Error('发送结果尚未确认')
     }
     clearIdempotencyKey(id, 'media', { type, name: file.name, size: file.size, lastModified: file.lastModified }, requestId)
-    if (route.value.chatId === id) {
+    if (isCurrent()) {
       if (error.value === '正在上传...') error.value = ''
       appendMessages([data.message], true, false)
     }
@@ -542,7 +546,7 @@ async function upload(file: File, done: () => void) {
         type: isVideo(file) ? 'video' : 'image', name: file.name, size: file.size, lastModified: file.lastModified
       }, requestId)
     }
-    if (route.value.chatId === id) {
+    if (isCurrent()) {
       if (uncertain) {
         error.value = uncertainMessageRequestText(uploadAction)
         void reconcilePendingSends(id, 3)
@@ -603,10 +607,12 @@ function visibility() {
 
 async function reconcilePendingSends(chatId: string | number, attempts = 1) {
   const id = String(chatId)
+  const viewOwner=readViewGeneration
+  const isCurrent=()=>readViewGeneration===viewOwner && !readOnly.value && String(route.value.chatId || '')===id
   const pending = listPendingIdempotencyKeys(id).slice(0, 20)
   for (const record of pending) {
     for (let attempt = 0; attempt < attempts; attempt++) {
-      if (readOnly.value || String(route.value.chatId || '') !== id) return
+      if (!isCurrent()) return
       try {
         const query = new URLSearchParams({ kind: record.action, requestId: record.requestId })
         const response = await fetch(`/api/koshop-seller/messages/conversations/${encodeURIComponent(id)}/send-status?${query}`, {
@@ -617,15 +623,16 @@ async function reconcilePendingSends(chatId: string | number, attempts = 1) {
           const cleared = clearIdempotencyKeyByRequestId(id, record.action, record.requestId)
           // A delayed status response may refer to an older send while the seller is
           // already composing another reply. Only clear the exact committed text.
-          if (cleared && record.action === 'text' && data.message.type === 'text'
+          if (isCurrent() && cleared && record.action === 'text' && data.message.type === 'text'
             && typeof data.message.content === 'string'
             && getConversationDraft(draftsByConversation.value, id).trim() === data.message.content) {
             saveDraft(id, '')
           }
           // Background reconciliation must not close a newly opened card picker.
-          if (!readOnly.value && String(route.value.chatId || '') === id) appendMessages([data.message], false, false)
+          if (isCurrent()) appendMessages([data.message], false, false)
           break
         }
+        if (!isCurrent()) return
         if (attempt + 1 < attempts) {
           await new Promise(resolve => window.setTimeout(resolve, 250 * (attempt + 1)))
         }
@@ -659,8 +666,9 @@ function open() {
   lastRead = undefined
 
   const chatId = String(route.value.chatId || '')
+  const viewOwner=readViewGeneration
   void Promise.resolve(load(true)).then(() => {
-    if (!readOnly.value && chatId && String(route.value.chatId || '') === chatId) {
+    if (readViewGeneration===viewOwner && !readOnly.value && chatId && String(route.value.chatId || '') === chatId) {
       return reconcilePendingSends(chatId)
     }
   })
