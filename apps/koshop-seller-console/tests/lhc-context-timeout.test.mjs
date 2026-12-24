@@ -27,6 +27,19 @@ test('context distinguishes stalled body from invalid JSON', { timeout: 12000 },
     },
   }))
   const upstream = http.createServer((req, res) => {
+    if (req.url.startsWith('/api/v1/admin/products/')) {
+      const id = req.url.split('/').at(-1)
+      res.writeHead(id === '106' ? 403 : 200, {'content-type':'application/json'})
+      res.end({
+        101: '<not-json>', 102: '{"ok":false}', 103: '{"status_code":null}',
+        104: '{"status_code":0,"data":{"id":104}}',
+        105: '{"status_code":403,"msg":"private upstream fixture"}',
+        106: '<forbidden>', 107: '{"status_code":"garbage"}',
+        108: '{"status_code":0.5}', 109: 'null',
+        110: '{"status_code":0}', 111: '{"status_code":0,"data":null}',
+      }[id] || '{}')
+      return
+    }
     res.writeHead(req.url.endsWith('/4') ? 403 : 200, {'content-type':'application/json'})
     if (req.url.endsWith('/1')) {
       res.write('{"conversation":')
@@ -50,6 +63,7 @@ test('context distinguishes stalled body from invalid JSON', { timeout: 12000 },
   const child = spawn(process.execPath, [fileURLToPath(new URL('../server/server.mjs', import.meta.url))], {
     env: {
       HOST:'127.0.0.1', PORT:String(bffPort),
+      DUJIAO_API_BASE:'http://127.0.0.1:'+port,
       LHC_API_BASE:'http://127.0.0.1:'+port, LHC_REQUEST_TIMEOUT_MS:'1000',
       SELLER_SESSION_FILE:sessionFile,
       KOSHOP_SELLER_OPERATOR_MAP:'{"fixture":1}',
@@ -95,6 +109,16 @@ test('context distinguishes stalled body from invalid JSON', { timeout: 12000 },
       const invalid = await login(raw)
       assert.equal(invalid.status, 422, raw)
       assert.equal((await invalid.json()).ok, false)
+    }
+    // Test product mutation through BFF against a fake upstream. A malformed
+    // HTTP 200 must never report a successful state change to the seller.
+    for (const [id, expected] of [[101,502],[102,502],[103,502],[104,200],[105,403],[106,403],[107,502],[108,502],[109,502],[110,502],[111,200]]) {
+      const result = await fetch('http://127.0.0.1:'+bffPort+'/api/koshop-seller/products/'+id+'/status', {
+        method:'POST', headers:{'content-type':'application/json',cookie:'koshop_seller_session='+sessionId},
+        body:'{"status":"on_sale"}', signal:AbortSignal.timeout(5000),
+      })
+      assert.equal(result.status, expected, 'product status fixture '+id)
+      assert.equal((await result.json()).ok, expected === 200)
     }
     const malformed = await get(2)
     assert.equal(malformed.status, 502)
