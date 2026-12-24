@@ -22,7 +22,27 @@ const upstreamResponseMaxBytes=Math.trunc(boundedNumber(env.SELLER_UPSTREAM_RESP
 const sessionFile=env.SELLER_SESSION_FILE||'/var/lib/koshop-seller-bff/sessions.json',sessionTtl=boundedNumber(env.SELLER_SESSION_TTL_SECONDS,604800,60,2592000),cookieName='koshop_seller_session',sessionStore=createJsonFileStore(sessionFile,{fileMode:0o600,directoryMode:0o700}),loginRateLimitStore=createJsonFileStore(env.SELLER_LOGIN_RATE_LIMIT_FILE||`${dirname(sessionFile)}/login-attempts.json`,{fileMode:0o600,directoryMode:0o700}),loginRateLimiter=createLoginRateLimiter({store:loginRateLimitStore,maxAttempts:boundedNumber(env.SELLER_LOGIN_MAX_ATTEMPTS,8,3,20),windowSeconds:boundedNumber(env.SELLER_LOGIN_WINDOW_SECONDS,900,60,3600),blockSeconds:boundedNumber(env.SELLER_LOGIN_BLOCK_SECONDS,900,60,86400)});let sessions=Object.create(null);
 const paths={login:'/api/v1/admin/login',dashboard:env.DUJIAO_DASHBOARD_PATH||'/api/v1/admin/dashboard/overview',products:env.DUJIAO_PRODUCTS_PATH||'/api/v1/admin/products',productDetail:env.DUJIAO_PRODUCT_DETAIL_PATH||'/api/v1/admin/products/:id',orders:env.DUJIAO_ORDERS_PATH||'/api/v1/admin/orders',orderDetail:env.DUJIAO_ORDER_DETAIL_PATH||'/api/v1/admin/orders/:id',finance:env.DUJIAO_FINANCE_PATH||'/api/v1/admin/payments',settings:env.DUJIAO_SETTINGS_PATH||'/api/v1/admin/settings'};
 const json=(r,s,b,h={})=>{r.writeHead(s,{'content-type':'application/json; charset=utf-8','cache-control':'no-store',...h});r.end(JSON.stringify(b))},body=async q=>readJsonLimited(q,jsonBodyMaxBytes,Number(q.headers['content-length']||0));
-async function saveSessions(){await sessionStore.write(sessions)}
+// A failed durable write must not make a revoked in-memory session look
+// successfully logged out on retry while the old record remains on disk.
+const pendingSessionRevocations=new Map();
+async function saveSessions(){
+  const revocations=[...pendingSessionRevocations];
+  try{await sessionStore.write(sessions)}
+  catch(error){throw Object.assign(Error('会话状态保存失败，请稍后重试'),{status:503,cause:error})}
+  // Only acknowledge revocations included in this successfully saved snapshot.
+  for(const [id,marker] of revocations){
+    if(pendingSessionRevocations.get(id)===marker&&!Object.hasOwn(sessions,id))pendingSessionRevocations.delete(id)
+  }
+}
+async function revokeSession(id,expected){
+  if(!id)return;
+  if(Object.hasOwn(sessions,id)){
+    if(expected!==undefined&&sessions[id]!==expected)return;
+    delete sessions[id];
+    pendingSessionRevocations.set(id,Symbol());
+  }
+  if(pendingSessionRevocations.has(id))await saveSessions();
+}
 // Session IDs are issued by randomUUID(). Never treat inherited object
 // properties or malformed persisted records as authenticated sessions.
 const validSellerSessionId=id=>typeof id==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(id);
@@ -59,7 +79,7 @@ async function currentSession(req){
   const id=sellerSessionCookie(req),now=Math.floor(Date.now()/1000);
   if(!id||!Object.hasOwn(sessions,id))return null;
   const s=sessions[id];
-  if(!validSellerSession(s,now)){delete sessions[id];await saveSessions();return null}
+  if(!validSellerSession(s,now)){await revokeSession(id,s);return null}
   const refreshWindow=Math.min(60,Math.max(1,Math.floor(sessionTtl/10)));
   if(Number(s.expiresAt)-now<sessionTtl-refreshWindow){s.updatedAt=now;s.expiresAt=now+sessionTtl;await saveSessions()}
   const found={id,session:s};
@@ -94,7 +114,7 @@ async function adminLogin(username,password){
 async function auth(req){const found=await currentSession(req);if(isCurrentSellerSession(found))return{...found,token:found.session.dujiaoToken};throw Object.assign(Error('请先登录卖家后台'),{status:401})}
 async function expire(req){
   const id=sellerSessionCookie(req);
-  if(id&&Object.hasOwn(sessions,id)){delete sessions[id];await saveSessions()}
+  await revokeSession(id)
 }
 async function dujiao(req,path,{method='GET',query,body:payload}={}){
   if(!base)throw Object.assign(Error('Dujiao API 地址未配置'),{status:503});
@@ -110,7 +130,7 @@ async function dujiao(req,path,{method='GET',query,body:payload}={}){
   const business=validEnvelope?Number(value):null;
   if(r.status===401||business===401){
     // Invalidate only the exact session that authorized this request.
-    if(Object.hasOwn(sessions,a.id)&&sessions[a.id]===a.session){delete sessions[a.id];await saveSessions()}
+    await revokeSession(a.id,a.session)
     throw Object.assign(Error('登录已过期，请重新登录'),{status:401})
   }
   // Reads must not expose data after logout or expiry. An already-dispatched

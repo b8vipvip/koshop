@@ -11,6 +11,7 @@ function fixture({ expiresAt = 1030, delayedRefresh = true } = {}) {
   const source = readFileSync(new URL('../server/server.mjs', import.meta.url), 'utf8')
   const start = source.includes('function isCurrentSellerSession(')
     ? source.indexOf('function isCurrentSellerSession(') : source.indexOf('async function currentSession(')
+  const persistenceCode=source.slice(source.indexOf('const pendingSessionRevocations='),source.indexOf('// Session IDs are issued'))
   const sessionCode = source.slice(start, source.indexOf('const secure=', start))
   const authStart = source.indexOf('async function auth(req)')
   const authCode = source.slice(authStart, source.indexOf('async function dujiao(', authStart))
@@ -18,16 +19,16 @@ function fixture({ expiresAt = 1030, delayedRefresh = true } = {}) {
   sessions['fixture-id'] = { username:'synthetic', dujiaoToken:'fixture-token', expiresAt }
   const first = deferred()
   const snapshots = []
-  const saveSessions = () => {
-    snapshots.push(Object.fromEntries(Object.entries(sessions).map(([k,v])=>[k,{...v}])))
+  const sessionStore = {write: next => {
+    snapshots.push(Object.fromEntries(Object.entries(next).map(([k,v])=>[k,{...v}])))
     return delayedRefresh && snapshots.length === 1 ? first.promise : Promise.resolve()
-  }
+  }}
   const Date = { now: () => 1000 * 1000 }
   const validSellerSession = (s, now) => Boolean(s && s.expiresAt > now)
   const sellerSessionCookie = req => req.id
-  const impl = new Function('sessions','Date','sessionTtl','validSellerSession','sellerSessionCookie','saveSessions',
-    sessionCode+authCode+';return { currentSession, auth, expire }')(
-    sessions, Date, 1000, validSellerSession, sellerSessionCookie, saveSessions)
+  const impl = new Function('sessions','Date','sessionTtl','validSellerSession','sellerSessionCookie','sessionStore',
+    persistenceCode+sessionCode+authCode+';return { currentSession, auth, expire }')(
+    sessions, Date, 1000, validSellerSession, sellerSessionCookie, sessionStore)
   return { ...impl, sessions, snapshots, release: first.resolve, req:{id:'fixture-id'} }
 }
 
