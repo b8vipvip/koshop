@@ -116,3 +116,19 @@ test('post-rename directory sync failure is not reported as durable success and 
     assert.deepEqual(await fs.readdir(join(f.root,'private')),['sessions.json'])
   } finally {await fs.rm(f.root,{recursive:true,force:true})}
 })
+
+test('invalid serialized root never replaces a readable snapshot or poisons queued writes', async()=>{
+  const f=await fixture()
+  try{
+    const before={revision:1,items:[{id:'fixture'}]}
+    await f.store.write(before)
+    const bytes=await fs.readFile(f.file,'utf8')
+    for(const value of [null,[],[1],false,0,'text',undefined,{toJSON:()=>[]},{toJSON:()=>null},{toJSON:()=> 'text'}]){
+      await assert.rejects(async()=>f.store.write(value),TypeError)
+      assert.equal(await fs.readFile(f.file,'utf8'),bytes)
+      assert.deepEqual(await f.store.read(null),before)
+    }
+    await f.store.write({revision:2})
+    assert.deepEqual(await f.store.read(null),{revision:2})
+  }finally{await fs.rm(f.root,{recursive:true,force:true})}
+})
