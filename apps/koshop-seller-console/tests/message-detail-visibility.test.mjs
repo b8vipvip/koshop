@@ -43,7 +43,7 @@ test('hiding the seller chat pauses polling, not an explicit send; route exit an
   const clearKey = (chatId, action, payload, requestId) => clearIdempotencyKey(chatId, action, payload, requestId, storage)
   const bind = new Function('ref', 'computed', 'watch', 'onMounted', 'onBeforeUnmount',
     'route', 'document', 'window', 'clearInterval', 'clearTimeout', 'fetch', 'outcomes', 'isUncertainMessageRequest', 'uncertainMessageRequestText', 'getOrCreateIdempotencyKey', 'clearIdempotencyKey', 'listPendingIdempotencyKeys', 'clearIdempotencyKeyByRequestId', 'isCommittedSellerMessage', 'h',
-    `const readOnly = computed(() => route.value.readOnly), picker = ref(''), choices = ref([]), keyword = ref(''), choicesLoading=ref(false);
+    `const readOnly = computed(() => route.value.readOnly), picker = ref(''), choices = ref([]), keyword = ref(''), choicesLoading=ref(false), nextOrderChoicePage=ref(null);
      const more = ref(false), quickPage = ref(false), conversation = ref({}), messages = ref([]);
      const hasOlder = ref(false), loadingOlder = ref(false), error = ref('');
      const conversationLoader = { cancel(){} };
