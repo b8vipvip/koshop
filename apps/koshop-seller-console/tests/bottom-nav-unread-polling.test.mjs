@@ -11,7 +11,7 @@ function setup(initiallyHidden = false) {
   const deadlines = new Map()
   const requests = []
   const listeners = new Map()
-  let timerId = 0
+  let timerId = 0, now = 0
   let mount, unmount
   const document = {
     hidden: initiallyHidden,
@@ -34,13 +34,14 @@ function setup(initiallyHidden = false) {
   })
   const unread = new Function('onBeforeUnmount', 'onMounted', 'ref', 'document', 'window',
     'fetch', 'clearInterval', 'clearTimeout', 'House', 'MessageCircle', 'ClipboardList', 'Package', 'Wallet',
-    'Settings', stripTypeScriptTypes(source) + ';return unread')(
+    'Settings', 'performance', stripTypeScriptTypes(source) + ';return unread')(
     callback => { unmount = callback }, callback => { mount = callback }, value => ({ value }),
-    document, window, fetch, id => timers.delete(id), id => deadlines.delete(id))
+    document, window, fetch, id => timers.delete(id), id => deadlines.delete(id),
+    undefined,undefined,undefined,undefined,undefined,undefined,{now:()=>now})
   return {
     unread, timers, deadlines, requests, mount, unmount,
     visibility(hidden) { document.hidden = hidden; listeners.get('visibilitychange')?.() },
-    tick() { for (const callback of timers.values()) callback() },
+    tick() { now+=5000; for (const callback of timers.values()) callback() },
   }
 }
 
@@ -172,5 +173,43 @@ test('temporary unread response does not wait on irrelevant or stalled error bod
  assert.equal(view.unread.value,5)
  view.tick();assert.equal(view.requests.length,3)
  finish(view.requests[2],1);await settle()
+ assert.equal(view.unread.value,1);view.unmount()
+})
+
+
+test('repeated upstream unavailability backs off 10/20/30 seconds and successful reads restore cadence',async()=>{
+ const view=setup();view.mount();finish(view.requests[0],7);await settle()
+ view.tick();finish(view.requests[1],0,false);await settle()
+ view.tick();assert.equal(view.requests.length,3,'First failure allows next ordinary tick')
+ finish(view.requests[2],0,false);await settle()
+ assert.equal(view.unread.value,7)
+ view.tick();assert.equal(view.requests.length,3,'Second failure must not retry after five seconds')
+ view.visibility(true);view.visibility(false)
+ assert.equal(view.requests.length,3,'Visibility churn cannot bypass an upstream cooldown')
+ view.tick();assert.equal(view.requests.length,4)
+ view.requests[3].reject(Error('synthetic transport unavailable'));await settle()
+ for(let i=0;i<3;i++){view.tick();assert.equal(view.requests.length,4)}
+ view.tick();assert.equal(view.requests.length,5)
+ finish(view.requests[4],0,false);await settle()
+ for(let i=0;i<5;i++){view.tick();assert.equal(view.requests.length,5)}
+ view.tick();assert.equal(view.requests.length,6)
+ finish(view.requests[5],2);await settle()
+ view.tick();assert.equal(view.requests.length,7,'Successful verified response resets the cooldown')
+ finish(view.requests[6],0);await settle()
+ assert.equal(view.unread.value,0);view.unmount()
+})
+
+test('a cancelled hidden request does not increase failure backoff or restore an old badge',async()=>{
+ const view=setup();view.mount();finish(view.requests[0],6);await settle()
+ view.tick();finish(view.requests[1],0,false);await settle()
+ view.tick();const old=view.requests[2]
+ view.visibility(true);await settle();view.visibility(false)
+ assert.equal(view.requests.length,4)
+ finish(old,0,false);await settle()
+ finish(view.requests[3],0,false);await settle()
+ // The old aborted request must not add a third failure (20 sec cooldown).
+ view.tick();assert.equal(view.requests.length,4)
+ view.tick();assert.equal(view.requests.length,5)
+ finish(view.requests[4],1);await settle()
  assert.equal(view.unread.value,1);view.unmount()
 })

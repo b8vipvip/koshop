@@ -10,9 +10,25 @@ const items: any[] = [['/', '首页', House], ['/messages', '消息', MessageCir
   .map(([path, label, icon]) => ({ path, label, icon }));
 let timer: number | undefined;
 let request: AbortController | undefined;
+let consecutiveUnavailable = 0;
+let retryNotBefore = 0;
+
+function recordUnavailable() {
+  // One transient failure keeps the existing next-tick retry. Repeated
+  // upstream outages back off without changing successful polling cadence.
+  // Monotonic time prevents a wall-clock correction extending the cooldown.
+  consecutiveUnavailable = Math.min(4, consecutiveUnavailable + 1);
+  if (consecutiveUnavailable >= 2) {
+    retryNotBefore = performance.now() + Math.min(30000, 10000 * 2 ** (consecutiveUnavailable - 2));
+  }
+}
+function resetUnavailable() {
+  consecutiveUnavailable = 0;
+  retryNotBefore = 0;
+}
 
 async function load() {
-  if (document.hidden || request) return;
+  if (document.hidden || request || performance.now() < retryNotBefore) return;
   const current = new AbortController();
   request = current;
   const isCurrent = () => !current.signal.aborted && request === current && !document.hidden;
@@ -23,7 +39,8 @@ async function load() {
   });
   // The 5-second cadence stays unchanged. A stalled request or response
   // body must release the single-flight slot instead of hiding future counts.
-  const deadline = window.setTimeout(() => current.abort(), 10000);
+  let timedOut = false;
+  const deadline = window.setTimeout(() => { timedOut = true; current.abort(); }, 10000);
   try {
     const work = (async () => {
       const response = await fetch('/api/koshop-seller/messages/unread-count', { signal: current.signal });
@@ -38,15 +55,23 @@ async function load() {
     const { response, result } = await Promise.race([work, interrupted]);
     if (!isCurrent()) return;
     if (response.status === 401 || response.status === 403) {
+      resetUnavailable();
       unread.value = null;
       return;
     }
     const count = result?.count;
     if (response.ok && result?.ok === true && typeof count === 'number' && Number.isSafeInteger(count) && count >= 0) {
+      resetUnavailable();
       unread.value = count;
+    } else if (response.status === 429 || response.status >= 500) {
+      recordUnavailable();
     }
   } catch {
-    // Keep the last good count on temporary failure or timeout.
+    // Keep the last good count on temporary failure or timeout. An obsolete
+    // visibility/unmount cancellation must not rate-limit a newer request.
+    if (request === current && !document.hidden && (timedOut || !current.signal.aborted)) {
+      recordUnavailable();
+    }
   } finally {
     clearTimeout(deadline);
     current.signal.removeEventListener('abort', onAbort!);
