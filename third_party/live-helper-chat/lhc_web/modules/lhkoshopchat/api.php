@@ -152,26 +152,41 @@ function koshopAutoAcceptChat($c, $sellerName = 'admin', $operatorId = 0) {
     }
 }
 
-function koshopSaveChatVariables($c, $vars) { $c->chat_variables=json_encode($vars,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES); $c->updateThis(); }
-function koshopMarkSellerRead($c) { $v=koshopChatVariables($c);$v['koshop_seller_read_at']=time();$lastId=(int)koshopSafeProp($c,'last_msg_id',0);if($lastId>0)$v['koshop_seller_read_message_id']=$lastId;$c->user_status=1;koshopSaveChatVariables($c,$v);try{koshopInvalidateUnreadTotalCache(ezcDbInstance::get());}catch(Throwable $e){error_log('[koshopchat] Failed to invalidate unread total cache: '.$e->getMessage());} }
+function koshopSaveChatVariables($c, $vars, $columns = array('chat_variables')) { $c->chat_variables=json_encode($vars,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES|JSON_THROW_ON_ERROR); $c->updateThis(array('update'=>$columns)); }
+function koshopMarkSellerRead($c, $visibleId = null, $markAll = true) {
+    // The caller has locked and refreshed the chat. Work with its current raw
+    // variables, not legacy identifier snapshots, and never regress a cursor.
+    $raw = koshopSafeProp($c, 'chat_variables', '');
+    $v = ($raw === null || $raw === '') ? array() : json_decode((string)$raw, true);
+    if (!is_array($v)) throw new RuntimeException('Seller read conversation variables are invalid');
+    $lastId = $visibleId === null ? (int)koshopSafeProp($c,'last_msg_id',0) : (int)$visibleId;
+    if (!$markAll && $lastId > 0 && (int)($v['koshop_seller_read_message_id'] ?? 0) >= $lastId) return;
+    $v['koshop_seller_read_at'] = max((int)($v['koshop_seller_read_at'] ?? 0), time());
+    if ($lastId > 0) $v['koshop_seller_read_message_id'] = max((int)($v['koshop_seller_read_message_id'] ?? 0), $lastId);
+    $columns = array('chat_variables');
+    if ($markAll) { $c->user_status = 1; $columns[]='user_status'; }
+    koshopSaveChatVariables($c,$v,$columns);
+    try { koshopInvalidateUnreadTotalCache(ezcDbInstance::get()); }
+    catch(Throwable $e) { error_log('[koshopchat] Failed to invalidate unread total cache: '.$e->getMessage()); }
+}
 function koshopMarkBuyerRead($c) { $v=koshopChatVariables($c);$v['koshop_buyer_read_at']=time();$lastId=(int)koshopSafeProp($c,'last_msg_id',0);if($lastId>0)$v['koshop_buyer_read_message_id']=$lastId;koshopSaveChatVariables($c,$v); }
 function koshopPersistSellerReply($c, $m, $kind = 'text', $throwOnFailure = false) {
     $messageId = (int)koshopSafeProp($m, 'id', 0);
     $replyTime = (int)koshopSafeProp($m, 'time', time());
 
     try {
-        if ($messageId > 0) $c->last_msg_id = $messageId;
-        $c->last_op_msg_time = $replyTime;
-        $c->time = $replyTime;
+        if ($messageId > 0) $c->last_msg_id = max((int)koshopSafeProp($c,'last_msg_id',0),$messageId);
+        $c->last_op_msg_time = max((int)koshopSafeProp($c,'last_op_msg_time',0),$replyTime);
+        $c->time = max((int)koshopSafeProp($c,'time',0),$replyTime);
         $c->user_status = 1;
-        $c->updateThis();
+        $c->updateThis(array('update'=>array('last_msg_id','last_op_msg_time','time','user_status')));
     } catch (Throwable $e) {
         error_log('[koshopchat] Failed to persist seller ' . $kind . ' reply chat state: ' . $e->getMessage());
         if ($throwOnFailure) throw $e;
     }
 
     try {
-        koshopMarkSellerRead($c);
+        koshopMarkSellerRead($c,$messageId);
     } catch (Throwable $e) {
         error_log('[koshopchat] Failed to advance seller read cursor after ' . $kind . ' reply: ' . $e->getMessage());
         if ($throwOnFailure) throw $e;
@@ -899,37 +914,75 @@ try {
             header('Allow: POST');
             out(array('ok' => false, 'message' => '标记已读仅支持 POST'), 405);
         }
-        koshopAutoAcceptChat($c, koshopOperatorDisplayName($operatorId), $operatorId);
-
-        try {
-            if (method_exists('erLhcoreClassChat', 'markAsRead')) {
-                erLhcoreClassChat::markAsRead($c);
+        $raw = file_get_contents('php://input', false, null, 0, 4097);
+        if (is_string($raw) && strlen($raw)>4096) out(array('ok'=>false,'message'=>'请求内容过大'),413);
+        if (!is_string($raw)) out(array('ok'=>false,'message'=>'无法读取请求内容'),400);
+        $payload = trim($raw)==='' ? array() : json_decode($raw,true);
+        if (!is_array($payload) || (trim($raw)!=='' && substr(ltrim($raw),0,1)!=='{')) out(array('ok'=>false,'message'=>'请求内容必须为有效的 JSON 对象'),400);
+        $requestedId = null;
+        if (array_key_exists('messageId',$payload)) {
+            $value=$payload['messageId'];
+            if ((!is_string($value)&&!is_int($value)) || preg_match('/^[1-9][0-9]*$/D',(string)$value)!==1
+                || filter_var($value,FILTER_VALIDATE_INT,array('options'=>array('min_range'=>1)))===false) {
+                out(array('ok'=>false,'message'=>'消息 ID 无效'),400);
             }
-        } catch (Throwable $e) {
-            error_log('[koshopchat] LHC markAsRead failed; applying user_status fallback: ' . $e->getMessage());
+            $requestedId=(int)$value;
+        }
+        $db=ezcDbInstance::get();
+        if ($db->inTransaction()) throw new RuntimeException('Seller read transaction state is invalid');
+        $db->beginTransaction();
+        try {
+            koshopSellerReplyAuthorizer($c,$operatorId)($db);
+            $latest=$db->prepare('SELECT id FROM lh_msg WHERE chat_id=? ORDER BY id DESC LIMIT 1');
+            $latest->execute(array((int)$c->id));
+            $lastId=(int)$latest->fetchColumn();
+            // Older clients omit messageId; retain their legacy latest-read behavior.
+            $visibleId=$requestedId === null ? $lastId : $requestedId;
+            if ($requestedId !== null) {
+                $own=$db->prepare('SELECT id FROM lh_msg WHERE chat_id=? AND id=? LIMIT 1');
+                $own->execute(array((int)$c->id,$visibleId));
+                if ($own->fetchColumn()===false) throw new KoshopIdempotencyException(400,'消息 ID 不属于当前会话');
+            }
+            $markAll=$visibleId >= $lastId;
+            koshopAutoAcceptChat($c, koshopOperatorDisplayName($operatorId), $operatorId);
+
+            // Do not clear unread indicators for messages that arrived after
+            // the seller's displayed snapshot or call native markAsRead.
+            if ($markAll) {
+                try {
+                    if (method_exists('erLhcoreClassChat', 'markAsRead')) erLhcoreClassChat::markAsRead($c);
+                } catch (Throwable $e) {
+                    error_log('[koshopchat] LHC markAsRead failed; applying user_status fallback: ' . $e->getMessage());
+                    try {
+                        $c->user_status = 1;
+                        $c->updateThis(array('update'=>array('user_status')));
+                    } catch (Throwable $fallbackError) {
+                        error_log('[koshopchat] Failed to persist user_status fallback after read: ' . $fallbackError->getMessage());
+                    }
+                }
+            }
             try {
-                $c->user_status = 1;
-                $c->updateThis();
-            } catch (Throwable $fallbackError) {
-                error_log('[koshopchat] Failed to persist user_status fallback after read: ' . $fallbackError->getMessage());
+                koshopMarkSellerRead($c,$visibleId,$markAll);
+            } catch (Throwable $e) {
+                error_log('[koshopchat] Failed to advance seller read cursor on explicit read: ' . $e->getMessage());
+                throw $e;
             }
-        }
-
-        try {
-            koshopMarkSellerRead($c);
-        } catch (Throwable $e) {
-            error_log('[koshopchat] Failed to advance seller read cursor on explicit read: ' . $e->getMessage());
+            if ($markAll) {
+                try {
+                    $c->user_status = 1;
+                    foreach (array('has_unread_messages', 'has_unread_op_messages') as $property) {
+                        try { $c->$property = 0; } catch (Throwable $propertyError) {}
+                    }
+                    $c->updateThis(array('update'=>array('user_status','has_unread_messages','has_unread_op_messages')));
+                } catch (Throwable $e) {
+                    error_log('[koshopchat] Failed to persist legacy unread flags after explicit read: ' . $e->getMessage());
+                    throw $e;
+                }
+            }
+            $db->commit();
+        } catch(Throwable $e) {
+            if ($db->inTransaction()) $db->rollBack();
             throw $e;
-        }
-
-        try {
-            $c->user_status = 1;
-            foreach (array('has_unread_messages', 'has_unread_op_messages') as $property) {
-                try { $c->$property = 0; } catch (Throwable $propertyError) {}
-            }
-            $c->updateThis();
-        } catch (Throwable $e) {
-            error_log('[koshopchat] Failed to persist legacy unread flags after explicit read: ' . $e->getMessage());
         }
         out(array('ok' => true));
     }
