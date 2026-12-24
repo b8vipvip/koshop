@@ -343,15 +343,20 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { userOrderAPI } from '../../api'
 import { walletAPI } from '../../api/wallet'
+import { useUserAuthStore } from '../../stores/userAuth'
 import { orderStatusClass, orderStatusLabel } from '../../utils/status'
 import { debounceAsync } from '../../utils/debounce'
 import { amountToCents } from '../../utils/money'
 
 const { t } = useI18n()
+const userAuthStore = useUserAuthStore()
+let panelMounted = false
+let panelDisposed = false
+let accountEpoch = 0
 
 // ========== Tab 状态 ==========
 const activeTab = ref<'product' | 'recharge'>('product')
@@ -407,33 +412,61 @@ const finishedCount = computed(
     (orderStats.value['refunded'] || 0),
 )
 
+let orderEpoch = 0
+let orderOwner: symbol | null = null
+const invalidateOrderList = () => {
+  orderEpoch++
+  orderOwner = null
+  orders.value = []
+  orderStats.value = {}
+  orderPagination.value = { page: 1, page_size: 20, total: 0, total_page: 1 }
+  orderLoading.value = false
+  orderLoaded.value = false
+}
+
 const loadOrders = async (page = 1) => {
+  const token = userAuthStore.token
+  if (panelDisposed || !token || token !== localStorage.getItem('user_token') || !Number.isSafeInteger(page) || page < 1) return
+  const account = accountEpoch
+  const epoch = orderEpoch
+  const owner = Symbol()
+  orderOwner = owner
+  const keyword = orderFilters.orderNo
+  const status = orderFilters.status
+  const current = () => !panelDisposed && token === userAuthStore.token && token === localStorage.getItem('user_token')
+    && account === accountEpoch && epoch === orderEpoch && orderOwner === owner
+    && keyword === orderFilters.orderNo && status === orderFilters.status
   orderLoading.value = true
   try {
     const response = await userOrderAPI.list({
       page,
       page_size: orderPagination.value.page_size,
-      status: orderFilters.status || undefined,
-      order_no: orderFilters.orderNo || undefined,
+      status: status || undefined,
+      order_no: keyword || undefined,
     })
-    orders.value = response.data.data || []
+    if (!current()) return
+    orders.value = Array.isArray(response.data.data) ? response.data.data : []
     orderPagination.value = response.data.pagination || orderPagination.value
     orderLoaded.value = true
   } catch {
-    orders.value = []
+    if (current()) {
+      orders.value = []
+      orderPagination.value = { page: 1, page_size: 20, total: 0, total_page: 1 }
+      orderLoaded.value = false
+    }
   } finally {
-    orderLoading.value = false
+    if (current()) orderLoading.value = false
   }
-  loadOrderStats()
+  if (current()) await loadOrderStats(current, keyword)
 }
 
 // 按状态聚合的全量统计（不受分页与状态筛选影响，仅复用关键词筛选）
-const loadOrderStats = async () => {
+const loadOrderStats = async (current: () => boolean, keyword: string) => {
   try {
-    const response = await userOrderAPI.stats({ order_no: orderFilters.orderNo || undefined })
-    orderStats.value = response.data.data?.by_status || {}
+    const response = await userOrderAPI.stats({ order_no: keyword || undefined })
+    if (current()) orderStats.value = response.data.data?.by_status || {}
   } catch {
-    orderStats.value = {}
+    if (current()) orderStats.value = {}
   }
 }
 
@@ -441,7 +474,7 @@ const debouncedLoadOrders = debounceAsync(loadOrders, 300)
 
 const changeOrderPage = (page: number) => {
   if (page < 1 || page > orderPagination.value.total_page) return
-  debouncedLoadOrders(page)
+  void loadOrders(page)
 }
 const applyOrderFilters = () => loadOrders(1)
 const handleOrderNoInput = () => debouncedLoadOrders(1)
@@ -474,33 +507,61 @@ const rechargeStatusOptions = computed(() => [
 
 const rechargePendingCount = computed(() => rechargeStats.value['pending'] || 0)
 
+let rechargeEpoch = 0
+let rechargeOwner: symbol | null = null
+const invalidateRechargeList = () => {
+  rechargeEpoch++
+  rechargeOwner = null
+  rechargeOrders.value = []
+  rechargeStats.value = {}
+  rechargePagination.value = { page: 1, page_size: 20, total: 0, total_page: 1 }
+  rechargeLoading.value = false
+  rechargeLoaded.value = false
+}
+
 const loadRechargeOrders = async (page = 1) => {
+  const token = userAuthStore.token
+  if (panelDisposed || !token || token !== localStorage.getItem('user_token') || !Number.isSafeInteger(page) || page < 1) return
+  const account = accountEpoch
+  const epoch = rechargeEpoch
+  const owner = Symbol()
+  rechargeOwner = owner
+  const keyword = rechargeFilters.rechargeNo
+  const status = rechargeFilters.status
+  const current = () => !panelDisposed && token === userAuthStore.token && token === localStorage.getItem('user_token')
+    && account === accountEpoch && epoch === rechargeEpoch && rechargeOwner === owner
+    && keyword === rechargeFilters.rechargeNo && status === rechargeFilters.status
   rechargeLoading.value = true
   try {
     const response = await walletAPI.rechargeOrders({
       page,
       page_size: rechargePagination.value.page_size,
-      status: rechargeFilters.status || undefined,
-      recharge_no: rechargeFilters.rechargeNo || undefined,
+      status: status || undefined,
+      recharge_no: keyword || undefined,
     })
-    rechargeOrders.value = response.data.data || []
+    if (!current()) return
+    rechargeOrders.value = Array.isArray(response.data.data) ? response.data.data : []
     rechargePagination.value = response.data.pagination || rechargePagination.value
     rechargeLoaded.value = true
   } catch {
-    rechargeOrders.value = []
+    if (current()) {
+      rechargeOrders.value = []
+      rechargePagination.value = { page: 1, page_size: 20, total: 0, total_page: 1 }
+      rechargeLoaded.value = false
+    }
   } finally {
-    rechargeLoading.value = false
+    if (current()) rechargeLoading.value = false
   }
-  loadRechargeStats()
+  if (current()) await loadRechargeStats(current, keyword)
 }
 
 // 按状态聚合的全量统计（不受分页与状态筛选影响，仅复用关键词筛选）
-const loadRechargeStats = async () => {
+const loadRechargeStats = async (current: () => boolean, keyword: string) => {
   try {
-    const response = await walletAPI.rechargeStats({ recharge_no: rechargeFilters.rechargeNo || undefined })
-    rechargeStats.value = response.data.data?.by_status || {}
+    const response = await walletAPI.rechargeStats({ recharge_no: keyword || undefined })
+    if (current()) rechargeStats.value = response.data.data?.by_status || {}
   } catch {
-    rechargeStats.value = {}
+    if (current()) rechargeStats.value = {}
   }
 }
 
@@ -508,7 +569,7 @@ const debouncedLoadRechargeOrders = debounceAsync(loadRechargeOrders, 300)
 
 const changeRechargePage = (page: number) => {
   if (page < 1 || page > rechargePagination.value.total_page) return
-  debouncedLoadRechargeOrders(page)
+  void loadRechargeOrders(page)
 }
 const applyRechargeFilters = () => loadRechargeOrders(1)
 const handleRechargeNoInput = () => debouncedLoadRechargeOrders(1)
@@ -565,10 +626,41 @@ const formatDate = (raw?: string) => {
 }
 
 onMounted(() => {
+  panelMounted = true
   debouncedLoadOrders(1)
 })
 
+watch(() => [orderFilters.orderNo, orderFilters.status], () => {
+  debouncedLoadOrders.cancel()
+  invalidateOrderList()
+}, { flush: 'sync' })
+watch(() => [rechargeFilters.rechargeNo, rechargeFilters.status], () => {
+  debouncedLoadRechargeOrders.cancel()
+  invalidateRechargeList()
+}, { flush: 'sync' })
+const invalidateAccount = () => {
+  accountEpoch++
+  debouncedLoadOrders.cancel()
+  debouncedLoadRechargeOrders.cancel()
+  orderFilters.orderNo = ''
+  orderFilters.status = ''
+  rechargeFilters.rechargeNo = ''
+  rechargeFilters.status = ''
+  invalidateOrderList()
+  invalidateRechargeList()
+}
+watch(() => userAuthStore.token, () => {
+  invalidateAccount()
+  if (panelMounted) {
+    if (activeTab.value === 'product') void loadOrders(1)
+    else void loadRechargeOrders(1)
+  }
+}, { flush: 'sync' })
+
 onUnmounted(() => {
+  panelDisposed = true
+  panelMounted = false
+  invalidateAccount()
   debouncedLoadOrders.cancel()
   debouncedLoadRechargeOrders.cancel()
 })
