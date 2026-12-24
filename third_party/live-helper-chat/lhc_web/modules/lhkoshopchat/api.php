@@ -435,7 +435,27 @@ function koshopSellerReplyAuthorizer($chat, $operatorId, $orderProof = null) {
     };
 }
 
-function koshopExecuteIdempotentSellerReply($chatId, $kind, $requestId, $payloadHash, callable $createResponse, ?callable $authorize = null) {
+
+/** A retried card identifies the exact selected item, not its mutable display fields. */
+function koshopSellerCardIntent($payload) {
+    if (!is_array($payload)) return null;
+    $type=$payload['koshopType']??null;
+    if ($type!=='product_card'&&$type!=='order_card') return null;
+    $value=$payload[$type==='product_card'?'productId':'orderId']??null;
+    if (!is_string($value)&&!is_int($value)) return null;
+    $id=trim((string)$value);
+    if ($id===''||strlen($id)>64||preg_match('/[\x00-\x20\x7f]/',$id)!==0) return null;
+    return array('type'=>$type,'id'=>$id);
+}
+
+function koshopSellerCommittedCardMatches($response,$intent) {
+    $message=$response['message']??null;
+    return is_array($intent)&&is_array($message)&&($message['sender']??null)==='seller'&&
+        ($message['type']??null)===($intent['type']??null)&&
+        koshopSellerCardIntent($message['card']??null)===$intent;
+}
+
+function koshopExecuteIdempotentSellerReply($chatId, $kind, $requestId, $payloadHash, callable $createResponse, ?callable $authorize = null, $cardIntent = null) {
     $db = ezcDbInstance::get();
     $driver = $db->getAttribute(PDO::ATTR_DRIVER_NAME);
 
@@ -476,9 +496,9 @@ function koshopExecuteIdempotentSellerReply($chatId, $kind, $requestId, $payload
         // returned using the stale conversation state from request entry.
         if ($authorize !== null) $authorize($db);
 
-        if (!hash_equals((string)$existing['payload_hash'], (string)$payloadHash)) {
-            throw new KoshopIdempotencyException(409, '该发送请求 ID 已用于不同内容，请重新发送当前内容。');
-        }
+        $samePayload=hash_equals((string)$existing['payload_hash'], (string)$payloadHash);
+        $matchCardIntent=$kind==='card'&&is_array($cardIntent);
+        if (!$samePayload&&!$matchCardIntent) throw new KoshopIdempotencyException(409, '该发送请求 ID 已用于不同内容，请重新发送当前内容。');
 
         if (!$inserted) {
             if (!is_string($existing['response_json']) || $existing['response_json'] === '') {
@@ -488,12 +508,14 @@ function koshopExecuteIdempotentSellerReply($chatId, $kind, $requestId, $payload
             if ($cached === null || !koshopSellerLedgerLookupMessage($db,$existing['message_id'],$chatId)) {
                 throw new RuntimeException('Stored seller message idempotency response is invalid');
             }
+            if ($matchCardIntent&&!koshopSellerCommittedCardMatches($cached,$cardIntent)) throw new KoshopIdempotencyException(409,'该发送请求 ID 已用于不同内容，请重新发送当前内容。');
             $db->commit();
             $cached['idempotentReplay'] = true;
             return $cached;
         }
 
         $response = $createResponse();
+        if ($matchCardIntent&&!koshopSellerCommittedCardMatches($response,$cardIntent)) throw new RuntimeException('Created seller card does not match the selected item');
         $messageId = koshopSellerLedgerResponseId($response);
         if ($messageId === null || !koshopSellerLedgerLookupMessage($db,$messageId,$chatId)) {
             throw new RuntimeException('Seller message creation did not return a persisted message');
@@ -947,6 +969,8 @@ try {
         $requestId = koshopRequireIdempotencyKey($b['requestId'] ?? '');
         unset($b['requestId']);
         if (!in_array($b['koshopType'] ?? '', array('product_card', 'order_card'), true)) throw new Exception('卡片类型无效');
+        $cardIntent=koshopSellerCardIntent($b);
+        if($cardIntent===null)throw new KoshopIdempotencyException(422,'卡片编号无效');
         $orderProof = koshopSellerOrderProofForCard($b);
         // The BFF's internal authorization evidence must never reach the
         // message payload, nor change stable pre-upgrade request fingerprints.
@@ -966,7 +990,7 @@ try {
             $m->saveThis();
             koshopPersistSellerReply($c, $m, 'card', true);
             return array('ok' => true, 'message' => koshopMessageItem($m, $c));
-        }, koshopSellerReplyAuthorizer($c, $operatorId, $orderProof));
+        }, koshopSellerReplyAuthorizer($c, $operatorId, $orderProof),$cardIntent);
         out($response);
     }
 
