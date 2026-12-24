@@ -15,15 +15,10 @@ function koshopPublicProductLocalizedTitle($value)
     return is_scalar($value) ? trim((string)$value) : '';
 }
 
+require_once __DIR__ . '/chat-content-url.php';
 function koshopPublicProductSafeURL($value)
 {
-    if (!is_scalar($value)) return '';
-    $value = trim((string)$value);
-    if ($value === '' || strlen($value) > 2048) return '';
-    if ($value[0] === '/' && substr($value, 0, 2) !== '//') return $value;
-    $parts = parse_url($value);
-    if (!is_array($parts) || empty($parts['host'])) return '';
-    return in_array(strtolower((string)($parts['scheme'] ?? '')), array('http', 'https'), true) ? $value : '';
+    return koshopChatSafeContentURL($value);
 }
 
 require_once __DIR__ . '/public-money.php';

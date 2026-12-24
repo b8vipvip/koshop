@@ -78,6 +78,7 @@ echo "PASS text, media and card replies share activity, acceptance and unread cu
 function koshopBuyerName($c) { return 'Fixture buyer'; }
 function koshopBuyerAvatar($c) { return ''; }
 function out($payload, $status=200) { $GLOBALS['sellerContextPayload']=$payload; }
+require_once dirname(__DIR__,3).'/third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/chat-content-url.php';
 $projectionStart=strpos($source,'function koshopSellerConversationContext(');
 if($projectionStart!==false){
     $projectionEnd=strpos($source,"\nfunction ",$projectionStart+1);
@@ -115,3 +116,10 @@ sellerReplyCheck($invalid['context']['koshop_user_id']==='invalid' && $invalid['
 $mapGuest=projectedConversation($conversationBranch,array('koshop_user_id'=>'','koshop_guest_order_ids'=>array('key'=>'KS-202')),$fixtureHash);
 sellerReplyCheck($mapGuest['context']['koshop_guest_order_ids']===array(),'Associative guest proof cannot turn into an authorized list.');
 echo "PASS seller conversation exposes least-privilege context, not buyer session credentials.\n";
+
+$urls=projectedConversation($conversationBranch,array('koshop_user_id'=>'42','koshop_identity_verified'=>1,
+    'koshop_buyer_avatar'=>'/\\external.invalid/avatar','koshop_last_product_cover'=>'/uploads/cover.png',
+    'koshop_last_product_url'=>'https://user:pass@external.invalid/product'),$fixtureHash);
+sellerReplyCheck($urls['context']['koshop_buyer_avatar']===''&&$urls['context']['koshop_last_product_cover']==='/uploads/cover.png'
+    &&$urls['context']['koshop_last_product_url']==='','Seller context must preserve valid display URLs and omit unsafe URL values.');
+echo "PASS seller context display URLs." . PHP_EOL;
