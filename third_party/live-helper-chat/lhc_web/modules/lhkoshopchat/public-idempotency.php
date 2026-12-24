@@ -79,8 +79,8 @@ function koshopPublicIdempotencyStatus(PDO $db, $chatId, $kind, $requestId) {
 }
 
 /** Lock the current chat and verify the supplied session before send/replay. */
-function koshopPublicReplyAuthorizer($chat, $sessionHash) {
-    return function (PDO $db) use ($chat, $sessionHash) {
+function koshopPublicReplyAuthorizer($chat, $sessionHash, $verifiedOrderUserId = '') {
+    return function (PDO $db) use ($chat, $sessionHash, $verifiedOrderUserId) {
         if (!$db->inTransaction()) throw new KoshopPublicIdempotencyException(503, '消息发送事务状态异常，请稍后重试。');
         $lock = $db->getAttribute(PDO::ATTR_DRIVER_NAME) === 'mysql' ? ' FOR UPDATE' : '';
         $stmt = $db->prepare('SELECT * FROM lh_chat WHERE id = ? LIMIT 1' . $lock);
@@ -89,6 +89,14 @@ function koshopPublicReplyAuthorizer($chat, $sessionHash) {
         if (!is_array($row) || !is_string($sessionHash) || $sessionHash === ''
             || !hash_equals((string)($row['hash'] ?? ''), $sessionHash)) {
             throw new KoshopPublicIdempotencyException(403, '会话无效');
+        }
+        if ($verifiedOrderUserId !== '') {
+            $state = koshopPublicOrderRowIdentity($row);
+            if (!$state['allowed'] || $state['id'] !== $verifiedOrderUserId
+                || koshopPublicCanonicalIdentity($state['variables']['koshop_user_id'] ?? null) !== $verifiedOrderUserId
+                || !in_array($state['variables']['koshop_identity_verified'] ?? null, array(1,'1'), true)) {
+                throw new KoshopPublicIdempotencyException(403, '订单不属于当前买家或会话身份已变更');
+            }
         }
         // Refresh before each write and hold the row lock through commit.
         $chat->setState($row);

@@ -21,7 +21,7 @@ function purl($value,$allowRelative=true){$value=ptext($value,2048);if($value===
 function enforcePublicLimit($action,$ipLimit,$ipWindow,$sessionKey='',$sessionLimit=null,$sessionWindow=null){$directory=getenv('KOSHOP_RATE_LIMIT_DIR')?:dirname(__DIR__,3).'/var/koshop_rate_limits';$ip=koshopPublicClientIp();$result=koshopPublicRateLimit($directory,$action,$ip,$ipLimit,$ipWindow,$sessionKey,$sessionLimit,$sessionWindow);if(!$result['allowed']){if((int)$result['status']===429)header('Retry-After: '.max(1,(int)$result['retry_after']));pout(array('ok'=>false,'message'=>$result['message']),$result['status']);}}
 function safe($o,$n,$d=''){try{return isset($o->$n)?$o->$n:$d;}catch(Throwable $e){return $d;}}
 function bj($t,$f='m-d H:i'){$d=new DateTime('@'.(int)$t);$d->setTimezone(new DateTimeZone('Asia/Shanghai'));return $d->format($f);} function vars($c){$v=json_decode((string)safe($c,'chat_variables',''),true);return is_array($v)?$v:array();} function sender($m){return (int)safe($m,'user_id',0)>0||trim((string)safe($m,'name_support',''))!==''?'seller':'buyer';}
-function attachment($raw){$x=json_decode((string)$raw,true);return is_array($x)&&isset($x['koshopType'])?$x:null;} function savevars($c,$v){$c->chat_variables=json_encode($v,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES);$c->updateThis();} function markBuyerRead($c,$visibleMessageId=0){
+function attachment($raw){$x=json_decode((string)$raw,true);return is_array($x)&&isset($x['koshopType'])?$x:null;} function markBuyerRead($c,$visibleMessageId=0){
     $lastId=(int)$visibleMessageId;
     if($lastId<=0){
         $lastId=(int)safe($c,'last_msg_id',0);
@@ -89,22 +89,45 @@ if($action==='send-status'){
     $status=koshopPublicIdempotencyStatus(ezcDbInstance::get(),$id,$kind,$requestId);
     pout(array_merge(array('ok'=>true),$status));
 }
-if($action==='context'){enforcePublicLimit('order_lookup',60,300,$sessionRateKey,20,300);$v=vars($c);$identity=koshopVerifyBuyerIdentity();$verifiedUserId=koshopPublicOrderUserId($v,$identity);if($verifiedUserId!==''&&trim((string)($v['koshop_user_id']??''))===''){$v['koshop_user_id']=$verifiedUserId;$v['koshop_identity_verified']=1;savevars($c,$v);}$orders=$verifiedUserId!==''?publicOrders($v,$verifiedUserId):array();if($verifiedUserId!==''){$orderCount=count($orders);if((int)($v['koshop_order_count']??-1)!==$orderCount){$v['koshop_order_count']=$orderCount;savevars($c,$v);}}pout(array('ok'=>true,'buyer'=>array('id'=>$verifiedUserId,'name'=>$v['koshop_buyer_name']??'访客','avatar'=>$v['koshop_buyer_avatar']??''),'product'=>publicProduct($v),'hasOrders'=>count($orders)>0,'orderCount'=>count($orders)));}
+if($action==='context'){
+    enforcePublicLimit('order_lookup',60,300,$sessionRateKey,20,300);
+    $identity=koshopVerifyBuyerIdentity();$bound=koshopPublicBindOrderIdentity(ezcDbInstance::get(),$c,$hash,$identity);
+    $v=$bound['variables'];$verifiedUserId=$bound['id'];
+    $orders=$verifiedUserId!==''?publicOrders($v,$verifiedUserId):array();
+    if($verifiedUserId!==''){
+        $bound=koshopPublicBindOrderIdentity(ezcDbInstance::get(),$c,$hash,$identity,count($orders));
+        $v=$bound['variables'];$verifiedUserId=$bound['id'];
+        if($verifiedUserId==='')$orders=array();
+    }
+    pout(array('ok'=>true,'buyer'=>array('id'=>$verifiedUserId,'name'=>$v['koshop_buyer_name']??'访客','avatar'=>$v['koshop_buyer_avatar']??''),'product'=>publicProduct($v),'hasOrders'=>count($orders)>0,'orderCount'=>count($orders)));
+}
 if($action==='products'){enforcePublicLimit('products',120,300,$sessionRateKey,30,300);pout(array('ok'=>true,'items'=>array_values(array_filter(array(publicProduct(vars($c)))))));}
-if($action==='orders'){enforcePublicLimit('order_lookup',60,300,$sessionRateKey,20,300);$v=vars($c);$identity=koshopVerifyBuyerIdentity();$verifiedUserId=koshopPublicOrderUserId($v,$identity);if($verifiedUserId==='')pout(array('ok'=>false,'message'=>'登录后才能查看订单'),401);pout(array('ok'=>true,'items'=>publicOrders($v,$verifiedUserId)));}
+if($action==='orders'){
+    enforcePublicLimit('order_lookup',60,300,$sessionRateKey,20,300);
+    $identity=koshopVerifyBuyerIdentity();$bound=koshopPublicBindOrderIdentity(ezcDbInstance::get(),$c,$hash,$identity);
+    if($bound['id']==='')pout(array('ok'=>false,'message'=>'登录后才能查看订单'),401);
+    $orders=publicOrders($bound['variables'],$bound['id']);
+    // Recheck the same authenticated identity and current session after the upstream lookup.
+    $current=koshopPublicBindOrderIdentity(ezcDbInstance::get(),$c,$hash,$identity,count($orders));
+    if($current['id']==='')pout(array('ok'=>false,'message'=>'登录后才能查看订单'),401);
+    pout(array('ok'=>true,'items'=>$orders));
+}
 if($action==='send-card'){
     if(($_SERVER['REQUEST_METHOD']??'')!=='POST')pout(array('ok'=>false,'message'=>'请求方法无效'),405);
     enforcePublicLimit('send_card',120,60,$sessionRateKey,30,60);
     $b=pbody(8192);
     $requestId=koshopPublicRequireIdempotencyKey($b['requestId']??'');
     unset($b['requestId']);
+    $verifiedOrderUserId='';
     if(($b['koshopType']??'')==='order_card'){
         enforcePublicLimit('order_lookup',60,300,$sessionRateKey,20,300);
-        $v=vars($c);$identity=koshopVerifyBuyerIdentity();$verifiedUserId=koshopPublicOrderUserId($v,$identity);
+        $identity=koshopVerifyBuyerIdentity();$bound=koshopPublicBindOrderIdentity(ezcDbInstance::get(),$c,$hash,$identity);
+        $v=$bound['variables'];$verifiedUserId=$bound['id'];
         if($verifiedUserId==='')pout(array('ok'=>false,'message'=>'登录后才能发送订单卡片'),401);
         $orders=publicOrders($v,$verifiedUserId);$normalized=koshopNormalizePublicOrderCard($b,$orders);
         if($normalized===null)pout(array('ok'=>false,'message'=>'订单不属于当前买家或订单信息无效'),403);
         $b=$normalized;
+        $verifiedOrderUserId=$verifiedUserId;
     }elseif(($b['koshopType']??'')==='product_card'){
         $productId=ptext($b['productId']??'',64);
         if($productId==='')pout(array('ok'=>false,'message'=>'商品编号无效'),422);
@@ -118,7 +141,7 @@ if($action==='send-card'){
     $response=koshopPublicIdempotencyExecute(ezcDbInstance::get(),$id,'card',$requestId,$payloadHash,function()use($c,$id,$b){
         $m=savePublicCard($c,$id,$b);
         return array('ok'=>true,'message'=>messageItem($m,$c));
-    },koshopPublicReplyAuthorizer($c,$hash));
+    },koshopPublicReplyAuthorizer($c,$hash,$verifiedOrderUserId));
     invalidatePublicBuyerUnreadCache($response);
     pout($response);
 }
