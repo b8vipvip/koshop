@@ -67,6 +67,8 @@ func (h *Handler) ApplyApiCredential(c *gin.Context) {
 			shared.RespondErrorWithMsg(c, response.CodeBadRequest, "API credential already exists", nil)
 		case errors.Is(err, service.ErrApiCredentialPendingExist):
 			shared.RespondErrorWithMsg(c, response.CodeBadRequest, "Application is pending review", nil)
+		case errors.Is(err,service.ErrApiCredentialConflict):
+			shared.RespondError(c,409,"error.api_credential_apply_failed",nil)
 		default:
 			shared.RespondError(c, response.CodeInternal, "error.api_credential_apply_failed", err)
 		}
@@ -93,6 +95,8 @@ func (h *Handler) RegenerateMyApiCredential(c *gin.Context) {
 			shared.RespondError(c, response.CodeNotFound, "error.api_credential_not_found", nil)
 		case errors.Is(err, service.ErrApiCredentialNotApproved):
 			shared.RespondErrorWithMsg(c, response.CodeBadRequest, "API credential is not approved", nil)
+		case errors.Is(err,service.ErrApiCredentialConflict):
+			shared.RespondError(c,409,"error.api_credential_regenerate_failed",nil)
 		default:
 			shared.RespondError(c, response.CodeInternal, "error.api_credential_regenerate_failed", err)
 		}
@@ -128,6 +132,8 @@ func (h *Handler) UpdateMyApiCredentialStatus(c *gin.Context) {
 			shared.RespondError(c, response.CodeNotFound, "error.api_credential_not_found", nil)
 		case errors.Is(err, service.ErrApiCredentialNotApproved):
 			shared.RespondErrorWithMsg(c, response.CodeBadRequest, "API credential is not approved", nil)
+		case errors.Is(err,service.ErrApiCredentialConflict):
+			shared.RespondError(c,409,"error.api_credential_update_failed",nil)
 		default:
 			shared.RespondError(c, response.CodeInternal, "error.api_credential_update_failed", err)
 		}
