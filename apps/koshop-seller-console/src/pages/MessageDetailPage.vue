@@ -52,7 +52,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, nextTick, watch } from 'vue'
 import { route, navigate } from '../router'
 import { formatBeijingDateTime } from '../utils/time'
-import { createConversationLoader } from '../utils/conversation-loader.mjs'
+import { createConversationLoader, validateSellerMessagePage } from '../utils/conversation-loader.mjs'
 import { mergeMessages, latestMessageId } from '../utils/message-history.mjs'
 import { resolveChatAction } from '../utils/chatActionPolicy.mjs'
 import { getConversationDraft, loadConversationDrafts, persistConversationDrafts, setConversationDraft } from '../utils/conversation-drafts.mjs'
@@ -334,10 +334,12 @@ async function read(id: string, messageId: any) {
 async function load(force = false) {
   const id = route.value.chatId
   if (!id) return
+  const generation=readViewGeneration
+  const isCurrent=()=>readViewGeneration===generation && route.value.chatId===id
   const shouldScroll = force || nearBottom()
   try {
     const result = await conversationLoader.load(id)
-    if (!result || route.value.chatId !== id) return
+    if (!result || !isCurrent()) return
     conversation.value = result.conversation
     messages.value = mergeMessages([], result.messages)
     hasOlder.value = Boolean(result.messagePagination?.hasOlder)
@@ -346,7 +348,7 @@ async function load(force = false) {
     error.value = ''
     void presentTail(String(id), shouldScroll)
   } catch (e: any) {
-    if (route.value.chatId === id) error.value = e.message || '消息加载失败'
+    if (isCurrent()) error.value = e.message || '消息加载失败'
   }
 }
 
@@ -361,19 +363,24 @@ async function pollNewer() {
 
   const controller = new AbortController()
   pollController = controller
-  const query = new URLSearchParams({ after_id: String(lastMessageId.value), limit: '100' })
-  const timeout = window.setTimeout(() => controller.abort(), 10000)
+  const generation=readViewGeneration
+  const afterId=lastMessageId.value
+  const isOwner=()=>generation===readViewGeneration && route.value.chatId===id && pollController===controller && !readOnly.value
+  const query = new URLSearchParams({ after_id: String(afterId), limit: '100' })
+  let timedOut=false
+  const timeout = window.setTimeout(() => {timedOut=true;controller.abort()}, 10000)
   try {
     const response = await fetch(`/api/koshop-seller/messages/conversations/${id}/messages?${query}`, {
       signal: controller.signal,
     })
     const data = await response.json().catch(() => ({}))
-    if (controller.signal.aborted || route.value.chatId !== id || pollController !== controller) return
-    if (!response.ok || !data.ok) throw new Error(data.message || '消息同步失败')
+    if (!isOwner() || controller.signal.aborted) return
+    if (!response.ok) throw new Error(data.message || '消息同步失败')
+    const page=validateSellerMessagePage(data,{mode:'newer',limit:100,cursor:afterId})
     error.value = ''
-    appendMessages(data.items || [], false, true)
+    appendMessages(page.items, false, true)
   } catch (e: any) {
-    if (e?.name !== 'AbortError' && route.value.chatId === id) error.value = e.message || '消息同步失败'
+    if (isOwner() && (timedOut || (!controller.signal.aborted && e?.name!=='AbortError'))) error.value = timedOut?'消息同步超时，请重试':(e.message || '消息同步失败')
   } finally {
     clearTimeout(timeout)
     if (pollController === controller) pollController = undefined
@@ -382,33 +389,37 @@ async function pollNewer() {
 
 async function loadOlder() {
   const id = route.value.chatId
-  const beforeId = messages.value[0]?.id
-  if (!id || !beforeId || !hasOlder.value || loadingOlder.value) return
+  const beforeId = Number(messages.value[0]?.id)
+  if (!id || !Number.isSafeInteger(beforeId) || beforeId<=0 || !hasOlder.value || loadingOlder.value) return
 
   const controller = new AbortController()
   olderController = controller
+  const generation=readViewGeneration
+  const isOwner=()=>generation===readViewGeneration && route.value.chatId===id && olderController===controller
   loadingOlder.value = true
   const query = new URLSearchParams({ before_id: String(beforeId), limit: '50' })
   const previousHeight = document.documentElement.scrollHeight
   const previousTop = scrollY
-  const timeout = window.setTimeout(() => controller.abort(), 10000)
+  let timedOut=false
+  const timeout = window.setTimeout(() => {timedOut=true;controller.abort()}, 10000)
 
   try {
     const response = await fetch(`/api/koshop-seller/messages/conversations/${id}/messages?${query}`, {
       signal: controller.signal,
     })
     const data = await response.json().catch(() => ({}))
-    if (controller.signal.aborted || route.value.chatId !== id || olderController !== controller) return
-    if (!response.ok || !data.ok) throw new Error(data.message || '历史消息加载失败')
-    messages.value = mergeMessages(data.items || [], messages.value)
-    hasOlder.value = Boolean(data.pagination?.hasOlder)
+    if (!isOwner() || controller.signal.aborted) return
+    if (!response.ok) throw new Error(data.message || '历史消息加载失败')
+    const page=validateSellerMessagePage(data,{mode:'older',limit:50,cursor:beforeId})
+    messages.value = mergeMessages(page.items, messages.value)
+    hasOlder.value = page.pagination.hasOlder===true
     await nextTick()
-    if (controller.signal.aborted || route.value.chatId !== id || olderController !== controller) return
+    if (!isOwner() || controller.signal.aborted) return
     const heightDelta = document.documentElement.scrollHeight - previousHeight
     scrollTo(0, previousTop + heightDelta)
     error.value = ''
   } catch (e: any) {
-    if (e?.name !== 'AbortError' && route.value.chatId === id) error.value = e.message || '历史消息加载失败'
+    if (isOwner() && (timedOut || (!controller.signal.aborted && e?.name!=='AbortError'))) error.value = timedOut?'历史消息加载超时，请重试':(e.message || '历史消息加载失败')
   } finally {
     clearTimeout(timeout)
     if (olderController === controller) {

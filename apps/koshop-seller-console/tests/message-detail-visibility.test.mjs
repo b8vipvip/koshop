@@ -5,6 +5,7 @@ import test from 'node:test'
 import { computed, createRenderer, h, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { clearIdempotencyKey, getOrCreateIdempotencyKey, isUncertainMessageRequest, uncertainMessageRequestText } from '../src/utils/message-request-outcome.mjs'
 import { isCommittedSellerMessage } from '../src/utils/seller-send-ack.mjs'
+import { validateSellerMessagePage } from '../src/utils/conversation-loader.mjs'
 
 test('hiding the seller chat pauses polling, not an explicit send; route exit and unmount still abort it', async () => {
   const file = fs.readFileSync(new URL('../src/pages/MessageDetailPage.vue', import.meta.url), 'utf8')
@@ -175,10 +176,10 @@ test('historical scroll correction cannot move another conversation after render
   let release, notify
   const tickReached=new Promise(resolve=>notify=resolve)
   const nextTick=()=>new Promise(resolve=>{release=resolve;notify()})
-  const api=new Function('route','messages','hasOlder','loadingOlder','error','document','window','clearTimeout','fetch','mergeMessages','nextTick','scrollTo','let olderController,scrollY=100;'+script+';return {loadOlder,cancel:()=>{olderController?.abort();olderController=undefined;loadingOlder.value=false}}')(
+  const api=new Function('route','messages','hasOlder','loadingOlder','error','document','window','clearTimeout','fetch','mergeMessages','nextTick','scrollTo','validateSellerMessagePage','let olderController,scrollY=100,readViewGeneration=0;'+script+';return {loadOlder,cancel:()=>{readViewGeneration++;olderController?.abort();olderController=undefined;loadingOlder.value=false}}')(
     route,messages,hasOlder,loadingOlder,error,document,{setTimeout:()=>1},()=>{},
-    async()=>({ok:true,json:async()=>({ok:true,items:[{id:10}],pagination:{hasOlder:false}})}),
-    (old,current)=>[...old,...current],nextTick,(x,y)=>scrolls.push([x,y]))
+    async()=>({ok:true,json:async()=>({ok:true,items:[{id:10}],pagination:{mode:'older',limit:50,hasOlder:false,hasMore:false,nextBeforeId:10,nextAfterId:10}})}),
+    (old,current)=>[...old,...current],nextTick,(x,y)=>scrolls.push([x,y]),validateSellerMessagePage)
   const loading=api.loadOlder()
   await tickReached
   route.value.chatId='b';api.cancel();document.documentElement.scrollHeight=1800
