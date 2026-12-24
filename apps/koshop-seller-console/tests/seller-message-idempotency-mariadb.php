@@ -88,6 +88,12 @@ if ($mode === 'authorization') {
     $db->exec('UPDATE lh_chat SET status=1,user_id=8 WHERE id=200');
     $transferred=$run();
     if (($closed['status']??null)!==403 || ($transferred['status']??null)!==404 || (int)$db->query('SELECT COUNT(*) FROM lh_msg WHERE chat_id=200')->fetchColumn()!==1) throw new RuntimeException('Cached reply escaped authorization');
+    foreach(['seller-transfer-auth-0001','seller-transfer-auth-missing'] as $lookup){
+        try{koshopGetSellerReplyStatus(200,'text',$lookup,7);throw new RuntimeException('Transferred seller received send status');}
+        catch(KoshopIdempotencyException $e){if($e->httpStatus!==404)throw $e;}
+    }
+    if(koshopGetSellerReplyStatus(200,'text','seller-transfer-auth-0001',8)['status']!=='committed'
+        || koshopGetSellerReplyStatus(200,'text','seller-transfer-auth-missing',8)['status']!=='not_found')throw new RuntimeException('Current operator status lookup failed');
     echo json_encode(['authorized'=>true]);
     exit;
 }
