@@ -27,7 +27,11 @@ export async function readJsonLimited(stream, maxBytes = 1048576, declaredLength
   const buffer = await readBodyLimited(stream, maxBytes, declaredLength)
   if (!buffer.length) return {}
   try {
-    return JSON.parse(buffer.toString('utf8'))
+    const parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(buffer))
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new TypeError('JSON request must be an object')
+    }
+    return parsed
   } catch {
     throw Object.assign(new Error('请求 JSON 格式无效'), { status: 400 })
   }

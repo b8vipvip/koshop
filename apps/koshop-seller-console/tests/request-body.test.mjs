@@ -30,3 +30,15 @@ test('parses JSON, treats an empty body as an empty object, and rejects malforme
     error => error.status === 400
   )
 })
+
+test('rejects non-object JSON and invalid UTF-8 without changing object or body-limit behavior', async () => {
+  for (const raw of ['null', '[]', '[{}]', 'true', '42', '"text"']) {
+    await assert.rejects(readJsonLimited(Readable.from([raw]), 100), error => error.status === 400, raw)
+  }
+  await assert.rejects(
+    readJsonLimited(Readable.from([Buffer.from([0x7b,0x22,0x78,0x22,0x3a,0x22,0xff,0x22,0x7d])]), 100),
+    error => error.status === 400
+  )
+  assert.deepEqual(await readJsonLimited(Readable.from(['{"message":"你好"}']), 100), { message: '你好' })
+  await assert.rejects(readJsonLimited(Readable.from(['{"ok":true}']), 5), error => error.status === 413)
+})
