@@ -47,7 +47,7 @@ func TestUserTOTPSetupAndEnableFlow(t *testing.T) {
 	svc, repo, _ := newUserTOTPTestService(t)
 	user := createUserTOTPTestUser(t, repo, "alice@example.com")
 
-	setupRes, err := svc.Setup(user.ID)
+	setupRes, err := svc.Setup(user.ID, currentUserChallengeVersion(t, repo, user.ID))
 	if err != nil {
 		t.Fatalf("setup: %v", err)
 	}
@@ -81,7 +81,7 @@ func TestUserTOTPEnableBumpsTokenVersion(t *testing.T) {
 	svc, repo, _ := newUserTOTPTestService(t)
 	user := createUserTOTPTestUser(t, repo, "tokenbump@example.com")
 
-	setupRes, _ := svc.Setup(user.ID)
+	setupRes, _ := svc.Setup(user.ID, currentUserChallengeVersion(t, repo, user.ID))
 	code, _ := totp.GenerateCode(setupRes.Secret, time.Now())
 	if _, err := svc.Enable(user.ID, currentUserChallengeVersion(t, repo, user.ID), code); err != nil {
 		t.Fatalf("enable: %v", err)
@@ -99,7 +99,7 @@ func TestUserTOTPEnableBumpsTokenVersion(t *testing.T) {
 func TestUserTOTPEnableRejectsBadCode(t *testing.T) {
 	svc, repo, _ := newUserTOTPTestService(t)
 	user := createUserTOTPTestUser(t, repo, "bob@example.com")
-	if _, err := svc.Setup(user.ID); err != nil {
+	if _, err := svc.Setup(user.ID, currentUserChallengeVersion(t, repo, user.ID)); err != nil {
 		t.Fatalf("setup: %v", err)
 	}
 	if _, err := svc.Enable(user.ID, currentUserChallengeVersion(t, repo, user.ID), "000000"); err != ErrTOTPCodeInvalid {
@@ -110,7 +110,7 @@ func TestUserTOTPEnableRejectsBadCode(t *testing.T) {
 func TestUserTOTPEnableExpiredPending(t *testing.T) {
 	svc, repo, db := newUserTOTPTestService(t)
 	user := createUserTOTPTestUser(t, repo, "carol@example.com")
-	if _, err := svc.Setup(user.ID); err != nil {
+	if _, err := svc.Setup(user.ID, currentUserChallengeVersion(t, repo, user.ID)); err != nil {
 		t.Fatalf("setup: %v", err)
 	}
 	past := time.Now().Add(-1 * time.Hour)
@@ -125,7 +125,7 @@ func TestUserTOTPEnableExpiredPending(t *testing.T) {
 func TestUserTOTPEnableRejectedWhenAlreadyEnabled(t *testing.T) {
 	svc, repo, _ := newUserTOTPTestService(t)
 	user := createUserTOTPTestUser(t, repo, "dup@example.com")
-	setupRes, _ := svc.Setup(user.ID)
+	setupRes, _ := svc.Setup(user.ID, currentUserChallengeVersion(t, repo, user.ID))
 	code, _ := totp.GenerateCode(setupRes.Secret, time.Now())
 	if _, err := svc.Enable(user.ID, currentUserChallengeVersion(t, repo, user.ID), code); err != nil {
 		t.Fatalf("first enable: %v", err)
@@ -134,7 +134,7 @@ func TestUserTOTPEnableRejectedWhenAlreadyEnabled(t *testing.T) {
 		t.Fatalf("expected already enabled, got %v", err)
 	}
 	// Setup 也应被拒
-	if _, err := svc.Setup(user.ID); err != ErrTOTPAlreadyEnabled {
+	if _, err := svc.Setup(user.ID, currentUserChallengeVersion(t, repo, user.ID)); err != ErrTOTPAlreadyEnabled {
 		t.Fatalf("expected setup blocked when enabled, got %v", err)
 	}
 }
@@ -142,7 +142,7 @@ func TestUserTOTPEnableRejectedWhenAlreadyEnabled(t *testing.T) {
 func TestUserTOTPVerifyChallengeCode(t *testing.T) {
 	svc, repo, _ := newUserTOTPTestService(t)
 	user := createUserTOTPTestUser(t, repo, "dave@example.com")
-	setupRes, _ := svc.Setup(user.ID)
+	setupRes, _ := svc.Setup(user.ID, currentUserChallengeVersion(t, repo, user.ID))
 	code, _ := totp.GenerateCode(setupRes.Secret, time.Now())
 	if _, err := svc.Enable(user.ID, currentUserChallengeVersion(t, repo, user.ID), code); err != nil {
 		t.Fatalf("enable: %v", err)
@@ -170,7 +170,7 @@ func TestUserTOTPVerifyChallengeRejectsWhenNotEnabled(t *testing.T) {
 func TestUserTOTPRecoveryCodeOneShot(t *testing.T) {
 	svc, repo, _ := newUserTOTPTestService(t)
 	user := createUserTOTPTestUser(t, repo, "eve@example.com")
-	setupRes, _ := svc.Setup(user.ID)
+	setupRes, _ := svc.Setup(user.ID, currentUserChallengeVersion(t, repo, user.ID))
 	code, _ := totp.GenerateCode(setupRes.Secret, time.Now())
 	enableRes, err := svc.Enable(user.ID, currentUserChallengeVersion(t, repo, user.ID), code)
 	if err != nil {
@@ -196,7 +196,7 @@ func TestUserTOTPRecoveryCodeOneShot(t *testing.T) {
 func TestUserTOTPRecoveryCodeRejectsBogus(t *testing.T) {
 	svc, repo, _ := newUserTOTPTestService(t)
 	user := createUserTOTPTestUser(t, repo, "evil@example.com")
-	setupRes, _ := svc.Setup(user.ID)
+	setupRes, _ := svc.Setup(user.ID, currentUserChallengeVersion(t, repo, user.ID))
 	code, _ := totp.GenerateCode(setupRes.Secret, time.Now())
 	if _, err := svc.Enable(user.ID, currentUserChallengeVersion(t, repo, user.ID), code); err != nil {
 		t.Fatalf("enable: %v", err)
@@ -212,7 +212,7 @@ func TestUserTOTPRecoveryCodeRejectsBogus(t *testing.T) {
 func TestUserTOTPRegenerateRecoveryCodes(t *testing.T) {
 	svc, repo, _ := newUserTOTPTestService(t)
 	user := createUserTOTPTestUser(t, repo, "frank@example.com")
-	setupRes, _ := svc.Setup(user.ID)
+	setupRes, _ := svc.Setup(user.ID, currentUserChallengeVersion(t, repo, user.ID))
 	code, _ := totp.GenerateCode(setupRes.Secret, time.Now())
 	first, err := svc.Enable(user.ID, currentUserChallengeVersion(t, repo, user.ID), code)
 	if err != nil {
@@ -243,7 +243,7 @@ func TestUserTOTPRegenerateRecoveryCodes(t *testing.T) {
 func TestUserTOTPDisableWithCode(t *testing.T) {
 	svc, repo, _ := newUserTOTPTestService(t)
 	user := createUserTOTPTestUser(t, repo, "grace@example.com")
-	setupRes, _ := svc.Setup(user.ID)
+	setupRes, _ := svc.Setup(user.ID, currentUserChallengeVersion(t, repo, user.ID))
 	code, _ := totp.GenerateCode(setupRes.Secret, time.Now())
 	if _, err := svc.Enable(user.ID, currentUserChallengeVersion(t, repo, user.ID), code); err != nil {
 		t.Fatalf("enable: %v", err)
@@ -269,7 +269,7 @@ func TestUserTOTPDisableWithCode(t *testing.T) {
 func TestUserTOTPDisableWithRecoveryCode(t *testing.T) {
 	svc, repo, _ := newUserTOTPTestService(t)
 	user := createUserTOTPTestUser(t, repo, "henry@example.com")
-	setupRes, _ := svc.Setup(user.ID)
+	setupRes, _ := svc.Setup(user.ID, currentUserChallengeVersion(t, repo, user.ID))
 	code, _ := totp.GenerateCode(setupRes.Secret, time.Now())
 	enableRes, _ := svc.Enable(user.ID, currentUserChallengeVersion(t, repo, user.ID), code)
 	if err := svc.Disable(user.ID, enableRes.RecoveryCodes[0], true); err != nil {
@@ -299,7 +299,7 @@ func TestUserTOTPGetStatusForUnknownUser(t *testing.T) {
 func TestUserTOTPAdminResetClearsAndBumpsTokenVersion(t *testing.T) {
 	svc, repo, _ := newUserTOTPTestService(t)
 	user := createUserTOTPTestUser(t, repo, "reset@example.com")
-	setupRes, _ := svc.Setup(user.ID)
+	setupRes, _ := svc.Setup(user.ID, currentUserChallengeVersion(t, repo, user.ID))
 	code, _ := totp.GenerateCode(setupRes.Secret, time.Now())
 	if _, err := svc.Enable(user.ID, currentUserChallengeVersion(t, repo, user.ID), code); err != nil {
 		t.Fatalf("enable: %v", err)
