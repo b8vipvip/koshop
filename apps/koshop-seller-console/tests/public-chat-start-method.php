@@ -64,6 +64,11 @@ try {
     $large='{"product":{"id":18446744073709551615}}';
     file_put_contents($GLOBALS['fixtureBodyPath'],$large);
     publicStartGuardCheck(pbody()['product']['id']==='18446744073709551615','Native uint64 numeric request ID must remain exact');
+    file_put_contents($GLOBALS['fixtureBodyPath'],'{"requestId":18446744073709551615}');
+    try{pbody();publicStartGuardCheck(false,'Unquoted uint64 request token must not become a string');}
+    catch(CapturedInvalidBody $error){publicStartGuardCheck($error->status===400,'Unquoted request ID retains 400');}
+    file_put_contents($GLOBALS['fixtureBodyPath'],'{"requestId":"18446744073709551615"}');
+    publicStartGuardCheck(pbody()['requestId']==='18446744073709551615','Quoted legacy decimal request ID is exact');
     file_put_contents($GLOBALS['fixtureBodyPath'],$valid);
     try {
         pbody(strlen($valid) - 1);
@@ -151,3 +156,25 @@ $action='start';$_GET=['id'=>['invalid'],'hash'=>['invalid']];unset($_SERVER[$he
 eval($identityGuard);
 publicStartGuardCheck($id===0&&$hash===null,'Start never reads an unrelated query chat identity');
 echo "PASS canonical chat ID and credential before ORM lookup; start isolated." . PHP_EOL;
+
+require_once __DIR__ . '/../../../third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/public-idempotency.php';
+function enforcePublicLimit(...$args){}
+$sendStart=strpos($publicSource,"if(\$action==='send'){");
+$sendEnd=strpos($publicSource,'$payloadHash=koshopPublicIdempotencyPayloadHash',$sendStart);
+publicStartGuardCheck($sendStart!==false&&$sendEnd>$sendStart,'Actual buyer text validation exists');
+$sendGuard=substr($publicSource,$sendStart,$sendEnd-$sendStart).'}';
+$action='send';$_SERVER['REQUEST_METHOD']='POST';$sessionRateKey='fixture';
+$GLOBALS['fixtureBodyPath']=tempnam(sys_get_temp_dir(),'koshop-buyer-text-');
+try{
+    foreach([true,1,1.2,[],['x'],null,'','  '] as $invalid){
+        file_put_contents($GLOBALS['fixtureBodyPath'],json_encode(['requestId'=>'fixture-request-12345','content'=>$invalid]));
+        try{eval($sendGuard);publicStartGuardCheck(false,'Nontext buyer content reached dispatch');}
+        catch(CapturedInvalidBody $error){publicStartGuardCheck($error->status===422,'Invalid content returns 422');}
+    }
+    file_put_contents($GLOBALS['fixtureBodyPath'],json_encode(['requestId'=>'fixture-request-12345','content'=>str_repeat('x',12001)]));
+    try{eval($sendGuard);publicStartGuardCheck(false,'Oversized buyer message reached dispatch');}
+    catch(CapturedInvalidBody $error){publicStartGuardCheck($error->status===413,'Oversized text returns 413');}
+    file_put_contents($GLOBALS['fixtureBodyPath'],json_encode(['requestId'=>'fixture-request-12345','content'=>'  fixture text  ']));
+    eval($sendGuard);publicStartGuardCheck($content==='fixture text','Valid text behavior preserved');
+}finally{@unlink($GLOBALS['fixtureBodyPath']);}
+echo "PASS buyer typed text guard before send.\n";
