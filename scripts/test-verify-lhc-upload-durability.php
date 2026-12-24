@@ -18,6 +18,33 @@ try {
     durabilityExpect(scandir($root)===array('.','..','existing-fixture-media.jpg'),'No probe remains on success');
 
     $source=file_get_contents(__DIR__.'/verify-lhc-upload-durability.php');
+    // Read back through the original exclusive descriptor, never by reopening
+    // a pathname that another process could replace after an identity check.
+    $GLOBALS['koshopProbeReopens']=0;
+    eval('namespace KoshopProbeNoReopen; use \Throwable; use \RuntimeException; function file_get_contents(...$args){$GLOBALS["koshopProbeReopens"]++;return \file_get_contents(...$args);} '.substr($source,strlen('<?php')));
+    $sameHandle=\KoshopProbeNoReopen\koshopVerifyLhcUploadDurability(true);
+    durabilityExpect($GLOBALS['koshopProbeReopens']===0&&$sameHandle['checks']['exact_readback'],'Probe must not reopen a potentially replaced path');
+    unset($GLOBALS['koshopProbeReopens']);
+
+    if(PHP_OS_FAMILY!=='Windows'){
+        $GLOBALS['koshopProbeSwapPath']=null;
+        eval('namespace KoshopProbePathSwap; use \Throwable; use \RuntimeException; '
+            . 'function lstat($path){$stat=\lstat($path);if($GLOBALS["koshopProbeSwapPath"]===null){$GLOBALS["koshopProbeSwapPath"]=$path;\rename($path,$path.".moved");\file_put_contents($path,"unrelated fixture");}return $stat;} '
+            . substr($source,strlen('<?php')));
+        try {
+            $swapped=\KoshopProbePathSwap\koshopVerifyLhcUploadDurability(true);
+            $replacement=$GLOBALS['koshopProbeSwapPath'];
+            durabilityExpect(!$swapped['passed']&&!$swapped['checks']['probe_removed'],'Replaced probe path must not be treated as owned for deletion');
+            durabilityExpect(is_string($replacement)&&file_get_contents($replacement)==='unrelated fixture','Replacement file is preserved');
+            durabilityExpect(file_get_contents($replacement.'.moved')==="KoShop private synthetic durability probe\n",'Original descriptor is still the probe');
+        } finally {
+            $replacement=$GLOBALS['koshopProbeSwapPath'];
+            unset($GLOBALS['koshopProbeSwapPath']);
+            if(is_string($replacement)){@unlink($replacement);@unlink($replacement.'.moved');}
+        }
+
+
+    }
     eval('namespace KoshopProbeSyncFailure; use \\Throwable; use \\RuntimeException; function fsync($handle){return false;} '.substr($source,strlen('<?php')));
     $bad=\KoshopProbeSyncFailure\koshopVerifyLhcUploadDurability(true);
     durabilityExpect(!$bad['passed']&&!$bad['checks']['file_sync']&&$bad['checks']['probe_removed'],'File sync failure is not success and only own probe is removed');
