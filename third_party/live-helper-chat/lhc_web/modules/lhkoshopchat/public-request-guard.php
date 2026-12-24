@@ -66,3 +66,14 @@ function koshopPublicCanonicalChatId($value) {
     if (strlen($value)>strlen($max)||(strlen($value)===strlen($max)&&strcmp($value,$max)>0)) return null;
     return (int)$value;
 }
+
+/** Explicit rollout gate for incompatible old buyer send clients.
+ * Read/status/start remain available so prior pending attempts can reconcile.
+ * An invalid configured gate fails closed only for physical send admissions.
+ */
+function koshopPublicBuyerPendingProtocolStatus($action,$server,$required){
+    if(!in_array($action,array('send','send-card','upload'),true))return 200;
+    if($required===false||$required===null||$required===''||$required==='0')return 200;
+    if($required!=='2')return 503;
+    return ($server['HTTP_X_KOSHOP_CHAT_PENDING_PROTOCOL']??null)==='2'?200:426;
+}
