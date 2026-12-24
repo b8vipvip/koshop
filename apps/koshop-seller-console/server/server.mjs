@@ -285,7 +285,7 @@ async function quickRepliesApi(req,res,u){
  const withRevision=item=>({...item,revision:quickReplies.revision(item)});
  try{
   if(p===root){
-   if(req.method==='GET'){const items=await quickReplies.list(u.searchParams.get('keyword')||'');if(!sellerDispatchAllowed(req))return revokedSellerResponse(res);return json(res,200,{ok:true,items:items.map(withRevision)})}
+   if(req.method==='GET'){const limits=u.searchParams.getAll('limit');if(limits.length>1)return json(res,422,{ok:false,message:'快捷短语返回数量无效'});const items=await quickReplies.list(u.searchParams.get('keyword')||'',limits[0]??null);if(!sellerDispatchAllowed(req))return revokedSellerResponse(res);return json(res,200,{ok:true,items:items.map(withRevision)})}
    if(req.method==='POST'){const b=await body(req);if(!sellerDispatchAllowed(req))return revokedSellerResponse(res);const item=await quickReplies.create(b?.content,requireCurrentSession,b?.requestId);return json(res,201,{ok:true,item:withRevision(item)})}
    return json(res,405,{ok:false,message:'请求方法不支持'});
   }

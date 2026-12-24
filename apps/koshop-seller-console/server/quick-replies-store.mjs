@@ -105,12 +105,23 @@ export function createQuickRepliesStore(file, { io } = {}) {
     return task
   }
 
-  async function list(keyword = '') {
-    await mutationQueue
+  async function list(keyword = '', rawLimit = null) {
     const query = String(keyword ?? '').trim().toLocaleLowerCase()
     if (query.length > 200) throw invalid('搜索关键词不能超过 200 个字符')
+    if(rawLimit!==null&&(typeof rawLimit!=='string'||!/^[1-9][0-9]{0,2}$/.test(rawLimit)||Number(rawLimit)>MAX_ITEMS))
+      throw invalid('快捷短语返回数量无效')
+    const limit=rawLimit===null?MAX_ITEMS:Number(rawLimit)
+    await mutationQueue
     const items = await readItems()
-    return query ? items.filter(item => item.content.toLocaleLowerCase().includes(query)) : items
+    if(!query)return items.slice(0,limit)
+    const matches=[]
+    for(const item of items){
+      if(item.content.toLocaleLowerCase().includes(query)){
+        matches.push(item)
+        if(matches.length===limit)break
+      }
+    }
+    return matches
   }
 
   function create(content, authorize, requestId) {

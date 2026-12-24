@@ -392,3 +392,23 @@ test('bounded quick reply storage rejects corrupt UTF-8 without silently substit
   assert.deepEqual(await fs.readFile(f.file),corrupt)
  }finally{await fs.rm(f.root,{recursive:true,force:true})}
 })
+
+test('actual quick reply BFF returns only requested suggestions and keeps the full list contract',async()=>{
+ const f=await fixture()
+ try{
+  const source=readFileSync(new URL('../server/server.mjs',import.meta.url),'utf8')
+  const start=source.indexOf('async function quickRepliesApi('),end=source.indexOf('await loadSessions();',start)
+  const rows=Array.from({length:20},(_,i)=>({id:'id-'+i,content:'common fixture '+i}))
+  await f.store.replace(rows)
+  const impl=new Function('quickReplies','sellerDispatchAllowed','revokedSellerResponse','body','json','fail','quickRepliesImportMaxBytes',
+   source.slice(start,end)+';return quickRepliesApi')(f.store,()=>true,()=>({status:401}),async()=>({}),(_r,status,data)=>({status,data}),(_r,e)=>({status:e.status||502}),7*1024*1024)
+  const root='http://fixture/api/koshop-seller/quick-replies'
+  const limited=await impl({method:'GET'},{},new URL(root+'?keyword=common&limit=5'))
+  assert.equal(limited.status,200)
+  assert.deepEqual(limited.data.items.map(q=>q.id),rows.slice(0,5).map(q=>q.id))
+  assert.equal((await impl({method:'GET'},{},new URL(root))).data.items.length,20)
+  for(const query of ['limit=0','limit=501','limit=1e2','limit=05','limit=1&limit=2']){
+   assert.equal((await impl({method:'GET'},{},new URL(root+'?'+query))).status,422)
+  }
+ }finally{await fs.rm(f.root,{recursive:true,force:true})}
+})
