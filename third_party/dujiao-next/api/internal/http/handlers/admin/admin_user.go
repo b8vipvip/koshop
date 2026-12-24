@@ -216,7 +216,7 @@ func (h *Handler) UpdateAdminUser(c *gin.Context) {
 	}
 
 	updated := false
-	revokeToken := false
+	patch := repository.AdminUserPatch{}
 	if req.Email != nil {
 		normalized, err := service.NormalizeEmail(*req.Email)
 		if err != nil {
@@ -233,14 +233,14 @@ func (h *Handler) UpdateAdminUser(c *gin.Context) {
 			return
 		}
 		if normalized != user.Email {
-			user.Email = normalized
+			patch.Email = &normalized
 			updated = true
 		}
 	}
 	if req.Nickname != nil {
 		trimmed := strings.TrimSpace(*req.Nickname)
 		if trimmed != "" {
-			user.DisplayName = trimmed
+			patch.DisplayName = &trimmed
 			updated = true
 		}
 	}
@@ -252,45 +252,39 @@ func (h *Handler) UpdateAdminUser(c *gin.Context) {
 				shared.RespondError(c, response.CodeInternal, "error.user_update_failed", err)
 				return
 			}
-			user.PasswordHash = string(hashed)
+			hash := string(hashed)
+			patch.PasswordHash = &hash
 			updated = true
-			revokeToken = true
 		}
 	}
 	if req.Locale != nil {
 		trimmed := strings.TrimSpace(*req.Locale)
 		if trimmed != "" {
-			user.Locale = trimmed
+			patch.Locale = &trimmed
 			updated = true
 		}
 	}
 	if req.Status != nil {
 		trimmed := strings.ToLower(strings.TrimSpace(*req.Status))
 		if trimmed == constants.UserStatusActive || trimmed == constants.UserStatusDisabled {
-			if user.Status != trimmed {
-				user.Status = trimmed
-				updated = true
-			}
-			if trimmed == constants.UserStatusDisabled {
-				revokeToken = true
-			}
+			patch.Status = &trimmed
+			if user.Status != trimmed { updated = true }
 		}
 	}
 
 	if req.AdminNote != nil {
-		user.AdminNote = *req.AdminNote
+		patch.AdminNote = req.AdminNote
 		updated = true
 	}
 
 	if req.EmailVerified != nil {
 		if *req.EmailVerified {
 			if user.EmailVerifiedAt == nil {
-				now := time.Now()
-				user.EmailVerifiedAt = &now
+				patch.EmailVerified = req.EmailVerified
 				updated = true
 			}
 		} else if user.EmailVerifiedAt != nil {
-			user.EmailVerifiedAt = nil
+			patch.EmailVerified = req.EmailVerified
 			updated = true
 		}
 	}
@@ -300,19 +294,21 @@ func (h *Handler) UpdateAdminUser(c *gin.Context) {
 		return
 	}
 
-	now := time.Now()
-	user.UpdatedAt = now
-	if revokeToken {
-		user.TokenVersion++
-		user.TokenInvalidBefore = &now
-	}
-	if err := h.UserRepo.Update(user); err != nil {
+	changed, err := h.UserRepo.UpdateAdminUserIfCurrent(user.ID, user.TokenVersion, user.Email, user.Status, patch, time.Now())
+	if err != nil {
 		shared.RespondError(c, response.CodeInternal, "error.user_update_failed", err)
 		return
 	}
-	_ = cache.SetUserAuthState(c.Request.Context(), cache.BuildUserAuthState(user))
-
-	response.Success(c, user)
+	if !changed {
+		shared.RespondError(c, response.CodeBadRequest, "error.user_update_failed", nil)
+		return
+	}
+	current, err := h.UserRepo.GetByID(userID)
+	if err != nil || current == nil {
+		shared.RespondError(c, response.CodeInternal, "error.user_update_failed", err)
+		return
+	}
+	response.Success(c, current)
 }
 
 // UnbindAdminUserTelegram 管理员解除目标用户的 Telegram 绑定。
