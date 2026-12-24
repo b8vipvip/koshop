@@ -1,0 +1,96 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { spawn } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { once } from 'node:events'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import http from 'node:http'
+import os from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+async function listen(server) {
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  return server.address().port
+}
+
+test('Dujiao reads cannot return stale session data; dispatched writes retain their outcome', {timeout:15000}, async () => {
+  const dir=await mkdtemp(path.join(os.tmpdir(),'koshop-dujiao-revoke-'))
+  const sessionFile=path.join(dir,'sessions.json')
+  const ids=Array.from({length:5},()=>randomUUID())
+  const now=Math.floor(Date.now()/1000)
+  await writeFile(sessionFile,JSON.stringify(Object.fromEntries(ids.map((id,i)=>[id,{
+    username:'fixture-'+i,dujiaoToken:'fixture-token-'+i,createdAt:now,updatedAt:now,expiresAt:now+3600
+  }]))))
+  let arrived,release,mutations=0
+  const upstream=http.createServer((req,res)=>{
+    const token=req.headers.authorization
+    if(token==='Bearer fixture-token-4'){
+      res.writeHead(401,{'content-type':'application/json'})
+      return res.end('{"status_code":401,"data":null}')
+    }
+    if(req.method==='PATCH')mutations++
+    const payload=req.url.includes('/dashboard')?{today_orders:17}:{id:7}
+    const whole=JSON.stringify({status_code:0,data:payload})
+    res.writeHead(200,{'content-type':'application/json'})
+    if(token==='Bearer fixture-token-3')return res.end(whole)
+    res.write(whole.slice(0,10))
+    release=()=>res.end(whole.slice(10))
+    arrived?.()
+  })
+  const upstreamPort=await listen(upstream)
+  const reserve=http.createServer(),bffPort=await listen(reserve)
+  reserve.close();await once(reserve,'close')
+  const child=spawn(process.execPath,[fileURLToPath(new URL('../server/server.mjs',import.meta.url))],{
+    env:{HOST:'127.0.0.1',PORT:String(bffPort),DUJIAO_API_BASE:'http://127.0.0.1:'+upstreamPort,
+      LHC_API_BASE:'http://127.0.0.1:'+upstreamPort,KOSHOP_SELLER_OPERATOR_MAP:'{"fixture-0":1,"fixture-1":2}',
+      SELLER_SESSION_FILE:sessionFile,QUICK_REPLIES_FILE:path.join(dir,'replies.json'),NO_PROXY:'127.0.0.1'},
+    stdio:['ignore','pipe','pipe']
+  })
+  const closed=once(child,'close')
+  let stderr='',startup
+  child.stderr.setEncoding('utf8').on('data',s=>stderr+=s)
+  const url='http://127.0.0.1:'+bffPort+'/api/koshop-seller'
+  function request(index,route,method='GET',body){
+    return fetch(url+route,{method,headers:{cookie:'koshop_seller_session='+ids[index],...(body?{'content-type':'application/json'}:{})},body,signal:AbortSignal.timeout(5000)})
+  }
+  async function deferred(index,route,method='GET',body){
+    const observed=new Promise(resolve=>{arrived=resolve})
+    const response=request(index,route,method,body)
+    // Prevent an unhandled rejection while waiting for the upstream checkpoint.
+    response.catch(()=>{})
+    await Promise.race([observed,response.then(r=>{throw Error('Unexpected early BFF response '+r.status)})])
+    const logout=await request(index,'/auth/logout','POST')
+    assert.equal(logout.status,200)
+    release()
+    return response
+  }
+  try{
+    await Promise.race([
+      new Promise(resolve=>{let stdout='';child.stdout.setEncoding('utf8').on('data',s=>{stdout+=s;if(stdout.includes('Koshop seller BFF listening'))resolve()})}),
+      once(child,'exit').then(()=>{throw Error('Fixture BFF exited: '+stderr)}),
+      new Promise((_,reject)=>{startup=setTimeout(()=>reject(Error('Fixture startup timed out')),5000)})
+    ])
+    clearTimeout(startup)
+    const dashboard=await deferred(0,'/dashboard')
+    assert.equal(dashboard.status,401,'revoked dashboard read must be rejected')
+    assert.equal((await dashboard.json()).data,undefined)
+    const detail=await deferred(1,'/products/7')
+    assert.equal(detail.status,401,'revoked product detail must be rejected')
+    assert.equal((await detail.json()).data,undefined)
+    const write=await deferred(2,'/products/7/status','POST','{"status":"on_sale"}')
+    assert.equal(write.status,200)
+    assert.equal((await write.json()).ok,true)
+    assert.equal(mutations,1)
+    const invalid=await request(4,'/dashboard')
+    assert.equal(invalid.status,401)
+    assert.equal((await request(4,'/auth/me')).status,401)
+    assert.equal((await request(3,'/auth/me')).status,200)
+    assert.equal((await request(3,'/dashboard')).status,200)
+  }finally{
+    clearTimeout(startup);child.kill();await closed
+    upstream.closeAllConnections();await new Promise(resolve=>upstream.close(resolve))
+    await rm(dir,{recursive:true,force:true})
+  }
+})
