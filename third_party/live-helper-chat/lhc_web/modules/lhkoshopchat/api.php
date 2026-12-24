@@ -712,14 +712,27 @@ try {
     }
 
     if ($action === 'conversations') {
-        if ((string)($_GET['history'] ?? '') === '1') {
-            $size = min(100, max(1, (int)($_GET['pageSize'] ?? 50)));
+        // GET query values must not be coerced into a different cursor/page.
+        // This also bounds the multiplication used in the live inbox offset.
+        foreach (array('history','poll') as $flag) {
+            if (array_key_exists($flag,$_GET)&&!in_array($_GET[$flag],array('','0','1',0,1),true))
+                out(array('ok'=>false,'message'=>$flag.' 无效'),400);
+        }
+        foreach (array('tab','filter','keyword') as $field) {
+            if (array_key_exists($field,$_GET)&&!is_string($_GET[$field]))
+                out(array('ok'=>false,'message'=>$field.' 无效'),400);
+        }
+        $history=(string)($_GET['history']??'')==='1';
+        $size=array_key_exists('pageSize',$_GET)?koshopMessagePageInteger($_GET['pageSize'],true):($history?50:30);
+        if ($size===null) out(array('ok'=>false,'message'=>'pageSize 无效'),400);
+        $size=min(100,max(1,$size));
+        if ($history) {
             $tab = (string)($_GET['tab'] ?? 'reception');
             $filter = strtolower(trim((string)($_GET['filter'] ?? 'all')));
             $keyword = trim((string)($_GET['keyword'] ?? ''));
             if (strlen($keyword) > 400) $keyword = function_exists('mb_substr') ? mb_substr($keyword, 0, 200, 'UTF-8') : substr($keyword, 0, 400);
-            $beforeId = (int)($_GET['before_id'] ?? 0);
-            if ($beforeId < 0) out(array('ok' => false, 'message' => '历史会话游标无效'), 400);
+            $beforeId = !array_key_exists('before_id',$_GET)||$_GET['before_id']===''?0:koshopMessagePageInteger($_GET['before_id'],true);
+            if ($beforeId===null) out(array('ok' => false, 'message' => '历史会话游标无效'), 400);
 
             $scanBudget = 500;
             $batchSize = 100;
@@ -781,8 +794,11 @@ try {
             ));
         }
 
-        $page = max(1, (int)($_GET['page'] ?? 1));
-        $size = min(100, max(1, (int)($_GET['pageSize'] ?? 30)));
+        $page = array_key_exists('page',$_GET)?koshopMessagePageInteger($_GET['page'],true):1;
+        // At most 500 candidates can ever be browsed here; deeper history
+        // uses the explicit cursor endpoint instead of huge page offsets.
+        if ($page===null||$page>500) out(array('ok'=>false,'message'=>'会话页码无效或超出可查询范围'),400);
+        $page=max(1,$page);
         $tab = (string)($_GET['tab'] ?? 'reception');
         $filter = (string)($_GET['filter'] ?? 'online');
         $keyword = trim((string)($_GET['keyword'] ?? ''));
