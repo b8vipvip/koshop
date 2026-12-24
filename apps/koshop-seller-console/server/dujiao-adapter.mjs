@@ -152,6 +152,12 @@ function productStock(x){
   const direct=firstOwn(x,'stock','available_stock','inventory')
   const manual=firstOwn(x,'manual_stock_total')
   const auto=firstOwn(x,'auto_stock_available')
+  const mapped=explicitActive(firstOwn(x,'is_mapped').value)===true
+  // The native admin mapping handler computes product-level stock using only
+  // active upstream SKU mappings. Local SKU records without a live binding
+  // may still have historical stock. Never re-sum them for mapped products.
+  if(mapped&&mode==='manual')return explicitStock(manual.value,true)
+  if(mapped&&mode==='auto')return explicitStock(auto.value,true)
   if(mode==='manual'){
     // Dujiao reserves by subtracting from manual_stock_total on reservation,
     // and clears locked/adds sold on payment. total is already remaining.
