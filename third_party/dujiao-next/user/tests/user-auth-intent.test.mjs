@@ -2,21 +2,22 @@ import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {stripTypeScriptTypes} from 'node:module'
 import test from 'node:test'
-import {computed,ref} from 'vue'
+import {computed,ref,watch} from 'vue'
 
 function deferred(){let resolve,reject;const promise=new Promise((yes,no)=>{resolve=yes;reject=no});return {promise,resolve,reject}}
 function response(data){return {data:{data}}}
 function fixture(apiOverrides={},initial={}){
   const map=new Map(Object.entries(initial))
   const storage={getItem:k=>map.get(k)??null,setItem:(k,v)=>map.set(k,String(v)),removeItem:k=>map.delete(k)}
-  const routes=[]
+  const routes=[],bindings=[],listeners=new Map()
+  const window={addEventListener:(name,fn)=>listeners.set(name,fn),removeEventListener:name=>listeners.delete(name)}
   const api={login:async()=>response({token:'fixture-token',user:{id:'1'}}),register:async()=>response({token:'fixture-token',user:{id:'1'}}),
     verify2FA:async()=>response({token:'fixture-verified',user:{id:'1'}}),sendVerifyCode:async()=>response({}),
     forgotPassword:async()=>response({}),...apiOverrides}
   const source=readFileSync(new URL('../src/stores/userAuth.ts',import.meta.url),'utf8').replace(/^import .*$/gm,'').replace(/^export const /gm,'const ')
-  const store=new Function('defineStore','ref','computed','useRouter','userAuthAPI','localStorage',
-    stripTypeScriptTypes(source)+'\nreturn useUserAuthStore()')((_name,setup)=>setup,ref,computed,()=>({push:path=>routes.push(path)}),api,storage)
-  return {store,storage,routes}
+  const store=new Function('defineStore','ref','computed','useRouter','userAuthAPI','localStorage','watch','onScopeDispose','bindStorefrontAuthToken','window',
+    stripTypeScriptTypes(source)+'\nreturn useUserAuthStore()')((_name,setup)=>setup,ref,computed,()=>({push:path=>routes.push(path),replace:path=>routes.push(path),currentRoute:{value:{meta:{requiresUserAuth:true}}}}),api,storage,watch,()=>{},value=>bindings.push(value),window)
+  return {store,storage,routes,bindings,storageEvent:key=>listeners.get('storage')?.({key,storageArea:storage})}
 }
 
 test('cancelled or expired 2FA challenge cannot log in when verification settles later',async()=>{
@@ -161,4 +162,45 @@ test('profile synchronization cannot pair old fields with a different verified i
   assert.throws(()=>f.store.syncUserProfile({id:2,nickname:'stale'}))
   assert.equal(f.storage.getItem('user_token'),'fixture-b')
   assert.deepEqual(JSON.parse(f.storage.getItem('user_profile')),{id:3})
+})
+
+
+test('cross-tab token replacement clears old reactive identity without deleting new storage and invalidates pending auth',async()=>{
+  const oldLogin=deferred()
+  const f=fixture({login:()=>oldLogin.promise},{user_token:'fixture-a',user_profile:'{"id":1}'})
+  const pending=f.store.login({})
+  f.storage.setItem('user_profile','{"id":2}')
+  f.storage.setItem('user_token','fixture-b')
+  f.storageEvent('user_token')
+  assert.equal(f.store.token.value,'')
+  assert.equal(f.store.user.value,null)
+  assert.equal(f.storage.getItem('user_token'),'fixture-b')
+  assert.deepEqual(JSON.parse(f.storage.getItem('user_profile')),{id:2})
+  assert.equal(f.bindings.at(-1),null)
+  assert.equal(f.routes.at(-1),'/auth/login')
+  oldLogin.resolve(response({token:'old-result',user:{id:1}}))
+  await assert.rejects(pending,error=>error.code==='STALE_AUTH_INTENT')
+  assert.equal(f.storage.getItem('user_token'),'fixture-b')
+})
+
+test('old-tab logout before storage notification cannot remove another tab session',()=>{
+  const f=fixture({},{user_token:'fixture-a',user_profile:'{"id":1}'})
+  f.storage.setItem('user_token','fixture-b')
+  f.storage.setItem('user_profile','{"id":2}')
+  f.store.logout()
+  assert.equal(f.store.token.value,'')
+  assert.equal(f.storage.getItem('user_token'),'fixture-b')
+  assert.deepEqual(JSON.parse(f.storage.getItem('user_profile')),{id:2})
+})
+
+test('late auth success cannot overwrite a token changed by another tab even before its event',async()=>{
+  const result=deferred()
+  const f=fixture({login:()=>result.promise},{user_token:'fixture-a',user_profile:'{"id":1}'})
+  const pending=f.store.login({})
+  f.storage.setItem('user_token','fixture-b')
+  f.storage.setItem('user_profile','{"id":2}')
+  result.resolve(response({token:'obsolete-success',user:{id:1}}))
+  await assert.rejects(pending,error=>error.code==='STALE_AUTH_INTENT')
+  assert.equal(f.storage.getItem('user_token'),'fixture-b')
+  assert.deepEqual(JSON.parse(f.storage.getItem('user_profile')),{id:2})
 })

@@ -66,6 +66,18 @@ const authFlowEndpoints = new Set([
 ])
 const isAuthEndpoint = (path: string) => authFlowEndpoints.has(path)
 
+// localStorage is shared between tabs, but a rendered view owns its local
+// authenticated scope. Never silently use a different tab's new bearer.
+let boundStorefrontToken: string | null | undefined
+let storefrontAuthEpoch = 0
+export const bindStorefrontAuthToken = (token: string | null) => {
+    const next = token || null
+    if (boundStorefrontToken !== next) {
+        boundStorefrontToken = next
+        storefrontAuthEpoch++
+    }
+}
+
 function createClient(injectAuth: boolean) {
     const baseURL = `${API_BASE_URL}${API_PREFIX}`
     const timeout = 10000
@@ -89,14 +101,24 @@ function createClient(injectAuth: boolean) {
             headers['X-Lang'] = locale
         }
 
-        const authToken = injectAuth ? localStorage.getItem('user_token') : null
-        if (authToken) {
-            headers['Authorization'] = `Bearer ${authToken}`
-        }
+        const storageToken = injectAuth ? localStorage.getItem('user_token') || null : null
+        const authFlow = injectAuth && isAuthEndpoint(path)
+        if (injectAuth && !authFlow && boundStorefrontToken === undefined) bindStorefrontAuthToken(storageToken)
+        const epoch = storefrontAuthEpoch
         const assertCurrentAuthScope = () => {
-            if (injectAuth && localStorage.getItem('user_token') !== authToken) {
+            if (injectAuth && ((localStorage.getItem('user_token') || null) !== storageToken
+                || storefrontAuthEpoch !== epoch
+                || (!authFlow && boundStorefrontToken !== storageToken))) {
                 throw Object.assign(new Error(t('common.api.unauthorized')), { code: 'STALE_AUTH_SCOPE' })
             }
+        }
+        // Credential flows authenticate via their explicit request, never the
+        // unrelated account bearer inherited from storage.
+        assertCurrentAuthScope()
+        if (authFlow) {
+            for (const key of Object.keys(headers)) if (key.toLowerCase() === 'authorization') delete headers[key]
+        } else if (storageToken) {
+            headers['Authorization'] = `Bearer ${storageToken}`
         }
 
         if (body !== undefined && !(body instanceof FormData)) {
