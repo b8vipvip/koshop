@@ -252,6 +252,17 @@ function koshopSellerLedgerStoredResponse($record) {
     if ($expected===null || koshopSellerLedgerResponseId($response)!==$expected) return null;
     return $response;
 }
+// Ledger identifiers are not sufficient proof of ownership when the record
+// is damaged. Verify the canonical persisted seller message's conversation.
+function koshopSellerLedgerOwnsMessage($row,$chatId) {
+    return is_array($row) && koshopSellerLedgerMessageId($row['message_chat_id']??null)===(string)(int)$chatId
+        && koshopSellerLedgerMessageId($row['message_user_id']??null)!==null;
+}
+function koshopSellerLedgerLookupMessage(PDO $db,$messageId,$chatId) {
+    $stmt=$db->prepare('SELECT chat_id AS message_chat_id,user_id AS message_user_id FROM lh_msg WHERE id=? LIMIT 1');
+    $stmt->execute(array((int)$messageId));
+    return koshopSellerLedgerOwnsMessage($stmt->fetch(PDO::FETCH_ASSOC),$chatId);
+}
 function koshopGetSellerReplyStatus($chatId, $kind, $requestId, $operatorId = null) {
     if (!in_array((string)$kind, array('text', 'media', 'card'), true)) {
         throw new KoshopIdempotencyException(400, '发送类型无效。');
@@ -264,9 +275,9 @@ function koshopGetSellerReplyStatus($chatId, $kind, $requestId, $operatorId = nu
             // same SQL snapshot. A transferred chat must not reveal a
             // committed response or request existence to the prior operator.
             $stmt = $db->prepare(
-                'SELECT c.user_id,c.dep_id,c.status,i.request_id AS match_request_id,i.message_id,i.response_json ' .
+                'SELECT c.user_id,c.dep_id,c.status,i.request_id AS match_request_id,i.message_id,i.response_json,m.chat_id AS message_chat_id,m.user_id AS message_user_id ' .
                 'FROM lh_chat c LEFT JOIN lh_koshop_message_idempotency i ' .
-                'ON i.chat_id=c.id AND i.action=? AND i.request_id=? WHERE c.id=? LIMIT 1'
+                'ON i.chat_id=c.id AND i.action=? AND i.request_id=? LEFT JOIN lh_msg m ON m.id=i.message_id WHERE c.id=? LIMIT 1'
             );
             $stmt->execute(array((string)$kind,(string)$requestId,(int)$chatId));
             $record = $stmt->fetch(PDO::FETCH_ASSOC);
@@ -278,8 +289,8 @@ function koshopGetSellerReplyStatus($chatId, $kind, $requestId, $operatorId = nu
             // Internal ledger fixtures only; the HTTP route always supplies
             // the mapped operator ID.
             $stmt = $db->prepare(
-                'SELECT message_id, response_json FROM lh_koshop_message_idempotency ' .
-                'WHERE chat_id = ? AND action = ? AND request_id = ? LIMIT 1'
+                'SELECT i.message_id,i.response_json,m.chat_id AS message_chat_id,m.user_id AS message_user_id FROM lh_koshop_message_idempotency i ' .
+                'LEFT JOIN lh_msg m ON m.id=i.message_id WHERE i.chat_id = ? AND i.action = ? AND i.request_id = ? LIMIT 1'
             );
             $stmt->execute(array((int)$chatId, (string)$kind, (string)$requestId));
             $record = $stmt->fetch(PDO::FETCH_ASSOC);
@@ -299,7 +310,7 @@ function koshopGetSellerReplyStatus($chatId, $kind, $requestId, $operatorId = nu
         return array('status' => 'processing');
     }
     $response = koshopSellerLedgerStoredResponse($record);
-    if ($response === null) {
+    if ($response === null || !koshopSellerLedgerOwnsMessage($record,$chatId)) {
         throw new RuntimeException('Stored seller message idempotency response is invalid');
     }
     return array('status' => 'committed', 'message' => $response['message']);
@@ -425,7 +436,7 @@ function koshopExecuteIdempotentSellerReply($chatId, $kind, $requestId, $payload
                 throw new KoshopIdempotencyException(409, '相同发送请求仍在处理中，请刷新会话后确认发送结果。');
             }
             $cached = koshopSellerLedgerStoredResponse($existing);
-            if ($cached === null) {
+            if ($cached === null || !koshopSellerLedgerLookupMessage($db,$existing['message_id'],$chatId)) {
                 throw new RuntimeException('Stored seller message idempotency response is invalid');
             }
             $db->commit();
@@ -435,7 +446,7 @@ function koshopExecuteIdempotentSellerReply($chatId, $kind, $requestId, $payload
 
         $response = $createResponse();
         $messageId = koshopSellerLedgerResponseId($response);
-        if ($messageId === null) {
+        if ($messageId === null || !koshopSellerLedgerLookupMessage($db,$messageId,$chatId)) {
             throw new RuntimeException('Seller message creation did not return a persisted message');
         }
 
