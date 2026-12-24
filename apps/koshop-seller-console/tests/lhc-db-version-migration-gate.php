@@ -129,3 +129,42 @@ if(getenv('KOSHOP_TEST_INDEX_MYSQL')==='1'){
     echo "PASS actual MariaDB prefix vs full key metadata." . PHP_EOL;
 }
 echo "PASS complete index metadata and order-independent DB marker gate." . PHP_EOL;
+
+$spec = erLhcoreClassUpdate::koshopTableColumnContract('lh_koshop_unread_cache');
+$cols = array(array('Field'=>'id','Type'=>'tinyint(3) unsigned','Null'=>'NO','Extra'=>'','Default'=>null));
+foreach (array('unread_count','refreshed_at','refresh_count','generation') as $field) {
+    $cols[] = array('Field'=>$field,'Type'=>'bigint(20) unsigned','Null'=>'NO','Extra'=>'','Default'=>'0');
+}
+assertMigrationGate(erLhcoreClassUpdate::reconcileKoshopTableColumns($cols,$spec)===array(),'MariaDB full-width column metadata must pass.');
+$mysql=array_map(static function($row){$row['Type']=preg_replace('/\\(\\d+\\)/','',$row['Type']);return array_change_key_case($row,CASE_LOWER);},$cols);
+assertMigrationGate(erLhcoreClassUpdate::reconcileKoshopTableColumns($mysql,$spec)===array(),'MySQL integer metadata without display widths must pass.');
+$missing=$cols;array_pop($missing);
+assertMigrationGate(isset(erLhcoreClassUpdate::reconcileKoshopTableColumns($missing,$spec)['generation']),'Missing generation field must block readiness.');
+$wrong=$cols;$wrong[1]['Type']='bigint(20)';$wrong[2]['Null']='YES';$wrong[3]['Default']='9';
+assertMigrationGate(count(erLhcoreClassUpdate::reconcileKoshopTableColumns($wrong,$spec))===3,'Signed, nullable or wrong-default cache columns must block readiness.');
+class KoshopContractFixtureDb {
+    public $engine='InnoDB'; public $columns; public $queries=array();
+    public function query($sql){$this->queries[]=$sql;if(strpos($sql,'SHOW TABLE STATUS')===0)$rows=array(array('Engine'=>$this->engine));
+       elseif(strpos($sql,'SHOW COLUMNS')===0)$rows=$this->columns;
+       else $rows=array(array('Key_name'=>'PRIMARY','Seq_in_index'=>1,'Column_name'=>'id','Non_unique'=>0,'Sub_part'=>null,'Index_type'=>'BTREE'));
+       return new class($rows){private $rows;public function __construct($rows){$this->rows=$rows;}public function fetch($mode){return $this->rows[0]??false;}public function fetchAll($mode){return $this->rows;}};
+    }
+}
+$fixture=new KoshopContractFixtureDb();$fixture->columns=$cols;$status=array();
+assertMigrationGate(erLhcoreClassUpdate::verifyKoshopExistingTable($fixture,'lh_koshop_unread_cache',$status)&&$status===array(),'Valid existing InnoDB cache contract must pass.');
+$fixture->engine='MyISAM';$status=array('lh_koshop_unread_cache'=>array('error'=>true,'queries'=>array('ALTER TABLE fixture')));
+assertMigrationGate(!erLhcoreClassUpdate::verifyKoshopExistingTable($fixture,'lh_koshop_unread_cache',$status)&&$status['koshop_table_contract_conflicts_lh_koshop_unread_cache']['queries']===array()&&!isset($status['lh_koshop_unread_cache']),'Nontransactional table must block and suppress even generic queued automatic repair.');
+assertMigrationGate(count(array_filter($fixture->queries,static fn($sql)=>strpos($sql,'SHOW ')!==0))===0,'Metadata gate must issue only read-only SHOW queries.');
+if(getenv('KOSHOP_TEST_INDEX_MYSQL')==='1'){
+    $db->exec('CREATE TEMPORARY TABLE koshop_cache_columns_fixture (id TINYINT UNSIGNED NOT NULL, unread_count BIGINT UNSIGNED NOT NULL DEFAULT 0, refreshed_at BIGINT UNSIGNED NOT NULL DEFAULT 0, refresh_count BIGINT UNSIGNED NOT NULL DEFAULT 0, generation BIGINT UNSIGNED NOT NULL DEFAULT 0, PRIMARY KEY(id)) ENGINE=InnoDB');
+    $actual=$db->query('SHOW COLUMNS FROM koshop_cache_columns_fixture')->fetchAll(PDO::FETCH_ASSOC);
+    assertMigrationGate(erLhcoreClassUpdate::reconcileKoshopTableColumns($actual,$spec)===array(),'Actual MariaDB cache column contract must pass.');
+    $db->exec('CREATE TEMPORARY TABLE koshop_ledger_columns_fixture (id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,chat_id BIGINT UNSIGNED NOT NULL,action VARCHAR(16) NOT NULL,request_id VARCHAR(128) NOT NULL,payload_hash CHAR(64) NOT NULL,message_id BIGINT UNSIGNED NOT NULL DEFAULT 0,response_json LONGTEXT DEFAULT NULL,created_at BIGINT UNSIGNED NOT NULL,updated_at BIGINT UNSIGNED NOT NULL,PRIMARY KEY(id)) ENGINE=InnoDB');
+    $ledger=$db->query('SHOW COLUMNS FROM koshop_ledger_columns_fixture')->fetchAll(PDO::FETCH_ASSOC);
+    assertMigrationGate(erLhcoreClassUpdate::reconcileKoshopTableColumns($ledger,erLhcoreClassUpdate::koshopTableColumnContract('lh_koshop_message_idempotency'))===array(),'Actual MariaDB ledger column contract must pass.');
+    $db->exec('CREATE TEMPORARY TABLE koshop_media_columns_fixture (id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,upload_id CHAR(32) NOT NULL,chat_id BIGINT UNSIGNED NOT NULL,request_id VARCHAR(128) NOT NULL,file_name VARCHAR(255) NOT NULL,thumbnail_name VARCHAR(255) DEFAULT NULL,state TINYINT UNSIGNED NOT NULL DEFAULT 0,created_at BIGINT UNSIGNED NOT NULL,updated_at BIGINT UNSIGNED NOT NULL,PRIMARY KEY(id)) ENGINE=InnoDB');
+    $media=$db->query('SHOW COLUMNS FROM koshop_media_columns_fixture')->fetchAll(PDO::FETCH_ASSOC);
+    assertMigrationGate(erLhcoreClassUpdate::reconcileKoshopTableColumns($media,erLhcoreClassUpdate::koshopTableColumnContract('lh_koshop_media_uploads'))===array(),'Actual MariaDB media column contract must pass.');
+    echo "PASS actual MariaDB cache, ledger and media column metadata." . PHP_EOL;
+}
+echo "PASS existing KoShop table column, engine and primary key guard." . PHP_EOL;
