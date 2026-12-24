@@ -178,7 +178,7 @@ async function importReplies(e:Event) {
     controller.signal.addEventListener('abort',onAbort,{once:true})
   })
   let deadline=window.setTimeout(()=>{timedOut=true;controller.abort()},15000)
-  let dispatched=false
+  let dispatched=false,previewStarted=false
   try{
     if(typeof file.size==='number'&&file.size>QUICK_REPLIES_IMPORT_MAX_BYTES)
       throw Error('快捷短语导入文件过大（最多 7 MiB）')
@@ -200,11 +200,24 @@ async function importReplies(e:Event) {
     const body=JSON.stringify({items})
     if(new TextEncoder().encode(body).byteLength>QUICK_REPLIES_IMPORT_MAX_BYTES)
       throw Error('快捷短语导入数据过大（最多 7 MiB）')
-    if(disposed||controller.signal.aborted||!confirm('导入将替换现有全部快捷短语，确定继续吗？'))return
+    if(disposed||controller.signal.aborted)return
+    // Snapshot the authoritative library before showing the destructive
+    // confirmation. The store compares this condition inside its write queue.
+    previewStarted=true
+    deadline=window.setTimeout(()=>{timedOut=true;controller.abort()},15000)
+    const preview=await Promise.race([api('/api/koshop-seller/quick-replies/import-preview',{
+      signal:controller.signal,cache:'no-store'
+    }),interrupted])
+    clearTimeout(deadline)
+    if(disposed||controller.signal.aborted)return
+    if(typeof preview.revision!=='string'||!/^"qr-library-[a-f0-9]{64}"$/.test(preview.revision)||
+      !Number.isInteger(preview.count)||preview.count<0||preview.count>QUICK_REPLIES_MAX_ITEMS)
+      throw Error('未取得有效的短语库版本，请刷新或更新服务端后重试。')
+    if(!confirm('导入将替换现有全部 '+preview.count+' 条快捷短语，确定继续吗？'))return
     dispatched=true;importDispatched=true
     deadline=window.setTimeout(()=>{timedOut=true;controller.abort()},60000)
     const result=await Promise.race([api('/api/koshop-seller/quick-replies/import',{
-      method:'POST',headers:{'content-type':'application/json'},body,signal:controller.signal
+      method:'POST',headers:{'content-type':'application/json','if-match':preview.revision},body,signal:controller.signal
     }),interrupted])
     clearTimeout(deadline)
     if(disposed)return
@@ -222,7 +235,11 @@ async function importReplies(e:Event) {
     if(!disposed&&(!controller.signal.aborted||timedOut)){
       const definite=Number.isInteger(e?.status)&&e.status>=400&&e.status<500
       if(e.status===401||e.status===403){searchSequence++;cancelList();exportController?.abort();replies.value=[]}
-      notice.value=dispatched&&!definite?'导入结果未确认，请重新加载后核对。':('导入失败：'+(timedOut?'读取文件超时':e.message||'文件格式错误'))
+      if(dispatched&&e.status===412){
+        const sequence=searchSequence+1
+        await load()
+        if(!disposed&&searchSequence===sequence)notice.value='短语库已变更，未执行导入，请核对后重新选择文件。'
+      }else notice.value=dispatched&&!definite?'导入结果未确认，请重新加载后核对。':('导入失败：'+(timedOut?(previewStarted?'读取当前短语库超时':'读取文件超时'):e.message||'文件格式错误'))
     }
   }finally{
     clearTimeout(deadline)

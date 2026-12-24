@@ -7,7 +7,9 @@ import * as quickContract from '../server/quick-replies-contract.mjs'
 
 const revisionFor=(id,content)=>'"qr-'+createHash('sha256').update(JSON.stringify([id,content])).digest('hex')+'"'
 
-function fixture(readResponse = { ok:true, items: [] }, allowImport=true, readHandler) {
+const libraryRevision='"qr-library-'+'a'.repeat(64)+'"'
+
+function fixture(readResponse = { ok:true, items: [] }, allowImport=true, readHandler, previewHandler) {
   const src = readFileSync(new URL('../src/components/QuickRepliesPage.vue', import.meta.url), 'utf8')
     .split('<script setup lang="ts">')[1].split('</script>')[0]
   const { outputText } = ts.transpileModule(src, {
@@ -25,6 +27,7 @@ function fixture(readResponse = { ok:true, items: [] }, allowImport=true, readHa
           return resolve({ok,status:ok?200:422,json:async()=>override??({ok:bodyOk,message:'旧请求失败',...(items?{items}:{}),...(item?{item:{...item,revision:revisionFor(item.id,item.content)}}:{}),...(options.method==='DELETE'?{deletedId:decodeURIComponent(url.split('/').at(-1))}:{})})})
         },
       }))
+    : url.endsWith('/import-preview') ? (previewHandler?previewHandler(url,options):Promise.resolve({ok:true,status:200,json:async()=>({ok:true,count:1,revision:libraryRevision})}))
     : readHandler ? readHandler(url,options) : Promise.resolve({ ok: true, status:200, json: async () => readResponse })
   const vue = { ref: value => ({ value }), onMounted() {}, onBeforeUnmount(fn) {unmount=fn} }
   const state = new Function('require', 'exports', 'defineEmits', 'fetch','confirm','window','clearTimeout','document','URL','setTimeout',
@@ -662,4 +665,72 @@ test('definitive save rejection clears stale list immediately and keeps the unsa
  assert.deepEqual(view.replies.value,[])
  assert.equal(view.editing.value.content,'unsaved draft')
  assert.match(view.editError.value,/权限/)
+})
+
+
+test('import snapshots the current library before confirmation and sends its exact conditional revision',async()=>{
+ let resolvePreview
+ const view=fixture(undefined,true,undefined,()=>new Promise(resolve=>{resolvePreview=resolve}))
+ const input={value:'selected',files:[{size:10,text:async()=>JSON.stringify(['fixture'])}]}
+ const pending=view.importReplies({target:input})
+ await new Promise(resolve=>setImmediate(resolve))
+ assert.equal(typeof resolvePreview,'function')
+ assert.equal(view.confirmations.length,0)
+ assert.equal(view.writes.length,0)
+ resolvePreview({ok:true,status:200,json:async()=>({ok:true,count:42,revision:libraryRevision})})
+ await new Promise(resolve=>setImmediate(resolve))
+ assert.match(view.confirmations[0],/42/)
+ assert.equal(view.writes[0].options.headers['if-match'],libraryRevision)
+ view.writes[0].resolve();await pending
+ assert.equal(view.notice.value,'导入成功')
+})
+
+test('invalid or missing library preview cannot confirm or replace the current library',async()=>{
+ for(const data of [{ok:true,count:0},{ok:true,count:501,revision:libraryRevision},{ok:true,count:3,revision:'bad'}]){
+  const view=fixture(undefined,true,undefined,()=>Promise.resolve({ok:true,status:200,json:async()=>data}))
+  const input={value:'selected',files:[{size:10,text:async()=>JSON.stringify(['fixture'])}]}
+  const pending=view.importReplies({target:input})
+  await new Promise(resolve=>setImmediate(resolve))
+  for(const write of view.writes)write.resolve()
+  await pending
+  assert.equal(view.confirmations.length,0)
+  assert.equal(view.writes.length,0)
+  assert.match(view.notice.value,/版本/)
+ }
+})
+
+test('import precondition conflict cannot silently replace or replay the newer library',async()=>{
+ const current={id:'newer',content:'newer',revision:revisionFor('newer','newer')}
+ const view=fixture({ok:true,items:[current]})
+ const input={value:'selected',files:[{size:10,text:async()=>JSON.stringify(['fixture'])}]}
+ const pending=view.importReplies({target:input})
+ await new Promise(resolve=>setImmediate(resolve))
+ view.writes[0].resolveRaw(new Response(null,{status:412}))
+ await pending
+ assert.equal(view.writes.length,1)
+ assert.deepEqual(view.replies.value,[current])
+ assert.match(view.notice.value,/未执行导入/)
+ assert.equal(input.value,'')
+})
+
+test('stalled import preview times out or cancels on close before confirmation',async()=>{
+ for(const close of [false,true]){
+  let signal,resolvePreview
+  const view=fixture(undefined,true,undefined,(_url,options)=>new Promise(resolve=>{signal=options.signal;resolvePreview=resolve}))
+  const input={value:'selected',files:[{size:10,text:async()=>JSON.stringify(['fixture'])}]}
+  const pending=view.importReplies({target:input})
+  await new Promise(resolve=>setImmediate(resolve))
+  if(close)view.unmount()
+  else{
+   const deadline=[...view.deadlines.values()].find(x=>x.ms===15000)
+   assert.ok(deadline);deadline.fn()
+  }
+  await pending
+  assert.equal(signal.aborted,true)
+  resolvePreview({ok:true,status:200,json:async()=>({ok:true,count:1,revision:libraryRevision})})
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.equal(view.confirmations.length,0)
+  assert.equal(view.writes.length,0)
+  if(!close)assert.match(view.notice.value,/短语库超时/)
+ }
 })

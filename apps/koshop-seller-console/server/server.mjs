@@ -294,8 +294,13 @@ async function quickRepliesApi(req,res,u){
    if(!sellerDispatchAllowed(req))return revokedSellerResponse(res);
    return json(res,200,{version:1,items},{'content-disposition':'attachment; filename="koshop-quick-replies.json"'});
   }
+  if(p===root+'/import-preview'&&req.method==='GET'){
+   const items=await quickReplies.list();
+   if(!sellerDispatchAllowed(req))return revokedSellerResponse(res);
+   return json(res,200,{ok:true,count:items.length,revision:quickReplies.libraryRevision(items)},{'cache-control':'no-store'});
+  }
   if(p===root+'/import'&&req.method==='POST'){
-   const b=await body(req,quickRepliesImportMaxBytes);if(!sellerDispatchAllowed(req))return revokedSellerResponse(res);if(b&&Object.hasOwn(b,'version')&&b.version!==1)return json(res,422,{ok:false,message:'快捷短语导入版本无效'});const items=await quickReplies.replace(Array.isArray(b)?b:b?.items,requireCurrentSession);
+   const b=await body(req,quickRepliesImportMaxBytes);if(!sellerDispatchAllowed(req))return revokedSellerResponse(res);if(b&&Object.hasOwn(b,'version')&&b.version!==1)return json(res,422,{ok:false,message:'快捷短语导入版本无效'});const items=await quickReplies.replace(Array.isArray(b)?b:b?.items,requireCurrentSession,req.headers?.['if-match']);
    return json(res,200,{ok:true,items:items.map(withRevision)});
   }
   const m=p.match(/^\/api\/koshop-seller\/quick-replies\/([^/]+)$/);

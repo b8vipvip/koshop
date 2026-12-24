@@ -55,7 +55,7 @@ test('logout during quick reply body read or list wait prevents stale mutation o
   assert.equal(result.status,401)
   assert.equal(f.mutations(),0)
  }
- for(const path of [root,root+'/export']){
+ for(const path of [root,root+'/export',root+'/import-preview']){
   const f=fixture(),pending=f.quickRepliesApi(f.req,{},new URL(path))
   f.revoke();f.list()
   const result=await pending
