@@ -129,12 +129,56 @@ export function listOf(raw){
   return items
 }
 
+function explicitStock(value,unlimited=false){
+  if(typeof value!=='number'&&!(typeof value==='string'&&/^-?\d+$/.test(value.trim())))return null
+  const n=Number(value)
+  return Number.isSafeInteger(n)&&(n>=0||unlimited&&n===-1)?n:null
+}
+function explicitActive(value){
+  if(value===true||value===1||typeof value==='string'&&['1','true','yes','on','active','enabled'].includes(value.trim().toLowerCase()))return true
+  if(value===false||value===0||typeof value==='string'&&['0','false','no','off','inactive','disabled'].includes(value.trim().toLowerCase()))return false
+  return null
+}
+function firstOwn(x,...keys){
+  for(const key of keys)if(Object.hasOwn(x,key))return {present:true,value:x[key]}
+  return {present:false,value:undefined}
+}
 function productStock(x){
-  const manual=(numericOrNull(x.manual_stock_total)??0)-(numericOrNull(x.manual_stock_locked)??0)-(numericOrNull(x.manual_stock_sold)??0)
-  const auto=numericOrNull(x.auto_stock_available)??0
-  const direct=numericOrNull(pick(x,'stock','available_stock','inventory'))
-  if(direct!==null)return Math.max(0,direct)
-  return Math.max(0,manual)+Math.max(0,auto)
+  const mode=typeof x.fulfillment_type==='string'?x.fulfillment_type.trim().toLowerCase():''
+  const direct=firstOwn(x,'stock','available_stock','inventory')
+  const manual=firstOwn(x,'manual_stock_total')
+  const auto=firstOwn(x,'auto_stock_available')
+  if(mode==='manual'){
+    // Dujiao reserves by subtracting from manual_stock_total on reservation,
+    // and clears locked/adds sold on payment. total is already remaining.
+    // Native stock filters use active SKU remaining totals when present.
+    if(x.skus!=null&&!Array.isArray(x.skus))return null
+    if(Array.isArray(x.skus)&&x.skus.length){
+      let total=0,activeCount=0,unknown=false,unlimited=false
+      for(const sku of x.skus){
+        if(!sku||typeof sku!=='object'||Array.isArray(sku)){unknown=true;continue}
+        const active=explicitActive(firstOwn(sku,'is_active','active').value)
+        if(active===null){unknown=true;continue}
+        if(!active)continue
+        activeCount++
+        const remaining=explicitStock(sku.manual_stock_total,true)
+        if(remaining===-1)unlimited=true
+        else if(remaining===null||!Number.isSafeInteger(total+remaining))unknown=true
+        else total+=remaining
+      }
+      if(unlimited)return -1
+      if(unknown)return null
+      if(activeCount)return total
+    }
+    return manual.present?explicitStock(manual.value,true):explicitStock(direct.value,true)
+  }
+  if(mode==='auto')return auto.present?explicitStock(auto.value):explicitStock(direct.value)
+  if(direct.present)return explicitStock(direct.value,true)
+  // Legacy response without a fulfillment mode: only one explicit stock
+  // source is unambiguous. Do not invent zero or count inactive inventories.
+  if(!mode&&manual.present&&!auto.present)return explicitStock(manual.value,true)
+  if(!mode&&auto.present&&!manual.present)return explicitStock(auto.value)
+  return null
 }
 
 function imageUrl(value){
@@ -163,24 +207,30 @@ function versionedUploadUrl(url, version){
 }
 
 
+function productMoney(value){
+  const cents=financeCents(value)
+  return cents===null||cents<0n?null:formatFinanceCents(cents)
+}
+
 export function normalizeProduct(x={}){
-  const active=pick(x,'is_active','active')
-  const activeFlag=booleanOrNull(active)
+  const active=firstOwn(x,'is_active','active')
+  const activeFlag=explicitActive(active.value)
   const rawStatus=String(pick(x,'status','product_status')??'').trim().toLowerCase()
   const inactiveStatus=['0','false','off','off_sale','offline','inactive','disabled','unpublished','下架']
+  const activeStatus=['1','true','on','on_sale','online','active','enabled','published','上架']
   const status=activeFlag===null
-    ? (inactiveStatus.includes(rawStatus)||rawStatus.includes('off')?'off_sale':'on_sale')
+    ? (!active.present&&inactiveStatus.includes(rawStatus)?'off_sale':!active.present&&activeStatus.includes(rawStatus)?'on_sale':'unknown')
     : (activeFlag?'on_sale':'off_sale')
 
   return {
     id:pick(x,'id','ID'),
     title:localize(pick(x,'title','name','goods_name','product_name'))||`商品 #${pick(x,'id','ID')||''}`,
     description:localize(pick(x,'description','content','detail')),
-    price:money(pick(x,'price_amount','price','amount','sale_price')),
-    costPrice:money(pick(x,'cost_price_amount','cost_price')),
+    price:productMoney(firstOwn(x,'price_amount','price','amount','sale_price').value),
+    costPrice:productMoney(firstOwn(x,'cost_price_amount','cost_price').value),
     stock:productStock(x),
     status,
-    statusText:status==='on_sale'?'上架':'下架',
+    statusText:status==='on_sale'?'上架':status==='off_sale'?'下架':'未确认',
     cover:versionedUploadUrl(firstImage(x),pick(x,'updated_at','updatedAt','id')),
     categoryName:localize(pick(x,'category_name','categoryName')||x.category?.name),
     category:x.category||null,

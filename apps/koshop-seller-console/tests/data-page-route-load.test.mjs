@@ -18,7 +18,7 @@ function fixture() {
     replyBody: body => resolve({ok:true,json:async()=>body}),
   }))
   const state = new Function('ref', 'computed', 'defineProps', 'fetch', 'route', 'watch', 'onMounted', 'onBeforeUnmount',
-    outputText + '\nreturn {load,detail,items,summary,error,loading,pagination,totalPages,changePage,applyFilters,summaryMoney,financeRecordMoney:typeof financeRecordMoney==="undefined"?null:financeRecordMoney,financePageMoney:typeof financePageMoney==="undefined"?null:financePageMoney,keyword,status};')(
+    outputText + '\nreturn {load,detail,items,summary,error,loading,pagination,totalPages,changePage,applyFilters,summaryMoney,recordSub,stockLabel:typeof stockLabel==="undefined"?null:stockLabel,financeRecordMoney:typeof financeRecordMoney==="undefined"?null:financeRecordMoney,financePageMoney:typeof financePageMoney==="undefined"?null:financePageMoney,keyword,status};')(
     value => ({ value }), fn => ({ get value() { return fn() } }),
     () => ({ kind: 'products', title: '商品' }), fetch, route, () => {}, () => {}, fn => { unmount = fn },
   )
@@ -145,4 +145,14 @@ test('finance shows exact per-currency totals and unavailable data without false
  assert.equal(f.financePageMoney({totalIncomeByCurrency:[{currency:'CNY',amount:'0.02'},{currency:'USD',amount:'1.00'}]}),'¥0.02 / USD 1.00')
  assert.equal(f.financePageMoney({totalIncome:null,totalIncomeByCurrency:null}),'—')
  assert.equal(f.financePageMoney({totalIncome:'0.00',totalIncomeByCurrency:[]}),'0.00')
+})
+
+test('product list and detail stock label preserves unlimited and unknown rather than showing zero',()=>{
+ const f=fixture()
+ assert.match(f.recordSub({stock:-1}),/库存 不限/)
+ assert.match(f.recordSub({stock:null}),/库存 未确认/)
+ assert.match(f.recordSub({stock:0}),/库存 0/)
+ assert.equal(f.stockLabel(-1),'不限')
+ assert.equal(f.stockLabel(null),'未确认')
+ assert.equal(f.summaryMoney(null),'—')
 })

@@ -17,7 +17,7 @@ test('product active flags parse string booleans and stock rejects malformed num
   assert.equal(normalizeProduct({ id: 1, is_active: 'false', stock: '4' }).status, 'off_sale')
   assert.equal(normalizeProduct({ id: 2, is_active: '0' }).status, 'off_sale')
   assert.equal(normalizeProduct({ id: 3, is_active: 'true' }).status, 'on_sale')
-  assert.equal(normalizeProduct({ id: 4, manual_stock_total: 'bad', auto_stock_available: 'bad' }).stock, 0)
+  assert.equal(normalizeProduct({ id: 4, manual_stock_total: 'bad', auto_stock_available: 'bad' }).stock, null)
 })
 
 test('settings flags do not treat string zero or false as configured', () => {
@@ -138,4 +138,25 @@ test('payment page totals use exact integer cents and do not mix currencies',()=
  assert.equal(summarizeFinancePage(rows.slice(0,2)).totalIncomeCurrency,'CNY')
  assert.equal(summarizeFinancePage([]).totalIncome,'0.00')
  assert.equal(summarizeFinancePage([normalizeFinanceItem({amount:'3.00'})]).totalIncome,null)
+})
+
+test('native manual stock is remaining inventory and active SKU totals exclude sold, locked and inactive stock',()=>{
+ assert.equal(normalizeProduct({fulfillment_type:'manual',manual_stock_total:10,manual_stock_locked:3,manual_stock_sold:5}).stock,10)
+ assert.equal(normalizeProduct({fulfillment_type:'manual',manual_stock_total:-1}).stock,-1)
+ const skus=[{is_active:true,manual_stock_total:3,manual_stock_locked:8,manual_stock_sold:20},
+  {is_active:true,manual_stock_total:4},{is_active:false,manual_stock_total:999}]
+ assert.equal(normalizeProduct({fulfillment_type:'manual',manual_stock_total:100,skus}).stock,7)
+ assert.equal(normalizeProduct({fulfillment_type:'manual',skus:[...skus,{is_active:true,manual_stock_total:-1}]}).stock,-1)
+ assert.equal(normalizeProduct({fulfillment_type:'manual',skus:[{is_active:true,manual_stock_total:false}]}).stock,null)
+ assert.equal(normalizeProduct({fulfillment_type:'auto',manual_stock_total:100,auto_stock_available:12}).stock,12)
+ assert.equal(normalizeProduct({fulfillment_type:'auto',auto_stock_available:0}).stock,0)
+ for(const value of [undefined,null,false,[],{},' ',1.5])assert.equal(normalizeProduct({fulfillment_type:'manual',manual_stock_total:value}).stock,null)
+})
+test('unknown product status and price are not advertised as active or free',()=>{
+ for(const raw of [{},{is_active:2},{is_active:'invalid',status:'ON_SALE'},{status:'unknown'}]){
+   const product=normalizeProduct(raw);assert.equal(product.status,'unknown');assert.equal(product.price,null)
+ }
+ assert.equal(normalizeProduct({status:'OFF_SALE',price_amount:'0.00'}).price,'0.00')
+ assert.equal(normalizeProduct({price_amount:'999999999999999999.99'}).price,'999999999999999999.99')
+ for(const value of [null,false,[],{},' ', '1.001'])assert.equal(normalizeProduct({price_amount:value,price:'2.00'}).price,null)
 })

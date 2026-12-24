@@ -26,7 +26,7 @@
         <input v-if="picker==='products'" v-model="keyword" placeholder="搜索商品" @input="loadChoices" />
         <button v-for="x in choices" :key="x.id" :disabled="sendingCard" :aria-busy="sendingCard" @click="sendCard(x)">
           <b>{{ picker==='products' ? x.title : x.orderNo }}</b>
-          <span>{{ picker==='products' ? '¥'+x.price : x.productTitle+' · ¥'+x.amount+' · '+x.statusText }}</span>
+          <span>{{ picker==='products' ? (x.price==null?'价格未确认':'¥'+x.price) : x.productTitle+' · ¥'+x.amount+' · '+x.statusText }}</span>
         </button>
         <p v-if="!choices.length && !error" class="empty">暂无可发送内容</p>
       </div>

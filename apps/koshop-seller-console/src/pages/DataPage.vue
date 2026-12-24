@@ -64,7 +64,7 @@
             <small>{{recordSub(x)}}</small>
           </div>
           <div>
-            <b>{{kind==='finance'?financeRecordMoney(x):'¥'+(x.price || x.payAmount || x.amount || '0.00')}}</b>
+            <b>{{kind==='finance'?financeRecordMoney(x):kind==='products'?summaryMoney(x.price):'¥'+(x.payAmount || x.amount || '0.00')}}</b>
             <span>{{x.statusText}}</span>
             <small>{{x.createdAt}}</small>
           </div>
@@ -154,7 +154,7 @@ const detailRows=computed(()=>{
       }
 
   return Object.entries(map)
-    .map(([key,label])=>({key,label,value:formatValue(d[key])}))
+    .map(([key,label])=>({key,label,value:key==='stock'?stockLabel(d[key]):formatValue(d[key])}))
     .filter(x=>x.value!==''&&x.value!==undefined&&x.value!==null)
 })
 
@@ -204,8 +204,11 @@ function recordTitle(x:any){
   return x.typeText || '记录'
 }
 
+function stockLabel(value:any){
+  return value===-1?'不限':Number.isSafeInteger(value)&&value>=0?String(value):'未确认'
+}
 function recordSub(x:any){
-  if(props.kind==='products')return [x.categoryName, `库存 ${x.stock ?? 0}`].filter(Boolean).join(' · ')
+  if(props.kind==='products')return [x.categoryName, `库存 ${stockLabel(x.stock)}`].filter(Boolean).join(' · ')
   if(props.kind==='orders')return [x.productTitle, x.buyerName].filter(Boolean).join(' · ')
   return x.channel || ''
 }
