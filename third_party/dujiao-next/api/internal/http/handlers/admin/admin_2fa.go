@@ -1,7 +1,6 @@
 package admin
 
 import (
-	"context"
 	"errors"
 
 	"github.com/dujiao-next/internal/cache"
@@ -187,25 +186,28 @@ func (h *Handler) Verify2FA(c *gin.Context) {
 		return
 	}
 	claims, err := h.AuthService.ParseChallengeToken(req.ChallengeToken)
+	if err != nil || claims == nil || claims.AdminID == 0 || claims.JTI == "" {
+		shared.RespondError(c, response.CodeUnauthorized, "error.totp_challenge_invalid", nil)
+		return
+	}
+	ctx := c.Request.Context()
+	attempt, err := cache.BeginChallengeAttempt(ctx, service.ChallengeFailKey(claims.JTI),
+		service.ChallengeRevokedKey(claims.JTI), service.ChallengeMaxFailures, service.ChallengeTTL)
 	if err != nil {
 		shared.RespondError(c, response.CodeUnauthorized, "error.totp_challenge_invalid", nil)
 		return
 	}
-	ctx := context.Background()
-	rdb := cache.Client()
-	if rdb != nil {
-		if v, _ := rdb.Exists(ctx, service.ChallengeRevokedKey(claims.JTI)).Result(); v == 1 {
-			shared.RespondError(c, response.CodeUnauthorized, "error.totp_challenge_invalid", nil)
-			return
-		}
-	}
 	verifyErr := h.verifyChallengeAttempt(claims.AdminID, req.Code, req.RecoveryCode)
+	failCnt, finishErr := attempt.Finish(ctx, verifyErr == nil)
+	if finishErr != nil {
+		shared.RespondError(c, response.CodeUnauthorized, "error.totp_challenge_invalid", nil)
+		return
+	}
 	username := ""
 	if a, _ := h.AuthService.AdminRepo().GetByID(claims.AdminID); a != nil {
 		username = a.Username
 	}
 	if verifyErr != nil {
-		failCnt := h.bumpChallengeFails(ctx, claims.JTI)
 		event := constants.AdminLoginEventLogin2FAVerify
 		failReason := constants.AdminLoginFailInvalidTOTPCode
 		if req.RecoveryCode != "" {
@@ -214,7 +216,6 @@ func (h *Handler) Verify2FA(c *gin.Context) {
 		}
 		h.writeAdminLoginLog(c, claims.AdminID, username, event, constants.AdminLoginStatusFailed, failReason, nil)
 		if failCnt >= service.ChallengeMaxFailures {
-			h.revokeChallenge(ctx, claims.JTI)
 			shared.RespondError(c, response.CodeUnauthorized, "error.totp_too_many_attempts", nil)
 			return
 		}
@@ -228,7 +229,6 @@ func (h *Handler) Verify2FA(c *gin.Context) {
 		}
 		return
 	}
-	h.revokeChallenge(ctx, claims.JTI)
 	loginRes, err := h.AuthService.CompleteLoginAfter2FA(claims.AdminID)
 	if err != nil {
 		shared.RespondError(c, response.CodeInternal, "error.login_failed", err)
@@ -252,26 +252,6 @@ func (h *Handler) verifyChallengeAttempt(adminID uint, code, recoveryCode string
 		return h.TOTPService.VerifyChallengeRecoveryCode(adminID, recoveryCode)
 	}
 	return h.TOTPService.VerifyChallengeCode(adminID, code)
-}
-
-func (h *Handler) bumpChallengeFails(ctx context.Context, jti string) int64 {
-	rdb := cache.Client()
-	if rdb == nil {
-		return 0
-	}
-	cnt, err := rdb.Incr(ctx, service.ChallengeFailKey(jti)).Result()
-	if err == nil && cnt == 1 {
-		_ = rdb.Expire(ctx, service.ChallengeFailKey(jti), service.ChallengeTTL).Err()
-	}
-	return cnt
-}
-
-func (h *Handler) revokeChallenge(ctx context.Context, jti string) {
-	rdb := cache.Client()
-	if rdb == nil {
-		return
-	}
-	_ = rdb.Set(ctx, service.ChallengeRevokedKey(jti), "1", service.ChallengeTTL).Err()
 }
 
 // ResetTargetAdmin2FA 超管重置某管理员 2FA
