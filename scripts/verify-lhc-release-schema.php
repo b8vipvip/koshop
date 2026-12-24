@@ -32,6 +32,12 @@ function koshopVerifyLhcReleaseSchema($db, $comparisonKey = null) {
             return erLhcoreClassUpdate::verifyKoshopExistingTable($db,$table,$status);
         });
     }
+    foreach(array('lh_koshop_message_idempotency','lh_koshop_media_uploads') as $table){
+        $run('request_token_collation_'.$table,static function()use($db,$table){
+            $status=erLhcoreClassUpdate::koshopRequestIdCollationMigration($db,$table);
+            return $status['error']===false;
+        });
+    }
     $requiredIndexes = array(
         'lh_msg' => array(
             'chat_user_id_id' => array('columns'=>array('chat_id','user_id','id'),'unique'=>false,'sql'=>'')
