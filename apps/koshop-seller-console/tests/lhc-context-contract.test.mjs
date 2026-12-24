@@ -8,14 +8,17 @@ const source=readFileSync(new URL('../server/server.mjs',import.meta.url),'utf8'
 const start=source.indexOf('async function getChatContext')
 const end=source.indexOf('async function lrequest',start)
 assert.ok(start>=0&&end>start)
-const component=source.slice(start,end)
+const helperStart=source.indexOf('function isDefinitiveLhcReadDenial(')
+const helperEnd=source.indexOf('const quickFile=',helperStart)
+assert.ok(helperStart>=0&&helperEnd>helperStart)
+const component=source.slice(helperStart,helperEnd)+source.slice(start,end)
 
 function getContext(response){
   const lhc={base:'https://example.invalid',token:'fixture-only'}
   const fetchWithTimeout=async()=>response
   const get=new Function('lhc','fetchWithTimeout','fetch','lhcRequestTimeoutMs','mapUpstreamHttpStatus','safeUpstreamErrorMessage','readJsonWithTimeout','upstreamResponseMaxBytes',component+'\nreturn getChatContext')(
     lhc,fetchWithTimeout,()=>{throw new Error('No real network')},1000,mapUpstreamHttpStatus,safeUpstreamErrorMessage,readJsonWithTimeout,1024)
-  return get({koshopLhcOperatorId:1},'7')
+  return get({method:'GET',koshopLhcOperatorId:1},'7')
 }
 const response=(status,data)=>({ok:status>=200&&status<300,status,json:async()=>data})
 
