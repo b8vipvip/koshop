@@ -70,6 +70,17 @@ function koshopPublicLedgerStoredResponse($record) {
     if ($expected===null || koshopPublicLedgerResponseId($response)!==$expected) return null;
     return $response;
 }
+// A cached response must resolve to a real buyer message in this conversation,
+// even if a damaged ledger contains a matching but foreign message ID.
+function koshopPublicLedgerOwnsMessage($row,$chatId) {
+    return is_array($row) && koshopPublicLedgerMessageId($row['message_chat_id']??null)===(string)(int)$chatId
+        && in_array($row['message_user_id']??null,array(0,'0'),true);
+}
+function koshopPublicLedgerLookupMessage(PDO $db,$messageId,$chatId) {
+    $stmt=$db->prepare('SELECT chat_id AS message_chat_id,user_id AS message_user_id FROM lh_msg WHERE id=? LIMIT 1');
+    $stmt->execute(array((int)$messageId));
+    return koshopPublicLedgerOwnsMessage($stmt->fetch(PDO::FETCH_ASSOC),$chatId);
+}
 function koshopPublicIdempotencyStatus(PDO $db, $chatId, $kind, $requestId, $sessionHash = null) {
     $action = koshopPublicIdempotencyAction($kind);
     $requestId = koshopPublicRequireIdempotencyKey($requestId);
@@ -79,9 +90,9 @@ function koshopPublicIdempotencyStatus(PDO $db, $chatId, $kind, $requestId, $ses
             // current DB snapshot. A rotated hash cannot see cached content
             // (or even whether a request exists) after the entrance check.
             $stmt = $db->prepare(
-                'SELECT c.hash AS session_hash, i.request_id AS match_request_id, i.message_id, i.response_json ' .
+                'SELECT c.hash AS session_hash, i.request_id AS match_request_id, i.message_id, i.response_json, m.chat_id AS message_chat_id, m.user_id AS message_user_id ' .
                 'FROM lh_chat c LEFT JOIN lh_koshop_message_idempotency i ' .
-                'ON i.chat_id = c.id AND i.action = ? AND i.request_id = ? WHERE c.id = ? LIMIT 1'
+                'ON i.chat_id = c.id AND i.action = ? AND i.request_id = ? LEFT JOIN lh_msg m ON m.id=i.message_id WHERE c.id = ? LIMIT 1'
             );
             $stmt->execute(array($action,$requestId,(int)$chatId));
             $record = $stmt->fetch(PDO::FETCH_ASSOC);
@@ -94,8 +105,8 @@ function koshopPublicIdempotencyStatus(PDO $db, $chatId, $kind, $requestId, $ses
             // Internal ledger verification helpers use this branch; the
             // public route always provides the validated session hash.
             $stmt = $db->prepare(
-                'SELECT message_id, response_json FROM lh_koshop_message_idempotency ' .
-                'WHERE chat_id = ? AND action = ? AND request_id = ? LIMIT 1'
+                'SELECT i.message_id,i.response_json,m.chat_id AS message_chat_id,m.user_id AS message_user_id FROM lh_koshop_message_idempotency i ' .
+                'LEFT JOIN lh_msg m ON m.id=i.message_id WHERE i.chat_id = ? AND i.action = ? AND i.request_id = ? LIMIT 1'
             );
             $stmt->execute(array((int)$chatId, $action, $requestId));
             $record = $stmt->fetch(PDO::FETCH_ASSOC);
@@ -111,7 +122,7 @@ function koshopPublicIdempotencyStatus(PDO $db, $chatId, $kind, $requestId, $ses
         return array('status' => 'processing');
     }
     $response = koshopPublicLedgerStoredResponse($record);
-    if ($response === null) {
+    if ($response === null || !koshopPublicLedgerOwnsMessage($record,$chatId)) {
         throw new RuntimeException('Stored public message idempotency response is invalid');
     }
     return array('status' => 'committed', 'message' => $response['message']);
@@ -178,7 +189,7 @@ function koshopPublicIdempotencyExecuteInTransaction(PDO $db, $chatId, $kind, $r
                 throw new KoshopPublicIdempotencyException(409, '相同发送请求仍在处理中，请稍后查询发送结果。');
             }
             $cached = koshopPublicLedgerStoredResponse($existing);
-            if ($cached === null) {
+            if ($cached === null || !koshopPublicLedgerLookupMessage($db,$existing['message_id'],$chatId)) {
                 throw new RuntimeException('Stored public message idempotency response is invalid');
             }
             $cached['idempotentReplay'] = true;
@@ -187,7 +198,7 @@ function koshopPublicIdempotencyExecuteInTransaction(PDO $db, $chatId, $kind, $r
 
         $response = $createResponse();
         $messageId = koshopPublicLedgerResponseId($response);
-        if ($messageId === null) {
+        if ($messageId === null || !koshopPublicLedgerLookupMessage($db,$messageId,$chatId)) {
             throw new RuntimeException('Public message creation did not return a persisted message');
         }
         $responseJson = json_encode($response, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);

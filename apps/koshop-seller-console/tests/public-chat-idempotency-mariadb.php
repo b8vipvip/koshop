@@ -58,7 +58,7 @@ if ($mode === 'locked-session') {
     };
     $create=function() use($db,$chat) {
         if ($chat->chat_variables!=='fresh') throw new RuntimeException('Locked chat not refreshed');
-        $db->exec("INSERT INTO lh_msg(chat_id,msg) VALUES(9000,'authorized fixture')");
+        $db->exec("INSERT INTO lh_msg(chat_id,msg,user_id) VALUES(9000,'authorized fixture',0)");
         return ['ok'=>true,'message'=>['id'=>(int)$db->lastInsertId()]];
     };
     $run=function() use($db,$chat,$create) {
@@ -82,6 +82,16 @@ if ($mode === 'locked-session') {
     catch(RuntimeException $e){if($e->getMessage()!=='Stored public message idempotency response is invalid')throw $e;}
     $cached->execute([json_encode(['ok'=>true,'message'=>$current['message']],JSON_THROW_ON_ERROR)]);
     if(koshopPublicIdempotencyStatus($db,9000,'text','buyer-locked-auth-0001','new-hash')['message']['id']!==$current['message']['id'])throw new RuntimeException('Restored buyer status failed');
+    $foreign=$db->prepare('INSERT INTO lh_msg(chat_id,msg,user_id) VALUES(?,?,?)');
+    $corrupt=$db->prepare("UPDATE lh_koshop_message_idempotency SET message_id=?,response_json=? WHERE chat_id=9000 AND action='public_text' AND request_id='buyer-locked-auth-0001'");
+    foreach([[9001,0],[9000,7]] as [$foreignChat,$foreignUser]){
+        $foreign->execute([$foreignChat,'other synthetic fixture',$foreignUser]);$wrong=(int)$db->lastInsertId();
+        $corrupt->execute([$wrong,json_encode(['ok'=>true,'message'=>['id'=>$wrong]],JSON_THROW_ON_ERROR)]);
+        try{koshopPublicIdempotencyStatus($db,9000,'text','buyer-locked-auth-0001','new-hash');throw new LogicException('Wrong buyer status was returned');}
+        catch(RuntimeException $e){if($e->getMessage()!=='Stored public message idempotency response is invalid')throw $e;}
+        try{koshopPublicIdempotencyExecute($db,9000,'text','buyer-locked-auth-0001',koshopPublicIdempotencyPayloadHash('text',['content'=>'fixture']),function(){throw new LogicException('Corrupt buyer replay must never write');},koshopPublicReplyAuthorizer($chat,'new-hash'));throw new LogicException('Wrong buyer message replayed');}
+        catch(RuntimeException $e){if($e->getMessage()!=='Stored public message idempotency response is invalid')throw $e;}
+    }
     echo json_encode(['authorized'=>true]);
     exit;
 }
@@ -90,7 +100,7 @@ if ($mode === 'init') {
     $messagesExist = (bool)$db->query("SHOW TABLES LIKE 'lh_msg'")->fetchColumn();
     if (!$ledgerExists) $db->exec(publicMariaSchema($root));
     if (!$messagesExist) {
-        $db->exec('CREATE TABLE lh_msg (id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, chat_id BIGINT UNSIGNED NOT NULL, msg TEXT NOT NULL) ENGINE=InnoDB');
+        $db->exec('CREATE TABLE lh_msg (id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, chat_id BIGINT UNSIGNED NOT NULL, msg TEXT NOT NULL, user_id BIGINT UNSIGNED NOT NULL DEFAULT 0) ENGINE=InnoDB');
     }
     exit;
 }
@@ -130,7 +140,7 @@ try {
     $response = publicMariaExecute($db, $chatId, $kind, $requestId, $content,
         function () use ($db, $mode, $folder, $actor, $content, $chatId): array {
             touch($folder . '/callback-' . $actor);
-            $insert = $db->prepare('INSERT INTO lh_msg(chat_id,msg) VALUES(?,?)');
+            $insert = $db->prepare('INSERT INTO lh_msg(chat_id,msg,user_id) VALUES(?,?,0)');
             $insert->execute(array($chatId, $content));
             $messageId = (int)$db->lastInsertId();
             if ($actor === 'A' && $mode !== 'lost-response') {
