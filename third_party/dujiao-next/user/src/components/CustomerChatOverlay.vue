@@ -163,7 +163,7 @@ import { safePublicChatMediaURL } from '../utils/publicChatMediaURL.mjs'
 import { publicChatOrderRoute, publicChatProductRoute } from '../utils/publicChatCardRoute.mjs'
 import { publicChatSessionKey } from '../utils/publicChatSession.mjs'
 import { listPublicChatRetryWarnings, recordPublicChatRetryWarning, clearObservedPublicChatRetryWarnings, publicChatRetryWarningPrefix } from '../utils/publicChatRetryWarning.mjs'
-import { clearPendingPublicChatRequest, getPendingPublicChatRequest, listPendingPublicChatRequests } from '../utils/publicChatIdempotency.mjs'
+import { clearPendingPublicChatRequestAtomic, getPendingPublicChatRequestAtomic, listPendingPublicChatRequests, listPendingPublicChatRequestsAtomic } from '../utils/publicChatIdempotency.mjs'
 import { mergePublicChatMessages, validatePublicChatPage } from '../utils/publicChatMessages.mjs'
 
 type Message = {
@@ -490,20 +490,33 @@ function pendingStorage() {
   }
 }
 
-function pendingRequest(kind: 'text' | 'card' | 'media', payload: unknown) {
+async function pendingRequest(kind: 'text' | 'card' | 'media', payload: unknown) {
   if (!session.value) throw new Error('客服连接失败，请稍后重试')
+  const chatId=session.value.id
+  const isCurrent=captureChatOperation(true)
+  const signal=identityController.signal
   try {
-    return getPendingPublicChatRequest(pendingStorage(), session.value.id, kind, payload, () => crypto.randomUUID())
+    return await getPendingPublicChatRequestAtomic(pendingStorage(),chatId,kind,payload,()=>crypto.randomUUID(),{
+      lockManager:window.navigator?.locks,indexedDB:window.indexedDB,signal,isCurrent
+    })
   } catch (error: any) {
-    if (error?.code === 'IDEMPOTENCY_STORAGE_UNAVAILABLE') {
-      status.value = error.message
-    }
+    if(isCurrent()&&error?.code==='IDEMPOTENCY_STORAGE_UNAVAILABLE')status.value=error.message
     throw error
   }
 }
 
-function clearPendingRequest(pending: { key: string; requestId: string }) {
-  clearPendingPublicChatRequest(pendingStorage(), pending)
+async function clearPendingRequest(pending: { key: string; requestId: string }) {
+  if(!session.value)return
+  const chatId=session.value.id
+  try{
+    await clearPendingPublicChatRequestAtomic(pendingStorage(),chatId,pending,{
+      lockManager:window.navigator?.locks,indexedDB:window.indexedDB,
+      signal:identityController.signal,isCurrent:captureChatOperation(true)
+    })
+  }catch{
+    // A server-confirmed send is still successful; a failed local clear
+    // retains its exact token for subsequent reconciliation, not a resend.
+  }
 }
 
 async function reconcilePendingRequest(kind: 'text' | 'card' | 'media', pending: { key: string; requestId: string }, expected?: any) {
@@ -513,7 +526,8 @@ async function reconcilePendingRequest(kind: 'text' | 'card' | 'media', pending:
     if (!isCurrent()) return false
     if (result.status === 'committed' && result.message) {
       messages.value = mergePublicChatMessages(messages.value, [result.message])
-      clearPendingRequest(pending)
+      await clearPendingRequest(pending)
+      if(!isCurrent())return false
       await scroll()
       return isCurrent()
     }
@@ -527,7 +541,18 @@ async function reconcilePendingRequest(kind: 'text' | 'card' | 'media', pending:
 async function reconcilePendingRequests() {
   if (!session.value) return
   const isCurrent = captureChatOperation(true)
-  const pendingRequests = listPendingPublicChatRequests(pendingStorage(), session.value.id)
+  let pendingRequests:any[]
+  try{
+    pendingRequests=await listPendingPublicChatRequestsAtomic(pendingStorage(),session.value.id,{
+      lockManager:window.navigator?.locks,indexedDB:window.indexedDB,
+      signal:identityController.signal,isCurrent
+    })
+  }catch{
+    // Read-only enumeration is safe even if cross-tab repair/pruning is
+    // unavailable; never delete a pending key outside the shared lock.
+    if(!isCurrent())return
+    pendingRequests=listPendingPublicChatRequests(pendingStorage(),session.value.id,Date.now(),false)
+  }
   for (const pending of pendingRequests) {
     if (!isCurrent()) return
     if (pending.requestId) await reconcilePendingRequest(pending.kind, pending)
@@ -577,7 +602,8 @@ const upload = async (e: Event, type: string) => {
     const thumbnail = type === 'video' ? await getVideoThumbnail(f) : null
     const sourceFileHash = await sha256File(f)
     if (!isCurrent()) return
-    const currentPending = pendingRequest('media', { type, sourceFileHash, fileName: f.name, size: f.size, lastModified: f.lastModified })
+    const currentPending = await pendingRequest('media', { type, sourceFileHash, fileName: f.name, size: f.size, lastModified: f.lastModified })
+    if(!isCurrent())return
     pending = currentPending
     const fd = new FormData()
     fd.append('file', uploadFile, f.name)
@@ -589,7 +615,8 @@ const upload = async (e: Event, type: string) => {
     expectedMedia={type,size:uploadFile.size,fileName:new TextEncoder().encode(sentName).length<=255?sentName:undefined}
     const data = await request('upload', { method: 'POST', body: fd, headers: {} }, expectedMedia)
     if (!isCurrent()) return
-    clearPendingRequest(currentPending)
+    await clearPendingRequest(currentPending)
+    if(!isCurrent())return
     messages.value = mergePublicChatMessages(messages.value, [data.message])
     more.value = false
     status.value = '上传成功'
@@ -649,7 +676,7 @@ const load = async () => {
     if (e.status === 403 && e.message === '会话无效') {
       // A background poll can invalidate a session even when the user has
       // already closed/reloaded after an uncertain earlier text attempt.
-      if (session.value && listPendingPublicChatRequests(pendingStorage(), session.value.id).some(pending => pending.kind === 'text')) {
+      if (session.value && listPendingPublicChatRequests(pendingStorage(), session.value.id,Date.now(),false).some(pending => pending.kind === 'text')) {
         markUncertainTextSession()
       }
       clearSession()
@@ -826,7 +853,8 @@ const send = async (canRebuildSession: boolean | Event = true) => {
     if (!isCurrent()) return
     if (!session.value) throw new Error('客服连接失败，请稍后重试')
     origin = { ...session.value }
-    const currentPending = pendingRequest('text', { content })
+    const currentPending = await pendingRequest('text', { content })
+    if(!isCurrent()||!sameOrigin())return
     pending = currentPending
 
     const postMessage = () => request('send', {
@@ -876,8 +904,11 @@ const send = async (canRebuildSession: boolean | Event = true) => {
     }
 
     if (!isCurrent()) return
+    if(!sameOrigin()){markUncertainTextSession();return}
     if (!data.ok || !data.message) throw new Error(data.message || '消息发送失败，请重试')
-    clearPendingRequest(currentPending)
+    await clearPendingRequest(currentPending)
+    if(!isCurrent())return
+    if(!sameOrigin()){markUncertainTextSession();return}
     messages.value = mergePublicChatMessages(messages.value, [data.message])
     if (draft.value.trim() === content) draft.value = ''
     status.value = '店铺客服在线，您可以直接留言'
@@ -985,13 +1016,15 @@ async function sendCard(x:any){
       ?{koshopType:'product_card',productId:x.id,title:x.title,price:x.price,cover:x.cover,url:x.url,text:`[商品] ${x.title}`}
       :{koshopType:'order_card',orderId:x.id,orderNo:x.orderNo,productTitle:x.productTitle,amount:x.amount,statusText:x.statusText,createdAt:x.createdAt,text:`[订单] ${x.orderNo}`}
     const identity=product?{type:'product_card',productId:x.id}:{type:'order_card',orderId:x.id}
-    const currentPending=pendingRequest('card',identity)
+    const currentPending=await pendingRequest('card',identity)
+    if(!isCurrent()||pickerOwner!==pickerGeneration)return
     pending=currentPending
     payload.requestId=currentPending.requestId
     expectedCard=payload
     const d=await request('send-card',{method:'POST',body:JSON.stringify(payload)},expectedCard)
     if (!isCurrent()) return
-    clearPendingRequest(currentPending)
+    await clearPendingRequest(currentPending)
+    if(!isCurrent())return
     messages.value=mergePublicChatMessages(messages.value,[d.message])
     if (pickerOwner===pickerGeneration) resetPicker()
     await scroll()
