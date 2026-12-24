@@ -276,7 +276,9 @@ func (s *UserAuthService) ensureTelegramVirtualEmailState(user *models.User) err
 	if user == nil || !telegramidentity.IsPlaceholderEmail(user.Email) {
 		return nil
 	}
-	if user.EmailVerifiedAt == nil && user.PasswordSetupRequired {
+	// New Telegram accounts explicitly receive a one-time setup flag at creation.
+	// A placeholder address alone is not proof that a password was never set.
+	if user.EmailVerifiedAt == nil {
 		return nil
 	}
 	now := time.Now()
@@ -284,7 +286,6 @@ func (s *UserAuthService) ensureTelegramVirtualEmailState(user *models.User) err
 	if err != nil { return err }
 	if !ok { return ErrInvalidCredentials }
 	user.EmailVerifiedAt = nil
-	user.PasswordSetupRequired = true
 	user.UpdatedAt = now
 	return nil
 }

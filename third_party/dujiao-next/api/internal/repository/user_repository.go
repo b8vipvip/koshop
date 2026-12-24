@@ -378,6 +378,6 @@ func (r *GormUserRepository) NormalizeVirtualEmailIfCurrent(id uint, tokenVersio
 		return false, errors.New("invalid virtual email snapshot")
 	}
 	result := r.db.Model(&models.User{}).Where("id = ? AND token_version = ? AND email = ?", id, tokenVersion, email).
-		Updates(map[string]interface{}{"email_verified_at": nil, "password_setup_required": true, "updated_at": at})
+		Updates(map[string]interface{}{"email_verified_at": nil, "updated_at": at})
 	return result.RowsAffected == 1, result.Error
 }
