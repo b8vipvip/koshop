@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { createConversationLoader } from '../src/utils/conversation-loader.mjs'
+import * as loaderModule from '../src/utils/conversation-loader.mjs'
+const {createConversationLoader,validateSellerMessagePage}=loaderModule
 
 function deferred() {
   let resolve
@@ -9,6 +10,8 @@ function deferred() {
   return { promise, resolve, reject }
 }
 
+function page(items=[],hasOlder=false){return {ok:true,items,pagination:{mode:'latest',limit:50,hasOlder,hasMore:false,nextBeforeId:items[0]?.id??null,nextAfterId:items.at(-1)?.id??0}}}
+function conversation(id,name){return {ok:true,conversation:{id,buyerName:name}}}
 function response(data, ok = true) {
   return { ok, json: async () => data }
 }
@@ -21,23 +24,23 @@ test('late responses from a previous buyer cannot replace the current conversati
     return pending.promise
   })
 
-  const oldLoad = loader.load('buyer-a')
-  const currentLoad = loader.load('buyer-b')
+  const oldLoad = loader.load('101')
+  const currentLoad = loader.load('202')
   assert.equal(requests.length, 4)
   assert.equal(requests[0].signal.aborted, true)
   assert.equal(requests[1].signal.aborted, true)
 
-  requests[2].resolve(response({ conversation: { buyerName: 'Buyer B' } }))
-  requests[3].resolve(response({ items: [{ id: 'b-message' }], pagination: { hasOlder: true, nextAfterId: 42 } }))
+  requests[2].resolve(response(conversation(202,'Buyer B')))
+  requests[3].resolve(response(page([{id:42}])))
   const current = await currentLoad
-  assert.equal(current.chatId, 'buyer-b')
+  assert.equal(current.chatId, '202')
   assert.equal(current.conversation.buyerName, 'Buyer B')
-  assert.deepEqual(current.messages, [{ id: 'b-message' }])
-  assert.deepEqual(current.messagePagination, { hasOlder: true, nextAfterId: 42 })
+  assert.deepEqual(current.messages, [{id:42}])
+  assert.deepEqual(current.messagePagination, page([{id:42}]).pagination)
   assert.match(requests[3].url, /messages\?limit=50$/)
 
-  requests[0].resolve(response({ conversation: { buyerName: 'Buyer A' } }))
-  requests[1].resolve(response({ items: [{ id: 'a-private-message' }] }))
+  requests[0].resolve(response(conversation(101,'Buyer A')))
+  requests[1].resolve(response(page([{id:13}])))
   assert.equal(await oldLoad, null)
 })
 
@@ -49,14 +52,14 @@ test('does not start duplicate loads for the same chat and cancels on unmount', 
     return pending.promise
   })
 
-  const load = loader.load('buyer-a')
-  assert.equal(await loader.load('buyer-a'), null)
+  const load = loader.load('101')
+  assert.equal(await loader.load('101'), null)
   assert.equal(requests.length, 2)
   loader.cancel()
   assert.equal(requests[0].signal.aborted, true)
   assert.equal(requests[1].signal.aborted, true)
-  requests[0].resolve(response({ conversation: { buyerName: 'Buyer A' } }))
-  requests[1].resolve(response({ items: [] }))
+  requests[0].resolve(response(conversation(101,'Buyer A')))
+  requests[1].resolve(response(page()))
   assert.equal(await load, null)
 })
 
@@ -68,12 +71,53 @@ test('a stale failure after a chat switch is ignored', async () => {
     return pending.promise
   })
 
-  const oldLoad = loader.load('buyer-a')
-  const currentLoad = loader.load('buyer-b')
-  requests[2].resolve(response({ conversation: { buyerName: 'Buyer B' } }))
-  requests[3].resolve(response({ items: [] }))
-  assert.equal((await currentLoad).chatId, 'buyer-b')
+  const oldLoad = loader.load('101')
+  const currentLoad = loader.load('202')
+  requests[2].resolve(response(conversation(202,'Buyer B')))
+  requests[3].resolve(response(page()))
+  assert.equal((await currentLoad).chatId, '202')
   requests[0].reject(new Error('old buyer network error'))
   requests[1].reject(new Error('old buyer network error'))
   assert.equal(await oldLoad, null)
+})
+
+
+test('HTTP200 business errors, mismatched conversation identity and malformed pages never become empty history',async()=>{
+ const valid=conversation(101,'fixture'),validPage=page([{id:42}])
+ const invalidPairs=[
+  [{ok:false,conversation:valid.conversation},validPage],
+  [conversation(202,'other'),validPage],
+  [{ok:true,conversation:[]},validPage],
+  [valid,{ok:false,items:[]}],
+  [valid,{ok:true,items:[],pagination:{}}],
+  [valid,{...validPage,items:{unexpected:true}}],
+  [valid,{...validPage,items:[{id:42},{id:42}]}],
+  [valid,{...validPage,pagination:{...validPage.pagination,nextAfterId:99}}],
+ ]
+ for(const [c,m] of invalidPairs){
+  const loader=createConversationLoader(async url=>response(url.includes('/messages?')?m:c))
+  await assert.rejects(loader.load('101'))
+ }
+})
+test('current stalled initial request releases its single-flight slot on timeout and can retry',async()=>{
+ let stalled=true,calls=0
+ const loader=createConversationLoader(async url=>{
+  calls++
+  if(stalled)return new Promise(()=>{})
+  return response(url.includes('/messages?')?page([{id:42}]):conversation(101,'fixture'))
+ },{timeoutMs:20})
+ await assert.rejects(Promise.race([loader.load('101'),new Promise((_,reject)=>setTimeout(()=>reject(Error('missing bounded timeout')),100))]),/超时/)
+ stalled=false
+ assert.equal((await loader.load('101')).messages[0].id,42)
+ assert.equal(calls,4)
+})
+test('history cursor mode and monotonic IDs must agree; older/newer page contracts remain supported',()=>{
+ const older={ok:true,items:[{id:1},{id:2}],pagination:{mode:'older',limit:2,hasOlder:false,hasMore:false,nextBeforeId:1,nextAfterId:2}}
+ const newer={ok:true,items:[{id:8},{id:9}],pagination:{mode:'newer',limit:2,hasOlder:false,hasMore:true,nextBeforeId:null,nextAfterId:9}}
+ assert.deepEqual(validateSellerMessagePage(older,{mode:'older',limit:2,cursor:3}).items,older.items)
+ assert.deepEqual(validateSellerMessagePage(newer,{mode:'newer',limit:2,cursor:7}).items,newer.items)
+ assert.throws(()=>validateSellerMessagePage(older,{mode:'older',limit:2,cursor:2}))
+ assert.throws(()=>validateSellerMessagePage(newer,{mode:'newer',limit:2,cursor:8}))
+ assert.throws(()=>validateSellerMessagePage({...newer,items:[{id:9},{id:8}]},{mode:'newer',limit:2,cursor:7}))
+ assert.throws(()=>validateSellerMessagePage({...newer,pagination:{...newer.pagination,nextAfterId:10}},{mode:'newer',limit:2,cursor:7}))
 })

@@ -11,5 +11,8 @@ export interface ConversationLoader {
 }
 
 export function createConversationLoader(
-  fetchImpl?: typeof fetch
+  fetchImpl?: typeof fetch,
+  options?: {timeoutMs?: number}
 ): ConversationLoader
+
+export function validateSellerMessagePage(data: unknown,options?: {mode?: 'latest'|'older'|'newer';limit?: number;cursor?: number}): {items: any[]; pagination: Record<string,unknown>}
