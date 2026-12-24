@@ -71,7 +71,11 @@ function fixture({ firstSession = true, secondSession = true, compress = async f
     fetch: async (url, options) => {
       const call = { action: url.pathname.split('/').at(-1), chat: url.searchParams.get('id'), requestId: url.searchParams.get('requestId'), body: options.body, signal: options.signal }
       calls.push(call)
-      const data = reply ? await reply(call) : { ok: true, message: { id: 900, sender: 'buyer', type: call.action === 'upload' ? 'image' : 'text', content: 'synthetic' } }
+      const sent=typeof call.body==='string'?JSON.parse(call.body):null
+      const media=call.action==='upload'?call.body?.get('file'):null
+      const type=call.action==='upload'?call.body.get('type'):call.action==='send-card'?sent?.koshopType:'text'
+      const message={id:900,sender:'buyer',type,content:call.action==='send'?sent?.content:'synthetic',...(media?{url:'/fixture.png',fileName:media.name,size:media.size}:{}),...(call.action==='send-card'?{card:sent}:{})}
+      const data = reply ? await reply(call) : { ok: true, message }
       const status = data?.fixtureHttpStatus ?? 200
       return { ok: status >= 200 && status < 300, status, json: async () => {
         if (data?.fixtureMalformedJson) throw new SyntaxError('synthetic invalid JSON')
@@ -279,7 +283,7 @@ test('a lost send response with a valid committed buyer status clears only the r
 })
 
 test('a valid card acknowledgement closes its picker and releases only that request', async () => {
-  const f = fixture({ reply: () => ({ ok: true, message: { id: 902, sender: 'buyer', type: 'product_card', content: '[商品] synthetic' } }) })
+  const f = fixture({ reply: () => ({ ok: true, message: { id: 902, sender: 'buyer', type: 'product_card', content: '[商品] synthetic', card:{koshopType:'product_card',productId:7} } }) })
   f.picker.value = 'products'
   await f.sendCard({ id: 7, title: 'synthetic', price: 1 })
   assert.equal(f.cleared.length, 1)
@@ -517,4 +521,24 @@ test('successful request releases its deadline and detaches its identity abort l
   assert.equal(signal.aborted,false)
   view.switchAccount(202)
   assert.equal(signal.aborted,false,'Completed request is no longer subscribed to identity aborts')
+})
+
+test('a different text, card or media result cannot confirm the buyer pending action',async()=>{
+ const text={id:1,sender:'buyer',type:'text',content:'different'}
+ const card={id:2,sender:'buyer',type:'product_card',content:'fixture',card:{koshopType:'product_card',productId:99}}
+ const media={id:3,sender:'buyer',type:'image',content:'图片',url:'/fixture.png',fileName:'fixture.png',size:999}
+ const f=fixture({reply:call=>({ok:true,...(call.action==='send-status'?{status:'committed'}:{}),message:text})})
+ f.draft.value='original';await f.send()
+ assert.equal(f.draft.value,'original');assert.equal(f.cleared.length,0);assert.equal(f.messages.value.length,0)
+ const g=fixture({reply:call=>({ok:true,...(call.action==='send-status'?{status:'committed'}:{}),message:card})})
+ g.picker.value='products';await g.sendCard({id:7,title:'fixture'})
+ assert.equal(g.picker.value,'products');assert.equal(g.cleared.length,0);assert.equal(g.messages.value.length,0)
+ const h=fixture({reply:call=>({ok:true,...(call.action==='send-status'?{status:'committed'}:{}),message:media})})
+ await h.upload({target:{files:[new File(['small fixture'],'fixture.png',{type:'image/png'})],value:'fixture'}},'image')
+ assert.equal(h.cleared.length,0);assert.equal(h.messages.value.length,0)
+})
+test('startup reconciliation rejects status from a different action',async()=>{
+ const f=fixture({pendingRows:[{kind:'text',key:'old',requestId:'old-request'}],reply:()=>({ok:true,status:'committed',message:{id:1,sender:'buyer',type:'image',content:'图片',fileName:'fixture.png',size:12,url:'/fixture.png'}})})
+ await f.reconcilePendingRequests()
+ assert.deepEqual(f.cleared,[]);assert.deepEqual(f.messages.value,[])
 })
