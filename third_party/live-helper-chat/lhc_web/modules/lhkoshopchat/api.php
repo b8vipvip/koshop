@@ -1174,18 +1174,27 @@ try {
         }
         $db=ezcDbInstance::get();
         if ($db->inTransaction()) throw new RuntimeException('Seller read transaction state is invalid');
-        $db->beginTransaction();
         try {
+            if ($db->beginTransaction() !== true || !$db->inTransaction())
+                throw new KoshopIdempotencyException(503,'已读状态事务未启动，请稍后重试。');
             koshopSellerReplyAuthorizer($c,$operatorId)($db);
             $latest=$db->prepare('SELECT id FROM lh_msg WHERE chat_id=? ORDER BY id DESC LIMIT 1');
-            $latest->execute(array((int)$c->id));
-            $lastId=(int)$latest->fetchColumn();
+            if ($latest === false || $latest->execute(array((int)$c->id)) !== true)
+                throw new KoshopIdempotencyException(503,'消息最新状态暂不可用，请稍后重试。');
+            $latestValue=$latest->fetchColumn();
+            if ($latestValue === false && $latest->errorCode() !== null && $latest->errorCode() !== '00000')
+                throw new KoshopIdempotencyException(503,'消息最新状态暂不可用，请稍后重试。');
+            $lastId=$latestValue===false?0:(int)$latestValue;
             // Older clients omit messageId; retain their legacy latest-read behavior.
             $visibleId=$requestedId === null ? $lastId : $requestedId;
             if ($requestedId !== null) {
                 $own=$db->prepare('SELECT id FROM lh_msg WHERE chat_id=? AND id=? LIMIT 1');
-                $own->execute(array((int)$c->id,$visibleId));
-                if ($own->fetchColumn()===false) throw new KoshopIdempotencyException(400,'消息 ID 不属于当前会话');
+                if ($own === false || $own->execute(array((int)$c->id,$visibleId)) !== true)
+                    throw new KoshopIdempotencyException(503,'消息归属查询暂不可用，请稍后重试。');
+                $ownedId=$own->fetchColumn();
+                if ($ownedId===false && $own->errorCode() !== null && $own->errorCode() !== '00000')
+                    throw new KoshopIdempotencyException(503,'消息归属查询暂不可用，请稍后重试。');
+                if ($ownedId===false) throw new KoshopIdempotencyException(400,'消息 ID 不属于当前会话');
             }
             $markAll=$visibleId >= $lastId;
             koshopAutoAcceptChat($c, koshopOperatorDisplayName($operatorId), $operatorId);
@@ -1223,9 +1232,15 @@ try {
                     throw $e;
                 }
             }
-            $db->commit();
+            if ($db->commit() !== true)
+                throw new KoshopIdempotencyException(503,'已读状态提交未确认，请稍后重试。');
         } catch(Throwable $e) {
-            if ($db->inTransaction()) $db->rollBack();
+            try {
+                if ($db->inTransaction() && $db->rollBack() !== true)
+                    error_log('[koshopchat] Seller read rollback could not be confirmed');
+            } catch (Throwable $rollbackError) {
+                error_log('[koshopchat] Seller read rollback failed; original error retained');
+            }
             throw $e;
         }
         out(array('ok' => true));
