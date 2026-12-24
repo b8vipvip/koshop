@@ -1228,3 +1228,41 @@ test('credential-free guest chat keeps its separate session and does not call ac
  assert.deepEqual(f.verificationCalls,[])
  assert.ok(f.calls.some(c=>c.action==='messages'&&c.chat==='91'&&c.sessionHeader==='guest-fixture'&&!c.accountAuth))
 })
+
+
+test('same-session buyer context callers share one bounded upstream request',async()=>{
+ const metadata=deferred()
+ let contextCalls=0
+ const f=fixture({reply:call=>{
+  if(call.action==='context'){contextCalls++;return contextCalls===1?metadata.promise:{ok:true,buyer:{id:'101'},product:{title:'duplicate'}}}
+  return historyPage([])
+ }})
+ const first=f.loadContext(),second=f.loadContext()
+ await waitForDispatch(f,'context')
+ assert.equal(contextCalls,1,'Identical in-flight context must coalesce')
+ metadata.resolve({ok:true,buyer:{id:'101'},product:{title:'first fixture'}})
+ assert.deepEqual(await Promise.all([first,second]),[true,true])
+ assert.equal(f.context.value.product.title,'first fixture')
+ assert.equal(f.verificationCalls.length,1)
+ await f.loadContext()
+ assert.equal(contextCalls,2,'Later refresh after settlement remains possible')
+})
+
+test('obsolete context flight cannot release or overwrite the new account flight',async()=>{
+ const old=deferred(),fresh=deferred()
+ const f=fixture({reply:call=>call.chat==='1'?old.promise:fresh.promise})
+ const first=f.loadContext()
+ await waitForDispatch(f,'context')
+ f.switchAccount(202)
+ const second=f.loadContext()
+ const third=f.loadContext()
+ for(let i=0;i<25&&f.calls.filter(c=>c.chat==='2').length===0;i++)await Promise.resolve()
+ assert.equal(f.calls.filter(c=>c.chat==='2').length,1)
+ old.resolve({ok:false,fixtureHttpStatus:503,message:'old failure'})
+ await first
+ const fourth=f.loadContext()
+ fresh.resolve({ok:true,buyer:{id:'202'},product:{title:'new fixture'}})
+ assert.deepEqual(await Promise.all([second,third,fourth]),[true,true,true])
+ assert.equal(f.calls.filter(c=>c.chat==='2').length,1)
+ assert.equal(f.context.value.product.title,'new fixture')
+})
