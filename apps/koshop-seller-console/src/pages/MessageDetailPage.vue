@@ -28,7 +28,7 @@
           <b>{{ picker==='products' ? x.title : x.orderNo }}</b>
           <span>{{ picker==='products' ? (x.price==null?'价格未确认':'¥'+x.price) : x.productTitle+' · ¥'+x.amount+' · '+x.statusText }}</span>
         </button>
-        <button v-if="picker==='orders' && nextOrderChoicePage!==null" type="button" :disabled="choicesLoading || sendingCard" @click="loadMoreOrderChoices">加载更多订单</button>
+        <button v-if="nextChoicePage!==null" type="button" :disabled="choicesLoading || sendingCard" @click="loadMoreChoices">{{ picker==='products'?'加载更多商品':'加载更多订单' }}</button>
         <p v-if="choicesLoading" class="empty">正在加载…</p>
         <p v-else-if="!choices.length && !error" class="empty">暂无可发送内容</p>
       </div>
@@ -79,7 +79,7 @@ const conversationLoader = createConversationLoader()
 const picker = ref('')
 const choices = ref<any[]>([])
 const choicesLoading = ref(false)
-const nextOrderChoicePage = ref<number|null>(null)
+const nextChoicePage = ref<number|null>(null)
 const sendingCard = ref(false)
 const draftScope = String(currentUser.value?.username || 'unknown')
 const draftsByConversation = ref(loadConversationDrafts(undefined, draftScope))
@@ -165,11 +165,11 @@ async function loadChoices(page=1,append=false) {
   const controller = new AbortController()
   choicesController = controller
   const sequence = ++choicesSequence
-  if(!append){choices.value=[];nextOrderChoicePage.value=null}
+  if(!append){choices.value=[];nextChoicePage.value=null}
   choicesLoading.value = true
   let timedOut=false
   const timeout = window.setTimeout(() => {timedOut=true;controller.abort()}, 10000)
-  const query = kind==='orders'?'?page='+page:keyword.value.trim()?'?keyword='+encodeURIComponent(keyword.value.trim()):''
+  const query='?page='+page+(kind==='products'&&keyword.value.trim()?'&keyword='+encodeURIComponent(keyword.value.trim()):'')
   try {
     const response = await fetch(`/api/koshop-seller/messages/conversations/${id}/${kind}${query}`, {
       signal: controller.signal,
@@ -179,14 +179,14 @@ async function loadChoices(page=1,append=false) {
     if (controller.signal.aborted) { if(timedOut)error.value='列表加载超时，请重试';return }
     if (!response.ok || data.ok!==true) throw new Error(data.message || '列表加载失败')
     if (!Array.isArray(data.items) || data.items.some((item:any)=>!item || typeof item!=='object' || Array.isArray(item) || !(typeof item.id==='string' && item.id.trim()!=='' || Number.isSafeInteger(item.id) && item.id>0))) throw new Error('卡片列表返回异常，请重试')
-    if(kind==='orders'){
-      if(data.page!==page||!(data.nextPage===null||Number.isSafeInteger(data.nextPage)&&data.nextPage===page+1)||data.items.length>30||data.items.some((item:any)=>typeof item.id==='string'?!(/^[1-9]/.test(item.id)&&!/[^0-9]/.test(item.id)&&item.id.length<=20&&(item.id.length<20||item.id<='18446744073709551615')):!Number.isSafeInteger(item.id)||item.id<=0))throw new Error('订单列表分页响应异常，请重试')
+    {
+      if(data.page!==page||!(data.nextPage===null||Number.isSafeInteger(data.nextPage)&&data.nextPage===page+1)||data.items.length>30||kind==='orders'&&data.items.some((item:any)=>typeof item.id==='string'?!(/^[1-9]/.test(item.id)&&!/[^0-9]/.test(item.id)&&item.id.length<=20&&(item.id.length<20||item.id<='18446744073709551615')):!Number.isSafeInteger(item.id)||item.id<=0))throw new Error(kind==='orders'?'订单列表分页响应异常，请重试':'商品列表分页响应异常，请重试')
       const known=new Set(append?choices.value.map(item=>String(item.id)):[])
       const additions:any[]=[]
       for(const item of data.items){const id=String(item.id);if(!known.has(id)){known.add(id);additions.push(item)}}
       choices.value=append?[...choices.value,...additions]:additions
-      nextOrderChoicePage.value=data.nextPage
-    }else choices.value=data.items
+      nextChoicePage.value=data.nextPage
+    }
     error.value = ''
   } catch (e: any) {
     if (sequence === choicesSequence && route.value.chatId === id && picker.value===kind && !readOnly.value && !document.hidden && (timedOut || e?.name !== 'AbortError')) {
@@ -198,9 +198,9 @@ async function loadChoices(page=1,append=false) {
   }
 }
 
-async function loadMoreOrderChoices(){
-  const page=nextOrderChoicePage.value
-  if(picker.value!=='orders'||page===null||choicesLoading.value||sendingCard.value)return
+async function loadMoreChoices(){
+  const page=nextChoicePage.value
+  if(!['products','orders'].includes(picker.value)||page===null||choicesLoading.value||sendingCard.value)return
   await loadChoices(page,true)
 }
 
@@ -218,6 +218,7 @@ function scheduleChoicesSearch(){
   if(picker.value!=='products'||readOnly.value||document.hidden||!route.value.chatId)return
   cancelChoiceLoad()
   choices.value=[]
+  nextChoicePage.value=null
   choicesLoading.value=true
   const owner=choicesSequence,id=route.value.chatId,view=readViewGeneration
   choicesDebounceTimer=window.setTimeout(()=>{
@@ -304,7 +305,7 @@ async function sendCard(item: any) {
         cancelChoiceLoad()
         picker.value = ''
         choices.value = []
-        nextOrderChoicePage.value=null
+        nextChoicePage.value=null
       }
       if (data.message) {
         const newerPickerError=newerPicker?error.value:undefined
@@ -710,7 +711,7 @@ function open() {
   conversationLoader.cancel()
   picker.value = ''
   choices.value = []
-  nextOrderChoicePage.value=null
+  nextChoicePage.value=null
   keyword.value = ''
   more.value = false
   error.value = ''

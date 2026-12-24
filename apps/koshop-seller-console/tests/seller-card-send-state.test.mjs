@@ -35,7 +35,7 @@ function fixture(fetchImpl, timedOut = false) {
   const clearKey = (chatId, action, payload, requestId) => clearIdempotencyKey(chatId, action, payload, requestId, storage)
   const controls = new Function('route', 'readOnly', 'sendingCard', 'picker', 'choices', 'error',
     'beginOperation', 'appendMessages', 'fetch', 'reconcilePendingSends', 'isUncertainMessageRequest', 'uncertainMessageRequestText', 'getOrCreateIdempotencyKey', 'clearIdempotencyKey', 'isCommittedSellerMessage',
-    'let readViewGeneration=0,choicesSequence=0,choicesController,choicesDebounceTimer;const choicesLoading={value:false},nextOrderChoicePage={value:null};'+outputText+'; return {sendCard,newPicker(kind,items){choicesSequence++;picker.value=kind;choices.value=items},advanceView(){readViewGeneration++}}')(
+    'let readViewGeneration=0,choicesSequence=0,choicesController,choicesDebounceTimer;const choicesLoading={value:false},nextChoicePage={value:null};'+outputText+'; return {sendCard,newPicker(kind,items){choicesSequence++;picker.value=kind;choices.value=items},advanceView(){readViewGeneration++}}')(
     route, readOnly, sendingCard, picker, choices, error, beginOperation, appendMessages, fetchImpl, () => {},
     isUncertainMessageRequest, uncertainMessageRequestText, durableKey, clearKey, isCommittedSellerMessage,
   )
@@ -165,7 +165,7 @@ test('new seller keyword query removes stale choices and malformed list remains 
  const {outputText}=ts.transpileModule(source.slice(start,end),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}})
  const choices={value:[{id:'old'}]},picker={value:'products'},route={value:{chatId:'chat-44'}},keyword={value:'new'},error={value:''}
  const pending=deferred()
- const fn=new Function('route','picker','keyword','choices','error','fetch','window','clearTimeout','readOnly','document','choicesLoading','let choicesController,choicesSequence=0,choicesDebounceTimer,readViewGeneration=0;const nextOrderChoicePage={value:null};'+outputText+';return loadChoices')(
+ const fn=new Function('route','picker','keyword','choices','error','fetch','window','clearTimeout','readOnly','document','choicesLoading','let choicesController,choicesSequence=0,choicesDebounceTimer,readViewGeneration=0;const nextChoicePage={value:null};'+outputText+';return loadChoices')(
     route,picker,keyword,choices,error,()=>pending.promise,{setTimeout:()=>1},()=>{},{value:false},{hidden:false},{value:false})
  const run=fn()
  assert.deepEqual(choices.value,[],'prior keyword search must not remain clickable while loading')
@@ -180,14 +180,14 @@ function pickerSearchFixture(fetchImpl){
  const source=readFileSync(new URL('../src/pages/MessageDetailPage.vue',import.meta.url),'utf8')
  const start=source.indexOf('async function openPicker('),end=source.indexOf('function appendMessages(',start)
  const {outputText}=ts.transpileModule(source.slice(start,end),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}})
- const route={value:{chatId:'chat-44'}},picker={value:'products'},keyword={value:''},choices={value:[{id:'old'}]},error={value:''},readOnly={value:false},document={hidden:false},choicesLoading={value:false},nextOrderChoicePage={value:null},sendingCard={value:false},more={value:false}
+ const route={value:{chatId:'chat-44'}},picker={value:'products'},keyword={value:''},choices={value:[{id:'old'}]},error={value:''},readOnly={value:false},document={hidden:false},choicesLoading={value:false},nextChoicePage={value:null},sendingCard={value:false},more={value:false}
  const timers=new Map();let seq=0
  const window={setTimeout(fn,delay){const id=++seq;timers.set(id,{fn,delay});return id}}
  const clearTimeout=id=>timers.delete(id)
- const controls=new Function('route','picker','keyword','choices','error','fetch','window','clearTimeout','readOnly','document','choicesLoading','nextOrderChoicePage','sendingCard','more','let choicesController,choicesSequence=0,choicesDebounceTimer,readViewGeneration=0;'+outputText+';return {loadChoices,scheduleChoicesSearch,cancelChoiceLoad,openPicker,loadMoreOrderChoices,advanceView(){readViewGeneration++}}')(
-   route,picker,keyword,choices,error,fetchImpl,window,clearTimeout,readOnly,document,choicesLoading,nextOrderChoicePage,sendingCard,more)
+ const controls=new Function('route','picker','keyword','choices','error','fetch','window','clearTimeout','readOnly','document','choicesLoading','nextChoicePage','sendingCard','more','let choicesController,choicesSequence=0,choicesDebounceTimer,readViewGeneration=0;'+outputText+';return {loadChoices,scheduleChoicesSearch,cancelChoiceLoad,openPicker,loadMoreChoices,advanceView(){readViewGeneration++}}')(
+   route,picker,keyword,choices,error,fetchImpl,window,clearTimeout,readOnly,document,choicesLoading,nextChoicePage,sendingCard,more)
  function fire(delay){const entry=[...timers].find(([,v])=>v.delay===delay);assert.ok(entry,'expected timer '+delay);timers.delete(entry[0]);entry[1].fn()}
- return {...controls,route,picker,keyword,choices,error,readOnly,document,choicesLoading,nextOrderChoicePage,sendingCard,timers,fire}
+ return {...controls,route,picker,keyword,choices,error,readOnly,document,choicesLoading,nextChoicePage,sendingCard,timers,fire}
 }
 
 test('seller product search coalesces rapid input and immediately invalidates stale choices',async()=>{
@@ -209,7 +209,7 @@ test('seller product search coalesces rapid input and immediately invalidates st
  f.fire(250)
  assert.equal(calls.length,2)
  assert.match(calls[1].url,/keyword=abc$/)
- latest.resolve({ok:true,json:async()=>({ok:true,items:[{id:'current'}]})})
+ latest.resolve({ok:true,json:async()=>({ok:true,items:[{id:'current'}],page:1,nextPage:null})})
  await new Promise(setImmediate)
  assert.deepEqual(f.choices.value,[{id:'current'}])
  assert.equal(f.choicesLoading.value,false)
@@ -251,34 +251,69 @@ test('seller order picker explicitly follows sparse raw pages and deduplicates p
    return {ok:true,json:async()=>page===1?{ok:true,page:1,nextPage:2,items:[{id:'101'}]}:page===2?{ok:true,page:2,nextPage:3,items:[]}:{ok:true,page:3,nextPage:null,items:[{id:'101'},{id:'102'}]}}
  })
  await f.openPicker('orders')
- await f.loadMoreOrderChoices()
+ await f.loadMoreChoices()
  assert.deepEqual(f.choices.value.map(x=>x.id),['101'])
- assert.equal(f.nextOrderChoicePage.value,3)
- await f.loadMoreOrderChoices()
+ assert.equal(f.nextChoicePage.value,3)
+ await f.loadMoreChoices()
  assert.deepEqual(f.choices.value.map(x=>x.id),['101','102'])
- assert.equal(f.nextOrderChoicePage.value,null)
+ assert.equal(f.nextChoicePage.value,null)
  assert.deepEqual(calls.map(url=>new URL(url,'https://fixture.invalid').searchParams.get('page')),['1','2','3'])
 })
 test('seller order picker load-more preserves prior results on invalid page and discards old completion',async()=>{
  const pending=deferred();let attempts=0
  const f=pickerSearchFixture(async url=>{
-   if(url.includes('/products'))return {ok:true,json:async()=>({ok:true,items:[{id:'product'}]})}
+   if(url.includes('/products'))return {ok:true,json:async()=>({ok:true,items:[{id:'product'}],page:1,nextPage:null})}
    const page=Number(new URL(url,'https://fixture.invalid').searchParams.get('page'))
    if(page===1)return {ok:true,json:async()=>({ok:true,page:1,nextPage:2,items:[{id:'101'}]})}
    if(++attempts===1)return {ok:true,json:async()=>({ok:true,page:2,nextPage:4,items:[{id:'102'}]})}
    return pending.promise
  })
- await f.openPicker('orders');await f.loadMoreOrderChoices()
+ await f.openPicker('orders');await f.loadMoreChoices()
  assert.deepEqual(f.choices.value.map(x=>x.id),['101'])
- assert.equal(f.nextOrderChoicePage.value,2)
+ assert.equal(f.nextChoicePage.value,2)
  assert.match(f.error.value,/分页响应异常/)
- const running=f.loadMoreOrderChoices()
- await f.loadMoreOrderChoices()
+ const running=f.loadMoreChoices()
+ await f.loadMoreChoices()
  assert.equal(attempts,2)
  await f.openPicker('products')
  pending.resolve({ok:true,json:async()=>({ok:true,page:2,nextPage:null,items:[{id:'102'}]})})
  await running
  assert.deepEqual(f.choices.value.map(x=>x.id),['product'])
- assert.equal(f.nextOrderChoicePage.value,null)
+ assert.equal(f.nextChoicePage.value,null)
  assert.equal(f.choicesLoading.value,false)
+})
+
+
+test('seller product picker pages retain keyword and advance through sparse active results',async()=>{
+ const calls=[]
+ const f=pickerSearchFixture(async url=>{
+   const parsed=new URL(url,'https://fixture.invalid')
+   calls.push(parsed)
+   const page=Number(parsed.searchParams.get('page'))
+   return {ok:true,json:async()=>page===1?{ok:true,page:1,nextPage:2,items:[]}:{ok:true,page:2,nextPage:null,items:[{id:'product-2'}]}}
+ })
+ f.keyword.value='desired keyword';f.scheduleChoicesSearch();f.fire(250);await new Promise(setImmediate)
+ assert.deepEqual(f.choices.value,[])
+ assert.equal(f.nextChoicePage.value,2)
+ await f.loadMoreChoices()
+ assert.deepEqual(f.choices.value.map(x=>x.id),['product-2'])
+ assert.equal(f.nextChoicePage.value,null)
+ assert.deepEqual(calls.map(x=>[x.searchParams.get('page'),x.searchParams.get('keyword')]),[['1','desired keyword'],['2','desired keyword']])
+})
+test('seller keyword change invalidates the previous product page boundary before debounce',async()=>{
+ const calls=[]
+ const f=pickerSearchFixture(async url=>{
+   calls.push(url)
+   const p=new URL(url,'https://fixture.invalid')
+   return {ok:true,json:async()=>({ok:true,page:Number(p.searchParams.get('page')),nextPage:2,items:[{id:'old'}]})}
+ })
+ await f.openPicker('products')
+ assert.equal(f.nextChoicePage.value,2)
+ f.keyword.value='new';f.scheduleChoicesSearch()
+ assert.equal(f.nextChoicePage.value,null)
+ await f.loadMoreChoices()
+ assert.equal(calls.length,1)
+ f.fire(250);await new Promise(setImmediate)
+ assert.equal(calls.length,2)
+ assert.match(calls[1],/\?page=1&keyword=new$/)
 })
