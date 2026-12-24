@@ -383,8 +383,11 @@ function koshopReadAttachedPurgeCursor(PDO $db, $driver)
     $sql = 'SELECT `value`, `type`, `hidden`, `explain` FROM lh_chat_config WHERE `identifier` = ?';
     if ($driver === 'mysql') $sql .= ' FOR UPDATE';
     $stmt = $db->prepare($sql);
-    $stmt->execute(array(KOSHOP_ATTACHED_PURGE_CURSOR_KEY));
+    if ($stmt === false || $stmt->execute(array(KOSHOP_ATTACHED_PURGE_CURSOR_KEY)) !== true)
+        throw new RuntimeException('Attached media purge cursor read failed');
     $row = $stmt->fetch(PDO::FETCH_ASSOC);
+    if ($row === false && $stmt->errorCode() !== null && $stmt->errorCode() !== '00000')
+        throw new RuntimeException('Attached media purge cursor fetch failed');
     if ($row === false) return array('exists' => false, 'cursor' => null);
     if ((int)$row['type'] !== 0 || (int)$row['hidden'] !== 1 || $row['explain'] !== KOSHOP_ATTACHED_PURGE_CURSOR_EXPLAIN) {
         throw new RuntimeException('KoShop attached purge cursor key is not owned by the reconciliation task');
@@ -407,10 +410,22 @@ function koshopWriteAttachedPurgeCursor(PDO $db, $exists, $cursor)
     $value = json_encode($cursor, JSON_THROW_ON_ERROR);
     if ($exists) {
         $stmt = $db->prepare('UPDATE lh_chat_config SET `value` = ? WHERE `identifier` = ? AND `type` = 0 AND `hidden` = 1 AND `explain` = ?');
-        $stmt->execute(array($value, KOSHOP_ATTACHED_PURGE_CURSOR_KEY, KOSHOP_ATTACHED_PURGE_CURSOR_EXPLAIN));
+        if ($stmt === false || $stmt->execute(array($value, KOSHOP_ATTACHED_PURGE_CURSOR_KEY, KOSHOP_ATTACHED_PURGE_CURSOR_EXPLAIN)) !== true)
+            throw new RuntimeException('Attached media purge cursor update failed');
+        if ($stmt->rowCount() === 0) {
+            // An unchanged checkpoint is legitimate, but an absent or
+            // replaced ownership record is not a successful save.
+            $check = $db->prepare('SELECT `value` FROM lh_chat_config WHERE `identifier` = ? AND `type` = 0 AND `hidden` = 1 AND `explain` = ?');
+            if ($check === false || $check->execute(array(KOSHOP_ATTACHED_PURGE_CURSOR_KEY, KOSHOP_ATTACHED_PURGE_CURSOR_EXPLAIN)) !== true
+                || $check->fetchColumn() !== $value)
+                throw new RuntimeException('Attached media purge cursor update was not confirmed');
+        } elseif ($stmt->rowCount() !== 1) {
+            throw new RuntimeException('Unexpected attached media purge cursor row count');
+        }
     } else {
         $stmt = $db->prepare('INSERT INTO lh_chat_config (`identifier`, `value`, `type`, `hidden`, `explain`) VALUES (?, ?, 0, 1, ?)');
-        $stmt->execute(array(KOSHOP_ATTACHED_PURGE_CURSOR_KEY, $value, KOSHOP_ATTACHED_PURGE_CURSOR_EXPLAIN));
+        if ($stmt === false || $stmt->execute(array(KOSHOP_ATTACHED_PURGE_CURSOR_KEY, $value, KOSHOP_ATTACHED_PURGE_CURSOR_EXPLAIN)) !== true || $stmt->rowCount() !== 1)
+            throw new RuntimeException('Attached media purge cursor insert failed');
     }
 }
 
@@ -425,8 +440,12 @@ function koshopSelectAttachedPurgeBatch(PDO $db, $driver, $cutoff, $limit, $curs
     $sql .= ' ORDER BY updated_at ASC, id ASC LIMIT ' . (int)$limit;
     if ($driver === 'mysql') $sql .= ' FOR UPDATE';
     $stmt = $db->prepare($sql);
-    $stmt->execute($args);
-    return $stmt->fetchAll(PDO::FETCH_ASSOC);
+    if ($stmt === false || $stmt->execute($args) !== true)
+        throw new RuntimeException('Attached media purge selection failed');
+    $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+    if (!is_array($rows) || ($stmt->errorCode() !== null && $stmt->errorCode() !== '00000'))
+        throw new RuntimeException('Attached media purge fetch failed');
+    return $rows;
 }
 
 /**
@@ -435,6 +454,7 @@ function koshopSelectAttachedPurgeBatch(PDO $db, $driver, $cutoff, $limit, $curs
  */
 function koshopPurgeAttachedMediaUploadMetadata(PDO $db, $uploadDir, $now = null, $retentionSeconds = 2592000, $limit = 500, $persistentCursor = false)
 {
+    if ($db->inTransaction()) throw new RuntimeException('Attached media purge cannot run inside another transaction');
     $now = $now === null ? time() : (int)$now;
     $retentionSeconds = max(86400, (int)$retentionSeconds);
     $limit = min(500, max(1, (int)$limit));
@@ -447,12 +467,17 @@ function koshopPurgeAttachedMediaUploadMetadata(PDO $db, $uploadDir, $now = null
     try {
         if ($driver === 'mysql') {
             $lock = $db->prepare('SELECT GET_LOCK(?, 0)');
-            $lock->execute(array($lockName));
-            $locked = (int)$lock->fetchColumn() === 1;
-            if (!$locked) return $result;
+            if ($lock === false || $lock->execute(array($lockName)) !== true)
+                throw new RuntimeException('Attached media purge advisory lock query failed');
+            $lockValue=$lock->fetchColumn();
+            if ($lockValue===0 || $lockValue==='0') return $result;
+            if ($lockValue!==1 && $lockValue!=='1')
+                throw new RuntimeException('Attached media purge advisory lock result unavailable');
+            $locked = true;
         }
 
-        $db->beginTransaction();
+        if ($db->beginTransaction() !== true || !$db->inTransaction())
+            throw new RuntimeException('Attached media purge transaction did not start');
         $checkpoint = $persistentCursor ? koshopReadAttachedPurgeCursor($db, $driver) : array('exists' => false, 'cursor' => null);
         $rows = koshopSelectAttachedPurgeBatch($db, $driver, $cutoff, $limit, $checkpoint['cursor']);
         // Wrap once when the checkpoint reaches the end. Every pass stays
@@ -474,8 +499,11 @@ function koshopPurgeAttachedMediaUploadMetadata(PDO $db, $uploadDir, $now = null
             $delete = $db->prepare(
                 'DELETE FROM lh_koshop_media_uploads WHERE state = 1 AND updated_at <= ? AND id IN (' . $placeholders . ')'
             );
-            $delete->execute(array_merge(array($cutoff), $eligibleIDs));
+            if ($delete === false || $delete->execute(array_merge(array($cutoff), $eligibleIDs)) !== true)
+                throw new RuntimeException('Attached media purge metadata delete failed');
             $result['deleted_rows'] = $delete->rowCount();
+            if ($result['deleted_rows'] !== count($eligibleIDs))
+                throw new RuntimeException('Attached media purge metadata delete was not confirmed');
         }
         if ($persistentCursor) {
             $cursor = null;
@@ -485,10 +513,16 @@ function koshopPurgeAttachedMediaUploadMetadata(PDO $db, $uploadDir, $now = null
             }
             koshopWriteAttachedPurgeCursor($db, $checkpoint['exists'], $cursor);
         }
-        $db->commit();
+        if ($db->commit() !== true || $db->inTransaction())
+            throw new RuntimeException('Attached media purge commit could not be confirmed');
         return $result;
     } catch (Throwable $e) {
-        if ($db->inTransaction()) $db->rollBack();
+        try {
+            if ($db->inTransaction() && $db->rollBack() !== true)
+                error_log('[koshopchat] Attached media purge rollback could not be confirmed');
+        } catch (Throwable $rollbackError) {
+            error_log('[koshopchat] Attached media purge rollback failed; original error retained');
+        }
         throw $e;
     } finally {
         if ($locked) {

@@ -599,3 +599,85 @@ function verifySafeSweeperClaims($dsn,$username=null,$password=null){
 }
 verifySafeSweeperClaims('sqlite::memory:');
 if(getenv('KOSHOP_TEST_BUYER_READ_MYSQL')==='1')verifySafeSweeperClaims('mysql:host=127.0.0.1;port=3306;dbname=koshop_bench;charset=utf8mb4','root','root');
+
+class AttachedPurgeFaultDb extends PDO{
+    public string $fault='';
+    public function __construct($dsn,$username=null,$password=null){
+        parent::__construct($dsn,$username,$password,[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]);
+        $this->setAttribute(PDO::ATTR_STATEMENT_CLASS,[AttachedPurgeFaultStatement::class,[$this]]);
+    }
+    public function beginTransaction():bool{
+        if($this->fault==='begin-false')return false;
+        return parent::beginTransaction();
+    }
+    public function commit():bool{
+        if($this->fault==='commit-false')return false;
+        if($this->fault==='committed-false'){parent::commit();return false;}
+        return parent::commit();
+    }
+}
+class AttachedPurgeFaultStatement extends PDOStatement{
+    protected function __construct(private AttachedPurgeFaultDb $db){}
+    public function execute(?array $params=null):bool{
+        $sql=$this->queryString;$fault=$this->db->fault;
+        if($fault==='lock-false'&&str_starts_with($sql,'SELECT GET_LOCK'))return false;
+        if($fault==='cursor-read-false'&&str_starts_with($sql,'SELECT `value`, `type`, `hidden`, `explain`'))return false;
+        if($fault==='selection-false'&&str_starts_with($sql,'SELECT id, upload_id, updated_at FROM lh_koshop_media_uploads'))return false;
+        if($fault==='delete-false'&&str_starts_with($sql,'DELETE FROM lh_koshop_media_uploads WHERE state = 1'))return false;
+        if($fault==='cursor-insert-false'&&str_starts_with($sql,'INSERT INTO lh_chat_config'))return false;
+        if($fault==='cursor-update-false'&&str_starts_with($sql,'UPDATE lh_chat_config SET `value`'))return false;
+        return parent::execute($params);
+    }
+}
+function verifyAttachedPurgeTransactionFailures($dsn,$username=null,$password=null){
+    $faults=['commit-false','committed-false','caller-transaction','begin-false','cursor-read-false','selection-false','delete-false','cursor-insert-false','cursor-update-false'];
+    if(str_starts_with($dsn,'mysql:'))$faults[]='lock-false';
+    foreach($faults as $fault){
+        $db=new AttachedPurgeFaultDb($dsn,$username,$password);$driver=$db->getAttribute(PDO::ATTR_DRIVER_NAME);
+        $db->exec($driver==='mysql'
+            ? 'CREATE TEMPORARY TABLE lh_koshop_media_uploads(id BIGINT PRIMARY KEY AUTO_INCREMENT,upload_id VARCHAR(32) NOT NULL UNIQUE,chat_id BIGINT NOT NULL,request_id VARCHAR(128) NOT NULL,file_name VARCHAR(255) NOT NULL,thumbnail_name VARCHAR(255),state INTEGER NOT NULL DEFAULT 0,created_at BIGINT NOT NULL,updated_at BIGINT NOT NULL) ENGINE=InnoDB'
+            : 'CREATE TEMPORARY TABLE lh_koshop_media_uploads(id INTEGER PRIMARY KEY AUTOINCREMENT,upload_id TEXT NOT NULL UNIQUE,chat_id INTEGER NOT NULL,request_id TEXT NOT NULL,file_name TEXT NOT NULL,thumbnail_name TEXT,state INTEGER NOT NULL DEFAULT 0,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL)');
+        $db->exec($driver==='mysql'
+            ? 'CREATE TEMPORARY TABLE lh_chat_config (`identifier` VARCHAR(50) PRIMARY KEY,`value` TEXT NOT NULL,`type` INTEGER NOT NULL,`hidden` INTEGER NOT NULL,`explain` VARCHAR(250) NOT NULL) ENGINE=InnoDB'
+            : 'CREATE TEMPORARY TABLE lh_chat_config (`identifier` TEXT PRIMARY KEY,`value` TEXT NOT NULL,`type` INTEGER NOT NULL,`hidden` INTEGER NOT NULL,`explain` TEXT NOT NULL)');
+        $dir=sys_get_temp_dir().'/koshop-attached-purge-fault-'.bin2hex(random_bytes(6));mkdir($dir,0700,true);
+        try{
+            $file=str_repeat('a',40).'.jpg';
+            $id=koshopRegisterMediaUpload($db,7,'purge-fault-fixture',$file,null,1000,$dir);
+            koshopMarkMediaUploadAttached($db,$id,1001);
+            file_put_contents($dir.'/'.$file,'attached synthetic media');
+            $guard=$dir.'/'.koshopMediaUploadGuardName($id);
+            if($fault==='cursor-update-false'){
+                $db->prepare('INSERT INTO lh_chat_config (`identifier`,`value`,`type`,`hidden`,`explain`) VALUES(?,?,0,1,?)')->execute([KOSHOP_ATTACHED_PURGE_CURSOR_KEY,'null',KOSHOP_ATTACHED_PURGE_CURSOR_EXPLAIN]);
+            }
+            if($fault==='caller-transaction')$db->beginTransaction();
+            $db->fault=$fault;$failed=false;
+            try{koshopPurgeAttachedMediaUploadMetadata($db,$dir,200000,86400,1,true);}catch(RuntimeException $e){$failed=true;}
+            mediaReconcileCheck($failed&&is_file($dir.'/'.$file),'Unconfirmed metadata purge cannot report success or remove media: '.$fault);
+            if(in_array($fault,['caller-transaction','begin-false','cursor-read-false','selection-false','lock-false'],true))
+                mediaReconcileCheck(is_file($guard),'Failure before verified selection must preserve guard');
+            $db->fault='';
+            if($fault==='caller-transaction'){
+                mediaReconcileCheck($db->inTransaction(),'Attached purge must not roll back caller transaction');
+                $db->rollBack();
+            }else mediaReconcileCheck(!$db->inTransaction(),'Purge rolls back only its own transaction');
+            $expected=$fault==='committed-false'?null:1;
+            mediaReconcileCheck(koshopMediaUploadState($db,$id)===$expected,'Attached metadata reflects actual durable commit');
+            $cursorRows=(int)$db->query('SELECT COUNT(*) FROM lh_chat_config')->fetchColumn();
+            mediaReconcileCheck($cursorRows===($fault==='committed-false'||$fault==='cursor-update-false'?1:0),'Checkpoint cannot advance on rolled-back purge');
+            $retry=koshopPurgeAttachedMediaUploadMetadata($db,$dir,200001,86400,1,true);
+            mediaReconcileCheck($retry['deleted_rows']===($expected===1?1:0)&&is_file($dir.'/'.$file)&&koshopMediaUploadState($db,$id)===null,'Verified retry only purges metadata');
+            // No-row passes may legitimately write the existing null cursor.
+            $empty=koshopPurgeAttachedMediaUploadMetadata($db,$dir,200002,86400,1,true);
+            $emptyAgain=koshopPurgeAttachedMediaUploadMetadata($db,$dir,200003,86400,1,true);
+            mediaReconcileCheck($empty['deleted_rows']===0&&$emptyAgain['deleted_rows']===0&&is_file($dir.'/'.$file),'Unchanged cursor is confirmed without deleting attached content');
+        }finally{
+            $db->fault='';if($db->inTransaction())$db->rollBack();
+            foreach(glob($dir.'/{,.}*',GLOB_BRACE)?:[] as $path)if(is_file($path))unlink($path);
+            rmdir($dir);
+        }
+    }
+    echo 'PASS attached metadata purge commit and cursor failure boundaries ('.$driver.").\n";
+}
+verifyAttachedPurgeTransactionFailures('sqlite::memory:');
+if(getenv('KOSHOP_TEST_BUYER_READ_MYSQL')==='1')verifyAttachedPurgeTransactionFailures('mysql:host=127.0.0.1;port=3306;dbname=koshop_bench;charset=utf8mb4','root','root');
