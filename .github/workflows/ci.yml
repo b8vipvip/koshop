@@ -76,6 +76,11 @@ jobs:
           coverage: none
           extensions: pdo_sqlite,pdo_mysql,curl
 
+      - name: Set up Node for PHP-to-renderer contract validation
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+
       - name: PHP syntax check
         run: |
           php -l apps/koshop-seller-console/tests/conversation-pagination-metadata.php
@@ -167,6 +172,12 @@ jobs:
           php apps/koshop-seller-console/tests/history-conversations.php
           php apps/koshop-seller-console/tests/conversation-filters.php
           php apps/koshop-seller-console/tests/conversation-flags.php
+
+      - name: Validate actual PHP history pagination against seller renderer
+        shell: bash
+        run: |
+          set -o pipefail
+          php apps/koshop-seller-console/tests/history-conversations.php --emit-history-contract | node apps/koshop-seller-console/tests/history-php-contract.mjs
 
       - name: Install rsync for deployment regression
         run: |
