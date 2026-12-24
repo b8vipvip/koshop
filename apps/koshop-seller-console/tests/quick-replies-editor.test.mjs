@@ -10,7 +10,7 @@ function fixture(readResponse = { ok:true, items: [] }, allowImport=true, readHa
   const { outputText } = ts.transpileModule(src, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   })
-  const writes = [], confirmations=[], deadlines=new Map()
+  const writes = [], confirmations=[], deadlines=new Map(), downloads=[], blobs=[], revoked=[]
   let unmount,seq=0
   const fetch = (url, options) => options?.method && options.method !== "GET"
     ? new Promise(resolve => writes.push({
@@ -24,11 +24,14 @@ function fixture(readResponse = { ok:true, items: [] }, allowImport=true, readHa
       }))
     : readHandler ? readHandler(url,options) : Promise.resolve({ ok: true, status:200, json: async () => readResponse })
   const vue = { ref: value => ({ value }), onMounted() {}, onBeforeUnmount(fn) {unmount=fn} }
-  const state = new Function('require', 'exports', 'defineEmits', 'fetch','confirm','window','clearTimeout',
-    outputText + '\nreturn { editing, editError, begin, save, importReplies, notice, replies, load, keyword, scheduleLoad };')(
+  const state = new Function('require', 'exports', 'defineEmits', 'fetch','confirm','window','clearTimeout','document','URL','setTimeout',
+    outputText + '\nreturn { editing, editError, begin, save, importReplies, notice, replies, load, keyword, scheduleLoad, exportReplies };')(
     name => name === 'vue' ? vue : name.includes('quick-replies-contract')?quickContract:{}, {}, () => {}, fetch,message=>{confirmations.push(message);return allowImport},{setTimeout:(fn,ms)=>{deadlines.set(++seq,{fn,ms});return seq}},id=>deadlines.delete(id),
+    {createElement:()=>({href:"",download:"",click(){downloads.push({href:this.href,download:this.download})}})},
+    {createObjectURL:blob=>{blobs.push(blob);return "blob:fixture-"+blobs.length},revokeObjectURL:url=>revoked.push(url)},
+    (fn,ms)=>{deadlines.set(++seq,{fn,ms});return seq},
   )
-  return { ...state, writes,confirmations,deadlines,unmount:()=>unmount?.() }
+  return { ...state, writes,confirmations,deadlines,downloads,blobs,revoked,unmount:()=>unmount?.() }
 }
 
 test('an old save does not close the replacement editor or apply a stale error', async () => {
@@ -297,4 +300,93 @@ test('duplicate phrase IDs and temporary list failures preserve the last good sn
   assert.deepEqual(view.replies.value,[{id:'known',content:'known reply'}])
   assert.ok(view.notice.value)
  }
+})
+
+
+test('export is single-flight and verifies a versioned library before one download',async()=>{
+ let resolveExport,reads=0
+ const view=fixture(undefined,true,()=>new Promise(resolve=>{reads++;resolveExport=resolve}))
+ const first=view.exportReplies(),second=view.exportReplies()
+ assert.equal(reads,1)
+ resolveExport(new Response(JSON.stringify({version:1,items:[{id:'stable',content:'hello'}]})))
+ await Promise.all([first,second])
+ assert.equal(view.downloads.length,1)
+ assert.equal(view.downloads[0].download,'koshop-quick-replies.json')
+ assert.equal(JSON.parse(await view.blobs[0].text()).items[0].content,'hello')
+ const release=[...view.deadlines.values()].find(x=>x.ms===1000)
+ release.fn()
+ assert.deepEqual(view.revoked,[view.downloads[0].href])
+})
+
+test('export rejects oversized streams and malformed or duplicate library snapshots',async()=>{
+ for(const response of [
+  new Response('not json'),
+  new Response(JSON.stringify({version:2,items:[]})),
+  new Response(JSON.stringify({version:1,items:[{id:'same',content:'a'},{id:'same',content:'b'}]})),
+  new Response(new Uint8Array(quickContract.QUICK_REPLIES_IMPORT_MAX_BYTES+1))
+ ]){
+  const view=fixture(undefined,true,()=>Promise.resolve(response))
+  await view.exportReplies()
+  assert.equal(view.downloads.length,0)
+  assert.ok(view.notice.value)
+ }
+})
+
+test('export has an absolute deadline and cancellation cannot trigger a delayed download',async()=>{
+ for(const close of [false,true]){
+  let signal,late
+  const stream=new ReadableStream({start(controller){late=controller}})
+  const view=fixture(undefined,true,(url,options)=>{signal=options?.signal;return Promise.resolve(new Response(stream))})
+  const pending=view.exportReplies()
+  await Promise.resolve()
+  if(close)view.unmount()
+  else{
+   const deadline=[...view.deadlines.values()].find(x=>x.ms===15000)
+   assert.ok(deadline);deadline.fn()
+  }
+  assert.equal(signal?.aborted,true)
+  await pending
+  try{late.enqueue(new TextEncoder().encode('{"version":1,"items":[]}'));late.close()}catch{}
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.equal(view.downloads.length,0)
+  if(!close)assert.match(view.notice.value,/超时/)
+ }
+})
+
+test('export definitive authorization rejection discards the body and old list',async()=>{
+ let cancelled=false
+ const stream=new ReadableStream({cancel(){cancelled=true}})
+ const view=fixture(undefined,true,()=>Promise.resolve(new Response(stream,{status:401})))
+ view.replies.value=[{id:'private',content:'old phrase'}]
+ await view.exportReplies()
+ assert.equal(cancelled,true)
+ assert.deepEqual(view.replies.value,[])
+ assert.equal(view.downloads.length,0)
+})
+
+test('large valid exports and chunked UTF-8 survive the streaming byte limit',async()=>{
+ const entries=Array.from({length:500},(_,i)=>({id:String(i).padStart(128,'a'),content:'\u0000'.repeat(1999)+'猫'}))
+ const raw=JSON.stringify({version:1,items:entries})
+ assert.ok(new TextEncoder().encode(raw).length>1024*1024)
+ const bytes=new TextEncoder().encode(raw)
+ const stream=new ReadableStream({start(c){for(let i=0;i<bytes.length;i+=65537)c.enqueue(bytes.slice(i,i+65537));c.close()}})
+ const view=fixture(undefined,true,()=>Promise.resolve(new Response(stream)))
+ await view.exportReplies()
+ assert.equal(view.downloads.length,1)
+ assert.equal(await view.blobs[0].text(),raw)
+})
+
+test('confirmed list denial cancels a pending export before any late download',async()=>{
+ let resolveExport,signal
+ const view=fixture(undefined,true,(url,options)=>url.endsWith('/export')?
+  new Promise(resolve=>{resolveExport=resolve;signal=options.signal}):
+  Promise.resolve(new Response('',{status:403})))
+ const pending=view.exportReplies()
+ await view.load()
+ assert.equal(signal.aborted,true)
+ await pending
+ resolveExport(new Response(JSON.stringify({version:1,items:[]})))
+ await new Promise(resolve=>setImmediate(resolve))
+ assert.equal(view.downloads.length,0)
+ assert.match(view.notice.value,/权限/)
 })
