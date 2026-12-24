@@ -40,8 +40,82 @@ assert_seller_bff_runtime_paths() {
     echo "Seller BFF systemd WorkingDirectory does not match DEPLOY_ROOT=$deploy_root" >&2
     return 1
   }
-  grep -Fqx "root $deploy_root/$app/dist;" "$nginx_config" || {
+  awk -v expected="root $deploy_root/$app/dist;" '{line=$0; sub(/^[[:space:]]+/,"",line); sub(/[[:space:]]+$/,"",line); if(line==expected)found=1} END{exit !found}' "$nginx_config" || {
     echo "Seller Nginx document root does not match DEPLOY_ROOT=$deploy_root" >&2
     return 1
   }
+  # A URI suffix on proxy_pass rewrites the matched location, while the BFF
+  # requires the original /api/koshop-seller/ prefix. Verify the checked-in
+  # tunnel route also forwards Host and the public scheme used by origin checks.
+  if ! awk '
+    { line=$0; sub(/#.*/,"",line); sub(/^[[:space:]]+/,"",line); sub(/[[:space:]]+$/,"",line) }
+    !inside && line ~ /^location[[:space:]]+(\^~[[:space:]]+)?\/api\/koshop-seller\/[[:space:]]*\{[[:space:]]*$/ {
+      inside=1; depth=1; locations++; next
+    }
+    inside {
+      if (line ~ /^proxy_pass[[:space:]]+/) {
+        proxies++; if(line ~ /^proxy_pass[[:space:]]+http:\/\/127\.0\.0\.1:18100;$/) correct++
+      }
+      if(line ~ /^proxy_set_header[[:space:]]+Host[[:space:]]+\$host;$/) hosts++
+      if(line ~ /^proxy_set_header[[:space:]]+X-Forwarded-Proto[[:space:]]+https;$/) schemes++
+      copy=line; opens=gsub(/\{/,"",copy); closes=gsub(/\}/,"",copy)
+      depth+=opens-closes; if(depth<=0)inside=0
+    }
+    END { exit !(locations==1 && !inside && proxies==1 && correct==1 && hosts==1 && schemes==1) }
+  ' "$nginx_config"; then
+    echo "Seller Nginx API route must preserve /api/koshop-seller/, Host and public HTTPS scheme" >&2
+    return 1
+  fi
+}
+
+# A source sync does not prove that PHP-FPM/opcache is using the new code.
+# Confirm the browser-facing OPTIONS endpoint permits all headers used by the
+# new buyer chat client before activating the built frontend. No credentials.
+verify_buyer_chat_header_runtime() {
+  local url="$1"
+  local origin="$2"
+  local headers status
+  if [[ ! "$url" =~ ^https?://[^[:space:]]+$ || "$url" == *'@'* || "$url" == *'?'* || "$url" == *'#'* ||
+        ! "$origin" =~ ^https?://[A-Za-z0-9.-]+(:[0-9]+)?$ ]]; then
+    echo "Invalid buyer chat preflight endpoint or origin; use a credential-free public URL." >&2
+    return 1
+  fi
+  headers=$(mktemp) || return 1
+  if ! status=$(curl --fail --silent --show-error --max-time 15 --proto '=http,https' \
+      --request OPTIONS --header "Origin: $origin" --header 'Access-Control-Request-Method: POST' \
+      --header 'Access-Control-Request-Headers: Content-Type, Authorization, X-Koshop-Chat-Session' \
+      --dump-header "$headers" --output /dev/null --write-out '%{http_code}' -- "$url"); then
+    rm -f "$headers"
+    echo "Buyer chat runtime preflight failed; existing buyer frontend remains active." >&2
+    return 1
+  fi
+  if [[ "$status" != 204 ]] || ! awk -v expected="$origin" '
+    /^HTTP\// { allowed_origin=""; content_type=authorization=session_header=post_method=0; next }
+    {
+      line=$0; sub(/\r$/,"",line); pos=index(line,":")
+      if(!pos)next
+      key=tolower(substr(line,1,pos-1)); value=substr(line,pos+1)
+      sub(/^[[:space:]]+/,"",value); sub(/[[:space:]]+$/,"",value)
+      if(key=="access-control-allow-origin")allowed_origin=value
+      if(key=="access-control-allow-methods"){
+        count=split(tolower(value),methods,",")
+        for(i=1;i<=count;i++){gsub(/[[:space:]]+/,"",methods[i]);if(methods[i]=="post")post_method=1}
+      }
+      if(key=="access-control-allow-headers"){
+        total=split(tolower(value),parts,",")
+        for(i=1;i<=total;i++){
+          gsub(/[[:space:]]+/,"",parts[i])
+          if(parts[i]=="content-type")content_type=1
+          if(parts[i]=="authorization")authorization=1
+          if(parts[i]=="x-koshop-chat-session")session_header=1
+        }
+      }
+    }
+    END { exit !(allowed_origin==expected && content_type && authorization && session_header && post_method) }
+  ' "$headers"; then
+    rm -f "$headers"
+    echo "Buyer chat runtime has not confirmed the new header/origin; existing buyer frontend remains active." >&2
+    return 1
+  fi
+  rm -f "$headers"
 }
