@@ -56,7 +56,7 @@ function readStoredRecord(storage, key, now = Date.now()) {
  * List every unresolved buyer send for this chat. The old single-key format
  * (chatId/kind) is still recognized so upgrades do not lose pending retries.
  */
-export function listPendingPublicChatRequests(storage, chatId, now = Date.now()) {
+export function listPendingPublicChatRequests(storage, chatId, now = Date.now(), prune = true) {
   const prefix = `koshop_public_chat_pending:${Number(chatId)}:`
   const records = []
   const expiredKeys = []
@@ -95,7 +95,7 @@ export function listPendingPublicChatRequests(storage, chatId, now = Date.now())
 
     // Re-read before deletion: another tab may have refreshed the same key
     // after the initial scan. Never delete a record that changed meanwhile.
-    for (const { key, raw } of expiredKeys) {
+    for (const { key, raw } of prune?expiredKeys:[]) {
       if (storage.getItem(key) === raw) storage.removeItem(key)
     }
   } catch {}
@@ -113,7 +113,7 @@ export function readPendingPublicChatRequest(storage, chatId, kind, payload, now
     if (legacy&&signatures.includes(legacy.signature)) records.push(legacy)
     return records.length===1?records[0]:null
   }
-  return listPendingPublicChatRequests(storage, chatId, now)
+  return listPendingPublicChatRequests(storage, chatId, now, false)
     .filter(record => record.kind === String(kind))
     .at(-1) || null
 }
@@ -202,4 +202,103 @@ export function clearPendingPublicChatRequest(storage, { key, requestId }) {
     const stored = JSON.parse(storage.getItem(key) || 'null')
     if (stored?.requestId === requestId) storage.removeItem(key)
   } catch {}
+}
+
+// Serialize allocation across real tabs, not just within one component.
+// The callback contains only synchronous localStorage work; the network
+// request is never held under this lock. Older browsers use an exclusive
+// IndexedDB readwrite transaction on a dedicated, empty mutex store.
+function abortPendingAllocation() {
+  return Object.assign(new Error('发送操作已取消'),{name:'AbortError'})
+}
+
+function allocateWithIndexedDb(factory, allocate, signal, timeoutMs=5000) {
+  return new Promise((resolve,reject)=>{
+    let db,tx,result,timer,settled=false
+    const finish=(error)=>{
+      if(settled)return
+      settled=true
+      clearTimeout(timer)
+      signal?.removeEventListener('abort',cancel)
+      if(error){try{tx?.abort()}catch{}}
+      try{db?.close()}catch{}
+      if(error)reject(error);else resolve(result)
+    }
+    const cancel=()=>finish(abortPendingAllocation())
+    if(signal?.aborted){cancel();return}
+    signal?.addEventListener('abort',cancel,{once:true})
+    timer=setTimeout(()=>finish(pendingStorageError('等待其他页面确认发送超时，请稍后重试。')),timeoutMs)
+    let opening
+    try{opening=factory.open('koshop_public_chat_send_lock_v1',1)}
+    catch{finish(pendingStorageError('浏览器无法安全协调多个页面的发送，请重试。'));return}
+    opening.onupgradeneeded=()=>{
+      if(settled){try{opening.transaction?.abort()}catch{};return}
+      try{
+        if(!opening.result.objectStoreNames.contains('mutex'))opening.result.createObjectStore('mutex')
+      }catch{finish(pendingStorageError('浏览器无法建立发送锁，请重试。'))}
+    }
+    opening.onerror=opening.onblocked=()=>finish(pendingStorageError('浏览器无法安全协调多个页面的发送，请重试。'))
+    opening.onsuccess=()=>{
+      db=opening.result
+      if(settled){try{db.close()}catch{};return}
+      try{
+        tx=db.transaction('mutex','readwrite')
+        tx.onabort=tx.onerror=()=>finish(pendingStorageError('发送锁异常，请确认上次发送状态后重试。'))
+        tx.oncomplete=()=>finish()
+        // A readwrite transaction is exclusive across connections, even for
+        // a read-only request. Store no customer information or credentials.
+        const request=tx.objectStore('mutex').get('mutex')
+        request.onsuccess=()=>{
+          if(settled)return
+          try{result=allocate()}catch(error){finish(error)}
+        }
+        request.onerror=()=>finish(pendingStorageError('发送锁异常，请重试。'))
+      }catch{finish(pendingStorageError('浏览器无法安全协调多个页面的发送，请重试。'))}
+    }
+  })
+}
+
+async function withPendingRequestMutex(chatId,operation,{
+  lockManager,indexedDB,signal,isCurrent=()=>true
+}={}) {
+  const run=()=>{
+    if(signal?.aborted||!isCurrent())throw abortPendingAllocation()
+    return operation()
+  }
+  if(signal?.aborted||!isCurrent())throw abortPendingAllocation()
+  if(typeof lockManager?.request==='function'){
+    // All operations for this chat share one stable lock, including
+    // allocation, exact successful-ack clearing and expired-record pruning.
+    // Do not switch to a different lock protocol when this one fails.
+    const controller=new AbortController()
+    let timedOut=false
+    const cancel=()=>controller.abort()
+    signal?.addEventListener('abort',cancel,{once:true})
+    const timer=setTimeout(()=>{timedOut=true;controller.abort()},5000)
+    try{
+      if(signal?.aborted)cancel()
+      return await lockManager.request(`koshop_public_chat_send:${chatId}`,{mode:'exclusive',signal:controller.signal},()=>{
+        if(controller.signal.aborted)throw abortPendingAllocation()
+        return run()
+      })
+    }catch(error){
+      if(timedOut)throw pendingStorageError('等待其他页面确认发送超时，请稍后重试。')
+      if(error?.name==='AbortError'||error?.code==='IDEMPOTENCY_STORAGE_UNAVAILABLE')throw error
+      throw pendingStorageError('浏览器无法安全协调多个页面的发送，请重试。')
+    }finally{clearTimeout(timer);signal?.removeEventListener('abort',cancel)}
+  }
+  if(typeof indexedDB?.open==='function')return allocateWithIndexedDb(indexedDB,run,signal)
+  throw pendingStorageError('当前浏览器不支持安全的跨页面发送锁，请使用支持网页存储的浏览器后重试。')
+}
+
+export async function getPendingPublicChatRequestAtomic(storage,chatId,kind,payload,createId,options={}) {
+  return withPendingRequestMutex(chatId,()=>getPendingPublicChatRequest(storage,chatId,kind,payload,createId,options.now?.()??Date.now()),options)
+}
+export async function clearPendingPublicChatRequestAtomic(storage,chatId,pending,options={}) {
+  const prefix=`koshop_public_chat_pending:${Number(chatId)}:`
+  if(typeof pending?.key!=='string'||!pending.key.startsWith(prefix))throw pendingStorageError('发送凭证与当前会话不匹配')
+  return withPendingRequestMutex(chatId,()=>clearPendingPublicChatRequest(storage,pending),options)
+}
+export async function listPendingPublicChatRequestsAtomic(storage,chatId,options={}) {
+  return withPendingRequestMutex(chatId,()=>listPendingPublicChatRequests(storage,chatId,options.now?.()??Date.now(),true),options)
 }
