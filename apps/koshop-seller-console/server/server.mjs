@@ -98,15 +98,24 @@ async function expire(req){
 }
 async function dujiao(req,path,{method='GET',query,body:payload}={}){
   if(!base)throw Object.assign(Error('Dujiao API 地址未配置'),{status:503});
-  const a=await auth(req),u=new URL(path,base.endsWith('/')?base:`${base}/`);
+  // Use the session already bound to a conversation request, when present.
+  const a=req.koshopSellerSession||await auth(req),u=new URL(path,base.endsWith('/')?base:`${base}/`);
   query?.forEach((v,k)=>{if(v!=='')u.searchParams.set(k,v)});
+  if(!isCurrentSellerSession(a))throw Object.assign(Error('登录已过期，请重新登录'),{status:401});
   const r=await fetchWithTimeout(fetch,u,{method,headers:{accept:'application/json',authorization:`Bearer ${a.token}`,...(payload?{'content-type':'application/json'}:{})},body:payload?JSON.stringify(payload):undefined},10000);
   const data=await readJsonWithTimeout(r,null,upstreamResponseMaxBytes);
   const value=data?.status_code;
   const validStatus=(typeof value==='number'&&Number.isSafeInteger(value))||(typeof value==='string'&&/^(0|[1-9][0-9]*)$/.test(value)&&Number.isSafeInteger(Number(value)));
   const validEnvelope=Boolean(data&&typeof data==='object'&&!Array.isArray(data)&&Object.hasOwn(data,'status_code')&&validStatus);
   const business=validEnvelope?Number(value):null;
-  if(r.status===401||business===401){if(a.id)await expire(req);throw Object.assign(Error('登录已过期，请重新登录'),{status:401})}
+  if(r.status===401||business===401){
+    // Invalidate only the exact session that authorized this request.
+    if(Object.hasOwn(sessions,a.id)&&sessions[a.id]===a.session){delete sessions[a.id];await saveSessions()}
+    throw Object.assign(Error('登录已过期，请重新登录'),{status:401})
+  }
+  // Reads must not expose data after logout or expiry. An already-dispatched
+  // mutation must retain its actual upstream outcome to avoid false retries.
+  if(method==='GET'&&!isCurrentSellerSession(a))throw Object.assign(Error('登录已过期，请重新登录'),{status:401});
   if(!r.ok){const status=mapUpstreamHttpStatus(r.status);throw Object.assign(Error(safeUpstreamErrorMessage(status,data,'Dujiao Admin 接口暂不可用')),{status})}
   // Dujiao's Go response contract always includes a business status. HTTP
   // 200 alone cannot confirm a write succeeded (or even a valid API reply).
