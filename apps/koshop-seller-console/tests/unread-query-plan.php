@@ -54,7 +54,8 @@ class ezcDbInstance {
 }
 function koshopChatVariables($chat) { return $chat->vars ?? []; }
 function koshopSafeProp($chat, $key, $default) { return $chat->$key ?? $default; }
-function koshopLoadOperatorContext($operatorId) { return array('all_departments'=>0,'allow_open_remote'=>false,'allow_open_closed'=>false); }
+function koshopLoadOperatorContext($operatorId,$refresh=false,$strict=false) { return array('all_departments'=>0,'allow_open_remote'=>false,'allow_open_closed'=>false); }
+function koshopOperatorReadScopeMatches($before,$after){return $before===$after;}
 function koshopFilterChatsForOperator($chats, $operatorId) { return $chats; }
 function koshopGetOperatorChatBatchPage($operatorId, $beforeId = null, $limit = 500) {
     $params = array('sort' => 'id DESC', 'limit' => $limit);
@@ -76,6 +77,10 @@ $end = strpos($source, 'if ($action === ' . "'conversations')", $start);
 checkPlan($countStart !== false && $countEnd !== false && $start !== false && $end !== false,
     'Unread action and count helper must be present.');
 eval(substr($source, $countStart, $countEnd - $countStart + 1));
+$authStart=strpos($source,'function koshopUnreadOperatorContext(');
+$authEnd=strpos($source,'function koshopSellerRequireCurrentReadChat(',$authStart);
+checkPlan($authStart!==false&&$authEnd>$authStart,'Unread authority helpers must exist');
+eval(substr($source,$authStart,$authEnd-$authStart));
 $branch = str_replace('        out(', '        return out(', substr($source, $start, $end - $start));
 
 $db = new PDO('sqlite::memory:', null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
