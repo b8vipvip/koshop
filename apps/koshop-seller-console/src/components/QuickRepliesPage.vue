@@ -1,6 +1,7 @@
-<template><section class="quick-replies-page"><header><button @click="$emit('close')"><ArrowLeft/></button><strong>快捷短语</strong><span/><button :disabled="importing || activeWrites>0" :aria-busy="importing" @click="picker?.click()">{{importing?'导入中…':'导入'}}</button><button @click="exportReplies">导出</button></header><div class="quick-search"><Search/><input v-model="keyword" placeholder="搜索快捷短语" @input="scheduleLoad"></div><div class="quick-toolbar"><button class="primary" @click="begin()"><Plus/>新增短语</button><span>{{replies.length}} 条</span></div><p v-if="notice" class="quick-notice">{{notice}}</p><div class="quick-list"><article v-for="q in replies" :key="q.id" @click="$emit('select',q.content)"><p>{{q.content}}</p><div><button @click.stop="begin(q)"><Pencil/></button><button class="danger" :disabled="importing" @click.stop="remove(q.id)"><Trash2/></button></div></article><p v-if="!replies.length" class="empty">没有匹配的快捷短语</p></div><div v-if="editing" class="quick-editor-mask"><form class="quick-editor" @submit.prevent="save"><h3>{{editing.id?'编辑短语':'新增短语'}}</h3><textarea v-model="editing.content" rows="6" placeholder="短语内容" autofocus/><p v-if="editError" class="error">{{editError}}</p><footer><button type="button" @click="editing=null">取消</button><button class="primary" :disabled="importing">保存</button></footer></form></div><input ref="picker" :disabled="importing" hidden type="file" accept="application/json,.json" @change="importReplies"></section></template>
-<script setup lang="ts">import{onBeforeUnmount,onMounted,ref}from'vue';import{ArrowLeft,Search,Plus,Pencil,Trash2}from'lucide-vue-next';import{QUICK_REPLIES_IMPORT_MAX_BYTES,QUICK_REPLIES_MAX_ITEMS,QUICK_REPLIES_MAX_CONTENT_LENGTH}from'../../server/quick-replies-contract.mjs';defineEmits(['close','select']);const replies=ref<any[]>([]),keyword=ref(''),editing=ref<any>(null),editError=ref(''),notice=ref(''),picker=ref<HTMLInputElement>(),importing=ref(false),activeWrites=ref(0);let disposed=false;async function api(url:string,options?:RequestInit){const r=await fetch(url,options),j=await r.json().catch(()=>({}));if(!r.ok||j?.ok!==true)throw Object.assign(Error(typeof j?.message==='string'&&j.message?j.message:'操作失败'),{status:r.status});return j}let searchTimer:number|undefined,searchSequence=0
-let listController:AbortController|undefined
+<template><section class="quick-replies-page"><header><button @click="$emit('close')"><ArrowLeft/></button><strong>快捷短语</strong><span/><button :disabled="importing || activeWrites>0" :aria-busy="importing" @click="picker?.click()">{{importing?'导入中…':'导入'}}</button><button :disabled="exporting" :aria-busy="exporting" @click="exportReplies">{{exporting?'导出中…':'导出'}}</button></header><div class="quick-search"><Search/><input v-model="keyword" placeholder="搜索快捷短语" @input="scheduleLoad"></div><div class="quick-toolbar"><button class="primary" @click="begin()"><Plus/>新增短语</button><span>{{replies.length}} 条</span></div><p v-if="notice" class="quick-notice">{{notice}}</p><div class="quick-list"><article v-for="q in replies" :key="q.id" @click="$emit('select',q.content)"><p>{{q.content}}</p><div><button @click.stop="begin(q)"><Pencil/></button><button class="danger" :disabled="importing" @click.stop="remove(q.id)"><Trash2/></button></div></article><p v-if="!replies.length" class="empty">没有匹配的快捷短语</p></div><div v-if="editing" class="quick-editor-mask"><form class="quick-editor" @submit.prevent="save"><h3>{{editing.id?'编辑短语':'新增短语'}}</h3><textarea v-model="editing.content" rows="6" placeholder="短语内容" autofocus/><p v-if="editError" class="error">{{editError}}</p><footer><button type="button" @click="editing=null">取消</button><button class="primary" :disabled="importing">保存</button></footer></form></div><input ref="picker" :disabled="importing" hidden type="file" accept="application/json,.json" @change="importReplies"></section></template>
+<script setup lang="ts">import{onBeforeUnmount,onMounted,ref}from'vue';import{ArrowLeft,Search,Plus,Pencil,Trash2}from'lucide-vue-next';import{QUICK_REPLIES_IMPORT_MAX_BYTES,QUICK_REPLIES_MAX_ITEMS,QUICK_REPLIES_MAX_CONTENT_LENGTH,QUICK_REPLIES_MAX_ID_LENGTH}from'../../server/quick-replies-contract.mjs';defineEmits(['close','select']);const replies=ref<any[]>([]),keyword=ref(''),editing=ref<any>(null),editError=ref(''),notice=ref(''),picker=ref<HTMLInputElement>(),importing=ref(false),activeWrites=ref(0);let disposed=false;async function api(url:string,options?:RequestInit){const r=await fetch(url,options),j=await r.json().catch(()=>({}));if(!r.ok||j?.ok!==true)throw Object.assign(Error(typeof j?.message==='string'&&j.message?j.message:'操作失败'),{status:r.status});return j}let searchTimer:number|undefined,searchSequence=0
+let listController:AbortController|undefined,exportController:AbortController|undefined
+const exporting=ref(false)
 function cancelList(){
   if(searchTimer!==undefined){clearTimeout(searchTimer);searchTimer=undefined}
   listController?.abort()
@@ -46,7 +47,7 @@ async function load(sequence=++searchSequence){
     replies.value=result.items;notice.value='';return true
   }catch(e:any){
     if(current()){
-      if(e.status===401||e.status===403)replies.value=[]
+      if(e.status===401||e.status===403){replies.value=[];exportController?.abort()}
       notice.value=timedOut?'快捷短语读取超时，请重试。':e.message
     }
     return false
@@ -161,4 +162,78 @@ async function remove(id:string){if(importing.value||!confirm('确定删除这�
     el.value=''
   }
 }
-async function exportReplies(){try{const r=await fetch('/api/koshop-seller/quick-replies/export');if(!r.ok)throw Error('导出失败');const a=document.createElement('a');a.href=URL.createObjectURL(await r.blob());a.download='koshop-quick-replies.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}catch(e:any){notice.value=e.message}}onMounted(load);onBeforeUnmount(()=>{disposed=true;searchSequence++;cancelList()})</script>
+async function readExport(r:Response,signal:AbortSignal){
+  if(signal.aborted){discardResponse(r);throw new DOMException('导出已取消','AbortError')}
+  if(r.status===401||r.status===403){
+    discardResponse(r)
+    throw Object.assign(Error(r.status===401?'登录已过期，请重新登录':'没有导出快捷短语的权限'),{status:r.status})
+  }
+  if(!r.ok){discardResponse(r);throw Error('导出失败')}
+  const size=r.headers.get('content-length')
+  if(size!==null&&Number(size)>QUICK_REPLIES_IMPORT_MAX_BYTES){discardResponse(r);throw Error('导出文件过大')}
+  if(!r.body)throw Error('导出文件为空')
+  const reader=r.body.getReader()
+  const stop=()=>{try{void reader.cancel().catch(()=>{})}catch{}}
+  signal.addEventListener('abort',stop,{once:true})
+  const decoder=new TextDecoder('utf-8',{fatal:true})
+  let total=0,raw='',complete=false
+  try{
+    while(true){
+      const {value,done}=await reader.read()
+      if(signal.aborted)throw new DOMException('导出已取消','AbortError')
+      if(done)break
+      total+=value.byteLength
+      if(total>QUICK_REPLIES_IMPORT_MAX_BYTES)throw Error('导出文件过大')
+      raw+=decoder.decode(value,{stream:true})
+    }
+    raw+=decoder.decode()
+    complete=true
+  }finally{
+    signal.removeEventListener('abort',stop)
+    if(!complete)stop()
+    reader.releaseLock()
+  }
+  let data
+  try{data=JSON.parse(raw)}catch{throw Error('导出文件格式无效')}
+  if(data?.version!==1||!Array.isArray(data.items)||data.items.length>QUICK_REPLIES_MAX_ITEMS||
+    data.items.some((q:any)=>!q||typeof q.id!=='string'||!q.id.trim()||q.id.length>QUICK_REPLIES_MAX_ID_LENGTH||
+      typeof q.content!=='string'||!q.content.trim()||q.content.length>QUICK_REPLIES_MAX_CONTENT_LENGTH)||
+    new Set(data.items.map((q:any)=>q.id)).size!==data.items.length)throw Error('导出文件格式无效')
+  return raw
+}
+async function exportReplies(){
+  if(disposed||exporting.value)return
+  exporting.value=true
+  const controller=new AbortController()
+  exportController=controller
+  let timedOut=false,onAbort:()=>void
+  const interrupted=new Promise<never>((_,reject)=>{
+    onAbort=()=>reject(new DOMException('导出已取消','AbortError'))
+    controller.signal.addEventListener('abort',onAbort,{once:true})
+  })
+  const deadline=window.setTimeout(()=>{timedOut=true;controller.abort()},15000)
+  try{
+    const raw=await Promise.race([
+      fetch('/api/koshop-seller/quick-replies/export',{signal:controller.signal}).then(r=>readExport(r,controller.signal)),
+      interrupted
+    ])
+    if(disposed||controller.signal.aborted)return
+    const a=document.createElement('a')
+    const objectUrl=URL.createObjectURL(new Blob([raw],{type:'application/json'}))
+    try{a.href=objectUrl;a.download='koshop-quick-replies.json';a.click()}
+    finally{setTimeout(()=>URL.revokeObjectURL(objectUrl),1000)}
+  }catch(e:any){
+    if(!disposed&&(!controller.signal.aborted||timedOut)){
+      if(e.status===401||e.status===403){
+        searchSequence++;cancelList();replies.value=[]
+      }
+      notice.value=timedOut?'快捷短语导出超时，请重试。':e.message
+    }
+  }finally{
+    clearTimeout(deadline)
+    controller.signal.removeEventListener('abort',onAbort!)
+    if(exportController===controller)exportController=undefined
+    exporting.value=false
+  }
+}
+onMounted(load);onBeforeUnmount(()=>{disposed=true;searchSequence++;cancelList();exportController?.abort()})</script>
