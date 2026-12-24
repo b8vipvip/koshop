@@ -85,7 +85,7 @@ $GLOBALS['fixtureOrderList']=[];
 publicProductCheck(publicOrders(['koshop_user_id'=>'42'],'42')===[],'Real empty order list remains successful');
 $GLOBALS['fixtureOrderList']=[['id'=>10,'user_id'=>42,'order_no'=>'fixture-10'],['id'=>11,'user_id'=>0,'user'=>['id'=>42]],['id'=>12,'user_id'=>43]];
 $orders=publicOrders(['koshop_user_id'=>'42'],'42');
-publicProductCheck(count($orders)===1 && $orders[0]['id']===10,'Only exact current buyer owner may be returned');
+publicProductCheck(count($orders)===1 && $orders[0]['id']==='10','Only exact current buyer owner may be returned');
 publicProductCheck(strpos($publicSource,'koshopPublicDujiaoResponseData($code,$raw)')!==false,'Actual product/order upstream path must validate response envelope');
 echo "PASS public Dujiao product/order response contract, failure vs empty list and exact ownership." . PHP_EOL;
 
@@ -98,7 +98,7 @@ $GLOBALS['fixtureOrderList']=[
     ['id'=>25,'user'=>['id'=>null]],
 ];
 $orders=publicOrders(['koshop_user_id'=>'42'],'42');
-publicProductCheck(array_column($orders,'id')===[22,23],'Present null user_id must not fall back to a nested owner; only missing direct field may use valid nested owner.');
+publicProductCheck(array_column($orders,'id')===['22','23'],'Present null user_id must not fall back to a nested owner; only missing direct field may use valid nested owner.');
 echo "PASS explicit null order ownership cannot be replaced by nested identity." . PHP_EOL;
 
 foreach ([['999999999999999999.99','999999999999999999.99'],['90071992547409.91','90071992547409.91'],['00012.5','12.50'],[12.5,'12.50'],[0,'0.00']] as [$amount,$expected]) {
@@ -123,7 +123,7 @@ $GLOBALS['fixtureOrderList']=[
     ['id'=>36,'user_id'=>43,'total_amount'=>'5.00']
 ];
 $orders=publicOrders(['koshop_user_id'=>'42'],'42');
-publicProductCheck(array_column($orders,'id')===[31,32,33,34,35],'Price display must preserve exact owner filtering');
+publicProductCheck(array_column($orders,'id')===['31','32','33','34','35'],'Price display must preserve exact owner filtering');
 publicProductCheck(array_column($orders,'amount')===['999999999999999999.99',null,null,'12.50',null],'Exact native order amounts must remain strings, unknown amounts never become zero');
 echo "PASS public buyer order list exact money and explicit unknown." . PHP_EOL;
 
@@ -134,3 +134,16 @@ foreach (['/\\external.invalid/image','https://user:pass@external.invalid/image'
 $fixture=$valid;$fixture['images']=['https://cdn.invalid/product%20cover.png'];
 publicProductCheck(koshopBuildVerifiedPublicProductCard('42',$fixture)['cover']==='https://cdn.invalid/product%20cover.png','Native HTTP image URLs remain supported.');
 echo "PASS public product image URL validation." . PHP_EOL;
+
+// Native Go order ID is uint64. PHP must emit the exact decimal string even
+// when JSON decoded it as a signed 64-bit integer (above browser safe integer).
+$rawIds='{"status_code":0,"data":[{"id":9007199254740992,"user_id":42,"order_no":"KS-A","total_amount":"1.00"},{"id":9007199254740993,"user_id":42,"order_no":"KS-B","total_amount":"2.00"},{"id":18446744073709551615,"user_id":42,"order_no":"KS-C","total_amount":"3.00"},{"id":"01","user_id":42},{"id":4.2,"user_id":42},{"id":"18446744073709551616","user_id":42},{"id":12,"user_id":43}]}';
+$GLOBALS['fixtureOrderList']=koshopPublicDujiaoListData(koshopPublicDujiaoResponseData(200,$rawIds));
+$orders=publicOrders(['koshop_user_id'=>'42'],'42');
+publicProductCheck(array_column($orders,'id')===['9007199254740992','9007199254740993','18446744073709551615'],'Buyer order IDs must preserve every native digit as strings and reject malformed/out-of-scope IDs.');
+$encoded=json_encode($orders);
+publicProductCheck(strpos($encoded,'"id":"9007199254740993"')!==false,'Browser JSON must not receive an unsafe numeric identifier.');
+require_once __DIR__ . '/../../../third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/order-card.php';
+$card=koshopNormalizePublicOrderCard(['orderId'=>'9007199254740993'],$orders);
+publicProductCheck($card['orderId']==='9007199254740993'&&$card['orderNo']==='KS-B'&&$card['amount']==='2.00','Adjacent large IDs must select the intended verified order, never a rounded neighbor.');
+echo "PASS exact native buyer order identifiers across PHP JSON and card lookup." . PHP_EOL;
