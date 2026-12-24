@@ -17,11 +17,10 @@ class KoshopPublicIdempotencyReplay extends RuntimeException {
 }
 
 function koshopPublicRequireIdempotencyKey($value) {
-    $key = trim((string)$value);
-    if (!preg_match('/^[A-Za-z0-9][A-Za-z0-9._:-]{15,127}$/', $key)) {
+    if (!is_string($value)||!preg_match('/^[A-Za-z0-9][A-Za-z0-9._:-]{15,127}$/D', $value)) {
         throw new KoshopPublicIdempotencyException(400, '发送请求缺少有效的请求 ID，请刷新页面后重试。');
     }
-    return $key;
+    return $value;
 }
 
 function koshopPublicIdempotencyAction($kind) {
@@ -105,7 +104,7 @@ function koshopPublicIdempotencyStatus(PDO $db, $chatId, $kind, $requestId, $ses
             // Internal ledger verification helpers use this branch; the
             // public route always provides the validated session hash.
             $stmt = $db->prepare(
-                'SELECT i.message_id,i.response_json,m.chat_id AS message_chat_id,m.user_id AS message_user_id FROM lh_koshop_message_idempotency i ' .
+                'SELECT i.request_id AS match_request_id,i.message_id,i.response_json,m.chat_id AS message_chat_id,m.user_id AS message_user_id FROM lh_koshop_message_idempotency i ' .
                 'LEFT JOIN lh_msg m ON m.id=i.message_id WHERE i.chat_id = ? AND i.action = ? AND i.request_id = ? LIMIT 1'
             );
             $stmt->execute(array((int)$chatId, $action, $requestId));
@@ -118,6 +117,10 @@ function koshopPublicIdempotencyStatus(PDO $db, $chatId, $kind, $requestId, $ses
         throw $e;
     }
     if (!is_array($record)) return array('status' => 'not_found');
+    // A legacy case-insensitive SQL collation may match a different key.
+    // Never acknowledge another request, even when its payload is identical.
+    if (!is_string($record['match_request_id']??null)||!hash_equals($record['match_request_id'],$requestId))
+        throw new KoshopPublicIdempotencyException(409,'请求 ID 与已保存的发送记录不完全匹配');
     if (!is_string($record['response_json']) || $record['response_json'] === '') {
         return array('status' => 'processing');
     }
@@ -230,13 +233,15 @@ function koshopPublicIdempotencyExecuteInTransaction(PDO $db, $chatId, $kind, $r
 
         $lock = $driver === 'mysql' ? ' FOR UPDATE' : '';
         $select = $db->prepare(
-            'SELECT payload_hash, message_id, response_json FROM lh_koshop_message_idempotency ' .
+            'SELECT request_id, payload_hash, message_id, response_json FROM lh_koshop_message_idempotency ' .
             'WHERE chat_id = ? AND action = ? AND request_id = ?' . $lock
         );
         $select->execute(array((int)$chatId, $action, $requestId));
         $existing = $select->fetch(PDO::FETCH_ASSOC);
         if (!is_array($existing)) throw new RuntimeException('Could not read public message idempotency record');
         if ($authorize !== null) $authorize($db);
+        if (!is_string($existing['request_id']??null)||!hash_equals($existing['request_id'],$requestId))
+            throw new KoshopPublicIdempotencyException(409,'请求 ID 与已保存的发送记录不完全匹配');
         $samePayload=hash_equals((string)$existing['payload_hash'], (string)$payloadHash);
         $matchCardIntent=$kind==='card'&&is_array($cardIntent);
         if (!$samePayload&&!$matchCardIntent) throw new KoshopPublicIdempotencyException(409, '该请求 ID 已用于不同内容，请重新发送当前内容。');
