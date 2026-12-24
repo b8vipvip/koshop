@@ -9,6 +9,7 @@ import (
 
 	"github.com/dujiao-next/internal/cache"
 	"github.com/dujiao-next/internal/config"
+	"github.com/dujiao-next/internal/constants"
 	"github.com/dujiao-next/internal/crypto"
 	"github.com/dujiao-next/internal/models"
 	"github.com/dujiao-next/internal/repository"
@@ -238,13 +239,16 @@ func (s *UserTOTPService) RegenerateRecoveryCodes(userID uint, code string) ([]s
 }
 
 // VerifyChallengeCode 登录第二步：验证 TOTP code
-func (s *UserTOTPService) VerifyChallengeCode(userID uint, code string) error {
+func (s *UserTOTPService) VerifyChallengeCode(userID uint, tokenVersion uint64, code string) error {
 	user, err := s.userRepo.GetByID(userID)
 	if err != nil {
 		return err
 	}
 	if user == nil {
 		return ErrNotFound
+	}
+	if user.TokenVersion != tokenVersion || strings.ToLower(user.Status) != constants.UserStatusActive {
+		return ErrInvalidCredentials
 	}
 	if user.TOTPEnabledAt == nil {
 		return ErrTOTPNotEnabled
@@ -260,13 +264,16 @@ func (s *UserTOTPService) VerifyChallengeCode(userID uint, code string) error {
 }
 
 // VerifyChallengeRecoveryCode 登录第二步：用恢复码（消耗一个）
-func (s *UserTOTPService) VerifyChallengeRecoveryCode(userID uint, code string) error {
+func (s *UserTOTPService) VerifyChallengeRecoveryCode(userID uint, tokenVersion uint64, code string) error {
 	user, err := s.userRepo.GetByID(userID)
 	if err != nil {
 		return err
 	}
 	if user == nil {
 		return ErrNotFound
+	}
+	if user.TokenVersion != tokenVersion || strings.ToLower(user.Status) != constants.UserStatusActive {
+		return ErrInvalidCredentials
 	}
 	if user.TOTPEnabledAt == nil {
 		return ErrTOTPNotEnabled

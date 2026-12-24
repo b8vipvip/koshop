@@ -230,13 +230,16 @@ func (s *TOTPService) RegenerateRecoveryCodes(adminID uint, code string) ([]stri
 }
 
 // VerifyChallengeCode 登录第二步：验证 TOTP code（不消耗恢复码）
-func (s *TOTPService) VerifyChallengeCode(adminID uint, code string) error {
+func (s *TOTPService) VerifyChallengeCode(adminID uint, tokenVersion uint64, code string) error {
 	admin, err := s.adminRepo.GetByID(adminID)
 	if err != nil {
 		return err
 	}
 	if admin == nil {
 		return ErrNotFound
+	}
+	if admin.TokenVersion != tokenVersion {
+		return ErrInvalidCredentials
 	}
 	if admin.TOTPEnabledAt == nil {
 		return ErrTOTPNotEnabled
@@ -252,13 +255,16 @@ func (s *TOTPService) VerifyChallengeCode(adminID uint, code string) error {
 }
 
 // VerifyChallengeRecoveryCode 登录第二步：用恢复码（消耗一个）
-func (s *TOTPService) VerifyChallengeRecoveryCode(adminID uint, code string) error {
+func (s *TOTPService) VerifyChallengeRecoveryCode(adminID uint, tokenVersion uint64, code string) error {
 	admin, err := s.adminRepo.GetByID(adminID)
 	if err != nil {
 		return err
 	}
 	if admin == nil {
 		return ErrNotFound
+	}
+	if admin.TokenVersion != tokenVersion {
+		return ErrInvalidCredentials
 	}
 	if admin.TOTPEnabledAt == nil {
 		return ErrTOTPNotEnabled
