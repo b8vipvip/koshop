@@ -1,6 +1,8 @@
 <template><section class="quick-replies-page"><header><button @click="$emit('close')"><ArrowLeft/></button><strong>快捷短语</strong><span/><button :disabled="importing || activeWrites>0" :aria-busy="importing" @click="picker?.click()">{{importing?'导入中…':'导入'}}</button><button :disabled="exporting" :aria-busy="exporting" @click="exportReplies">{{exporting?'导出中…':'导出'}}</button></header><div class="quick-search"><Search/><input v-model="keyword" placeholder="搜索快捷短语" @input="scheduleLoad"></div><div class="quick-toolbar"><button class="primary" @click="begin()"><Plus/>新增短语</button><span>{{replies.length}} 条</span></div><p v-if="notice" class="quick-notice">{{notice}}</p><div class="quick-list"><article v-for="q in replies" :key="q.id" @click="$emit('select',q.content)"><p>{{q.content}}</p><div><button @click.stop="begin(q)"><Pencil/></button><button class="danger" :disabled="importing || deleting.has(q.id)" :aria-busy="deleting.has(q.id)" @click.stop="remove(q.id)"><Trash2/></button></div></article><p v-if="!replies.length" class="empty">没有匹配的快捷短语</p></div><div v-if="editing" class="quick-editor-mask"><form class="quick-editor" @submit.prevent="save"><h3>{{editing.id?'编辑短语':'新增短语'}}</h3><textarea v-model="editing.content" rows="6" placeholder="短语内容" autofocus/><p v-if="editError" class="error">{{editError}}</p><footer><button type="button" @click="editing=null">取消</button><button class="primary" :disabled="importing">保存</button></footer></form></div><input ref="picker" :disabled="importing" hidden type="file" accept="application/json,.json" @change="importReplies"></section></template>
-<script setup lang="ts">import{onBeforeUnmount,onMounted,ref}from'vue';import{ArrowLeft,Search,Plus,Pencil,Trash2}from'lucide-vue-next';import{QUICK_REPLIES_IMPORT_MAX_BYTES,QUICK_REPLIES_MAX_ITEMS,QUICK_REPLIES_MAX_CONTENT_LENGTH,QUICK_REPLIES_MAX_ID_LENGTH}from'../../server/quick-replies-contract.mjs';defineEmits(['close','select']);const replies=ref<any[]>([]),keyword=ref(''),editing=ref<any>(null),editError=ref(''),notice=ref(''),picker=ref<HTMLInputElement>(),importing=ref(false),activeWrites=ref(0);let disposed=false;async function api(url:string,options?:RequestInit){const r=await fetch(url,options);if(options?.method==='DELETE'&&(r.status===401||r.status===403)){discardResponse(r);throw Object.assign(Error(r.status===401?'登录已过期，请重新登录':'没有删除快捷短语的权限'),{status:r.status})}const j=await r.json().catch(()=>({}));if(!r.ok||j?.ok!==true)throw Object.assign(Error(typeof j?.message==='string'&&j.message?j.message:'操作失败'),{status:r.status});return j}let searchTimer:number|undefined,searchSequence=0
-let listController:AbortController|undefined,exportController:AbortController|undefined
+<script setup lang="ts">import{onBeforeUnmount,onMounted,ref}from'vue';import{ArrowLeft,Search,Plus,Pencil,Trash2}from'lucide-vue-next';import{QUICK_REPLIES_IMPORT_MAX_BYTES,QUICK_REPLIES_MAX_ITEMS,QUICK_REPLIES_MAX_CONTENT_LENGTH,QUICK_REPLIES_MAX_ID_LENGTH}from'../../server/quick-replies-contract.mjs';defineEmits(['close','select']);const replies=ref<any[]>([]),keyword=ref(''),editing=ref<any>(null),editError=ref(''),notice=ref(''),picker=ref<HTMLInputElement>(),importing=ref(false),activeWrites=ref(0);let disposed=false;async function api(url:string,options?:RequestInit){const r=await fetch(url,options);if((options?.method==='DELETE'||url.endsWith('/import'))&&(r.status===401||r.status===403)){discardResponse(r);throw Object.assign(Error(r.status===401?'登录已过期，请重新登录':'没有操作快捷短语的权限'),{status:r.status})}const j=await r.json().catch(()=>({}));if(!r.ok||j?.ok!==true)throw Object.assign(Error(typeof j?.message==='string'&&j.message?j.message:'操作失败'),{status:r.status});return j}let searchTimer:number|undefined,searchSequence=0
+let listController:AbortController|undefined,exportController:AbortController|undefined,importController:AbortController|undefined
+let importDispatched=false
+function cancelImportPreparation(){if(!importDispatched)importController?.abort()}
 const exporting=ref(false)
 function cancelList(){
   if(searchTimer!==undefined){clearTimeout(searchTimer);searchTimer=undefined}
@@ -47,7 +49,7 @@ async function load(sequence=++searchSequence){
     replies.value=result.items;notice.value='';return true
   }catch(e:any){
     if(current()){
-      if(e.status===401||e.status===403){replies.value=[];exportController?.abort()}
+      if(e.status===401||e.status===403){replies.value=[];exportController?.abort();cancelImportPreparation()}
       notice.value=timedOut?'快捷短语读取超时，请重试。':e.message
     }
     return false
@@ -140,7 +142,7 @@ async function remove(id:string){
   }catch(e:any){
     if(!disposed){
       const definite=Number.isInteger(e?.status)&&e.status>=400&&e.status<500
-      if(e.status===401||e.status===403){searchSequence++;cancelList();exportController?.abort();replies.value=[]}
+      if(e.status===401||e.status===403){searchSequence++;cancelList();exportController?.abort();cancelImportPreparation();replies.value=[]}
       notice.value=timedOut||!definite?'删除结果未确认，请重新加载后核对。':e.message
     }
   }finally{
@@ -156,12 +158,21 @@ async function importReplies(e:Event) {
   if(importing.value||disposed){el.value='';return}
   if(activeWrites.value>0){notice.value='其他快捷短语操作尚未完成，请稍后导入。';el.value='';return}
   importing.value=true
+  const controller=new AbortController()
+  importController=controller;importDispatched=false
+  let timedOut=false,onAbort:()=>void
+  const interrupted=new Promise<never>((_,reject)=>{
+    onAbort=()=>reject(new DOMException('导入已取消','AbortError'))
+    controller.signal.addEventListener('abort',onAbort,{once:true})
+  })
+  let deadline=window.setTimeout(()=>{timedOut=true;controller.abort()},15000)
   let dispatched=false
   try{
     if(typeof file.size==='number'&&file.size>QUICK_REPLIES_IMPORT_MAX_BYTES)
       throw Error('快捷短语导入文件过大（最多 7 MiB）')
-    const raw=await file.text()
-    if(disposed)return
+    const raw=await Promise.race([file.text(),interrupted])
+    clearTimeout(deadline)
+    if(disposed||controller.signal.aborted)return
     if(new TextEncoder().encode(raw).byteLength>QUICK_REPLIES_IMPORT_MAX_BYTES)
       throw Error('快捷短语导入文件过大（最多 7 MiB）')
     const parsed=JSON.parse(raw)
@@ -177,24 +188,34 @@ async function importReplies(e:Event) {
     const body=JSON.stringify({items})
     if(new TextEncoder().encode(body).byteLength>QUICK_REPLIES_IMPORT_MAX_BYTES)
       throw Error('快捷短语导入数据过大（最多 7 MiB）')
-    if(disposed||!confirm('导入将替换现有全部快捷短语，确定继续吗？'))return
-    dispatched=true
-    const result=await api('/api/koshop-seller/quick-replies/import',{
-      method:'POST',headers:{'content-type':'application/json'},body
-    })
+    if(disposed||controller.signal.aborted||!confirm('导入将替换现有全部快捷短语，确定继续吗？'))return
+    dispatched=true;importDispatched=true
+    deadline=window.setTimeout(()=>{timedOut=true;controller.abort()},60000)
+    const result=await Promise.race([api('/api/koshop-seller/quick-replies/import',{
+      method:'POST',headers:{'content-type':'application/json'},body,signal:controller.signal
+    }),interrupted])
+    clearTimeout(deadline)
     if(disposed)return
     if(!Array.isArray(result.items)||result.items.length!==intended.length||
       result.items.some((q:any,i:number)=>!q||typeof q.id!=='string'||!q.id||q.content!==intended[i].content||
         (intended[i].id&&q.id!==intended[i].id))||new Set(result.items.map((q:any)=>q.id)).size!==result.items.length)
       throw Error('导入结果未确认，请重新加载后核对。')
-    if(await load())notice.value='导入成功'
-    else if(!disposed)notice.value='导入已确认，但列表刷新失败，请重新加载。'
+    const sequence=searchSequence+1
+    const loaded=await load()
+    if(!disposed&&searchSequence===sequence){
+      if(loaded)notice.value='导入成功'
+      else notice.value='导入已确认，但列表刷新失败：'+(notice.value||'请重新加载。')
+    }
   }catch(e:any){
-    if(!disposed){
+    if(!disposed&&(!controller.signal.aborted||timedOut)){
       const definite=Number.isInteger(e?.status)&&e.status>=400&&e.status<500
-      notice.value=dispatched&&!definite?'导入结果未确认，请重新加载后核对。':('导入失败：'+(e.message||'文件格式错误'))
+      if(e.status===401||e.status===403){searchSequence++;cancelList();exportController?.abort();replies.value=[]}
+      notice.value=dispatched&&!definite?'导入结果未确认，请重新加载后核对。':('导入失败：'+(timedOut?'读取文件超时':e.message||'文件格式错误'))
     }
   }finally{
+    clearTimeout(deadline)
+    controller.signal.removeEventListener('abort',onAbort!)
+    if(importController===controller){importController=undefined;importDispatched=false}
     importing.value=false
     el.value=''
   }
@@ -262,7 +283,7 @@ async function exportReplies(){
   }catch(e:any){
     if(!disposed&&(!controller.signal.aborted||timedOut)){
       if(e.status===401||e.status===403){
-        searchSequence++;cancelList();replies.value=[]
+        searchSequence++;cancelList();cancelImportPreparation();replies.value=[]
       }
       notice.value=timedOut?'快捷短语导出超时，请重试。':e.message
     }
@@ -273,4 +294,4 @@ async function exportReplies(){
     exporting.value=false
   }
 }
-onMounted(load);onBeforeUnmount(()=>{disposed=true;searchSequence++;cancelList();exportController?.abort()})</script>
+onMounted(load);onBeforeUnmount(()=>{disposed=true;searchSequence++;cancelList();exportController?.abort();cancelImportPreparation()})</script>

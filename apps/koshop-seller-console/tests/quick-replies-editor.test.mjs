@@ -66,7 +66,7 @@ test('the UI can re-import its own version 1 export and accepts a legacy array',
     const view=fixture()
     const input={value:'selected',files:[{text:async()=>JSON.stringify(payload)}]}
     const imported=view.importReplies({target:input})
-    await Promise.resolve()
+    await new Promise(resolve=>setImmediate(resolve))
     assert.equal(view.writes.length,1)
     assert.deepEqual(JSON.parse(view.writes[0].options.body),{items:Array.isArray(payload)?payload:payload.items})
     view.writes[0].resolve()
@@ -79,7 +79,7 @@ test('invalid export shape never invokes the destructive replace endpoint',async
   for(const payload of [{version:2,items:[]},{version:1,items:{}},{items:[]} ,null]){
     const view=fixture(),input={value:'selected',files:[{text:async()=>JSON.stringify(payload)}]}
     const imported=view.importReplies({target:input})
-    await Promise.resolve()
+    await new Promise(resolve=>setImmediate(resolve))
     for(const write of view.writes)write.resolve(false)
     await imported
     assert.equal(view.writes.length,0)
@@ -110,7 +110,7 @@ test('oversized quick reply import fails before file read or replacement confirm
  const view=fixture()
  let reads=0
  const input={value:'selected',files:[{size:quickContract.QUICK_REPLIES_IMPORT_MAX_BYTES+1,text:async()=>{reads++;return '[]'}}]}
- const pending=view.importReplies({target:input});await Promise.resolve()
+ const pending=view.importReplies({target:input});await new Promise(resolve=>setImmediate(resolve))
  for(const write of view.writes)write.resolve()
  await pending
  assert.equal(reads,0)
@@ -122,7 +122,7 @@ test('oversized quick reply import fails before file read or replacement confirm
 test('cancelled import replacement preserves data and cannot dispatch',async()=>{
  const view=fixture(undefined,false)
  const input={value:'selected',files:[{size:20,text:async()=>JSON.stringify(['fixture'])}]}
- const pending=view.importReplies({target:input});await Promise.resolve()
+ const pending=view.importReplies({target:input});await new Promise(resolve=>setImmediate(resolve))
  for(const write of view.writes)write.resolve()
  await pending
  assert.equal(view.confirmations.length,1)
@@ -141,7 +141,7 @@ test('only one quick reply import is prepared/dispatched at a time',async()=>{
  await duplicate
  assert.equal(view.writes.length,0)
  resolveText(JSON.stringify(['fixture']))
- await Promise.resolve()
+ await new Promise(resolve=>setImmediate(resolve))
  assert.equal(view.confirmations.length,1)
  assert.equal(view.writes.length,1)
  view.writes[0].resolve()
@@ -151,7 +151,7 @@ test('only one quick reply import is prepared/dispatched at a time',async()=>{
 test('an unconfirmed import result is not presented as successful',async()=>{
  const view=fixture()
  const input={value:'selected',files:[{size:20,text:async()=>JSON.stringify(['fixture'])}]}
- const pending=view.importReplies({target:input});await Promise.resolve()
+ const pending=view.importReplies({target:input});await new Promise(resolve=>setImmediate(resolve))
  view.writes[0].resolve(true,true,{ok:true,items:[]})
  await pending
  assert.match(view.notice.value,/未确认/)
@@ -162,7 +162,7 @@ test('closing quick replies while file is loading cannot confirm or submit a lat
  const input={value:'selected',files:[{size:20,text:()=>new Promise(resolve=>{resolveText=resolve})}]}
  const pending=view.importReplies({target:input})
  view.unmount()
- resolveText(JSON.stringify(['fixture']));await Promise.resolve()
+ resolveText(JSON.stringify(['fixture']));await new Promise(resolve=>setImmediate(resolve))
  for(const write of view.writes)write.resolve()
  await pending
  assert.equal(view.confirmations.length,0)
@@ -185,7 +185,7 @@ test('library replacement and other in-flight edits cannot overlap',async()=>{
  await view.save()
  assert.equal(view.writes.length,1)
  assert.match(view.editError.value,/导入进行中/)
- resolveText(JSON.stringify(['fixture']));await Promise.resolve()
+ resolveText(JSON.stringify(['fixture']));await new Promise(resolve=>setImmediate(resolve))
  assert.equal(view.writes.length,2)
  view.writes[1].resolve();await importing
 })
@@ -449,4 +449,92 @@ test('delete denial clears stale phrases without waiting for a body',async()=>{
  assert.equal(cancelled,true)
  assert.deepEqual(view.replies.value,[])
  assert.match(view.notice.value,/权限/)
+})
+
+test('a stalled local import read expires without confirmation or mutation',async()=>{
+ const view=fixture()
+ let resolveText
+ const input={value:'selected',files:[{size:10,text:()=>new Promise(resolve=>{resolveText=resolve})}]}
+ const pending=view.importReplies({target:input})
+ const deadline=[...view.deadlines.values()].find(x=>x.ms===15000)
+ assert.ok(deadline,'local read deadline missing');deadline.fn()
+ await pending
+ assert.equal(view.confirmations.length,0)
+ assert.equal(view.writes.length,0)
+ assert.equal(input.value,'')
+ assert.match(view.notice.value,/超时/)
+ resolveText('["late"]')
+ await new Promise(resolve=>setImmediate(resolve))
+ assert.equal(view.writes.length,0)
+})
+
+test('a stalled import replacement is unconfirmed at the deadline and never replayed',async()=>{
+ const view=fixture()
+ const input={value:'selected',files:[{size:10,text:async()=>JSON.stringify(['fixture'])}]}
+ const pending=view.importReplies({target:input})
+ await new Promise(resolve=>setImmediate(resolve))
+ assert.equal(view.writes.length,1)
+ const deadline=[...view.deadlines.values()].find(x=>x.ms===60000)
+ assert.ok(deadline,'upload and response deadline missing');deadline.fn()
+ await pending
+ assert.equal(view.writes[0].options.signal.aborted,true)
+ assert.equal(view.writes.length,1)
+ assert.equal(input.value,'')
+ assert.match(view.notice.value,/未确认/)
+ view.writes[0].resolve()
+ await new Promise(resolve=>setImmediate(resolve))
+ assert.match(view.notice.value,/未确认/)
+})
+
+test('closing a stalled local file read releases the import preparation even without file completion',async()=>{
+ const view=fixture()
+ const input={value:'selected',files:[{size:10,text:()=>new Promise(()=>{})}]}
+ const pending=view.importReplies({target:input})
+ view.unmount()
+ const result=await Promise.race([pending.then(()=>true),new Promise(resolve=>setImmediate(()=>resolve(false)))])
+ assert.equal(result,true)
+ assert.equal(input.value,'')
+ assert.equal(view.confirmations.length,0)
+ assert.equal(view.writes.length,0)
+})
+
+test('definitive list denial ends import preparation without later replacement',async()=>{
+ const view=fixture(undefined,true,()=>Promise.resolve(new Response('',{status:401})))
+ let resolveFile
+ const input={value:'selected',files:[{size:10,text:()=>new Promise(resolve=>{resolveFile=resolve})}]}
+ const pending=view.importReplies({target:input})
+ await view.load()
+ await pending
+ resolveFile('["fixture"]')
+ await new Promise(resolve=>setImmediate(resolve))
+ assert.equal(view.confirmations.length,0)
+ assert.equal(view.writes.length,0)
+ assert.match(view.notice.value,/登录已过期/)
+})
+
+test('import definitive rejection discards old list and stalled error body',async()=>{
+ const view=fixture()
+ let cancelled=false
+ view.replies.value=[{id:'private',content:'old reply'}]
+ const input={value:'selected',files:[{size:10,text:async()=>JSON.stringify(['fixture'])}]}
+ const pending=view.importReplies({target:input})
+ await new Promise(resolve=>setImmediate(resolve))
+ view.writes[0].resolveRaw(new Response(new ReadableStream({cancel(){cancelled=true}}),{status:401}))
+ await pending
+ assert.equal(cancelled,true)
+ assert.deepEqual(view.replies.value,[])
+ assert.match(view.notice.value,/登录已过期/)
+ assert.equal(input.value,'')
+})
+
+test('confirmed import with a failed reload is distinguished from an unknown import result',async()=>{
+ const view=fixture(undefined,true,()=>Promise.resolve({ok:false,status:503,json:async()=>({ok:false,message:'暂时不可用'})}))
+ const input={value:'selected',files:[{size:10,text:async()=>JSON.stringify(['fixture'])}]}
+ const pending=view.importReplies({target:input})
+ await new Promise(resolve=>setImmediate(resolve))
+ view.writes[0].resolve()
+ await pending
+ assert.match(view.notice.value,/导入已确认/)
+ assert.match(view.notice.value,/暂时不可用/)
+ assert.equal(view.writes.length,1)
 })
