@@ -537,6 +537,11 @@ try {
             $cachedCount = koshopGetCachedUnreadTotal(ezcDbInstance::get());
             if ($cachedCount !== null) out(array('ok' => true, 'count' => (int)$cachedCount));
         }
+        // Restricted operators and uncached all-scope callers use one set
+        // query grouped by the canonical permission tuple, never the global
+        // shared cache for a restricted role.
+        $scopedCount = koshopComputeOperatorUnreadAggregate(ezcDbInstance::get(), $operator, $operatorId);
+        if ($scopedCount !== null) out(array('ok' => true, 'count' => $scopedCount));
         $count = 0;
         $beforeId = null;
         do {
