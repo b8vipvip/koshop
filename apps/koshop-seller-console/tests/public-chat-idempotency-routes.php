@@ -35,9 +35,19 @@ publicIdempotencyRouteCheck(strpos($public, 'new KoshopPublicIdempotencyReplay($
     'Duplicate media retries must clean the redundant upload and return the original message.');
 publicIdempotencyRouteCheck(strpos($public, '$fileHash=hash_file(\'sha256\',$f[\'tmp_name\'])') !== false,
     'Media payload identity must use the uploaded file content hash.');
-publicIdempotencyRouteCheck(substr_count($public,'koshopPublicReplyAuthorizer($c,$hash)')===2
-    && strpos($public,'koshopPublicReplyAuthorizer($c,$hash,$verifiedOrderUserId)')!==false,
+publicIdempotencyRouteCheck(substr_count($public,'koshopPublicReplyAuthorizer($c,$hash)')===3
+    && strpos($public,'koshopPublicReplyAuthorizer($c,$hash,$verifiedOrderUserId)')!==false
+    && strpos($public,'koshopPublicReplyAuthorizer($c,$hash,$verifiedUserId)')!==false,
     'Every text, card and media send/replay must authorize the current session under the transaction lock.');
 publicIdempotencyRouteCheck(substr_count($public,"'update'=>array('last_msg_id','time','user_status'")===3,
     'Every buyer message state write must limit ORM updates to its activity columns.');
 echo "PASS public text, card, media idempotency routes and send-status reconciliation.\\n";
+
+$productReplay=strpos($public,'koshopPublicReplayCommittedCard(ezcDbInstance::get(),$id,$requestId,$cardIntent,koshopPublicReplyAuthorizer($c,$hash))');
+$productLookup=strpos($public,'$verifiedProduct=publicProductById($productId);',$productReplay);
+$orderReplay=strpos($public,'koshopPublicReplayCommittedCard(ezcDbInstance::get(),$id,$requestId,$cardIntent,koshopPublicReplyAuthorizer($c,$hash,$verifiedUserId))');
+$orderLookup=strpos($public,'$orders=publicOrders($v,$verifiedUserId);$normalized=', $orderReplay);
+publicIdempotencyRouteCheck($productReplay!==false&&$productLookup!==false&&$productReplay<$productLookup
+    &&$orderReplay!==false&&$orderLookup!==false&&$orderReplay<$orderLookup
+    &&strpos($public,'koshopPublicReplyAuthorizer($c,$hash,$verifiedOrderUserId),$cardIntent)')!==false,
+    'Existing card replay precedes mutable metadata lookup; concurrent commit checks the selected item in the normal transaction.');
