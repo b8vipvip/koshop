@@ -1,5 +1,5 @@
 <?php
-header('Content-Type: application/json; charset=utf-8'); require_once __DIR__ . '/media-upload-reconciliation.php'; require_once __DIR__ . '/unread-query-plan.php'; require_once __DIR__ . '/unread-cache.php'; require_once __DIR__ . '/conversation-filters.php'; require_once __DIR__ . '/conversation-flags.php'; require_once __DIR__ . '/chat-content-url.php'; require_once __DIR__ . '/message-page-request.php';
+header('Content-Type: application/json; charset=utf-8'); require_once __DIR__ . '/media-upload-reconciliation.php'; require_once __DIR__ . '/media-upload-validation.php'; require_once __DIR__ . '/unread-query-plan.php'; require_once __DIR__ . '/unread-cache.php'; require_once __DIR__ . '/conversation-filters.php'; require_once __DIR__ . '/conversation-flags.php'; require_once __DIR__ . '/chat-content-url.php'; require_once __DIR__ . '/message-page-request.php';
 header('Cache-Control: no-store');
 
 require_once __DIR__ . '/auth.php';
@@ -913,31 +913,25 @@ try {
     }
 
     if ($action === 'upload' && $_SERVER['REQUEST_METHOD'] === 'POST') {
-        if (!isset($_FILES['file'])) throw new Exception('请选择文件');
-        $requestId = koshopRequireIdempotencyKey($_POST['requestId'] ?? '');
-        $f = $_FILES['file'];
-        $type = (string)($_POST['type'] ?? 'file');
-        $allowed = array(
-            'image' => array('image/jpeg' => 'jpg', 'image/png' => 'png', 'image/gif' => 'gif', 'image/webp' => 'webp'),
-            'video' => array('video/mp4' => 'mp4', 'video/webm' => 'webm', 'video/quicktime' => 'mov')
-        );
-        if (!isset($allowed[$type]) || (int)$f['error'] !== UPLOAD_ERR_OK) throw new Exception('上传失败');
-        $max = $type === 'image' ? 10485760 : 52428800;
-        if ((int)$f['size'] > $max) throw new Exception('文件过大');
-        $mime = (new finfo(FILEINFO_MIME_TYPE))->file($f['tmp_name']);
-        if (!isset($allowed[$type][$mime])) throw new Exception('文件格式不支持');
+        if((int)($_SERVER['CONTENT_LENGTH']??0)>54*1024*1024)out(array('ok'=>false,'message'=>'上传请求不能超过 54MB'),413);
+        if(!isset($_FILES['file']))out(array('ok'=>false,'message'=>'请选择文件'),422);
+        $requestId=koshopRequireIdempotencyKey($_POST['requestId']??'');
+        $type=$_POST['type']??'file';
+        if(!in_array($type,array('image','video'),true))out(array('ok'=>false,'message'=>'文件类型不支持'),422);
+        $validated=koshopValidateMediaUploadPart($_FILES['file'],$type);
+        if(!$validated['ok'])out(array('ok'=>false,'message'=>$validated['message']),$validated['status']);
+        $f=$validated['file'];$mime=$validated['mime'];
         $fileHash = hash_file('sha256', $f['tmp_name']);
         if (!is_string($fileHash)) throw new Exception('无法校验上传文件');
         $fileName = basename((string)$f['name']);
         $sellerName = koshopOperatorDisplayName($operatorId);
         $thumbnailFile = null;
         $thumbnailExtension = '';
-        if ($type === 'video' && isset($_FILES['thumbnail']) && (int)$_FILES['thumbnail']['error'] === UPLOAD_ERR_OK) {
-            $tf = $_FILES['thumbnail'];
-            $tm = (new finfo(FILEINFO_MIME_TYPE))->file($tf['tmp_name']);
-            if (in_array($tm, array('image/jpeg', 'image/webp'), true) && $tf['size'] <= 2097152) {
-                $thumbnailFile = $tf;
-                $thumbnailExtension = $tm === 'image/webp' ? '.webp' : '.jpg';
+        if ($type === 'video' && isset($_FILES['thumbnail'])) {
+            $thumb=koshopValidateMediaUploadPart($_FILES['thumbnail'],'thumbnail');
+            if($thumb['ok']){
+                $thumbnailFile=$thumb['file'];
+                $thumbnailExtension='.'. $thumb['extension'];
             }
         }
         $payloadHash = koshopSellerReplyPayloadHash('media', array(
@@ -947,7 +941,7 @@ try {
         $db = ezcDbInstance::get();
         $dir = getenv('KOSHOP_UPLOAD_DIR') ?: dirname(__DIR__, 3) . '/var/koshop_uploads';
         if (!is_dir($dir) && !mkdir($dir, 0750, true) && !is_dir($dir)) throw new Exception('上传目录不可用');
-        $storedName = bin2hex(random_bytes(20)) . '.' . $allowed[$type][$mime];
+        $storedName = bin2hex(random_bytes(20)) . '.' . $validated['extension'];
         $thumbnailName = $thumbnailFile !== null ? bin2hex(random_bytes(20)) . $thumbnailExtension : null;
         // Commit a durable manifest before entering the message transaction. If
         // PHP is killed after moving a file, cron can still identify and reclaim it.
