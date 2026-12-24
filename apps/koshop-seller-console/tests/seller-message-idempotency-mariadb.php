@@ -25,6 +25,10 @@ function sellerIdempotencySchema(string $root): string {
     return $ddls[1];
 }
 
+// Deterministic operator permission fixture; production policy is exercised separately.
+function koshopOperatorCanReadChat($chat,$operatorId) { return (int)$chat->user_id===(int)$operatorId || (int)$chat->user_id===0; }
+function koshopOperatorCanWriteChat($chat,$operatorId) { return koshopOperatorCanReadChat($chat,$operatorId) && (int)$chat->status!==2; }
+
 if ($mode === 'schema') {
     echo sellerIdempotencySchema($root), PHP_EOL;
     exit;
@@ -53,6 +57,38 @@ if ($mode === 'status') {
 }
 if ($mode === 'status-missing') {
     echo json_encode(koshopGetSellerReplyStatus((int)$case, 'text', 'status-req-000000002'), JSON_THROW_ON_ERROR);
+    exit;
+}
+if ($mode === 'authorization') {
+    // The fixture database is isolated and created by this workflow.
+    $db->exec('CREATE TABLE lh_chat (id BIGINT UNSIGNED PRIMARY KEY,user_id INT NOT NULL,dep_id INT NOT NULL,status INT NOT NULL,chat_variables TEXT) ENGINE=InnoDB');
+    $db->exec("INSERT INTO lh_chat VALUES (200,8,1,1,'fresh')");
+    $chat = new class {
+        public int $id=200;
+        public int $user_id=7;
+        public string $chat_variables='stale';
+        public function setState(array $row): void { $this->user_id=(int)$row['user_id']; $this->chat_variables=$row['chat_variables']; }
+    };
+    $create=function() use($db,$chat) {
+        if ($chat->chat_variables!=='fresh') throw new RuntimeException('Chat snapshot was not refreshed under the lock');
+        $db->exec("INSERT INTO lh_msg(chat_id,msg) VALUES(200,'authorized fixture')");
+        return ['ok'=>true,'message'=>['id'=>(int)$db->lastInsertId()]];
+    };
+    $run=function() use($chat,$create) {
+        try { return koshopExecuteIdempotentSellerReply(200,'text','seller-transfer-auth-0001',koshopSellerReplyPayloadHash('text',['content'=>'fixture']),$create,koshopSellerReplyAuthorizer($chat,7)); }
+        catch (KoshopIdempotencyException $e) { return ['status'=>$e->httpStatus]; }
+    };
+    $denied=$run();
+    if (($denied['status']??null)!==404 || (int)$db->query('SELECT COUNT(*) FROM lh_koshop_message_idempotency WHERE chat_id=200')->fetchColumn()!==0) throw new RuntimeException('Stale seller reservation was not rejected');
+    $db->exec('UPDATE lh_chat SET user_id=7 WHERE id=200');
+    $sent=$run();
+    if (empty($sent['ok'])) throw new RuntimeException('Current seller could not send');
+    $db->exec('UPDATE lh_chat SET status=2 WHERE id=200');
+    $closed=$run();
+    $db->exec('UPDATE lh_chat SET status=1,user_id=8 WHERE id=200');
+    $transferred=$run();
+    if (($closed['status']??null)!==403 || ($transferred['status']??null)!==404 || (int)$db->query('SELECT COUNT(*) FROM lh_msg WHERE chat_id=200')->fetchColumn()!==1) throw new RuntimeException('Cached reply escaped authorization');
+    echo json_encode(['authorized'=>true]);
     exit;
 }
 if ($mode === 'init') {
