@@ -5,7 +5,7 @@ import ts from 'typescript'
 import { clearIdempotencyKey, getOrCreateIdempotencyKey, isUncertainMessageRequest, uncertainMessageRequestText } from '../src/utils/message-request-outcome.mjs'
 import { isCommittedSellerMessage } from '../src/utils/seller-send-ack.mjs'
 
-function fixture(fetchImpl, timedOut = false) {
+function fixture(fetchImpl, timedOut = false,compressImpl = async file => file) {
   const source = readFileSync(new URL('../src/pages/MessageDetailPage.vue', import.meta.url), 'utf8')
   const start = source.indexOf('async function upload(')
   const end = source.indexOf('function stopReads()', start)
@@ -28,9 +28,9 @@ function fixture(fetchImpl, timedOut = false) {
     route, readOnly,error, beginOperation, appendMessages, fetchImpl,
     isUncertainMessageRequest, uncertainMessageRequestText, durableKey, (id, action, payload, requestId) => clearIdempotencyKey(id, action, payload, requestId, storage),
     file => file.name.endsWith('.png'), () => false,
-    async file => file, async () => null, class FormDataFixture { constructor() { this.values = new Map() } append(key, value) { this.values.set(key, value) } get(key) { return this.values.get(key) } }, () => {}, isCommittedSellerMessage,
+    compressImpl, async () => null, class FormDataFixture { constructor() { this.values = new Map() } append(key, value) { this.values.set(key, value) } get(key) { return this.values.get(key) } }, () => {}, isCommittedSellerMessage,
   )
-  return { ...controls, route, readOnly,error,appended }
+  return { ...controls, route, readOnly,error,appended,storage,operation }
 }
 
 test('a timed-out image upload reports an uncertain result and always releases the composer', async () => {
@@ -133,4 +133,39 @@ test('media acknowledgement from earlier A view cannot update reopened A',async(
  resolve({ok:true,status:200,json:async()=>({ok:true,message:{id:9,sender:'seller',type:'image',content:'fixture',url:'/fixture.png',fileName:'buyer-proof.png',size:1234}})})
  await running
  assert.deepEqual(view.appended,[]);assert.equal(view.error.value,'new view status');assert.equal(done,1)
+})
+
+
+test('pre-dispatch media preparation timeout releases the composer and allocates no new request ID',async()=>{
+ let dispatched=0,done=0,signal
+ const view=fixture(async()=>{dispatched++;throw Error('unexpected fetch')},false,async(_file,s)=>{
+  signal=s;throw new DOMException('media preparation deadline','TimeoutError')
+ })
+ await view.upload({name:'fixture.png',size:1000,lastModified:1},()=>done++)
+ assert.equal(signal,view.operation.controller.signal)
+ assert.equal(dispatched,0)
+ assert.equal(view.storage.length,0)
+ assert.equal(done,1)
+ assert.match(view.error.value,/本次文件尚未提交/)
+ assert.doesNotMatch(view.error.value,/结果尚未确认/)
+})
+
+test('a previous uncertain media ID is retained when a later attempt fails during preparation',async()=>{
+ const ids=[];let preparations=0
+ const view=fixture(async(_url,options)=>{
+  ids.push(options.body.get('requestId'))
+  if(ids.length===1)throw new DOMException('first upload timed out','AbortError')
+  return {ok:true,status:200,json:async()=>({ok:true,message:{id:20,sender:'seller',type:'image',content:'fixture',url:'/fixture.png',fileName:'fixture.png',size:1234}})}
+ },false,async file=>{
+  if(++preparations===2)throw new DOMException('preparation deadline','TimeoutError')
+  return file
+ })
+ const file={name:'fixture.png',size:1234,lastModified:88}
+ await view.upload(file,()=>{})
+ const rows=[...view.storage.values.entries()]
+ await view.upload(file,()=>{})
+ assert.deepEqual([...view.storage.values.entries()],rows)
+ assert.equal(ids.length,1)
+ await view.upload(file,()=>{})
+ assert.deepEqual(ids,[ids[0],ids[0]])
 })
