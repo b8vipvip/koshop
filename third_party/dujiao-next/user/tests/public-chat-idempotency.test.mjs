@@ -435,8 +435,8 @@ function fixtureIndexedDb() {
     open(){
       const opening={}
       queueMicrotask(()=>{
-        opening.result={close(){},transaction(name,mode){
-          assert.equal(name,'state');assert.equal(mode,'readwrite')
+        opening.result={close(){},transaction(name,mode,options){
+          assert.equal(name,'state');assert.equal(mode,'readwrite');assert.equal(options.durability,'strict')
           transactions++
           let aborted=false,release,write
           const previous=tail,done=new Promise(resolve=>release=resolve)
