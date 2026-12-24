@@ -778,3 +778,45 @@ foreach(['api.php','public.php'] as $route){
         'Actual '.$route.' maps manifest and payload-storage failures to safe 503 responses');
 }
 echo "PASS media storage and manifest failure classification.\n";
+
+// Unlink is not a durable directory update. A failed directory sync must
+// retain pending recovery metadata instead of making an orphan untraceable.
+if (PHP_OS_FAMILY !== 'Windows') {
+    $syncSource=file_get_contents($lhcRoot.'/modules/lhkoshopchat/media-upload-reconciliation.php');
+    eval('namespace KoshopCleanupDirectorySyncFailure; use \\PDO; use \\RuntimeException; use \\Throwable; function fsync($handle){return false;} '.substr($syncSource,strlen('<?php')));
+    $db=new PDO('sqlite::memory:',null,null,[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]);
+    $db->exec('CREATE TABLE lh_koshop_media_uploads(id INTEGER PRIMARY KEY AUTOINCREMENT,upload_id TEXT UNIQUE,chat_id INTEGER,request_id TEXT,file_name TEXT,thumbnail_name TEXT,state INTEGER,created_at INTEGER,updated_at INTEGER)');
+    $dir=sys_get_temp_dir().'/koshop-media-delete-sync-'.bin2hex(random_bytes(8));mkdir($dir,0700);
+    try {
+        $name=str_repeat('a',40).'.mp4';
+        $id=koshopRegisterMediaUpload($db,7,'cleanup-sync-failure',$name,null,1000,$dir);
+        file_put_contents($dir.'/'.$name,'orphan');
+        $guard=$dir.'/'.koshopMediaUploadGuardName($id);
+        $failed=\KoshopCleanupDirectorySyncFailure\koshopCleanupStaleMediaUploads($db,$dir,200000,3600,100);
+        mediaReconcileCheck($failed['claimed']===1&&$failed['removed_rows']===0&&$failed['failed']===1,
+            'Unconfirmed payload directory sync must preserve the claimed manifest');
+        mediaReconcileCheck(koshopMediaUploadState($db,$id)===2&&is_file($guard)&&!file_exists($dir.'/'.$name),
+            'Missing payload after an unconfirmed unlink remains traceable through its guard');
+        $retry=koshopCleanupStaleMediaUploads($db,$dir,200001,3600,100);
+        mediaReconcileCheck($retry['removed_rows']===1&&koshopMediaUploadState($db,$id)===null,
+            'Retry must confirm directory sync even when payload is already absent');
+
+        $attached=str_repeat('b',40).'.jpg';
+        $attachedId=koshopRegisterMediaUpload($db,7,'attached-guard-sync-failure',$attached,null,1000,$dir);
+        file_put_contents($dir.'/'.$attached,'attached');
+        koshopMarkMediaUploadAttached($db,$attachedId,1001);
+        $attachedGuard=$dir.'/'.koshopMediaUploadGuardName($attachedId);
+        $failedPurge=\KoshopCleanupDirectorySyncFailure\koshopPurgeAttachedMediaUploadMetadata($db,$dir,200000,86400,100);
+        mediaReconcileCheck($failedPurge['deleted_rows']===0&&$failedPurge['failed']===1,
+            'Failed guard directory sync must preserve attached retention metadata');
+        mediaReconcileCheck(koshopMediaUploadState($db,$attachedId)===1&&is_file($dir.'/'.$attached)&&!file_exists($attachedGuard),
+            'Attached media remains intact regardless of guard sync result');
+        $retryPurge=koshopPurgeAttachedMediaUploadMetadata($db,$dir,200001,86400,100);
+        mediaReconcileCheck($retryPurge['deleted_rows']===1&&is_file($dir.'/'.$attached),
+            'Later confirmed absent-guard sync permits metadata purge without deleting media');
+    } finally {
+        foreach(glob($dir.'/{,.}*',GLOB_BRACE)?:array() as $path)if(is_file($path))unlink($path);
+        rmdir($dir);
+    }
+    echo "PASS media cleanup directory sync authority and attached retention retry.\n";
+}
