@@ -27,8 +27,9 @@ database and have permission for SHOW metadata and the fixed read-only checks.
 
 It verifies the required DB_VERSION marker exactly once, InnoDB base chat,
 message, config, users and department tables, minimum native columns required
-by current chat/read/authorization (including session hash and department
-read-only marker), full KoShop-owned table column/engine/primary
+by current chat/read/authorization (including session hash, department
+read-only marker and native fields used by the virtual front-end presence status
+`user_status_front`, which is not a required SQL column), full KoShop-owned table column/engine/primary
 contracts, exact full BTREE unread/idempotency/media indexes, exact `utf8mb4_bin` request-token collation in both ledger and media manifests, and the internal
 unread cache singleton. A missing, malformed or unreadable check is false.
 Report only the aggregate JSON check names and booleans. A false result requires
@@ -50,7 +51,9 @@ same privately generated ephemeral comparison key (at least 32 bytes), passed
 as the optional second argument, e.g. an operator-selected variable available
 only in the private runtime. Do not commit or disclose the key. The output
 contains a keyed comparison fingerprint of database name/host/port rather
-than those identifiers. Matching fingerprints are useful connection-parity
+than those identifiers. Unreadable/non-UTF-8 connection metadata yields a failed
+check and no fingerprint, rather than hashing an empty value. Matching
+fingerprints are useful connection-parity
 evidence; mismatches require investigation. A null fingerprint means no
 comparison was performed. This does not establish upload-root/mount identity. Perform the separate comparison below.
 
