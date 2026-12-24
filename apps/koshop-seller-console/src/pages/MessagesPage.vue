@@ -106,13 +106,29 @@ async function load(background = false, requestedLimit = displayLimit.value) {
   activeIsPoll = background
   if (plan.expanded) lastExpandedAt = now
   if (!background) loading.value = true
+  let timedOut = false
+  let onAbort: () => void
+  const interrupted = new Promise<never>((_, reject) => {
+    onAbort = () => reject(new DOMException('会话请求已取消', 'AbortError'))
+    controller.signal.addEventListener('abort', onAbort, { once:true })
+  })
+  const deadline = window.setTimeout(() => { timedOut=true; controller.abort() }, 15000)
   try {
-    const response = await fetch('/api/koshop-seller/messages/conversations?' + requestKey, { signal: controller.signal })
-    const data = await response.json().catch(() => ({}))
+    const work = (async () => {
+      const response = await fetch('/api/koshop-seller/messages/conversations?' + requestKey, { signal: controller.signal })
+      // Do not retain old authorized rows while a definitive denial body hangs.
+      const denied = !response.ok && [401,403,404].includes(response.status)
+      if (denied || controller.signal.aborted || active !== controller) {
+        void response.body?.cancel().catch(() => {})
+        return {response,denied,data:{}}
+      }
+      return {response,denied,data:await response.json().catch(() => ({}))}
+    })()
+    const {response,denied,data} = await Promise.race([work,interrupted])
     if (controller.signal.aborted || active !== controller) return
     if (!response.ok || !data.ok) {
-      if (response.status === 401 || response.status === 403) resetPagination()
-      throw new Error(data.message || '会话加载失败')
+      if (denied) resetPagination()
+      throw new Error(denied?'会话授权已变更，请重新查询。':(data.message || '会话加载失败'))
     }
     // Each successful response represents the entire selected bounded window.
     // Never keep rows absent from the worker's current authorized snapshot.
@@ -123,8 +139,12 @@ async function load(background = false, requestedLimit = displayLimit.value) {
     truncated.value = Boolean(data.pagination?.truncated)
     tip.value = ''
   } catch (error: any) {
-    if (error?.name !== 'AbortError' && active === controller) tip.value = error.message || '会话加载失败'
+    if (active === controller && (timedOut || error?.name !== 'AbortError')) {
+      tip.value = timedOut?'会话加载超时，请重试':(error.message || '会话加载失败')
+    }
   } finally {
+    clearTimeout(deadline)
+    controller.signal.removeEventListener('abort', onAbort!)
     if (active === controller) {
       active = undefined
       activeKey = ''

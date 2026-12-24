@@ -109,7 +109,11 @@ async function load(reset = true) {
       // Authorization denial is known from the status. Do not keep old
       // private rows visible while a denial response body is stalled.
       const denied = !response.ok && [401, 403, 404].includes(response.status)
-      return { response, denied, data: denied ? {} : await response.json().catch(() => ({})) }
+      if (denied || controller.signal.aborted || active !== controller) {
+        void response.body?.cancel().catch(() => {})
+        return {response,denied,data:{}}
+      }
+      return { response, denied, data: await response.json().catch(() => ({})) }
     })()
     const { response, denied, data } = await Promise.race([work, interrupted])
     if (controller.signal.aborted || active !== controller) return

@@ -90,13 +90,14 @@ async function seedHistory(f){
 test('history confirmed read denial clears loaded details before a denied body can hang',async()=>{
  const f=historyRouteFixture();await seedHistory(f)
  const p=f.state.load(false)
- let readBody=false
- f.calls[1].resolve({ok:false,status:403,json:()=>{readBody=true;return new Promise(()=>{})}})
+ let readBody=false,cancelled=false
+ f.calls[1].resolve({ok:false,status:403,body:{cancel:async()=>{cancelled=true}},json:()=>{readBody=true;return new Promise(()=>{})}})
  await flush()
  assert.deepEqual(f.state.items.value,[])
  assert.equal(f.state.nextBeforeId.value,0)
  assert.equal(f.state.loadingMore.value,false)
  assert.equal(readBody,false,'Definitive authority status must not depend on a response body')
+ assert.equal(cancelled,true,'Unused denied response stream must be cancelled')
  await p
 })
 test('history fetch and response body deadline releases retry slot without losing existing cursor',async()=>{
