@@ -516,14 +516,17 @@ try {
                     break;
                 }
 
-                $scanned += count($batch);
+                $rawBatchCount = count($batch);
+                $scanned += $rawBatchCount;
                 $batchIds = array_map(function ($chat) { return (int)$chat->id; }, $batch);
                 $batch = koshopFilterChatsForOperator($batch, $operatorId);
                 $cursor = min($batchIds);
                 $batchItems = koshopChatItems($batch);
                 $items = array_merge($items, koshopFilterConversationItems($batchItems, $tab, $filter, $keyword));
 
-                if (count($batch) < $batchLimit) {
+                // Access filtering can shrink a full raw batch, even to zero.
+                // Only a short raw batch proves the archive has been exhausted.
+                if ($rawBatchCount < $batchLimit) {
                     $hasMore = false;
                     break;
                 }
