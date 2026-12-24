@@ -17,7 +17,7 @@ eval(substr($source, $start, $end - $start));
 
 $db = new PDO('sqlite::memory:', null, null, array(PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION));
 ezcDbInstance::$db = $db;
-$db->exec('CREATE TABLE lh_msg (id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER NOT NULL, msg TEXT NOT NULL)');
+$db->exec('CREATE TABLE lh_msg (id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER NOT NULL, msg TEXT NOT NULL, user_id INTEGER NOT NULL DEFAULT 7)');
 $db->exec('CREATE TABLE lh_koshop_message_idempotency (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     chat_id INTEGER NOT NULL,
@@ -356,3 +356,45 @@ try{koshopSellerOrderProofForCard(['koshopType'=>'order_card','orderId'=>'order-
 catch(KoshopIdempotencyException $e){idempotencyCheck($e->httpStatus===403,'Order card proof required');}
 idempotencyCheck(strpos($source,"unset(\$b['koshopOrderAuthorization'])")!==false,'Authorization proof must be stripped from card');
 echo "PASS seller order card locks exact current buyer identity/guest proof, including replay.\n";
+
+/* A matching ledger ID alone must not expose a message belonging to another
+ * conversation or a buyer/synthetic row. Keep the damaged ledger, never rerun. */
+$ownKey='seller-owned-message-0001';
+$ownHash=koshopSellerReplyPayloadHash('text',['content'=>'own fixture']);
+$ownCalls=0;
+$ownCreate=function()use($db,&$ownCalls){
+ $ownCalls++;
+ $db->exec("INSERT INTO lh_msg(chat_id,msg,user_id) VALUES(44,'own fixture',7)");
+ return ['ok'=>true,'message'=>['id'=>(int)$db->lastInsertId()]];
+};
+$own=koshopExecuteIdempotentSellerReply(44,'text',$ownKey,$ownHash,$ownCreate);
+$realId=$own['message']['id'];
+$db->exec("INSERT INTO lh_msg(chat_id,msg,user_id) VALUES(45,'other fixture',7)");
+$foreignId=(int)$db->lastInsertId();
+$db->exec("INSERT INTO lh_msg(chat_id,msg,user_id) VALUES(44,'buyer fixture',0)");
+$buyerId=(int)$db->lastInsertId();
+$update=$db->prepare('UPDATE lh_koshop_message_idempotency SET message_id=?,response_json=? WHERE chat_id=44 AND action=? AND request_id=?');
+foreach([$foreignId,$buyerId,999999] as $badId){
+ $bad=json_encode(['ok'=>true,'message'=>['id'=>$badId,'content'=>'fixture']]);
+ $update->execute([$badId,$bad,'text',$ownKey]);
+ foreach([
+  fn()=>koshopGetSellerReplyStatus(44,'text',$ownKey),
+  fn()=>koshopExecuteIdempotentSellerReply(44,'text',$ownKey,$ownHash,$ownCreate)
+ ] as $lookup){
+  try{$lookup();throw new LogicException('Foreign, buyer or absent message must not be returned');}
+  catch(RuntimeException $e){idempotencyCheck($e->getMessage()==='Stored seller message idempotency response is invalid','Wrong message ownership must fail closed');}
+ }
+ idempotencyCheck($ownCalls===1,'Corrupt ownership must not execute the callback again');
+}
+$update->execute([$realId,json_encode($own),'text',$ownKey]);
+idempotencyCheck(koshopGetSellerReplyStatus(44,'text',$ownKey)['status']==='committed','Actual seller message remains discoverable');
+$before=(int)$db->query('SELECT COUNT(*) FROM lh_msg')->fetchColumn();
+try{
+ koshopExecuteIdempotentSellerReply(44,'text','seller-owned-message-0002',$ownHash,function()use($db){
+  $db->exec("INSERT INTO lh_msg(chat_id,msg,user_id) VALUES(45,'wrong conversation',7)");
+  return ['ok'=>true,'message'=>['id'=>(int)$db->lastInsertId()]];
+ });
+ throw new LogicException('Writer must not commit a foreign message');
+}catch(RuntimeException $e){idempotencyCheck($e->getMessage()==='Seller message creation did not return a persisted message','Wrong message ownership must roll back');}
+idempotencyCheck((int)$db->query('SELECT COUNT(*) FROM lh_msg')->fetchColumn()===$before,'Foreign write must roll back');
+echo "PASS seller ledger rejects foreign, buyer and missing message rows without replaying or losing pending IDs.\\n";
