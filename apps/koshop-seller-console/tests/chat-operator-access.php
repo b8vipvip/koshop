@@ -93,6 +93,7 @@ foreach ($fixtures as $fixture) $insertChat->execute(array($fixture[0],$fixture[
 $scoped = koshopGetOperatorChatBatch(10, null, 500);
 $scopedIds = array_map(function ($chat) { return (int)$chat->id; }, $scoped);
 operatorAccessCheck($scopedIds === array(9,6,4,2,1), 'Restricted unread scans must SQL-filter other operators, departments and closed chats.');
+operatorAccessCheck(array_map(fn($chat)=>(int)$chat->id,koshopGetOperatorChatBatch(10,0,500))===$scopedIds,'Legacy explicit initial zero cursor remains compatible');
 $nextScoped = koshopGetOperatorChatBatch(10, 6, 500);
 $nextIds = array_map(function ($chat) { return (int)$chat->id; }, $nextScoped);
 operatorAccessCheck($nextIds === array(4,2,1), 'Operator-scoped unread batches must preserve descending ID cursors.');
@@ -304,4 +305,31 @@ if(getenv('KOSHOP_TEST_BUYER_READ_MYSQL')==='1'){
     try{koshopGetSellerReplyStatus(502,'text',$key,142);throw new RuntimeException('Revoked MariaDB role saw status');}
     catch(KoshopIdempotencyException $e){operatorAccessCheck($e->httpStatus===404,'Revoked role hides MariaDB status');}
     echo "PASS actual MariaDB locked write and status authority refresh.\n";
+}
+
+function operatorUnreadSparseFallbackFixture(PDO $db,$operatorId,$apiSource){
+    ezcDbInstance::$connection=$db;
+    $driver=$db->getAttribute(PDO::ATTR_DRIVER_NAME);
+    $db->exec('CREATE TEMPORARY TABLE lh_chat(id INTEGER PRIMARY KEY,user_id VARCHAR(32) NULL,dep_id INTEGER NOT NULL,status INTEGER NOT NULL,user_status INTEGER NOT NULL,chat_variables TEXT,identifier TEXT)');
+    $db->exec($driver==='mysql'?'CREATE TEMPORARY TABLE lh_msg(id INTEGER PRIMARY KEY,chat_id INTEGER,user_id INTEGER,time INTEGER,INDEX chat_user_id_id(chat_id,user_id,id))':'CREATE TEMPORARY TABLE lh_msg(id INTEGER PRIMARY KEY,chat_id INTEGER,user_id INTEGER,time INTEGER)');
+    $insert=$db->prepare('INSERT INTO lh_chat VALUES(?,?,0,1,0,?,?)');
+    $msg=$db->prepare('INSERT INTO lh_msg VALUES(?,?,0,100)');
+    for($i=1;$i<=620;$i++){
+        // Synthetic malformed legacy column: SQL numeric comparison can
+        // admit fractional text while the canonical ID parser denies it.
+        // The newest complete raw batch is hidden by the second check.
+        $insert->execute([$i,$i<=120?'0':'1.5','{}','']);
+        if($i<=120)$msg->execute([$i,$i]);
+    }
+    operatorFixture($operatorId,0,[],[],[]);
+    $start=strpos($apiSource,'        $count = 0;',strpos($apiSource,"if (\$action === 'unread')"));
+    $end=strpos($apiSource,"        out(array('ok' => true, 'count' => (int)\$count));",$start);
+    operatorAccessCheck($start!==false&&$end>$start,'Actual unread fallback loop exists');
+    eval(substr($apiSource,$start,$end-$start));
+    operatorAccessCheck($count===120,'Fully filtered first raw batch must not hide older authorized unread messages');
+    echo "PASS fully filtered raw unread batch advances cursor ($driver).\n";
+}
+operatorUnreadSparseFallbackFixture(new PDO('sqlite::memory:',null,null,[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]),55,$apiSource);
+if(getenv('KOSHOP_TEST_BUYER_READ_MYSQL')==='1'){
+    operatorUnreadSparseFallbackFixture(new PDO('mysql:host=127.0.0.1;port=3306;dbname=koshop_bench;charset=utf8mb4','root','root',[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION,PDO::ATTR_EMULATE_PREPARES=>false]),155,$apiSource);
 }
