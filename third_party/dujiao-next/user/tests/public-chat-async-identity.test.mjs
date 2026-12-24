@@ -4,6 +4,7 @@ import { stripTypeScriptTypes } from 'node:module'
 import test from 'node:test'
 import * as publicMessagesModule from '../src/utils/publicChatMessages.mjs'
 const {mergePublicChatMessages,validatePublicChatPage}=publicMessagesModule
+import { sha256PublicChatFile } from '../src/utils/publicChatFileHash.mjs'
 import { safePublicChatMediaURL } from '../src/utils/publicChatMediaURL.mjs'
 import { listPublicChatRetryWarnings, recordPublicChatRetryWarning, clearObservedPublicChatRetryWarnings, publicChatRetryWarningPrefix } from '../src/utils/publicChatRetryWarning.mjs'
 
@@ -32,7 +33,24 @@ function storage() {
 
 // Execute the actual component script with isolated Vue refs, synthetic auth,
 // simulated deferred media prep and a fake fetch. No external account or API.
-function fixture({ firstSession = true, secondSession = true, compress = async f => f, reply, pendingRows = [], sharedStorage } = {}) {
+class FixtureFileReader extends EventTarget {
+  readyState=0
+  result=null
+  readAsArrayBuffer(file) {
+    this.readyState=1
+    file.arrayBuffer().then(result=>{
+      if(this.readyState!==1)return
+      this.result=result;this.readyState=2;this.dispatchEvent(new Event('load'))
+    },()=>{
+      if(this.readyState!==1)return
+      this.readyState=2;this.dispatchEvent(new Event('error'))
+    })
+  }
+  abort(){this.readyState=2;this.dispatchEvent(new Event('abort'))}
+}
+const fixtureHash=(file,signal)=>sha256PublicChatFile(file,signal,{createReader:()=>new FixtureFileReader()})
+
+function fixture({ firstSession = true, secondSession = true, compress = async f => f, hash = fixtureHash, reply, pendingRows = [], sharedStorage } = {}) {
   const source = readFileSync(new URL('../src/components/CustomerChatOverlay.vue', import.meta.url), 'utf8')
   const script = source.split('<script setup lang="ts">')[1].split('</script>')[0]
     .replace(/^import .*$/gm, '')
@@ -60,6 +78,7 @@ function fixture({ firstSession = true, secondSession = true, compress = async f
     useRouter: () => ({}),
     useUserAuthStore: () => auth,
     compressImage: compress,
+    sha256PublicChatFile: hash,
     getVideoThumbnail: async () => null,
     publicChatSessionKey,
     safePublicChatMediaURL,
@@ -962,4 +981,54 @@ test('closing the buyer chat aborts the original media-preparation signal',async
  assert.deepEqual(f.calls,[])
  assert.deepEqual(f.allocated,[])
  assert.equal(f.sendingUpload.value,false)
+})
+
+
+test('source hashing failure never allocates a buyer upload request',async()=>{
+ const f=fixture({hash:async()=>{throw new DOMException('文件校验超时，本次文件尚未提交','TimeoutError')}})
+ const input={files:[new File(['fixture'],'fixture.png',{type:'image/png'})],value:'selected'}
+ await f.upload({target:input},'image')
+ assert.equal(f.sendingUpload.value,false)
+ assert.deepEqual(f.calls,[])
+ assert.deepEqual(f.allocated,[])
+ assert.match(f.status.value,/本次文件尚未提交/)
+})
+
+test('account replacement during source hash cancels the old upload before allocation',async()=>{
+ const entered=deferred()
+ let originalSignal
+ const f=fixture({hash:(file,signal)=>{
+  if(file.name==='old.png'){originalSignal=signal;entered.resolve();return hangUntilAborted(signal)}
+  return fixtureHash(file,signal)
+ }})
+ const old=f.upload({target:{files:[new File(['old'],'old.png',{type:'image/png'})],value:'old'}},'image')
+ await entered.promise
+ f.switchAccount()
+ await old
+ assert.equal(originalSignal.aborted,true)
+ assert.deepEqual(f.calls,[])
+ assert.deepEqual(f.allocated,[])
+ await f.upload({target:{files:[new File(['new'],'new.png',{type:'image/png'})],value:'new'}},'image')
+ assert.deepEqual(f.calls.filter(c=>c.action==='upload').map(c=>c.chat),['2'])
+ assert.equal(f.allocated.length,1)
+ assert.equal(f.allocated[0].payload.sourceFileHash,await fixtureHash(new Blob(['new'])))
+})
+
+test('closing while the source file read stalls promptly settles the upload',async()=>{
+ const readEntered=deferred(), readResult=deferred()
+ const file=new File(['fixture'],'fixture.png',{type:'image/png'})
+ file.arrayBuffer=()=>{readEntered.resolve();return readResult.promise}
+ const f=fixture()
+ const uploading=f.upload({target:{files:[file],value:'selected'}},'image')
+ await readEntered.promise
+ f.close()
+ try{
+  assert.equal(await Promise.race([uploading.then(()=>true),new Promise(resolve=>setImmediate(()=>resolve(false)))]),true,
+   'Closing must not wait for the stalled file read')
+  assert.deepEqual(f.calls,[])
+  assert.deepEqual(f.allocated,[])
+ }finally{
+  readResult.resolve(new TextEncoder().encode('fixture').buffer)
+  await uploading
+ }
 })

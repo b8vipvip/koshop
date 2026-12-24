@@ -159,6 +159,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useUserAuthStore } from '../stores/userAuth'
 import { compressImage, getVideoThumbnail } from '../utils/chatMedia'
+import { sha256PublicChatFile } from '../utils/publicChatFileHash.mjs'
 import { safePublicChatMediaURL } from '../utils/publicChatMediaURL.mjs'
 import { publicChatOrderRoute, publicChatProductRoute } from '../utils/publicChatCardRoute.mjs'
 import { publicChatSessionKey } from '../utils/publicChatSession.mjs'
@@ -574,11 +575,6 @@ const tool = (x: string) => {
   } else if (x === '商品' || x === '订单') { void openPicker(x === '商品' ? 'products' : 'orders') } else { soon() }
 }
 
-async function sha256File(file: Blob) {
-  const digest = await crypto.subtle.digest('SHA-256', await file.arrayBuffer())
-  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
-}
-
 const upload = async (e: Event, type: string) => {
   const el = e.target as HTMLInputElement
   const f = el.files?.[0]
@@ -604,7 +600,7 @@ const upload = async (e: Event, type: string) => {
     const uploadFile = type === 'image' ? await compressImage(f, preparationSignal) : f
     const thumbnail = type === 'video' ? await getVideoThumbnail(f, preparationSignal) : null
     if (!isCurrent()) return
-    const sourceFileHash = await sha256File(f)
+    const sourceFileHash = await sha256PublicChatFile(f, preparationSignal)
     if (!isCurrent()) return
     const currentPending = await pendingRequest('media', { type, sourceFileHash, fileName: f.name, size: f.size, lastModified: f.lastModified })
     if(!isCurrent())return

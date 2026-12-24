@@ -6,6 +6,7 @@ import {once} from 'node:events'
 import {createServer} from 'node:http'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
+import {createHash} from 'node:crypto'
 
 const candidates=[process.env.CHROME_BIN,'google-chrome','google-chrome-stable','chromium','chromium-browser'].filter(Boolean)
 const chrome=candidates.find(command=>spawnSync(command,['--version'],{encoding:'utf8',timeout:5000}).status===0)
@@ -66,8 +67,10 @@ async function connectCdp(url){
 test('actual Chromium tabs coordinate buyer pending allocation and clearing',{timeout:45000,skip:!chrome&&process.env.CI!=='true'?'No executable Chromium/Chrome in this local environment':false},async()=>{
  assert.ok(chrome,'Chrome is required for the CI browser regression')
  const source=await readFile(new URL('../src/utils/publicChatIdempotency.mjs',import.meta.url))
+ const fileHashSource=await readFile(new URL('../src/utils/publicChatFileHash.mjs',import.meta.url))
  const server=createServer((req,res)=>{
    if(req.url==='/pending.mjs'){res.writeHead(200,{'content-type':'text/javascript; charset=utf-8','cache-control':'no-store'});res.end(source)}
+   else if(req.url==='/file-hash.mjs'){res.writeHead(200,{'content-type':'text/javascript; charset=utf-8','cache-control':'no-store'});res.end(fileHashSource)}
    else if(req.url==='/'){res.writeHead(200,{'content-type':'text/html'});res.end('<!doctype html><title>Isolated KoShop pending-token fixture</title>')}
    else{res.writeHead(404);res.end()}
  })
@@ -105,6 +108,10 @@ test('actual Chromium tabs coordinate buyer pending allocation and clearing',{ti
      await tab.eval("import('/pending.mjs').then(module=>{window.pendingFixture=module;return true})")
    }
    const [a,b]=tabs
+   // Exercise the genuine native FileReader and WebCrypto in the same
+   // isolated secure localhost context, not only the synthetic reader.
+   const fileHash=await a.eval("(async()=>{const {sha256PublicChatFile}=await import('/file-hash.mjs');const file=new File([new Uint8Array([0,255,42,9])],'fixture.png');const c=new AbortController();const pending=sha256PublicChatFile(file,c.signal);c.abort();let aborted;try{await pending;aborted='completed'}catch(e){aborted=e.name}return {aborted,hash:await sha256PublicChatFile(file)}})()")
+   assert.deepEqual(fileHash,{aborted:'AbortError',hash:createHash('sha256').update(Buffer.from([0,255,42,9])).digest('hex')})
    for(const [mode,base] of [['concurrent',100],['second-batch',200]]){
      const opts='{indexedDB}'
      for(let i=0;i<15;i++){
