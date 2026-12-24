@@ -10,7 +10,10 @@ function koshopPublicIdentityIdFromResponse($httpCode, $raw) {
         return null;
     }
 
-    $data = json_decode($raw, true, 512, JSON_BIGINT_AS_STRING);
+    return koshopPublicIdentityIdFromDecoded(json_decode($raw, true, 512, JSON_BIGINT_AS_STRING));
+}
+
+function koshopPublicIdentityIdFromDecoded($data) {
     if (!is_array($data) || !array_key_exists('status_code', $data) || !in_array($data['status_code'], array(0, '0'), true)) {
         return null;
     }
@@ -24,23 +27,54 @@ function koshopPublicIdentityIdFromResponse($httpCode, $raw) {
     return $id!==null&&$id!==''?$id:null;
 }
 
+/** Verified identity, definitive denial or temporary verification failure.
+ * An authenticated request must never become a credential-free guest merely
+ * because its account provider is unavailable or sends a malformed response.
+ */
+function koshopPublicRequireVerifiedIdentityResponse($response) {
+    $status=is_array($response)?($response['status']??null):null;
+    $raw=is_array($response)?($response['raw']??null):null;
+    if(in_array($status,array(401,403),true))
+        throw new KoshopPublicIdempotencyException($status,'无法确认登录身份，请检查登录状态后重试。');
+    if(is_int($status)&&$status>=200&&$status<300&&is_string($raw)){
+        $data=json_decode($raw,true,512,JSON_BIGINT_AS_STRING);
+        $business=is_array($data)&&!array_is_list($data)?($data['status_code']??null):null;
+        if(in_array($business,array(401,'401',403,'403'),true))
+            throw new KoshopPublicIdempotencyException((int)$business,'无法确认登录身份，请检查登录状态后重试。');
+        $id=koshopPublicIdentityIdFromDecoded($data);
+        if($id!==null)return array('id'=>$id);
+    }
+    throw new KoshopPublicIdempotencyException(503,'登录身份校验暂不可用，请稍后重试。');
+}
+
+// Empty HTTP optional whitespace denotes no credential. Control bytes
+// never become an empty guest credential and never enter an upstream header.
+function koshopPublicBuyerBearer($authorization) {
+    if ($authorization===null) return '';
+    if (!is_string($authorization)) return null;
+    $value=trim($authorization," \t");
+    if ($value==='') return '';
+    if (!preg_match('/^Bearer[ \t]+([\x21-\x7e]+)$/D',$value,$match)) return null;
+    return 'Bearer '.$match[1];
+}
+
 function koshopVerifyBuyerIdentity($authorization = null) {
     if ($authorization === null) {
         $authorization = $_SERVER['HTTP_AUTHORIZATION'] ?? '';
     }
-    if (!is_string($authorization) || !preg_match('/^Bearer\s+([^\s]+)$/', trim($authorization))) {
-        return null;
+    $header=koshopPublicBuyerBearer($authorization);
+    if ($header==='') return null;
+    if ($header===null) {
+        throw new KoshopPublicIdempotencyException(401,'无法确认登录身份，请检查登录状态后重试。');
     }
 
     $base = rtrim((string)getenv('DUJIAO_API_BASE'), '/');
     if ($base === '' || !function_exists('curl_init')) {
-        return null;
+        return koshopPublicRequireVerifiedIdentityResponse(null);
     }
 
-    $response=koshopPublicFetchDujiaoResponse($base . '/api/v1/me',trim($authorization),5,KOSHOP_PUBLIC_PROFILE_RESPONSE_MAX_BYTES);
-    if ($response===null) return null;
-    $id = koshopPublicIdentityIdFromResponse($response['status'], $response['raw']);
-    return $id === null ? null : array('id' => $id);
+    $response=koshopPublicFetchDujiaoResponse($base . '/api/v1/me',$header,5,KOSHOP_PUBLIC_PROFILE_RESPONSE_MAX_BYTES,true);
+    return koshopPublicRequireVerifiedIdentityResponse($response);
 }
 
 /**
@@ -167,8 +201,9 @@ function koshopPublicBindOrderIdentity(PDO $db, $chat, $sessionHash, $identity, 
  * fails (including an unavailable identity service).
  */
 function koshopPublicStartIdentityStatus($authorization, $identity) {
-    if ($authorization === null || (is_string($authorization) && trim($authorization) === '')) return 200;
-    if (!is_string($authorization) || !preg_match('/^Bearer\s+([^\s]+)$/', trim($authorization))) return 401;
+    $header=koshopPublicBuyerBearer($authorization);
+    if ($header==='') return 200;
+    if ($header===null) return 401;
     $id=koshopPublicCanonicalIdentity(is_array($identity)?($identity['id']??null):null);
     return $id!==null&&$id!==''?200:503;
 }

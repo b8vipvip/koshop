@@ -23,6 +23,8 @@ switch ($_SERVER['REQUEST_URI']) {
     case '/exact': echo str_repeat('a',32); break;
     case '/oversized': echo str_repeat('a',33); break;
     case '/truncated': header('Content-Length: 64'); echo 'partial'; break;
+    case '/denied-401': http_response_code(401); header('Content-Length: 64'); echo 'partial'; break;
+    case '/denied-403': http_response_code(403); header('Content-Length: 64'); echo 'partial'; break;
     case '/redirect': header('Location: /exact',true,302); echo 'redirect'; break;
     case '/error': http_response_code(503); echo 'unavailable'; break;
     default: echo 'ready';
@@ -53,6 +55,13 @@ try {
     expect($exact===array('status'=>200,'raw'=>str_repeat('a',32)),'complete exact budget');
     expect($get('/oversized')===null,'oversized response rejected entirely');
     expect($get('/truncated')===null,'truncated transfer cannot authenticate');
+    foreach([401,403] as $status){
+        expect($get('/denied-'.$status)===null,'Generic response helper must still require a complete transfer');
+        $denial=koshopPublicFetchDujiaoResponse('http://'.$address.'/denied-'.$status,'Bearer synthetic',3,32,true);
+        expect($denial===array('status'=>$status,'raw'=>''),'Identity opt-in retains only definitive denial, never partial body');
+    }
+    expect(koshopPublicFetchDujiaoResponse('http://'.$address.'/truncated','Bearer synthetic',3,32,true)===null,'Truncated successful response is unavailable even for identity');
+
     expect($get('/redirect')===array('status'=>302,'raw'=>'redirect'),'redirect not followed');
     expect($get('/error')===array('status'=>503,'raw'=>'unavailable'),'business parser receives original HTTP status');
     expect($get('/exact')===$exact,'success after overflow/truncation');
