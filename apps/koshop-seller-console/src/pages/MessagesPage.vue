@@ -152,8 +152,10 @@ function scheduleSearch() {
   loading.value = false
   resetPagination()
   searchTimer = window.setTimeout(() => {
-    searchTimer = undefined
-    if (version === searchVersion) void load(false)
+    if (version === searchVersion) {
+      searchTimer = undefined
+      void load(false)
+    }
   }, 180)
 }
 
