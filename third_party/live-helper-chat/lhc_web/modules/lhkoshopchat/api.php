@@ -866,6 +866,11 @@ try {
     }
 
     if ($action === 'read') {
+        // Reading a URL must not accept the chat or mark messages as read.
+        if (($_SERVER['REQUEST_METHOD'] ?? 'GET') !== 'POST') {
+            header('Allow: POST');
+            out(array('ok' => false, 'message' => '标记已读仅支持 POST'), 405);
+        }
         koshopAutoAcceptChat($c, koshopOperatorDisplayName($operatorId), $operatorId);
 
         try {
