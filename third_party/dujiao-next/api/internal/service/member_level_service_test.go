@@ -301,3 +301,7 @@ func (r *concurrentUserRepository) ChangeEmailIfCurrent(id uint, tokenVersion ui
 func (r *concurrentUserRepository) NormalizeVirtualEmailIfCurrent(id uint, tokenVersion uint64, email string, at time.Time) (bool, error) {
 	return r.base.NormalizeVirtualEmailIfCurrent(id, tokenVersion, email, at)
 }
+
+func (r *concurrentUserRepository) UpdateAdminUserIfCurrent(id uint, version uint64, email, status string, patch repository.AdminUserPatch, at time.Time) (bool, error) {
+	return r.base.UpdateAdminUserIfCurrent(id, version, email, status, patch, at)
+}
