@@ -2,6 +2,7 @@ package repository
 
 import (
 	"errors"
+	"time"
 
 	"github.com/dujiao-next/internal/models"
 
@@ -105,11 +106,35 @@ func (r *GormMemberLevelRepository) ListAllActive() ([]models.MemberLevel, error
 }
 
 func (r *GormMemberLevelRepository) Create(level *models.MemberLevel) error {
-	return r.db.Create(level).Error
+	if level == nil { return errors.New("member level required") }
+	return r.db.Transaction(func(tx *gorm.DB) error {
+		if level.IsDefault {
+			if err := r.WithTx(tx).ClearDefault(0); err != nil { return err }
+		}
+		return tx.Create(level).Error
+	})
 }
 
 func (r *GormMemberLevelRepository) Update(level *models.MemberLevel) error {
-	return r.db.Save(level).Error
+	if level == nil || level.ID == 0 { return gorm.ErrRecordNotFound }
+	now := time.Now()
+	err := r.db.Transaction(func(tx *gorm.DB) error {
+		if level.IsDefault {
+			if err := r.WithTx(tx).ClearDefault(level.ID); err != nil { return err }
+		}
+		// Do not use Save: its zero-row fallback can recreate a deleted level.
+		result := tx.Model(&models.MemberLevel{}).Where("id = ?", level.ID).Updates(map[string]interface{}{
+			"name_json": level.NameJSON, "slug": level.Slug, "icon": level.Icon,
+			"discount_rate": level.DiscountRate, "recharge_threshold": level.RechargeThreshold,
+			"spend_threshold": level.SpendThreshold, "is_default": level.IsDefault,
+			"sort_order": level.SortOrder, "is_active": level.IsActive, "updated_at": now,
+		})
+		if result.Error != nil { return result.Error }
+		if result.RowsAffected != 1 { return gorm.ErrRecordNotFound }
+		return nil
+	})
+	if err == nil { level.UpdatedAt = now }
+	return err
 }
 
 func (r *GormMemberLevelRepository) Delete(id uint) error {
