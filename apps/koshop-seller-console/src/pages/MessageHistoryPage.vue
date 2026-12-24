@@ -25,7 +25,9 @@
       </select>
     </div>
 
-    <p v-if="tip" class="toast">{{ tip }}</p>
+    <p v-if="tip" class="toast">{{ tip }}
+      <button v-if="!items.length && !loading" type="button" @click="resetAndLoad">重新加载</button>
+    </p>
     <div v-if="loading && !items.length" class="empty">正在加载历史会话…</div>
     <ConversationList v-if="items.length" :items="items" read-only />
     <div v-if="hasMore" class="load-more">
@@ -88,14 +90,34 @@ async function load(reset = true) {
   const beforeId = reset ? 0 : nextBeforeId.value
   if (beforeId > 0) query.set('before_id', String(beforeId))
 
+  let timedOut = false
+  let onAbort: () => void
+  const interrupted = new Promise<never>((_, reject) => {
+    onAbort = () => reject(new DOMException('历史会话请求已取消', 'AbortError'))
+    controller.signal.addEventListener('abort', onAbort, { once: true })
+  })
+  const deadline = window.setTimeout(() => {
+    timedOut = true
+    controller.abort()
+  }, 15000)
+
   try {
-    const response = await fetch('/api/koshop-seller/messages/conversations?' + query, {
-      signal: controller.signal,
-    })
-    const data = await response.json().catch(() => ({}))
+    const work = (async () => {
+      const response = await fetch('/api/koshop-seller/messages/conversations?' + query, {
+        signal: controller.signal,
+      })
+      // Authorization denial is known from the status. Do not keep old
+      // private rows visible while a denial response body is stalled.
+      const denied = !response.ok && [401, 403, 404].includes(response.status)
+      return { response, denied, data: denied ? {} : await response.json().catch(() => ({})) }
+    })()
+    const { response, denied, data } = await Promise.race([work, interrupted])
     if (controller.signal.aborted || active !== controller) return
+    if (denied) {
+      clearHistoryView()
+      throw new Error('历史会话授权已变更，请重新加载。')
+    }
     if (!response.ok || !data.ok) {
-      if (response.status === 401 || response.status === 403) clearHistoryView()
       throw new Error(data.message || '历史会话加载失败')
     }
     const verified = validateHistoryPage(data, beforeId)
@@ -109,8 +131,12 @@ async function load(reset = true) {
     nextBeforeId.value = verified.nextBeforeId
     tip.value = ''
   } catch (error: any) {
-    if (error?.name !== 'AbortError' && active === controller) tip.value = error.message || '历史会话加载失败'
+    if (active === controller && (timedOut || error?.name !== 'AbortError')) {
+      tip.value = timedOut ? '历史会话加载超时，请重试' : (error.message || '历史会话加载失败')
+    }
   } finally {
+    clearTimeout(deadline)
+    controller.signal.removeEventListener('abort', onAbort!)
     if (active === controller) {
       active = undefined
       loading.value = false

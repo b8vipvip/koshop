@@ -69,3 +69,81 @@ test('actual history page clears old search cursor and retries malformed continu
   assert.deepEqual(state.items.value,[])
   assert.equal(state.nextBeforeId.value,0)
 })
+
+function historyRouteFixture(){
+ const page=readFileSync(new URL('../src/pages/MessageHistoryPage.vue',import.meta.url),'utf8')
+ const script=page.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)[1].split('\n').filter(line=>!line.startsWith('import ')).join('\n')
+ const {outputText}=ts.transpileModule(script+'\nreturn {load,loadMore,scheduleSearch,keyword,items,hasMore,nextBeforeId,loading,loadingMore,tip}',{compilerOptions:{target:ts.ScriptTarget.ES2022}})
+ const calls=[],timers=new Map();let sequence=0
+ const fetch=(url,options)=>new Promise(resolve=>calls.push({url,signal:options.signal,resolve}))
+ const instantiate=new Function('ref','onMounted','onBeforeUnmount','mergeHistoryConversations','validateHistoryPage','fetch','window','clearTimeout',outputText)
+ const state=instantiate(value=>({value}),()=>{},()=>{},mergeHistoryConversations,validateHistoryPage,fetch,
+  {setTimeout:(callback,ms)=>{timers.set(++sequence,{callback,ms});return sequence}},id=>timers.delete(id))
+ return {state,calls,timers}
+}
+const flush=()=>new Promise(resolve=>setImmediate(resolve))
+async function seedHistory(f){
+ const p=f.state.load()
+ f.calls[0].resolve({ok:true,status:200,json:async()=>historyPage([100,99],98)})
+ await p
+}
+test('history confirmed read denial clears loaded details before a denied body can hang',async()=>{
+ const f=historyRouteFixture();await seedHistory(f)
+ const p=f.state.load(false)
+ let readBody=false
+ f.calls[1].resolve({ok:false,status:403,json:()=>{readBody=true;return new Promise(()=>{})}})
+ await flush()
+ assert.deepEqual(f.state.items.value,[])
+ assert.equal(f.state.nextBeforeId.value,0)
+ assert.equal(f.state.loadingMore.value,false)
+ assert.equal(readBody,false,'Definitive authority status must not depend on a response body')
+ await p
+})
+test('history fetch and response body deadline releases retry slot without losing existing cursor',async()=>{
+ for(const stage of ['fetch','body']){
+  const f=historyRouteFixture();await seedHistory(f)
+  const p=f.state.load(false)
+  if(stage==='body')f.calls[1].resolve({ok:true,status:200,json:()=>new Promise(()=>{})})
+  await flush()
+  const deadline=[...f.timers.values()].find(x=>x.ms>=10000)
+  assert.ok(deadline,'Each history load needs a bounded deadline including body')
+  deadline.callback()
+  await p
+  assert.equal(f.calls[1].signal.aborted,true)
+  assert.equal(f.state.loadingMore.value,false)
+  assert.deepEqual(f.state.items.value.map(x=>x.id),[100,99])
+  assert.equal(f.state.nextBeforeId.value,98)
+  assert.match(f.state.tip.value,/超时/)
+  const retry=f.state.load(false)
+  assert.match(f.calls[2].url,/before_id=98/)
+  f.calls[2].resolve({ok:true,status:200,json:async()=>historyPage([97],97,false)})
+  await retry
+  assert.deepEqual(f.state.items.value.map(x=>x.id),[100,99,97])
+  assert.equal(f.timers.size,0)
+ }
+})
+test('history stale denial after search cannot clear newly authorized results',async()=>{
+ const f=historyRouteFixture();await seedHistory(f)
+ const old=f.state.load(false)
+ f.state.keyword.value='new filter';f.state.scheduleSearch()
+ const search=[...f.timers.values()].find(x=>x.ms===180)
+ search.callback()
+ f.calls[2].resolve({ok:true,status:200,json:async()=>historyPage([50],50,false)})
+ await flush()
+ assert.equal(f.calls[1].signal.aborted,true)
+ f.calls[1].resolve({ok:false,status:403,json:async()=>({ok:false})});await old
+ assert.deepEqual(f.state.items.value.map(x=>x.id),[50])
+ assert.equal(f.state.nextBeforeId.value,50)
+ assert.equal(f.state.tip.value,'')
+})
+test('history temporary availability error keeps the last authorized page and cursor',async()=>{
+ const f=historyRouteFixture();await seedHistory(f)
+ const p=f.state.load(false)
+ f.calls[1].resolve({ok:false,status:503,json:async()=>({ok:false,message:'暂不可用'})});await p
+ assert.deepEqual(f.state.items.value.map(x=>x.id),[100,99])
+ assert.equal(f.state.nextBeforeId.value,98)
+ assert.equal(f.state.hasMore.value,true)
+ assert.equal(f.state.loadingMore.value,false)
+ assert.equal(f.timers.size,0)
+ assert.equal(f.state.tip.value,'暂不可用')
+})
