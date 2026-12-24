@@ -233,6 +233,25 @@ function koshopRequireIdempotencyKey($value) {
     return $key;
 }
 
+
+
+/** Accept only canonical positive database message IDs without coercion. */
+function koshopSellerLedgerMessageId($value) {
+    if (is_int($value)) return $value > 0 ? (string)$value : null;
+    if (!is_string($value) || !preg_match('/^[1-9][0-9]*$/D',$value)) return null;
+    $max=(string)PHP_INT_MAX;
+    return strlen($value)>strlen($max)||(strlen($value)===strlen($max)&&strcmp($value,$max)>0) ? null : $value;
+}
+function koshopSellerLedgerResponseId($response) {
+    if (!is_array($response) || ($response['ok']??null)!==true || !is_array($response['message']??null)) return null;
+    return koshopSellerLedgerMessageId($response['message']['id']??null);
+}
+function koshopSellerLedgerStoredResponse($record) {
+    $response=json_decode($record['response_json'],true,512,JSON_BIGINT_AS_STRING);
+    $expected=koshopSellerLedgerMessageId($record['message_id']??null);
+    if ($expected===null || koshopSellerLedgerResponseId($response)!==$expected) return null;
+    return $response;
+}
 function koshopGetSellerReplyStatus($chatId, $kind, $requestId, $operatorId = null) {
     if (!in_array((string)$kind, array('text', 'media', 'card'), true)) {
         throw new KoshopIdempotencyException(400, '发送类型无效。');
@@ -279,8 +298,8 @@ function koshopGetSellerReplyStatus($chatId, $kind, $requestId, $operatorId = nu
     if (!is_string($record['response_json']) || $record['response_json'] === '') {
         return array('status' => 'processing');
     }
-    $response = json_decode($record['response_json'], true);
-    if (!is_array($response) || empty($response['ok']) || empty($response['message']['id'])) {
+    $response = koshopSellerLedgerStoredResponse($record);
+    if ($response === null) {
         throw new RuntimeException('Stored seller message idempotency response is invalid');
     }
     return array('status' => 'committed', 'message' => $response['message']);
@@ -372,8 +391,8 @@ function koshopExecuteIdempotentSellerReply($chatId, $kind, $requestId, $payload
             if (!is_string($existing['response_json']) || $existing['response_json'] === '') {
                 throw new KoshopIdempotencyException(409, '相同发送请求仍在处理中，请刷新会话后确认发送结果。');
             }
-            $cached = json_decode($existing['response_json'], true);
-            if (!is_array($cached) || empty($cached['ok']) || empty($cached['message']['id'])) {
+            $cached = koshopSellerLedgerStoredResponse($existing);
+            if ($cached === null) {
                 throw new RuntimeException('Stored seller message idempotency response is invalid');
             }
             $db->commit();
@@ -382,13 +401,14 @@ function koshopExecuteIdempotentSellerReply($chatId, $kind, $requestId, $payload
         }
 
         $response = $createResponse();
-        if (!is_array($response) || empty($response['ok']) || empty($response['message']['id'])) {
+        $messageId = koshopSellerLedgerResponseId($response);
+        if ($messageId === null) {
             throw new RuntimeException('Seller message creation did not return a persisted message');
         }
 
         $responseJson = json_encode($response, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
         $update = $db->prepare('UPDATE lh_koshop_message_idempotency SET message_id = ?, response_json = ?, updated_at = ? WHERE chat_id = ? AND action = ? AND request_id = ?');
-        $update->execute(array((int)$response['message']['id'], $responseJson, time(), (int)$chatId, (string)$kind, (string)$requestId));
+        $update->execute(array((int)$messageId, $responseJson, time(), (int)$chatId, (string)$kind, (string)$requestId));
         if ($update->rowCount() !== 1) {
             throw new RuntimeException('Could not persist seller message idempotency response');
         }
