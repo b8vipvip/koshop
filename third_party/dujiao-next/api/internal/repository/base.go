@@ -1,6 +1,6 @@
 package repository
 
-import "gorm.io/gorm"
+import ("database/sql";"gorm.io/gorm")
 
 // BaseRepository 提供可嵌入的通用仓库方法。
 type BaseRepository struct {
@@ -13,4 +13,9 @@ func (b *BaseRepository) Transaction(fn func(tx *gorm.DB) error) error {
 		return nil
 	}
 	return b.db.Transaction(fn)
+}
+
+func (b *BaseRepository) TransactionSerializable(fn func(tx *gorm.DB)error)error{
+    if fn==nil{return nil}
+    return b.db.Transaction(fn,&sql.TxOptions{Isolation:sql.LevelSerializable})
 }

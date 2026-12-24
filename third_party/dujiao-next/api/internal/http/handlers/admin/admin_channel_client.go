@@ -88,6 +88,7 @@ func (h *Handler) UpdateChannelClientStatus(c *gin.Context) {
 			shared.RespondError(c, response.CodeNotFound, "error.not_found", nil)
 			return
 		}
+		if errors.Is(err,service.ErrChannelClientConflict){shared.RespondError(c,409,"error.channel_client_update_failed",nil);return}
 		shared.RespondError(c, response.CodeInternal, "error.channel_client_update_failed", err)
 		return
 	}
@@ -122,6 +123,7 @@ func (h *Handler) UpdateChannelClient(c *gin.Context) {
 			shared.RespondError(c, response.CodeNotFound, "error.not_found", nil)
 			return
 		}
+		if errors.Is(err,service.ErrChannelClientConflict){shared.RespondError(c,409,"error.channel_client_update_failed",nil);return}
 		shared.RespondError(c, response.CodeInternal, "error.channel_client_update_failed", err)
 		return
 	}
@@ -143,6 +145,7 @@ func (h *Handler) ResetChannelClientSecret(c *gin.Context) {
 			shared.RespondError(c, response.CodeNotFound, "error.not_found", nil)
 			return
 		}
+		if errors.Is(err,service.ErrChannelClientConflict){shared.RespondError(c,409,"error.channel_client_reset_secret_failed",nil);return}
 		shared.RespondError(c, response.CodeInternal, "error.channel_client_reset_secret_failed", err)
 		return
 	}
@@ -163,6 +166,7 @@ func (h *Handler) DeleteChannelClient(c *gin.Context) {
 			shared.RespondError(c, response.CodeNotFound, "error.not_found", nil)
 			return
 		}
+		if errors.Is(err,service.ErrChannelClientConflict){shared.RespondError(c,409,"error.channel_client_delete_failed",nil);return}
 		shared.RespondError(c, response.CodeInternal, "error.channel_client_delete_failed", err)
 		return
 	}
