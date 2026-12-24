@@ -50,7 +50,7 @@
     <template v-else>
       <section v-if="kind==='finance'" class="core summary">
         <article><span>今日收入</span><b>{{summaryMoney(summary.todayIncome)}}</b></article>
-        <article><span>当前页支付流水金额</span><b>{{summaryMoney(summary.totalIncome)}}</b></article>
+        <article><span>当前页支付流水金额</span><b>{{financePageMoney(summary)}}</b></article>
         <article><span>退款统计</span><b>{{summaryMoney(summary.refundAmount)}}</b></article>
       </section>
 
@@ -64,7 +64,7 @@
             <small>{{recordSub(x)}}</small>
           </div>
           <div>
-            <b>¥{{x.price || x.payAmount || x.amount || '0.00'}}</b>
+            <b>{{kind==='finance'?financeRecordMoney(x):'¥'+(x.price || x.payAmount || x.amount || '0.00')}}</b>
             <span>{{x.statusText}}</span>
             <small>{{x.createdAt}}</small>
           </div>
@@ -158,10 +158,32 @@ const detailRows=computed(()=>{
     .filter(x=>x.value!==''&&x.value!==undefined&&x.value!==null)
 })
 
-function summaryMoney(value:any){
-  if(typeof value!=='number'&&!(typeof value==='string'&&/^-?\d+(?:\.\d+)?$/.test(value.trim())))return '—'
-  const amount=Number(value)
-  return Number.isFinite(amount)?'¥'+amount.toFixed(2):'—'
+function summaryMoney(value:any,currency='CNY'){
+  if(typeof value==='number'){
+    if(!Number.isFinite(value)||!Number.isSafeInteger(Math.round(value*100)))return '—'
+    const fixed=value.toFixed(2)
+    if(Number(fixed)!==value)return '—'
+    value=fixed
+  }
+  if(typeof value!=='string')return '—'
+  const match=/^(-?)(\d{1,40})(?:\.(\d{1,2}))?$/.exec(value.trim())
+  if(!match)return '—'
+  const amount=match[1]+match[2].replace(/^0+(?=\d)/,'')+'.'+(match[3]??'').padEnd(2,'0')
+  const prefix=currency==='CNY'?'¥':/^[A-Z][A-Z0-9]{2,7}$/.test(currency)?currency+' ':''
+  return prefix+amount
+}
+function financeRecordMoney(record:any){
+  const currency=typeof record?.currency==='string'&&/^[A-Z][A-Z0-9]{2,7}$/.test(record.currency)?record.currency:''
+  const amount=summaryMoney(record?.amount,currency)
+  return amount==='—'||currency?amount:amount+'（币种未知）'
+}
+function financePageMoney(data:any){
+  if(Array.isArray(data?.totalIncomeByCurrency)&&data.totalIncomeByCurrency.length){
+    const values=data.totalIncomeByCurrency.map((row:any)=>financeRecordMoney(row))
+    return values.some((v:string)=>v==='—'||v.includes('币种未知'))?'—':values.join(' / ')
+  }
+  if(Array.isArray(data?.totalIncomeByCurrency)&&data.totalIncomeByCurrency.length===0&&data.totalIncome==='0.00')return '0.00'
+  return financeRecordMoney({amount:data?.totalIncome,currency:data?.totalIncomeCurrency})
 }
 
 function formatValue(v:any){

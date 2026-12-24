@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { normalizeDashboard, normalizePagination, normalizeProduct, safeSettings, listOf, normalizeVerifiedSellerPage } from '../server/dujiao-adapter.mjs'
+import * as adapter from '../server/dujiao-adapter.mjs'
+const { normalizeDashboard, normalizePagination, normalizeProduct, safeSettings, listOf, normalizeVerifiedSellerPage, normalizeFinanceItem, summarizeFinancePage }=adapter
 
 test('dashboard adapter preserves real zero and marks absent metrics unavailable', () => {
   const data = normalizeDashboard({ today_revenue: 0, today_orders: '0', low_stock_products: 0 })
@@ -109,4 +110,32 @@ test('malformed native pagination cannot fall back to false zero or unrelated ne
   {data:[{id:1}],pagination:{page:2,page_size:20,total:0}},
   {data:[{id:1}],pagination:{page:2,page_size:20,total:20}}
  ])assert.throws(()=>normalizeVerifiedSellerPage(raw,listOf(raw).length),e=>e.status===502)
+})
+
+test('native payment decimal values remain exact without pretending missing amounts are zero',()=>{
+ const raw={id:1,amount:'999999999999999999.99',currency:'CNY'}
+ assert.equal(normalizeFinanceItem(raw).amount,'999999999999999999.99')
+ assert.equal(normalizeFinanceItem({id:2,amount:'0',currency:'usd'}).amount,'0.00')
+ for(const amount of [null,false,[],{},undefined,' ','1.001','not money']){
+  const item=normalizeFinanceItem({...raw,amount,pay_amount:'20.00'})
+  assert.equal(item.amount,null)
+  assert.equal(summarizeFinancePage([item]).totalIncome,null)
+  assert.equal(summarizeFinancePage([item]).totalIncomeByCurrency,null)
+ }
+})
+test('payment page totals use exact integer cents and do not mix currencies',()=>{
+ const rows=[
+  {id:1,amount:'999999999999999999.99',currency:'CNY'},
+  {id:2,amount:'0.01',currency:'CNY'},
+  {id:3,amount:'-0.01',currency:'USD'},
+  {id:4,amount:'0.03',currency:'USD'},
+  {id:5,amount:'1.00',currency:'USDT'}
+ ].map(normalizeFinanceItem)
+ const data=summarizeFinancePage(rows)
+ assert.equal(data.totalIncome,null)
+ assert.deepEqual(data.totalIncomeByCurrency,[{currency:'CNY',amount:'1000000000000000000.00'},{currency:'USD',amount:'0.02'},{currency:'USDT',amount:'1.00'}])
+ assert.equal(summarizeFinancePage(rows.slice(0,2)).totalIncome,'1000000000000000000.00')
+ assert.equal(summarizeFinancePage(rows.slice(0,2)).totalIncomeCurrency,'CNY')
+ assert.equal(summarizeFinancePage([]).totalIncome,'0.00')
+ assert.equal(summarizeFinancePage([normalizeFinanceItem({amount:'3.00'})]).totalIncome,null)
 })

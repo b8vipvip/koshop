@@ -221,14 +221,57 @@ export function normalizeOrder(x={}){
   }
 }
 
+// Native Go Money is decimal(20,2), serialized as a decimal string.
+// Use integer cents for exact payment summaries; never coerce absent amounts
+// or sum across different currencies.
+function financeCents(value){
+  if(typeof value==='number'){
+    if(!Number.isFinite(value)||!Number.isSafeInteger(Math.round(value*100)))return null
+    const fixed=value.toFixed(2)
+    if(Number(fixed)!==value)return null
+    value=fixed
+  }
+  if(typeof value!=='string')return null
+  const match=/^(-?)(\d{1,18})(?:\.(\d{1,2}))?$/.exec(value.trim())
+  if(!match)return null
+  const cents=BigInt(match[2])*100n+BigInt((match[3]??'').padEnd(2,'0'))
+  return match[1]==='-'?-cents:cents
+}
+function formatFinanceCents(cents){
+  const absolute=cents<0n?-cents:cents
+  return (cents<0n?'-':'')+String(absolute/100n)+'.'+String(absolute%100n).padStart(2,'0')
+}
+function financeCurrency(value){
+  const x=typeof value==='string'?value.trim().toUpperCase():''
+  return /^[A-Z][A-Z0-9]{2,7}$/.test(x)?x:null
+}
+function financeAmountField(x){
+  for(const key of ['amount','pay_amount','total_amount'])if(Object.hasOwn(x,key))return x[key]
+}
+export function summarizeFinancePage(items){
+  const totals=new Map()
+  const unavailable={todayIncome:null,totalIncome:null,totalIncomeCurrency:null,totalIncomeByCurrency:null,refundAmount:null}
+  for(const item of items){
+    const cents=financeCents(item?.amount)
+    const currency=financeCurrency(item?.currency)
+    if(cents===null||currency===null)return unavailable
+    totals.set(currency,(totals.get(currency)??0n)+cents)
+  }
+  const groups=[...totals].sort(([a],[b])=>a.localeCompare(b)).map(([currency,cents])=>({currency,amount:formatFinanceCents(cents)}))
+  return {...unavailable,totalIncomeByCurrency:groups,
+    totalIncome:groups.length===0?'0.00':groups.length===1?groups[0].amount:null,
+    totalIncomeCurrency:groups.length===1?groups[0].currency:null}
+}
 export function normalizeFinanceItem(x={}){
+  const cents=financeCents(financeAmountField(x))
   const ok=['success','paid','completed'].includes(String(pick(x,'status','payment_status')).toLowerCase())
   return {
     id:pick(x,'id','ID'),
     orderNo:pick(x,'order_no','order_sn','trade_no')||x.order?.order_no||'',
     type:'payment',
     typeText:'支付',
-    amount:money(pick(x,'amount','pay_amount','total_amount')),
+    amount:cents===null?null:formatFinanceCents(cents),
+    currency:financeCurrency(x.currency),
     channel:pick(x,'channel_name','channel','payment_method')||x.channel?.name||'',
     status:ok?'success':String(x.status||'pending'),
     statusText:ok?'成功':(x.status||'处理中'),
