@@ -334,7 +334,7 @@ const request = async (action: string, options: RequestInit = {}) => {
       error.status = r.status
       throw error
     }
-    const operation = action.split('?', 1)[0]
+    const operation = action.split('?', 1)[0] ?? ''
     if ((['send', 'upload', 'send-card'].includes(operation) || (operation === 'send-status' && data.status === 'committed'))
       && !isCommittedBuyerMessage(data.message)) {
       const error: any = new Error('发送结果尚未确认，请稍后重试')
