@@ -466,3 +466,51 @@ foreach(['execute-false','fetch-error','prepare-false'] as $fault){
 $statusDb->fault='';
 publicIdempotencyCheck(koshopPublicIdempotencyStatus($statusDb,7,'text',$statusKey,'fixture-current-hash')['status']==='not_found','Verified missing buyer status remains distinct');
 echo "PASS buyer status and card preflight prepare/execute/fetch failure unavailable.\n";
+
+class BuyerAuthorizationFaultDb extends PDO{
+    public string $fault='';
+    public function __construct($dsn='sqlite::memory:',$username=null,$password=null){
+        parent::__construct($dsn,$username,$password,[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]);
+        $this->setAttribute(PDO::ATTR_STATEMENT_CLASS,[BuyerAuthorizationFaultStatement::class,[$this]]);
+    }
+    public function prepare(string $query,array $options=[]):PDOStatement|false{
+        if($this->fault==='prepare-false'&&str_starts_with($query,'SELECT * FROM lh_chat WHERE id'))return false;
+        return parent::prepare($query,$options);
+    }
+}
+class BuyerAuthorizationFaultStatement extends PDOStatement{
+    protected function __construct(private BuyerAuthorizationFaultDb $db){}
+    private function authQuery():bool{return str_starts_with($this->queryString,'SELECT * FROM lh_chat WHERE id');}
+    public function execute(?array $params=null):bool{
+        if($this->db->fault==='execute-false'&&$this->authQuery())return false;
+        return parent::execute($params);
+    }
+    public function fetch(int $mode=PDO::FETCH_DEFAULT,int $cursorOrientation=PDO::FETCH_ORI_NEXT,int $cursorOffset=0):mixed{
+        if($this->db->fault==='fetch-error'&&$this->authQuery())return false;
+        return parent::fetch($mode,$cursorOrientation,$cursorOffset);
+    }
+    
+    public function errorCode():?string{
+        if(($this->db->fault==='fetch-error'&&$this->authQuery()))return 'HY000';
+        return parent::errorCode();
+    }
+}
+
+function verifyBuyerAuthorizationFault(BuyerAuthorizationFaultDb $authDb){
+$driver=$authDb->getAttribute(PDO::ATTR_DRIVER_NAME);
+$authDb->exec('CREATE TEMPORARY TABLE lh_chat(id INTEGER PRIMARY KEY, hash VARCHAR(40), chat_variables TEXT)'.($driver==='mysql'?' ENGINE=InnoDB':''));
+$authDb->exec("INSERT INTO lh_chat VALUES(7,'fixture-current-auth','{}')");
+foreach(['execute-false','fetch-error','prepare-false'] as $fault){
+    $chat=new class{public int $id=7;public bool $refreshed=false;public function setState(array $row){$this->refreshed=true;}};
+    $authDb->fault=$fault;$authDb->beginTransaction();
+    try{koshopPublicReplyAuthorizer($chat,'fixture-current-auth')($authDb);throw new RuntimeException('Unverified buyer authorization granted');}
+    catch(KoshopPublicIdempotencyException $e){publicIdempotencyCheck($e->httpStatus===503&&!$chat->refreshed,'Storage failure must not be misreported as invalid buyer hash or permit send');}
+    finally{$authDb->rollBack();}
+}
+$authDb->fault='';$authDb->beginTransaction();
+try{koshopPublicReplyAuthorizer($chat,'fixture-current-auth')($authDb);publicIdempotencyCheck($chat->refreshed,'Current authorized retry succeeds');}
+finally{$authDb->rollBack();}
+echo 'PASS buyer authorization storage failure remains unavailable rather than invalid session ('.$driver.").\n";
+}
+verifyBuyerAuthorizationFault(new BuyerAuthorizationFaultDb());
+if(getenv('KOSHOP_TEST_BUYER_READ_MYSQL')==='1')verifyBuyerAuthorizationFault(new BuyerAuthorizationFaultDb('mysql:host=127.0.0.1;port=3306;dbname=koshop_bench;charset=utf8mb4','root','root'));
