@@ -219,8 +219,12 @@ func (s *TOTPService) RegenerateRecoveryCodes(adminID uint, code string) ([]stri
 	if err != nil {
 		return nil, err
 	}
-	if err := s.adminRepo.UpdateRecoveryCodes(adminID, codesJSON); err != nil {
+	changed, err := s.adminRepo.ReplaceRecoveryCodesIfCurrent(adminID, admin.RecoveryCodes, *admin.TOTPEnabledAt, admin.TokenVersion, codesJSON)
+	if err != nil {
 		return nil, err
+	}
+	if !changed {
+		return nil, ErrTOTPCodeInvalid
 	}
 	return plaintext, nil
 }
@@ -303,11 +307,36 @@ func (s *TOTPService) generateRecoveryCodes(n int) (plaintext []string, codesJSO
 }
 
 func (s *TOTPService) consumeRecoveryCode(admin *models.Admin, code string) error {
-	js, err := matchAndConsumeRecoveryCode(admin.RecoveryCodes, code, s.now())
-	if err != nil {
-		return err
+	if admin == nil || admin.TOTPEnabledAt == nil {
+		return ErrTOTPRecoveryInvalid
 	}
-	return s.adminRepo.UpdateRecoveryCodes(admin.ID, js)
+	subjectID := admin.ID
+	generation := *admin.TOTPEnabledAt
+	version := admin.TokenVersion
+	for attempt := 0; attempt < 4; attempt++ {
+		js, err := matchAndConsumeRecoveryCode(admin.RecoveryCodes, code, s.now())
+		if err != nil {
+			return err
+		}
+		changed, err := s.adminRepo.ReplaceRecoveryCodesIfCurrent(subjectID, admin.RecoveryCodes, generation, version, js)
+		if err != nil {
+			return err
+		}
+		if changed {
+			return nil
+		}
+		// Another consumer may have used a different code. Retry only within
+		// the same enabled account generation and token version; a disable or
+		// security reset cannot be crossed by a pending recovery request.
+		admin, err = s.adminRepo.GetByID(subjectID)
+		if err != nil {
+			return err
+		}
+		if admin == nil || admin.TOTPEnabledAt == nil || !admin.TOTPEnabledAt.Equal(generation) || admin.TokenVersion != version {
+			return ErrTOTPRecoveryInvalid
+		}
+	}
+	return ErrTOTPRecoveryInvalid
 }
 
 func (s *TOTPService) loadTOTPEnableSubject(adminID uint) (totpEnableSubject, error) {

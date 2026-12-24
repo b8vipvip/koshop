@@ -204,8 +204,8 @@ func (r *concurrentUserRepository) UpdateTOTPEnabled(userID uint, encSecret stri
 	return r.base.UpdateTOTPEnabled(userID, encSecret, enabledAt, recoveryCodesJSON)
 }
 
-func (r *concurrentUserRepository) UpdateRecoveryCodes(userID uint, recoveryCodesJSON string) error {
-	return r.base.UpdateRecoveryCodes(userID, recoveryCodesJSON)
+func (r *concurrentUserRepository) ReplaceRecoveryCodesIfCurrent(userID uint, expectedJSON string, enabledAt time.Time, tokenVersion uint64, replacementJSON string) (bool, error) {
+	return r.base.ReplaceRecoveryCodesIfCurrent(userID, expectedJSON, enabledAt, tokenVersion, replacementJSON)
 }
 
 func (r *concurrentUserRepository) ClearTOTP(userID uint) error {
