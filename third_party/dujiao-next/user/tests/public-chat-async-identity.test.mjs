@@ -69,7 +69,7 @@ function fixture({ firstSession = true, secondSession = true, compress = async f
     location: { search: '' },
     document: { hidden: false, body: { style: {} } },
     fetch: async (url, options) => {
-      const call = { action: url.pathname.split('/').at(-1), chat: url.searchParams.get('id'), requestId: url.searchParams.get('requestId'), body: options.body, signal: options.signal }
+      const call = { action: url.pathname.split('/').at(-1), chat: url.searchParams.get('id'), requestId: url.searchParams.get('requestId'), body: options.body, signal: options.signal, queryHash:url.searchParams.get('hash'),sessionHeader:new Headers(options.headers).get('X-Koshop-Chat-Session'),accountAuth:new Headers(options.headers).get('Authorization'),redirect:options.redirect }
       calls.push(call)
       const sent=typeof call.body==='string'?JSON.parse(call.body):null
       const media=call.action==='upload'?call.body?.get('file'):null
@@ -117,6 +117,8 @@ test('text awaiting initial session creation must not send previous-account cont
   f.draft.value = 'synthetic account A draft'
   const running = f.send()
   assert.equal(f.calls[0].action, 'start')
+  assert.equal(f.calls[0].queryHash,null)
+  assert.equal(f.calls[0].sessionHeader,null)
   f.switchAccount()
   f.draft.value = 'synthetic account B draft'
   start.resolve({ ok: true, session: { id: 1, hash: 'fixture-a' } })
@@ -541,4 +543,24 @@ test('startup reconciliation rejects status from a different action',async()=>{
  const f=fixture({pendingRows:[{kind:'text',key:'old',requestId:'old-request'}],reply:()=>({ok:true,status:'committed',message:{id:1,sender:'buyer',type:'image',content:'图片',fileName:'fixture.png',size:12,url:'/fixture.png'}})})
  await f.reconcilePendingRequests()
  assert.deepEqual(f.cleared,[]);assert.deepEqual(f.messages.value,[])
+})
+
+test('buyer session credential stays out of URL and is bound to captured account and request',async()=>{
+ const f=fixture()
+ f.draft.value='synthetic'
+ await f.send()
+ const a=f.calls.find(x=>x.action==='send')
+ assert.equal(a.chat,'1')
+ assert.equal(a.queryHash,null)
+ assert.equal(a.sessionHeader,'fixture-a')
+ assert.equal(a.accountAuth,'Bearer fixture-token-a')
+ assert.equal(a.redirect,'error')
+ f.switchAccount()
+ f.draft.value='second synthetic'
+ await f.send()
+ const b=f.calls.filter(x=>x.action==='send').at(-1)
+ assert.equal(b.chat,'2')
+ assert.equal(b.queryHash,null)
+ assert.equal(b.sessionHeader,'fixture-b')
+ assert.equal(b.accountAuth,'Bearer fixture-token-b')
 })
