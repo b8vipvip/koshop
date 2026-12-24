@@ -23,12 +23,13 @@
       </main>
 
       <div v-if="picker" class="card-picker">
-        <input v-if="picker==='products'" v-model="keyword" placeholder="搜索商品" @input="loadChoices" />
+        <input v-if="picker==='products'" v-model="keyword" placeholder="搜索商品" @input="scheduleChoicesSearch" />
         <button v-for="x in choices" :key="x.id" :disabled="sendingCard" :aria-busy="sendingCard" @click="sendCard(x)">
           <b>{{ picker==='products' ? x.title : x.orderNo }}</b>
           <span>{{ picker==='products' ? (x.price==null?'价格未确认':'¥'+x.price) : x.productTitle+' · ¥'+x.amount+' · '+x.statusText }}</span>
         </button>
-        <p v-if="!choices.length && !error" class="empty">暂无可发送内容</p>
+        <p v-if="choicesLoading" class="empty">正在加载…</p>
+        <p v-else-if="!choices.length && !error" class="empty">暂无可发送内容</p>
       </div>
 
       <QuickActionPanel v-if="more && !readOnly" @action="action" />
@@ -76,6 +77,7 @@ const composer = ref<any>()
 const conversationLoader = createConversationLoader()
 const picker = ref('')
 const choices = ref<any[]>([])
+const choicesLoading = ref(false)
 const sendingCard = ref(false)
 const draftScope = String(currentUser.value?.username || 'unknown')
 const draftsByConversation = ref(loadConversationDrafts(undefined, draftScope))
@@ -96,6 +98,7 @@ let pollController: AbortController | undefined
 let olderController: AbortController | undefined
 let choicesController: AbortController | undefined
 let choicesSequence = 0
+let choicesDebounceTimer: number | undefined
 const operationControllers = new Set<AbortController>()
 
 function beginOperation(timeoutMs: number) {
@@ -142,6 +145,8 @@ function action(value: any) {
 }
 
 async function openPicker(kind: 'products' | 'orders') {
+  if (readOnly.value || document.hidden) return
+  cancelChoiceLoad()
   picker.value = kind
   keyword.value = ''
   choices.value = []
@@ -150,15 +155,18 @@ async function openPicker(kind: 'products' | 'orders') {
 }
 
 async function loadChoices() {
+  clearChoicesDebounce()
   const id = route.value.chatId
   const kind = picker.value
-  if (!id || !kind) return
+  if (!id || !kind || readOnly.value || document.hidden) { choicesLoading.value=false; return }
   choicesController?.abort()
   const controller = new AbortController()
   choicesController = controller
   const sequence = ++choicesSequence
   choices.value = []
-  const timeout = window.setTimeout(() => controller.abort(), 10000)
+  choicesLoading.value = true
+  let timedOut=false
+  const timeout = window.setTimeout(() => {timedOut=true;controller.abort()}, 10000)
   const query = kind === 'products' && keyword.value.trim()
     ? '?keyword=' + encodeURIComponent(keyword.value.trim())
     : ''
@@ -167,19 +175,44 @@ async function loadChoices() {
       signal: controller.signal,
     })
     const data = await response.json().catch(() => ({}))
-    if (controller.signal.aborted || sequence !== choicesSequence || route.value.chatId !== id || picker.value !== kind) return
+    if (sequence !== choicesSequence || route.value.chatId !== id || picker.value !== kind || readOnly.value || document.hidden) return
+    if (controller.signal.aborted) { if(timedOut)error.value='列表加载超时，请重试';return }
     if (!response.ok || data.ok!==true) throw new Error(data.message || '列表加载失败')
     if (!Array.isArray(data.items) || data.items.some((item:any)=>!item || typeof item!=='object' || Array.isArray(item) || !(typeof item.id==='string' && item.id.trim()!=='' || Number.isSafeInteger(item.id) && item.id>0))) throw new Error('卡片列表返回异常，请重试')
     choices.value = data.items
     error.value = ''
   } catch (e: any) {
-    if (e?.name !== 'AbortError' && sequence === choicesSequence && route.value.chatId === id) {
-      error.value = e.message || '列表加载失败'
+    if (sequence === choicesSequence && route.value.chatId === id && picker.value===kind && !readOnly.value && !document.hidden && (timedOut || e?.name !== 'AbortError')) {
+      error.value = timedOut?'列表加载超时，请重试':e.message || '列表加载失败'
     }
   } finally {
     clearTimeout(timeout)
-    if (choicesController === controller) choicesController = undefined
+    if (choicesController === controller) {choicesController=undefined;choicesLoading.value=false}
   }
+}
+
+function clearChoicesDebounce() {
+  if(choicesDebounceTimer!==undefined){clearTimeout(choicesDebounceTimer);choicesDebounceTimer=undefined}
+}
+function cancelChoiceLoad(){
+  clearChoicesDebounce()
+  choicesController?.abort()
+  choicesController=undefined
+  choicesSequence++
+  choicesLoading.value=false
+}
+function scheduleChoicesSearch(){
+  if(picker.value!=='products'||readOnly.value||document.hidden||!route.value.chatId)return
+  cancelChoiceLoad()
+  choices.value=[]
+  choicesLoading.value=true
+  const owner=choicesSequence,id=route.value.chatId,view=readViewGeneration
+  choicesDebounceTimer=window.setTimeout(()=>{
+    choicesDebounceTimer=undefined
+    if(owner!==choicesSequence)return
+    if(picker.value==='products'&&route.value.chatId===id&&readViewGeneration===view&&!readOnly.value&&!document.hidden)void loadChoices()
+    else choicesLoading.value=false
+  },250)
 }
 
 function appendMessages(incoming: any[], forceScroll = false, advanceCursor = false) {
@@ -255,9 +288,7 @@ async function sendCard(item: any) {
     if (isCurrent()) {
       const newerPicker=choicesSequence!==pickerOwner
       if (!newerPicker) {
-        choicesSequence++
-        choicesController?.abort()
-        choicesController=undefined
+        cancelChoiceLoad()
         picker.value = ''
         choices.value = []
       }
@@ -582,8 +613,7 @@ function stopReads() {
   }
   pollController?.abort()
   pollController = undefined
-  choicesController?.abort()
-  choicesController = undefined
+  cancelChoiceLoad()
   olderController?.abort()
   olderController = undefined
   loadingOlder.value = false
@@ -610,9 +640,9 @@ function visibility() {
   if (document.hidden) {
     stopReads()
     conversationLoader.cancel()
-    choicesController?.abort()
   } else if (!readOnly.value) {
     start()
+    if(picker.value)void loadChoices()
     if (initialLoaded.value) {
       readPresentedTail()
       void pollNewer()
@@ -664,8 +694,6 @@ function open() {
   readInFlight.clear()
   stop()
   conversationLoader.cancel()
-  choicesController?.abort()
-  choicesSequence++
   picker.value = ''
   choices.value = []
   keyword.value = ''
@@ -705,8 +733,6 @@ onBeforeUnmount(() => {
   readInFlight.clear()
   stop()
   conversationLoader.cancel()
-  choicesController?.abort()
-  choicesSequence++
   document.removeEventListener('visibilitychange', visibility)
   window.removeEventListener('scroll', readPresentedTail)
   window.removeEventListener('resize', readPresentedTail)
