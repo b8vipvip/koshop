@@ -47,7 +47,10 @@ class erLhcoreClassModelChat {
     public static ?PDO $nickDb = null;
     public int $id = 1;
     public function saveThis() {
-        if(self::$nickDb!==null)self::$nickDb->prepare('INSERT INTO koshop_start_nick_fixture(nick) VALUES(?)')->execute([$this->nick]);
+        $db=ezcDbInstance::get();
+        $db->prepare('INSERT INTO lh_chat(hash,chat_variables,nick,status,user_id,dep_id,user_status,time) VALUES(?,?,?,?,?,?,?,?)')
+            ->execute([$this->hash,$this->chat_variables,$this->nick,$this->status,$this->user_id,$this->dep_id,$this->user_status,$this->time]);
+        $this->id=(int)$db->lastInsertId();
         self::$nicks[]=$this->nick;
         self::$saved[] = json_decode($this->chat_variables, true);
     }
@@ -66,6 +69,14 @@ $end = strpos($publicSource, "\n", $start);
 checkOwnership($start !== false && $end !== false, 'Could not locate public start branch');
 $startBranch = str_replace('koshopVerifyBuyerIdentity()', 'fixtureVerifyBuyerIdentity()', substr($publicSource, $start, $end-$start));
 function runFixtureStart($startBranch, $auth, $identity) {
+    $db=erLhcoreClassModelChat::$nickDb??new PDO('sqlite::memory:',null,null,[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]);
+    ezcDbInstance::$db=$db;
+    $driver=$db->getAttribute(PDO::ATTR_DRIVER_NAME);
+    $auto=$driver==='mysql'?'BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY':'INTEGER PRIMARY KEY AUTOINCREMENT';
+    $nick=$driver==='mysql'?'VARCHAR(100) CHARACTER SET utf8mb4 NOT NULL':'TEXT NOT NULL CHECK(length(nick)<=100)';
+    $engine=$driver==='mysql'?' ENGINE=InnoDB':'';
+    $db->exec('CREATE TEMPORARY TABLE IF NOT EXISTS lh_chat(id '.$auto.',hash VARCHAR(40),chat_variables TEXT,nick '.$nick.',status INTEGER,user_id INTEGER,dep_id INTEGER,user_status INTEGER,time BIGINT)'.$engine);
+    $db->exec('DELETE FROM lh_chat');
     $action = 'start';
     if ($auth === null) unset($_SERVER['HTTP_AUTHORIZATION']);
     else $_SERVER['HTTP_AUTHORIZATION'] = $auth;
@@ -74,6 +85,15 @@ function runFixtureStart($startBranch, $auth, $identity) {
     erLhcoreClassModelChat::$nicks = [];
     $GLOBALS['fixtureProductLookups'] = 0;
     try { eval($startBranch); } catch (CapturedStartResponse $result) {
+        if($result->status===200){
+            $session=$result->payload['session']??[];
+            $read=$db->prepare('SELECT hash,chat_variables FROM lh_chat WHERE id=?');
+            $read->execute([$session['id']??0]);$row=$read->fetch(PDO::FETCH_ASSOC);
+            checkOwnership(is_array($row)&&$row['hash']===$session['hash']&&json_decode($row['chat_variables'],true)===erLhcoreClassModelChat::$saved[0]&&!$db->inTransaction(),
+                'Actual start route must return the committed native session identity');
+        }else{
+            checkOwnership((int)$db->query('SELECT COUNT(*) FROM lh_chat')->fetchColumn()===0,'Rejected startup must not persist a chat');
+        }
         return [$result->status, erLhcoreClassModelChat::$saved];
     }
     throw new RuntimeException('Expected captured response');
@@ -106,12 +126,7 @@ echo "PASS public chat order ownership: forged IDs denied; only verified matchin
 // actual start route with a strict storage constraint, not a byte-only cap.
 function verifyNativeStartNick(PDO $db,$startBranch){
     $driver=$db->getAttribute(PDO::ATTR_DRIVER_NAME);
-    if($driver==='mysql'){
-        $db->exec("SET SESSION sql_mode='STRICT_ALL_TABLES'");
-        $db->exec('CREATE TEMPORARY TABLE koshop_start_nick_fixture(nick VARCHAR(100) CHARACTER SET utf8mb4 NOT NULL)');
-    }else{
-        $db->exec('CREATE TEMPORARY TABLE koshop_start_nick_fixture(nick TEXT NOT NULL CHECK(length(nick)<=100))');
-    }
+    if($driver==='mysql')$db->exec("SET SESSION sql_mode='STRICT_ALL_TABLES'");
     erLhcoreClassModelChat::$nickDb=$db;
     try{
         foreach([str_repeat('a',150),str_repeat('é',120),str_repeat('中',80),str_repeat('😀',60)] as $full){
