@@ -445,7 +445,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import DOMPurify from 'dompurify'
 import { guestOrderAPI } from '../api'
@@ -475,39 +475,82 @@ const fulfillmentCopied = ref(false)
 const fulfillmentDownloading = ref(false)
 let fulfillmentCopiedTimer: ReturnType<typeof setTimeout> | null = null
 
+const readOrderKey = () => {
+  const orderNo = String(route.params.order_no || '').trim()
+  const { email, order_password } = auth.value
+  return orderNo && email && order_password ? [orderNo, email, order_password] : null
+}
+
+let orderEpoch = 0
+let orderDisposed = false
+let orderMounted = false
+let readOwner: symbol | null = null
+let verifiedView: (() => boolean) | null = null
+const captureOrderView = () => {
+  const epoch = orderEpoch
+  const key = readOrderKey()
+  return () => {
+    const now = readOrderKey()
+    return !orderDisposed && epoch === orderEpoch && !!key && !!now
+      && key.length === now.length && key.every((part, i) => part === now[i])
+  }
+}
+const invalidateOrderView = () => {
+  orderEpoch++
+  readOwner = null
+  verifiedView = null
+  order.value = null
+  loading.value = false
+  fulfillmentCopied.value = false
+  if (fulfillmentCopiedTimer) clearTimeout(fulfillmentCopiedTimer)
+  fulfillmentCopiedTimer = null
+}
+const ownsOrder = (orderNo: string) => Boolean(verifiedView?.() && orderNo
+  && (order.value?.order_no === orderNo || order.value?.children?.some((child: any) => child.order_no === orderNo)))
+const ownsFulfillment = (fulfillment: any) => Boolean(verifiedView?.() && fulfillment
+  && (order.value?.fulfillment === fulfillment || order.value?.children?.some((child: any) => child.fulfillment === fulfillment)))
+
 const isFulfillmentTruncated = (fulfillment: any) => {
   return fulfillment?.payload_line_count > 100
 }
 
 const handleDownloadFulfillment = async (orderNo: string) => {
-  if (fulfillmentDownloading.value) return
+  if (fulfillmentDownloading.value || !ownsOrder(orderNo)) return
+  const current = captureOrderView()
   fulfillmentDownloading.value = true
   try {
     const res = await guestOrderAPI.downloadFulfillment(orderNo, {
       email: auth.value.email,
       order_password: auth.value.order_password,
     })
+    if (!current() || !ownsOrder(orderNo)) return
     const blob = new Blob([res.data], { type: 'text/plain; charset=utf-8' })
     const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = `fulfillment-${orderNo}.txt`
-    a.click()
-    URL.revokeObjectURL(url)
+    try {
+      const a = document.createElement('a')
+      a.href = url
+      a.download = `fulfillment-${orderNo}.txt`
+      a.click()
+    } finally {
+      URL.revokeObjectURL(url)
+    }
   } catch {} finally {
     fulfillmentDownloading.value = false
   }
 }
 
 const handleCopyFulfillment = async (fulfillment: any) => {
+  if (!ownsFulfillment(fulfillment)) return
+  const current = captureOrderView()
   const lines = fulfillmentDeliveryLines(fulfillment)
   const text = lines.length > 0 ? lines.join('\n') : (fulfillment?.payload || '')
   if (!text) return
   try {
     await copyText(text)
+    if (!current() || !ownsFulfillment(fulfillment)) return
     fulfillmentCopied.value = true
     if (fulfillmentCopiedTimer) clearTimeout(fulfillmentCopiedTimer)
-    fulfillmentCopiedTimer = setTimeout(() => { fulfillmentCopied.value = false }, 1500)
+    fulfillmentCopiedTimer = setTimeout(() => { if (current()) fulfillmentCopied.value = false }, 1500)
   } catch {}
 }
 
@@ -528,36 +571,47 @@ const refundRecords = computed(() => {
 })
 
 const loadSavedAuth = () => {
-  const saved = localStorage.getItem('guest_order_auth')
-  const savedAuth = saved ? JSON.parse(saved) : {}
-  auth.value = {
-    email: savedAuth.email || '',
-    order_password: savedAuth.order_password || '',
-  }
+  try {
+    const saved = localStorage.getItem('guest_order_auth')
+    const savedAuth = saved ? JSON.parse(saved) : null
+    auth.value = {
+      email: typeof savedAuth?.email === 'string' ? savedAuth.email : '',
+      order_password: typeof savedAuth?.order_password === 'string' ? savedAuth.order_password : '',
+    }
+  } catch { auth.value = { email: '', order_password: '' } }
 }
 
 const hasAuth = computed(() => Boolean(auth.value.email && auth.value.order_password))
 const showAuthForm = computed(() => !hasAuth.value || authError.value !== '')
 
 const loadOrder = async () => {
+  const current = captureOrderView()
+  const orderNo = String(route.params.order_no || '').trim()
+  if (!current()) {
+    invalidateOrderView()
+    authError.value = t('guestOrderDetail.authRequired')
+    return
+  }
+  const owner = Symbol()
+  readOwner = owner
+  const owns = () => current() && readOwner === owner
   loading.value = true
   try {
-    if (!hasAuth.value) {
-      order.value = null
-      authError.value = t('guestOrderDetail.authRequired')
-      return
-    }
-    const response = await guestOrderAPI.detail(String(route.params.order_no || '').trim(), {
-      email: auth.value.email,
-      order_password: auth.value.order_password,
-    })
-    order.value = response.data.data
+    const response = await guestOrderAPI.detail(orderNo, { email: auth.value.email, order_password: auth.value.order_password })
+    if (!owns()) return
+    const data = response.data.data
+    if (!data || data.order_no !== orderNo) throw new Error('Invalid order receipt')
+    verifiedView = current
+    order.value = data
     authError.value = ''
-  } catch (error) {
-    order.value = null
-    authError.value = t('guestOrderDetail.authInvalid')
+  } catch {
+    if (owns()) {
+      verifiedView = null
+      order.value = null
+      authError.value = t('guestOrderDetail.authInvalid')
+    }
   } finally {
-    loading.value = false
+    if (owns()) { readOwner = null; loading.value = false }
   }
 }
 
@@ -791,6 +845,7 @@ const fulfillmentDeliveryLines = (fulfillment: any) => {
 }
 
 onMounted(() => {
+  orderMounted = true
   if (!route.params.order_no) {
     router.push('/guest/orders')
     return
@@ -800,10 +855,7 @@ onMounted(() => {
 })
 
 const persistAuth = () => {
-  localStorage.setItem('guest_order_auth', JSON.stringify({
-    email: auth.value.email,
-    order_password: auth.value.order_password,
-  }))
+  try { localStorage.setItem('guest_order_auth', JSON.stringify(auth.value)) } catch {}
 }
 
 const handleAuthSubmit = async () => {
@@ -812,18 +864,35 @@ const handleAuthSubmit = async () => {
     authError.value = t('guestOrderDetail.authRequired')
     return
   }
+  invalidateOrderView()
   persistAuth()
   await debouncedLoadOrder()
 }
 
 const clearAuth = () => {
-  localStorage.removeItem('guest_order_auth')
+  try { localStorage.removeItem('guest_order_auth') } catch {}
+  debouncedLoadOrder.cancel()
+  invalidateOrderView()
   auth.value = { email: '', order_password: '' }
   order.value = null
   authError.value = t('guestOrderDetail.authRequired')
 }
 
+watch(() => route.params.order_no, () => {
+  debouncedLoadOrder.cancel()
+  invalidateOrderView()
+  if (orderMounted) void loadOrder()
+}, { flush: 'sync' })
+watch(() => [auth.value.email, auth.value.order_password], () => {
+  debouncedLoadOrder.cancel()
+  invalidateOrderView()
+  if (orderMounted) authError.value = t('guestOrderDetail.authRequired')
+}, { flush: 'sync' })
+
 onUnmounted(() => {
+  orderDisposed = true
+  orderMounted = false
+  invalidateOrderView()
   debouncedLoadOrder.cancel()
 })
 </script>
