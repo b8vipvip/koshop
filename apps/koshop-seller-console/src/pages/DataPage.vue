@@ -250,7 +250,11 @@ async function load(){
   try{
     const id=path.match(new RegExp(`^/${props.kind}/([^/]+)$`))?.[1]
     const requestedPage=pagination.value.page
-    const q=new URLSearchParams({page:String(requestedPage),pageSize:String(pagination.value.pageSize),keyword:keyword.value,status:status.value})
+    const selectedStatus=status.value
+    const q=new URLSearchParams({page:String(requestedPage),pageSize:String(pagination.value.pageSize),keyword:keyword.value})
+    if(props.kind==='products'){
+      if(selectedStatus==='on_sale'||selectedStatus==='off_sale')q.set('is_active',selectedStatus==='on_sale'?'true':'false')
+    }else if(selectedStatus)q.set('status',selectedStatus)
     const url=`/api/koshop-seller/${props.kind}${id?'/'+id:'?'+q}`
     const r=await fetch(url,{credentials:'include',signal:request.signal})
     const j=await r.json()
@@ -264,6 +268,7 @@ async function load(){
       data.value=j.data
     }else{
       if(!Array.isArray(j.items)||j.items.some((x:any)=>!isRecord(x)||!validRecordId(x.id)))throw Error('列表响应格式异常')
+      if(props.kind==='products'&&['on_sale','off_sale'].includes(selectedStatus)&&j.items.some((x:any)=>x.status!==selectedStatus))throw Error('商品状态筛选响应不匹配')
       const ids=j.items.map((x:any)=>validRecordId(x.id))
       if(new Set(ids).size!==ids.length)throw Error('列表记录标识重复')
       if(!isRecord(j.pagination))throw Error('分页响应格式异常')
