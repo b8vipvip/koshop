@@ -26,5 +26,5 @@ export function validatePublicChatPage(data,{mode='latest',limit=50,cursor=0}={}
   }else{
     if(p.hasMore||(mode==='older'&&ids.some(id=>id>=cursor))||(p.hasOlder&&ids.length!==limit))fail()
   }
-  return {items:data.items,hasOlder:p.hasOlder,hasMore:p.hasMore,nextCursor:mode==='newer'?Math.max(cursor,last):last}
+  return {items:data.items,hasOlder:p.hasOlder,hasMore:p.hasMore,nextCursor:mode==='newer'?Math.max(cursor,last):last,nextOlderCursor:first}
 }
