@@ -1,6 +1,8 @@
 package service
 
 import (
+	"errors"
+	"time"
 	"strings"
 
 	"github.com/dujiao-next/internal/constants"
@@ -427,57 +429,51 @@ func (s *SettingService) GetTelegramBotConfig() (*TelegramBotConfigSetting, erro
 }
 
 // UpdateTelegramBotConfig 整对象覆盖更新 Telegram Bot 配置，自动递增 config_version
-func (s *SettingService) UpdateTelegramBotConfig(cfg TelegramBotConfigSetting) (*TelegramBotConfigSetting, error) {
-	current, err := s.GetTelegramBotConfig()
-	if err != nil {
-		return nil, err
-	}
+var ErrTelegramBotConfigConflict=errors.New("telegram bot configuration changed; reload before saving")
 
-	// config_version 自动递增
-	cfg.ConfigVersion = current.ConfigVersion + 1
-
-	// 归一化多语言字段
-	cfg.Basic.Description = normalizeLocalizedText(cfg.Basic.Description)
-	cfg.Welcome.Message = normalizeLocalizedText(cfg.Welcome.Message)
-	cfg.Help.Title = normalizeLocalizedText(cfg.Help.Title)
-	cfg.Help.Intro = normalizeLocalizedText(cfg.Help.Intro)
-	cfg.Help.CenterHint = normalizeLocalizedText(cfg.Help.CenterHint)
-	cfg.Help.SupportHint = normalizeLocalizedText(cfg.Help.SupportHint)
-	cfg.Help.Items = normalizeHelpItems(cfg.Help.Items)
-	cfg.Menu.Items = normalizeMenuItems(cfg.Menu.Items)
-
-	if _, err := s.Update(constants.SettingKeyTelegramBotConfig, TelegramBotConfigToMap(cfg)); err != nil {
-		return nil, err
-	}
-
-	// 同步更新运行时状态中的 config_version
-	runtimeStatus, _ := s.GetTelegramBotRuntimeStatus()
-	if runtimeStatus != nil {
-		runtimeStatus.ConfigVersion = cfg.ConfigVersion
-		_ = s.UpdateTelegramBotRuntimeStatus(*runtimeStatus)
-	}
-
-	return &cfg, nil
+func (s *SettingService) UpdateTelegramBotConfig(cfg TelegramBotConfigSetting) (*TelegramBotConfigSetting,error){
+    expected:=cfg.ConfigVersion
+    saved,err:=s.repo.Mutate(constants.SettingKeyTelegramBotConfig,func(raw models.JSON)(models.JSON,error){
+        current:=telegramBotConfigFromJSON(raw,TelegramBotConfigDefault())
+        if expected<0||expected!=current.ConfigVersion||current.ConfigVersion==int(^uint(0)>>1){return nil,ErrTelegramBotConfigConflict}
+        cfg.ConfigVersion=current.ConfigVersion+1
+        return normalizeSettingValueByKey(constants.SettingKeyTelegramBotConfig,TelegramBotConfigToMap(cfg)),nil
+    })
+    if err!=nil{return nil,err}
+    result:=telegramBotConfigFromJSON(saved.ValueJSON,TelegramBotConfigDefault())
+    return &result,nil
 }
 
-// GetTelegramBotRuntimeStatus 获取 Telegram Bot 运行时状态
-func (s *SettingService) GetTelegramBotRuntimeStatus() (*TelegramBotRuntimeStatusSetting, error) {
-	fallback := TelegramBotRuntimeStatusDefault()
-	value, err := s.GetByKey(constants.SettingKeyTelegramBotRuntimeStatus)
-	if err != nil {
-		return &fallback, err
-	}
-	if value == nil {
-		return &fallback, nil
-	}
-	parsed := telegramBotRuntimeStatusFromJSON(value, fallback)
-	return &parsed, nil
+// The config row is the sole authority for its revision. A heartbeat must
+// never overwrite or publish a stale configuration version from runtime state.
+func (s *SettingService) GetTelegramBotRuntimeStatus() (*TelegramBotRuntimeStatusSetting,error){
+    fallback:=TelegramBotRuntimeStatusDefault()
+    value,err:=s.GetByKey(constants.SettingKeyTelegramBotRuntimeStatus)
+    if err!=nil{return &fallback,err}
+    parsed:=telegramBotRuntimeStatusFromJSON(value,fallback)
+    cfg,err:=s.GetTelegramBotConfig()
+    if err!=nil{return &parsed,err}
+    parsed.ConfigVersion=cfg.ConfigVersion
+    return &parsed,nil
 }
 
-// UpdateTelegramBotRuntimeStatus 更新 Telegram Bot 运行时状态
-func (s *SettingService) UpdateTelegramBotRuntimeStatus(status TelegramBotRuntimeStatusSetting) error {
-	_, err := s.Update(constants.SettingKeyTelegramBotRuntimeStatus, TelegramBotRuntimeStatusToMap(status))
-	return err
+// RecordTelegramBotHeartbeat changes runtime observations only. An older
+// delayed heartbeat cannot erase a newer status or config-sync metadata.
+func (s *SettingService) RecordTelegramBotHeartbeat(status TelegramBotRuntimeStatusSetting)(int,error){
+    observed,err:=time.Parse(time.RFC3339Nano,status.LastSeenAt)
+    if err!=nil{return 0,err}
+    _,err=s.repo.Mutate(constants.SettingKeyTelegramBotRuntimeStatus,func(raw models.JSON)(models.JSON,error){
+        current:=telegramBotRuntimeStatusFromJSON(raw,TelegramBotRuntimeStatusDefault())
+        prior,parseErr:=time.Parse(time.RFC3339Nano,current.LastSeenAt)
+        if parseErr==nil&&!observed.After(prior){return TelegramBotRuntimeStatusToMap(current),nil}
+        status.ConfigVersion=current.ConfigVersion // legacy stored field; reads use config authority
+        status.LastConfigSyncAt=current.LastConfigSyncAt
+        return TelegramBotRuntimeStatusToMap(status),nil
+    })
+    if err!=nil{return 0,err}
+    cfg,err:=s.GetTelegramBotConfig()
+    if err!=nil{return 0,err}
+    return cfg.ConfigVersion,nil
 }
 
 // validMenuActionTypes 菜单项 action type 白名单
