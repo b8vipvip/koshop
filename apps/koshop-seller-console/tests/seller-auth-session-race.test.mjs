@@ -22,7 +22,7 @@ test('stale protected request 401 cannot log out a newer seller session',async()
   const old=f.window.fetch('/api/koshop-seller/messages')
   f.accept({username:'second'})
   f.calls[0].resolve(response(401,null))
-  await old
+  await assert.rejects(old,e=>e.name==='AbortError')
   assert.equal(f.currentUser.value.username,'second')
   assert.deepEqual(f.navigation,[])
   const current=f.window.fetch('/api/koshop-seller/messages')
@@ -142,7 +142,7 @@ test('cross-tab account change hides old account and blocks stale dispatch befor
  await assert.rejects(stale,/登录状态已变更/)
  assert.equal(b.currentUser.value,null)
  assert.equal(b.authReady.value,false)
- b.calls[1].resolve(response(401,null));await old
+ b.calls[1].resolve(response(401,null));await assert.rejects(old,e=>e.name==='AbortError')
  assert.deepEqual(b.navigation,[])
  b.calls[2].resolve(response(200,{username:'second'}))
  await new Promise(resolve=>setImmediate(resolve))
@@ -228,7 +228,8 @@ test('seller view binding attaches only to protected same-origin requests and re
  assert.equal(new Headers(f.calls[2].init.headers).get('x-koshop-seller-session-binding'),bindingB)
  f.calls[2].resolve(response(200,null));await local
  const remote=f.window.fetch('https://outside.invalid/api/koshop-seller/dashboard')
- assert.equal(new Headers(f.calls[3].init.headers).has('x-koshop-seller-session-binding'),false)
+ assert.equal(new Headers(f.calls[3].init?.headers).has('x-koshop-seller-session-binding'),false)
+ assert.equal(f.calls[3].init?.credentials,undefined)
  f.calls[3].resolve(response(200,null));await remote
 })
 test('bound logout mismatch triggers revalidation rather than local false success',async()=>{
@@ -255,4 +256,30 @@ test('malformed explicit binding cannot authenticate while older API omission re
  const request=f.window.fetch('/api/koshop-seller/dashboard')
  assert.equal(new Headers(f.calls[2].init.headers).has('x-koshop-seller-session-binding'),false)
  f.calls[2].resolve(response(200,null));await request
+})
+
+
+test('HTTP200 or network failure from an older seller generation never reaches the new view',async()=>{
+ const f=authFixture();f.accept({username:'first'},bindingA)
+ const oldRead=f.window.fetch('/api/koshop-seller/messages')
+ const oldWrite=f.window.fetch('/api/koshop-seller/messages',{method:'POST'})
+ const oldNetwork=f.window.fetch('/api/koshop-seller/messages')
+ f.accept({username:'second'},bindingB)
+ f.calls[0].resolve(response(200,{username:'first',message:'private-fixture'}))
+ f.calls[1].resolve(response(200,{username:'first',message:'committed-fixture'}))
+ f.calls[2].reject(Error('network fixture'))
+ for(const pending of [oldRead,oldWrite,oldNetwork])await assert.rejects(pending,e=>e.name==='AbortError')
+ assert.equal(f.currentUser.value.username,'second')
+ assert.deepEqual(f.navigation,[])
+})
+
+test('global wrapper leaves unrelated or normalized-outside routes credential policy untouched',async()=>{
+ const f=authFixture();f.accept({username:'fixture'},bindingA)
+ const init={credentials:'omit',headers:{'x-fixture':'yes'}}
+ const remote=f.window.fetch('https://outside.invalid/api/koshop-seller/dashboard',init)
+ assert.equal(f.calls[0].init,init)
+ f.calls[0].resolve(response(200,null));await remote
+ const escaped=f.window.fetch('/api/koshop-seller/../external')
+ assert.equal(f.calls[1].init,undefined)
+ f.calls[1].resolve(response(200,null));await escaped
 })
