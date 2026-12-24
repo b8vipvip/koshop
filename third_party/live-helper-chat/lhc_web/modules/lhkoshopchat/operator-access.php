@@ -191,12 +191,18 @@ function koshopGetOperatorChatBatchPage($operatorId, $beforeId = null, $limit = 
         $params[] = (int)$beforeId;
     }
     $limit = min(500, max(1, (int)$limit));
-    $sql = 'SELECT id, user_id, dep_id, status, user_status, chat_variables, identifier FROM lh_chat WHERE ' . $where . ' ORDER BY id DESC LIMIT ' . $limit;
+    // Native LHC lh_chat does not define the KoShop legacy identifier
+    // property as a SQL column. Unread state is authoritative in
+    // chat_variables; do not query a column present only on custom stores.
+    $sql = 'SELECT id, user_id, dep_id, status, user_status, chat_variables FROM lh_chat WHERE ' . $where . ' ORDER BY id DESC LIMIT ' . $limit;
     $stmt = ezcDbInstance::get()->prepare($sql);
     if ($stmt === false || !$stmt->execute($params)) {
         throw new RuntimeException('Could not load operator-scoped unread chat batch');
     }
-    $chats = array_map(function ($row) { return (object)$row; }, $stmt->fetchAll(PDO::FETCH_ASSOC));
+    $rawRows=$stmt->fetchAll(PDO::FETCH_ASSOC);
+    if(!is_array($rawRows)||($stmt->errorCode()!==null&&$stmt->errorCode()!=='00000'))
+        throw new RuntimeException('Could not fetch operator-scoped unread chat batch');
+    $chats = array_map(function ($row) { return (object)$row; }, $rawRows);
     // Authorization may remove rows from a complete raw batch (including
     // malformed legacy authority metadata). Advance by the raw database
     // boundary, never by the last visible row or visible batch count.
