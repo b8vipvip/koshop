@@ -32,7 +32,7 @@ test('context distinguishes stalled body from invalid JSON', { timeout: 12000 },
       res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify({status_code:0,data:{today_orders:1,fixture:'x'.repeat(2048)}}));return
     }
     if (req.url.includes('/(id)/10')) {
-      res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify({ok:true,conversation:{context:{fixture:'x'.repeat(2048)}},items:[]}));return
+      res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify({ok:true,conversation:{id:10,context:{fixture:'x'.repeat(2048)}},items:[]}));return
     }
     if (req.url.startsWith('/api/v1/admin/orders')) {
       orderRequests++
@@ -65,13 +65,15 @@ test('context distinguishes stalled body from invalid JSON', { timeout: 12000 },
     } else if (req.url.endsWith('/6')) {
       res.end('{"ok":true}')
     } else if (req.url.endsWith('/7')) {
-      res.end('{"conversation":{"context":{"koshop_user_id":"7","koshop_identity_verified":0,"koshop_guest_order_ids":["101"]}}}')
+      res.end('{"ok":true,"conversation":{"id":7,"context":{"koshop_user_id":"7","koshop_identity_verified":0,"koshop_guest_order_ids":["101"]}}}')
     } else if (req.url.endsWith('/8')) {
-      res.end('{"conversation":{"context":{"koshop_user_id":"7","koshop_identity_verified":1}}}')
+      res.end('{"ok":true,"conversation":{"id":8,"context":{"koshop_user_id":"7","koshop_identity_verified":1}}}')
     } else if (req.url.endsWith('/9')) {
-      res.end('{"conversation":{"context":{"koshop_user_id":"","koshop_guest_order_ids":["KS-202"]}}}')
+      res.end('{"ok":true,"conversation":{"id":9,"context":{"koshop_user_id":"","koshop_guest_order_ids":["KS-202"]}}}')
+    } else if (req.url.endsWith('/12')) {
+      res.end('{"ok":true,"conversation":{"id":999,"context":{"koshop_user_id":"7","koshop_identity_verified":1}}}')
     } else {
-      res.end('{"conversation":{"context":{"koshop_user_id":"fixture"}}}')
+      res.end(JSON.stringify({ok:true,conversation:{id:3,buyerId:'synthetic-private-buyer-id',buyerName:'Fixture',untrusted:'secret-fixture',context:{koshop_user_id:'7',koshop_identity_verified:1,koshop_browser_id:'private-browser-marker',koshop_guest_order_ids:['private-proof'],unknown:'secret-fixture'}}}))
     }
   })
   const port = await listen(upstream)
@@ -151,10 +153,30 @@ test('context distinguishes stalled body from invalid JSON', { timeout: 12000 },
     assert.equal(missingContext.status, 502)
     const good = await get(3)
     assert.equal(good.status, 200)
-    assert.equal((await good.json()).context.koshop_user_id, 'fixture')
+    const visible=(await good.json()).context
+    assert.equal(visible.koshop_user_id, '7')
+    assert.equal(visible.koshop_guest_order_ids,undefined)
+    assert.equal(visible.koshop_browser_id,undefined)
+    assert.equal(visible.unknown,undefined)
+    const detail=await fetch('http://127.0.0.1:'+bffPort+'/api/koshop-seller/messages/conversations/3',{headers:{cookie:'koshop_seller_session='+sessionId}})
+    assert.equal(detail.status,200)
+    const safe=await detail.json()
+    assert.equal(safe.conversation.buyerId,'chat:3')
+    assert.equal(safe.conversation.buyerName,'Fixture')
+    assert.ok(!JSON.stringify(safe).includes('synthetic-private-buyer-id'))
+    assert.ok(!JSON.stringify(safe).includes('secret-fixture'))
+    const wrongDetail=await fetch('http://127.0.0.1:'+bffPort+'/api/koshop-seller/messages/conversations/12',{headers:{cookie:'koshop_seller_session='+sessionId}})
+    assert.equal(wrongDetail.status,502)
+    assert.equal((await wrongDetail.json()).conversation,undefined)
+    const wrong=await get(12)
+    assert.equal(wrong.status,502)
+    assert.equal((await wrong.json()).context,undefined)
     const listOrders = id => fetch('http://127.0.0.1:'+bffPort+'/api/koshop-seller/messages/conversations/'+id+'/orders',{
       headers:{cookie:'koshop_seller_session='+sessionId},signal:AbortSignal.timeout(5000),
     })
+    const wrongOrder=await listOrders(12)
+    assert.equal(wrongOrder.status,502)
+    assert.equal(orderRequests,0,'Wrong conversation cannot query orders')
     const unverified = await listOrders(7)
     assert.equal(unverified.status,403)
     assert.equal(orderRequests,0,'unverified buyer must not query upstream orders')
