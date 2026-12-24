@@ -54,13 +54,19 @@ class ezcDbInstance {
 }
 function koshopChatVariables($chat) { return $chat->vars ?? []; }
 function koshopSafeProp($chat, $key, $default) { return $chat->$key ?? $default; }
-function koshopLoadOperatorContext($operatorId,$refresh=false,$strict=false) { return array('all_departments'=>0,'allow_open_remote'=>false,'allow_open_closed'=>false); }
+function fixtureUnreadMonotonicNs(){return $GLOBALS['fixtureUnreadNs']??0;}
+function koshopLoadOperatorContext($operatorId,$refresh=false,$strict=false) {
+    $GLOBALS['fixtureAuthCalls']=($GLOBALS['fixtureAuthCalls']??0)+1;
+    $GLOBALS['fixtureUnreadNs']=fixtureUnreadMonotonicNs()+($GLOBALS['fixtureAuthDelayNs']??0);
+    return array('all_departments'=>0,'allow_open_remote'=>false,'allow_open_closed'=>!empty($GLOBALS['fixtureScopeChange'])&&$GLOBALS['fixtureAuthCalls']>1);
+}
 function koshopOperatorReadScopeMatches($before,$after){return $before===$after;}
 function koshopFilterChatsForOperator($chats, $operatorId) { return $chats; }
 function koshopGetOperatorChatBatchPage($operatorId, $beforeId = null, $limit = 500) {
     $params = array('sort' => 'id DESC', 'limit' => $limit);
     if ($beforeId !== null) $params['filterlt'] = array('id' => $beforeId);
     $rows=erLhcoreClassModelChat::getList($params);
+    $GLOBALS['fixtureUnreadNs']=fixtureUnreadMonotonicNs()+($GLOBALS['fixtureBatchDelayNs']??0);
     $rawCount=count($rows);
     return ['chats'=>$rows,'rawCount'=>$rawCount,'nextBeforeId'=>$rawCount?(int)end($rows)->id:null,'hasMore'=>$rawCount===$limit];
 }
@@ -80,8 +86,21 @@ eval(substr($source, $countStart, $countEnd - $countStart + 1));
 $authStart=strpos($source,'function koshopUnreadOperatorContext(');
 $authEnd=strpos($source,'function koshopSellerRequireCurrentReadChat(',$authStart);
 checkPlan($authStart!==false&&$authEnd>$authStart,'Unread authority helpers must exist');
-eval(substr($source,$authStart,$authEnd-$authStart));
-$branch = str_replace('        out(', '        return out(', substr($source, $start, $end - $start));
+$classStart=strpos($source,'class KoshopIdempotencyException');
+$classEnd=strpos($source,'function koshopRequireIdempotencyKey(',$classStart);
+eval(substr($source,$classStart,$classEnd-$classStart));
+eval(str_replace('hrtime(true)','fixtureUnreadMonotonicNs()',substr($source,$authStart,$authEnd-$authStart)));
+$branch = str_replace(['        out(','if ($scopedCount !== null) out(','hrtime(true)'],['        return out(','if ($scopedCount !== null) return out(','fixtureUnreadMonotonicNs()'],substr($source,$start,$end-$start));
+function fixtureTimedUnreadCounts($chats) {
+    $GLOBALS['fixtureUnreadCountCalls']=($GLOBALS['fixtureUnreadCountCalls']??0)+1;
+    $counts=koshopUnreadCounts($chats);
+    $GLOBALS['fixtureUnreadNs']=fixtureUnreadMonotonicNs()+($GLOBALS['fixtureCountDelayNs']??0);
+    return $counts;
+}
+function fixtureDelayedAggregate(...$args) {
+    $GLOBALS['fixtureUnreadNs']=fixtureUnreadMonotonicNs()+($GLOBALS['fixtureAggregateDelayNs']??0);
+    return $GLOBALS['fixtureAggregateResult']??null;
+}
 
 $db = new PDO('sqlite::memory:', null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
 ezcDbInstance::$db = $db;
@@ -111,6 +130,41 @@ checkPlan($result === ['ok' => true, 'count' => 1103],
 checkPlan(erLhcoreClassModelChat::$visited === [2000, 1301, 1300, ...range(1101, 1)] && erLhcoreClassModelChat::$pages === 3,
     'The unread action must count each original chat once in descending batches.');
 echo "PASS unread action counts both cursor types after seller sends and keeps stable pagination during a head insert.\n";
+
+// Execute the production branch with a deterministic monotonic clock. No
+// sleep and no changing the SQL/permission policy; assert work stops at the
+// exact boundary and no partial count is returned.
+$timedBranch=str_replace(['koshopUnreadCounts(','koshopComputeOperatorUnreadAggregate('],['fixtureTimedUnreadCounts(','fixtureDelayedAggregate('],$branch);
+foreach([
+    // delay aggregate, each raw batch, each count, authority, scope change
+    // expected raw queries, count queries, response status
+    [5_000_000_000,0,0,0,false,0,0,503],
+    [0,5_000_000_000,0,0,false,1,0,503],
+    [0,0,5_000_000_000,0,false,1,1,503],
+    [0,0,2_500_000_000,0,false,2,2,503],
+    [0,0,0,2_500_000_000,false,3,3,503],
+    [0,5_000_000_000,0,0,true,1,0,403],
+] as [$prior,$select,$aggregate,$auth,$scopeChanged,$expectedPages,$expectedCounts,$expectedStatus]){
+    erLhcoreClassModelChat::$rows=[$noMarker,$legacy,$afterSend,...$rows];
+    erLhcoreClassModelChat::$pages=0;erLhcoreClassModelChat::$visited=[];
+    $GLOBALS['fixtureUnreadNs']=0;$GLOBALS['fixtureAuthCalls']=0;$GLOBALS['fixtureUnreadCountCalls']=0;
+    $GLOBALS['fixtureAggregateDelayNs']=$prior;$GLOBALS['fixtureBatchDelayNs']=$select;
+    $GLOBALS['fixtureCountDelayNs']=$aggregate;$GLOBALS['fixtureAuthDelayNs']=$auth;$GLOBALS['fixtureScopeChange']=$scopeChanged;
+    $response=null;$status=200;
+    try{$response=eval($timedBranch);}catch(KoshopIdempotencyException $e){$status=$e->httpStatus;}
+    checkPlan($status===$expectedStatus&&$response===null,'Expired fallback must abort without acknowledging partial/zero count: '.json_encode([$prior,$select,$aggregate,$auth,$scopeChanged,$status,$response]));
+    checkPlan(erLhcoreClassModelChat::$pages===$expectedPages&&$GLOBALS['fixtureUnreadCountCalls']===$expectedCounts,'Expired fallback must stop launching raw/count queries');
+}
+foreach(['fixtureUnreadNs','fixtureAuthCalls','fixtureUnreadCountCalls','fixtureAggregateDelayNs','fixtureBatchDelayNs','fixtureCountDelayNs','fixtureAuthDelayNs','fixtureScopeChange'] as $key)unset($GLOBALS[$key]);
+erLhcoreClassModelChat::$rows=[$noMarker,$legacy,$afterSend,...$rows];
+erLhcoreClassModelChat::$pages=0;erLhcoreClassModelChat::$visited=[];
+checkPlan(eval($timedBranch)===['ok'=>true,'count'=>1103]&&erLhcoreClassModelChat::$pages===3,'Fast exact fallback still succeeds after an unavailable attempt');
+erLhcoreClassModelChat::$pages=0;
+$GLOBALS['fixtureAggregateResult']=123;$GLOBALS['fixtureAggregateDelayNs']=6_000_000_000;
+checkPlan(eval($timedBranch)===['ok'=>true,'count'=>123]&&erLhcoreClassModelChat::$pages===0,
+    'The cooperative legacy deadline does not change valid optimized aggregate behavior');
+unset($GLOBALS['fixtureAggregateResult'],$GLOBALS['fixtureAggregateDelayNs'],$GLOBALS['fixtureUnreadNs'],$GLOBALS['fixtureAuthCalls']);
+echo "PASS legacy unread fallback monotonic deadline, no partial success, current authority and exact retry.\n";
 
 class UnreadPlanMysqlFixture extends PDO {
     public int $optimizedAttempts = 0;
