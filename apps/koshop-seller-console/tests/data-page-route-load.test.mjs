@@ -7,8 +7,8 @@ const raw = readFileSync(new URL('../src/pages/DataPage.vue', import.meta.url), 
 const source = raw.slice(raw.indexOf('const props='), raw.indexOf('</script>'))
 const { outputText } = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022 } })
 
-function fixture() {
-  const route = { value: { path: '/products/a' } }
+function fixture(kind='products') {
+  const route = { value: { path: '/'+kind+'/a' } }
   const pending = []
   let unmount = () => {}
   const fetch = (url, options) => new Promise((resolve, reject) => pending.push({
@@ -18,9 +18,9 @@ function fixture() {
     replyBody: body => resolve({ok:true,json:async()=>body}),
   }))
   const state = new Function('ref', 'computed', 'defineProps', 'fetch', 'route', 'watch', 'onMounted', 'onBeforeUnmount',
-    outputText + '\nreturn {load,detail,items,summary,error,loading,pagination,totalPages,changePage,applyFilters,summaryMoney,recordSub,stockLabel:typeof stockLabel==="undefined"?null:stockLabel,financeRecordMoney:typeof financeRecordMoney==="undefined"?null:financeRecordMoney,financePageMoney:typeof financePageMoney==="undefined"?null:financePageMoney,keyword,status};')(
+    outputText + '\nreturn {load,detail,items,summary,error,loading,pagination,totalPages,changePage,applyFilters,summaryMoney,recordSub,stockLabel:typeof stockLabel==="undefined"?null:stockLabel,financeRecordMoney:typeof financeRecordMoney==="undefined"?null:financeRecordMoney,financePageMoney:typeof financePageMoney==="undefined"?null:financePageMoney,keyword,status,statuses,detailRows};')(
     value => ({ value }), fn => ({ get value() { return fn() } }),
-    () => ({ kind: 'products', title: '商品' }), fetch, route, () => {}, () => {}, fn => { unmount = fn },
+    () => ({ kind, title: '数据' }), fetch, route, () => {}, () => {}, fn => { unmount = fn },
   )
   return { ...state, pending, route, unmount: () => unmount() }
 }
@@ -155,4 +155,22 @@ test('product list and detail stock label preserves unlimited and unknown rather
  assert.equal(f.stockLabel(-1),'不限')
  assert.equal(f.stockLabel(null),'未确认')
  assert.equal(f.summaryMoney(null),'—')
+})
+
+test('order list and detail distinguish native status filters and original paid amount from order price',async()=>{
+ const f=fixture('orders')
+ assert.deepEqual((f.statuses.value??f.statuses).map(x=>x[1]),['pending_payment','paid','fulfilling','partially_delivered','delivered','completed','canceled','partially_refunded','refunded'])
+ f.route.value.path='/orders'
+ f.status.value='canceled'
+ const request=f.applyFilters()
+ assert.match(f.pending[0].url,/status=canceled/)
+ f.pending[0].replyList([{id:1}],{page:1,pageSize:20,total:1})
+ await request
+ f.detail.value={id:1,amount:'12.50',payAmount:null,refundedAmount:'0.00',currency:'USD'}
+ const rows=Object.fromEntries(f.detailRows.value.map(row=>[row.key,row.value]))
+ assert.equal(rows.amount,'USD 12.50')
+ assert.equal(rows.payAmount,'—')
+ assert.equal(rows.refundedAmount,'USD 0.00')
+ assert.match(raw,/financeRecordMoney\(\{amount:x.amount,currency:x.currency\}\)/)
+ assert.doesNotMatch(raw,/x.payAmount \|\| x.amount \|\| '0.00'/)
 })

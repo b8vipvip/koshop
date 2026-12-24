@@ -10,10 +10,6 @@ function localize(v){
   return String(v)
 }
 
-const money=v=>{
-  const n=Number(v??0)
-  return Number.isFinite(n)?n.toFixed(2):'0.00'
-}
 const numericOrNull=v=>{if(v===undefined||v===null||v==='')return null;const n=Number(v);return Number.isFinite(n)?n:null}
 const booleanOrNull=v=>{if(typeof v==='boolean')return v;if(typeof v==='number')return v!==0;if(typeof v==='string'){const s=v.trim().toLowerCase();if(['1','true','yes','on','active','enabled'].includes(s))return true;if(['0','false','no','off','inactive','disabled',''].includes(s))return false}return null}
 
@@ -28,13 +24,16 @@ const time=v=>{
 }
 
 export function normalizeStatus(v){
-  v=String(v??'').toLowerCase()
-  return ({
+  v=typeof v==='string'?v.trim().toLowerCase():''
+  const states={
     pending:'pending_payment',
     unpaid:'pending_payment',
     pending_payment:'pending_payment',
     paid:'paid',
     processing:'pending_delivery',
+    fulfilling:'fulfilling',
+    partially_delivered:'partially_delivered',
+    partially_refunded:'partially_refunded',
     pending_delivery:'pending_delivery',
     delivered:'delivered',
     completed:'completed',
@@ -42,18 +41,23 @@ export function normalizeStatus(v){
     cancelled:'closed',
     canceled:'closed',
     refunded:'refunded'
-  })[v]||v||'pending_payment'
+  }
+  return Object.hasOwn(states,v)?states[v]:'unknown'
 }
 
 const statusText=s=>({
   pending_payment:'待付款',
   paid:'已支付',
   pending_delivery:'待发货',
+  fulfilling:'发货中',
+  partially_delivered:'部分发货',
+  partially_refunded:'部分退款',
   delivered:'已发货',
   completed:'已完成',
   closed:'已关闭',
-  refunded:'已退款'
-})[s]||s
+  refunded:'已退款',
+  unknown:'未确认'
+})[s]||'未确认'
 
 export function normalizePagination(raw={},fallback={}){
   const p=raw.pagination||raw.meta||raw
@@ -244,8 +248,33 @@ export function normalizeProduct(x={}){
   }
 }
 
+const paidOrderStates=new Set(['paid','pending_delivery','fulfilling','partially_delivered','delivered','completed','partially_refunded','refunded'])
+function nonnegativeOrderCents(value){
+  const cents=financeCents(value)
+  return cents===null||cents<0n?null:cents
+}
+function exactOrderMoney(value){
+  const cents=nonnegativeOrderCents(value)
+  return cents===null?null:formatFinanceCents(cents)
+}
+function verifiedOrderPaidAmount(x,status,total){
+  // The native order initializes online_paid_amount to the amount still due
+  // before payment. Only settled order states establish actual payment.
+  if(!paidOrderStates.has(status))return null
+  const online=firstOwn(x,'online_paid_amount'),wallet=firstOwn(x,'wallet_paid_amount')
+  if(online.present||wallet.present){
+    const a=nonnegativeOrderCents(online.value),b=nonnegativeOrderCents(wallet.value)
+    const expected=nonnegativeOrderCents(total)
+    if(a===null||b===null||expected===null||a+b!==expected)return null
+    return formatFinanceCents(a+b)
+  }
+  // Compatibility for an upstream which supplies an explicit settled amount.
+  return exactOrderMoney(firstOwn(x,'paid_amount','pay_amount').value)
+}
 export function normalizeOrder(x={}){
-  const status=normalizeStatus(pick(x,'status','order_status'))
+  const status=normalizeStatus(firstOwn(x,'status','order_status').value)
+  const amount=exactOrderMoney(firstOwn(x,'total_amount','amount','price').value)
+  const payAmount=verifiedOrderPaidAmount(x,status,amount)
   const buyer=x.user||x.buyer||{}
   const firstItem=x.items?.[0]||{}
   return {
@@ -254,12 +283,14 @@ export function normalizeOrder(x={}){
     buyerName:pick(x,'buyer_name','buyerName')||x.user_display_name||buyer.display_name||buyer.username||buyer.email||'买家',
     buyerContact:pick(x,'buyer_contact','email','phone')||x.user_email||buyer.email||buyer.phone||'',
     productTitle:localize(pick(x,'product_title','goods_name','product_name')||x.product?.title||firstItem.product_title||firstItem.title),
-    amount:money(pick(x,'total_amount','amount','price')),
-    payAmount:money(pick(x,'online_paid_amount','wallet_paid_amount','paid_amount','pay_amount','total_amount','amount')),
+    amount,
+    payAmount,
+    currency:financeCurrency(x.currency),
+    refundedAmount:exactOrderMoney(firstOwn(x,'refunded_amount').value),
     status,
     statusText:statusText(status),
-    payStatus:pick(x,'pay_status','payment_status')||(['paid','pending_delivery','delivered','completed'].includes(status)?'paid':'pending'),
-    deliveryStatus:pick(x,'delivery_status','fulfillment_status')||(['delivered','completed'].includes(status)?'delivered':'pending'),
+    payStatus:pick(x,'pay_status','payment_status')||(paidOrderStates.has(status)?'paid':status==='pending_payment'?'pending':'unknown'),
+    deliveryStatus:pick(x,'delivery_status','fulfillment_status')||x.fulfillment?.status||(['delivered','completed'].includes(status)?'delivered':status==='partially_delivered'?'partially_delivered':['pending_payment','paid','pending_delivery','fulfilling'].includes(status)?'pending':'unknown'),
     createdAt:time(pick(x,'created_at','create_time','createdAt')),
     paidAt:time(pick(x,'paid_at','payment_time','paidAt')),
     buyer,
