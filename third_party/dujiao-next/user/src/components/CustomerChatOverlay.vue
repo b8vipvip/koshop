@@ -245,6 +245,13 @@ function onRetryWarningStorage(event: StorageEvent) {
 const sending = ref(false)
 const sendingCard = ref(false)
 const sendingUpload = ref(false)
+let textSendGeneration=0
+let cardSendGeneration=0
+let mediaSendGeneration=0
+function invalidateSendOperations(){
+  textSendGeneration++;cardSendGeneration++;mediaSendGeneration++
+  sending.value=false;sendingCard.value=false;sendingUpload.value=false
+}
 const hasOlderMessages = ref(false)
 const loadingOlderMessages = ref(false)
 const list = ref<HTMLElement | null>(null)
@@ -559,6 +566,10 @@ const upload = async (e: Event, type: string) => {
   const isCurrent = captureChatOperation(true)
   let pending: { key: string; requestId: string } | null = null
   let expectedMedia:any
+  const sendOwner=++mediaSendGeneration
+  // The File object remains available; clear the shared input now, not in
+  // a late finally that might belong to a different account's selection.
+  el.value=''
   sendingUpload.value = true
   status.value = '正在上传...'
   try {
@@ -590,12 +601,11 @@ const upload = async (e: Event, type: string) => {
       status.value = reconciled ? '上传成功' : (err.message || '上传失败，请重试')
     }
   } finally {
-    sendingUpload.value = false
-    if (isCurrent()) {
+    if(sendOwner===mediaSendGeneration)sendingUpload.value = false
+    if (isCurrent()&&sendOwner===mediaSendGeneration) {
       emoji.value = false
       more.value = false
     }
-    el.value = ''
   }
 }
 
@@ -784,6 +794,7 @@ const show = () => {
 }
 
 const close = () => {
+  invalidateSendOperations()
   resetHistoryRequests()
   resetPicker()
   open.value = false
@@ -804,6 +815,7 @@ const send = async (canRebuildSession: boolean | Event = true) => {
     return
   }
   const isCurrent = captureChatOperation()
+  const sendOwner=++textSendGeneration
   sending.value = true
   let pending: { key: string; requestId: string } | null = null
   let origin: { id: number; hash: string } | null = null
@@ -890,7 +902,7 @@ const send = async (canRebuildSession: boolean | Event = true) => {
       }
     }
   } finally {
-    sending.value = false
+    if(sendOwner===textSendGeneration)sending.value = false
   }
 }
 
@@ -962,6 +974,7 @@ async function sendCard(x:any){
   const pickerOwner=pickerGeneration
   const pickerKind=picker.value
   const isCurrent = captureChatOperation(true)
+  const sendOwner=++cardSendGeneration
   sendingCard.value=true
   let pending:{key:string;requestId:string}|null=null
   let expectedCard:any
@@ -990,7 +1003,7 @@ async function sendCard(x:any){
       else status.value=error.message||'卡片发送失败，请重试'
     }
   }finally{
-    sendingCard.value=false
+    if(sendOwner===cardSendGeneration)sendingCard.value=false
   }
 }
 function openCard(url:string){const route=publicChatProductRoute(url,location.origin);if(route){close();void router.push(route)}}
@@ -1004,6 +1017,7 @@ const goShop = () => {
 }
 
 watch(identityKey, () => {
+  invalidateSendOperations()
   resetHistoryRequests()
   identityController.abort()
   identityController = new AbortController()
