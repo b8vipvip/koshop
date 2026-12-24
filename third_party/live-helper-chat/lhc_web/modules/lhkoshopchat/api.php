@@ -392,6 +392,17 @@ function koshopSellerFreshReadAuthority($chat,$operatorId){
     try{return koshopOperatorCanReadChat($chat,$operatorId,true,true);}
     catch(KoshopOperatorAuthorityUnavailable $e){throw new KoshopIdempotencyException(503,'客服会话授权暂不可用，请稍后重试。');}
 }
+// Read authorization must use the current native row and distinguish a
+// storage outage from confirmed absence/revocation. Do not reuse the cached
+// ORM chat for a later authorization checkpoint.
+function koshopSellerRequireCurrentReadChat($id,$operatorId){
+    try{$chat=erLhcoreClassModelChat::fetch($id,false,true);}
+    catch(ezcPersistentObjectNotFoundException $e){$chat=false;}
+    catch(Throwable $e){throw new KoshopIdempotencyException(503,'客服会话授权暂不可用，请稍后重试。');}
+    if(!$chat||!koshopSellerFreshReadAuthority($chat,$operatorId))
+        throw new KoshopIdempotencyException(404,'会话不存在');
+    return $chat;
+}
 function koshopGetSellerReplyStatus($chatId, $kind, $requestId, $operatorId = null) {
     if (!is_string($kind)||!in_array($kind, array('text', 'media', 'card'), true)) {
         throw new KoshopIdempotencyException(400, '发送类型无效。');
@@ -985,23 +996,7 @@ try {
         ));
     }
 
-    $c = erLhcoreClassModelChat::fetch($id);
-    $strictAuthority=in_array($action,array('send-status','upload','cards','read','star','pin'),true)
-        ||($action==='messages'&&($_SERVER['REQUEST_METHOD']??'GET')==='POST');
-    if($strictAuthority){
-        // The native nonthrowing fetch masks storage errors as false. Resolve
-        // a failed fetch strictly before declaring a definitive no-chat result.
-        if(!$c){
-            try{$c=erLhcoreClassModelChat::fetch($id,false,true);}
-            catch(ezcPersistentObjectNotFoundException $e){$c=false;}
-            catch(Throwable $e){throw new KoshopIdempotencyException(503,'客服会话授权暂不可用，请稍后重试。');}
-        }
-        if(!$c||!koshopSellerFreshReadAuthority($c,$operatorId))
-            out(array('ok'=>false,'message'=>'会话不存在'),404);
-    } elseif (!$c || !koshopOperatorCanReadChat($c, $operatorId)) {
-        // Use the same response for missing and unauthorized IDs to prevent enumeration.
-        out(array('ok' => false, 'message' => '会话不存在'), 404);
-    }
+    $c = koshopSellerRequireCurrentReadChat($id,$operatorId);
     if (in_array($action, array('upload', 'cards', 'read', 'star', 'pin'), true)
         || ($action === 'messages' && ($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST')) {
         if (!koshopOperatorCanWriteChat($c, $operatorId)) {
@@ -1200,6 +1195,9 @@ try {
         }
 
         $rows = erLhcoreClassModelmsg::getList($params);
+        // A shop/owner/role transfer while loading a page must not serialize
+        // the previous authority's messages or pagination metadata.
+        $c = koshopSellerRequireCurrentReadChat($id,$operatorId);
         $hasMore = count($rows) > $limit;
         $rows = array_slice($rows, 0, $limit);
         if ($mode !== 'newer') {

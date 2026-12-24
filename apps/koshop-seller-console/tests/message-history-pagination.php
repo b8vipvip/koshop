@@ -15,6 +15,7 @@ class erLhcoreClassModelmsg {
         return array_slice($rows, 0, (int)$query['limit']);
     }
 }
+function koshopSellerRequireCurrentReadChat($id,$operatorId){return (object)['id'=>$id];}
 function koshopMessageItem($message, $chat): array {
     return array('id' => (int)$message->id, 'chatId' => (int)$message->chat_id, 'content' => (string)$message->content);
 }
@@ -27,7 +28,7 @@ function messagePageCheck(bool $condition, string $message): void {
 }
 function runMessagePage(string $source, array $query, string $method = 'GET'): array {
     $action = 'messages';
-    $id = 7;
+    $id = 7;$operatorId=1;
     $c = (object)array('id' => 7);
     $_GET = $query;
     $_SERVER['REQUEST_METHOD'] = $method;
