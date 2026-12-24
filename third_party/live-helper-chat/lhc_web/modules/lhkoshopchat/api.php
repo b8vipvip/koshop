@@ -1,5 +1,5 @@
 <?php
-header('Content-Type: application/json; charset=utf-8'); require_once __DIR__ . '/media-upload-reconciliation.php'; require_once __DIR__ . '/unread-query-plan.php'; require_once __DIR__ . '/unread-cache.php'; require_once __DIR__ . '/conversation-filters.php'; require_once __DIR__ . '/conversation-flags.php';
+header('Content-Type: application/json; charset=utf-8'); require_once __DIR__ . '/media-upload-reconciliation.php'; require_once __DIR__ . '/unread-query-plan.php'; require_once __DIR__ . '/unread-cache.php'; require_once __DIR__ . '/conversation-filters.php'; require_once __DIR__ . '/conversation-flags.php'; require_once __DIR__ . '/chat-content-url.php';
 header('Cache-Control: no-store');
 
 require_once __DIR__ . '/auth.php';
@@ -110,6 +110,10 @@ function koshopSellerConversationContext($c) {
         'koshop_last_product_id', 'koshop_last_product_title', 'koshop_last_product_price',
         'koshop_last_product_cover', 'koshop_last_product_url', 'koshop_order_count') as $key) {
         $value = $vars[$key] ?? null;
+        if (in_array($key, array('koshop_buyer_avatar','koshop_last_product_cover','koshop_last_product_url'), true)) {
+            if (is_string($value) && ($hash === '' || $value !== $hash)) $context[$key] = koshopChatSafeContentURL($value);
+            continue;
+        }
         if ((is_string($value) && strlen($value) <= 4096 && ($hash === '' || $value !== $hash))
             || is_int($value) || (is_float($value) && is_finite($value))) {
             $context[$key] = $value;
@@ -153,7 +157,7 @@ function koshopBuyerName($c) {
 
 function koshopBuyerAvatar($c) {
     $v = koshopChatVariables($c);
-    return trim((string)($v['koshop_buyer_avatar'] ?? ''));
+    return koshopChatSafeContentURL($v['koshop_buyer_avatar'] ?? '');
 }
 
 function koshopMessageSender($m) {
@@ -649,10 +653,10 @@ function koshopChatItems($chats) {
     }
     return $items;
 }
-function koshopAttachment($raw,$meta=''){$kind=is_string($meta)&&$meta!==''?json_decode($meta,true):null;if(is_array($kind)&&($kind['koshopMessageKind']??null)==='text')return null;$x=json_decode((string)$raw,true);return is_array($x)&&isset($x['koshopType'])?$x:null;}
+function koshopAttachment($raw,$meta=''){$kind=is_string($meta)&&$meta!==''?json_decode($meta,true):null;if(is_array($kind)&&($kind['koshopMessageKind']??null)==='text')return null;$x=json_decode((string)$raw,true);return is_array($x)&&isset($x['koshopType'])?koshopChatSanitizeAttachment($x):null;}
 function koshopMessagePreview($m){if(!$m)return '暂无消息';$a=koshopAttachment($m->msg,$m->meta_msg??'');if(!$a)return (string)$m->msg;$t=$a['koshopType']??'';if($t==='image')return '[图片]';if($t==='video')return '[视频]';if($t==='file')return '[文件]'.(!empty($a['fileName'])?' '.$a['fileName']:'');return (string)($a['text']??'附件');}
 function koshopMessageReadState($m,$c){$v=koshopChatVariables($c);$buyer=koshopMessageSender($m)==='buyer';$cursorKey=$buyer?'koshop_seller_read_message_id':'koshop_buyer_read_message_id';if(array_key_exists($cursorKey,$v))return (int)$m->id<=(int)$v[$cursorKey];$at=$buyer?(int)($v['koshop_seller_read_at']??0):(int)($v['koshop_buyer_read_at']??0);return (int)$m->time<=$at;}
-function koshopMessageItem($m,$c,$sellerAvatar='') { $a=koshopAttachment($m->msg,$m->meta_msg??'');$sender=koshopMessageSender($m);$read=koshopMessageReadState($m,$c);$sellerName=trim((string)koshopSafeProp($m,'name_support',''))?:'店铺客服';return array('id'=>(int)$m->id,'sender'=>$sender,'type'=>$a?$a['koshopType']:'text','content'=>$a?($a['text']??'附件'):(string)$m->msg,'url'=>$a?($a['url']??''):'','thumbnailUrl'=>$a?($a['thumbnailUrl']??($a['url']??'')):'','fileName'=>$a?($a['fileName']??''):'','mimeType'=>$a?($a['mimeType']??''):'','size'=>$a?(int)($a['size']??0):0,'createdAt'=>koshopBeijingDate((int)$m->time),'createdAtText'=>koshopBeijingDate((int)$m->time,'Y-m-d H:i:s'),'read'=>$read,'readText'=>$read?'已读':'未读','senderName'=>$sender==='seller'?$sellerName:koshopBuyerName($c),'senderAvatar'=>$sender==='seller'?$sellerAvatar:koshopBuyerAvatar($c),'buyerName'=>koshopBuyerName($c),'buyerAvatar'=>koshopBuyerAvatar($c),'sellerName'=>$sellerName,'sellerAvatar'=>$sellerAvatar,'card'=>$a); }
+function koshopMessageItem($m,$c,$sellerAvatar='') { $sellerAvatar=koshopChatSafeContentURL($sellerAvatar);$a=koshopAttachment($m->msg,$m->meta_msg??'');$sender=koshopMessageSender($m);$read=koshopMessageReadState($m,$c);$sellerName=trim((string)koshopSafeProp($m,'name_support',''))?:'店铺客服';return array('id'=>(int)$m->id,'sender'=>$sender,'type'=>$a?$a['koshopType']:'text','content'=>$a?($a['text']??'附件'):(string)$m->msg,'url'=>$a?($a['url']??''):'','thumbnailUrl'=>$a?($a['thumbnailUrl']??($a['url']??'')):'','fileName'=>$a?($a['fileName']??''):'','mimeType'=>$a?($a['mimeType']??''):'','size'=>$a?(int)($a['size']??0):0,'createdAt'=>koshopBeijingDate((int)$m->time),'createdAtText'=>koshopBeijingDate((int)$m->time,'Y-m-d H:i:s'),'read'=>$read,'readText'=>$read?'已读':'未读','senderName'=>$sender==='seller'?$sellerName:koshopBuyerName($c),'senderAvatar'=>$sender==='seller'?$sellerAvatar:koshopBuyerAvatar($c),'buyerName'=>koshopBuyerName($c),'buyerAvatar'=>koshopBuyerAvatar($c),'sellerName'=>$sellerName,'sellerAvatar'=>$sellerAvatar,'card'=>$a); }
 function chatItem($c,$last=null,$unreadCount=0) { $avatar=koshopBuyerAvatar($c);$status=(int)koshopSafeProp($c,'status',0);$t=$last?(int)$last->time:(int)$c->time;$v=koshopChatVariables($c);$orderCount=(int)($v['koshop_order_count']??0);$product=$v['koshop_product']??array();return array('id'=>(int)$c->id,'buyerName'=>koshopBuyerName($c),'buyerAvatar'=>$avatar,'avatar'=>$avatar,'buyerEmail'=>(string)koshopSafeProp($c,'email',''),'buyerPhone'=>(string)koshopSafeProp($c,'phone',''),'lastMessage'=>koshopMessagePreview($last),'lastMessageAt'=>$t?koshopBeijingDate($t,'H:i'):'','lastMessageTime'=>$t,'lastMessageId'=>$last?(int)$last->id:(int)koshopSafeProp($c,'last_msg_id',0),'unread'=>$unreadCount>0,'unreadCount'=>$unreadCount,'status'=>$status===2?'closed':($status===0?'pending':'active'),'isOnline'=>(int)$c->user_status_front===0,'isStarred'=>!empty($v['koshop_starred']),'isPinned'=>!empty($v['koshop_pinned']),'hasOrders'=>$orderCount>0,'orderCount'=>$orderCount,'hasProduct'=>!empty($product)||!empty($v['koshop_product_id'])||!empty($v['koshop_last_product_id']),'source'=>(string)($v['koshop_source']??'storefront'));}
 
 try {
