@@ -100,11 +100,16 @@ class FixtureSellerReadChat {
     public function setState(array $row): void { foreach($row as $key=>$value) $this->$key=$value; }
     public function updateThis(array $params=[]): void {
         $fields=$params['update']??array('chat_variables','user_status','has_unread_messages','has_unread_op_messages','last_msg_id','user_id','dep_id','status');
+        if(!empty($GLOBALS['silentReadCursor'])&&in_array('chat_variables',$fields,true))return;
         $values=array_map(fn($name)=>$this->$name,$fields);$values[]=$this->id;
         ezcDbInstance::get()->prepare('UPDATE lh_chat SET '.implode(',',array_map(fn($name)=>$name.'=?',$fields)).' WHERE id=?')->execute($values);
     }
 }
-$helperStart=strpos($source,'function koshopSaveChatVariables(');
+$idSource=file_get_contents(dirname(__DIR__,3).'/third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/operator-access.php');
+$idStart=strpos($idSource,'function koshopOperatorNonNegativeId(');
+$idEnd=strpos($idSource,"\n}\n",$idStart)+2;
+eval(substr($idSource,$idStart,$idEnd-$idStart));
+$helperStart=strpos($source,'function koshopConfirmSellerChatState(');
 $helperEnd=strpos($source,'function koshopMarkBuyerRead(',$helperStart);
 eval(substr($source,$helperStart,$helperEnd-$helperStart));
 $authStart=strpos($source,'class KoshopIdempotencyException');
@@ -177,7 +182,7 @@ class SellerReadTxnFaultStatement extends PDOStatement{
 }
 $GLOBALS['readFixtureInput']=tempnam(sys_get_temp_dir(),'koshop-read-transaction-');
 try{
-    foreach(['latest-false','latest-fetch-error','own-false','begin-false','commit-false','committed-false','acceptance-failure'] as $fault){
+    foreach(['latest-false','latest-fetch-error','own-false','begin-false','commit-false','committed-false','acceptance-failure','cursor-noop'] as $fault){
         $tx=new SellerReadTxnFaultDb();ezcDbInstance::$db=$tx;$GLOBALS['readFixtureReady']=true;$GLOBALS['readAccepted']=0;erLhcoreClassChat::$readCalls=0;
         $tx->exec('CREATE TABLE lh_chat(id INTEGER PRIMARY KEY,user_id INTEGER,dep_id INTEGER,status INTEGER,chat_variables TEXT,user_status INTEGER,has_unread_messages INTEGER,has_unread_op_messages INTEGER,last_msg_id INTEGER)');
         $tx->exec('CREATE TABLE lh_msg(id INTEGER PRIMARY KEY,chat_id INTEGER)');
@@ -185,9 +190,9 @@ try{
         $tx->exec('INSERT INTO lh_msg VALUES(10,7),(20,7)');
         $chat=new FixtureSellerReadChat();$chat->setState($tx->query('SELECT * FROM lh_chat WHERE id=7')->fetch(PDO::FETCH_ASSOC));
         $before=$tx->query('SELECT * FROM lh_chat WHERE id=7')->fetch(PDO::FETCH_ASSOC);
-        $tx->fault=$fault;$GLOBALS['readAcceptFault']=$fault==='acceptance-failure';
+        $tx->fault=$fault;$GLOBALS['readAcceptFault']=$fault==='acceptance-failure';$GLOBALS['silentReadCursor']=$fault==='cursor-noop';
         sellerReadLogCheck(runSellerReadFixture($readFixtureBranch,$chat,['messageId'=>10])===503,'Failed read lookup/transaction must not confirm read: '.$fault);
-        $tx->fault='';$GLOBALS['readAcceptFault']=false;
+        $tx->fault='';$GLOBALS['readAcceptFault']=false;$GLOBALS['silentReadCursor']=false;
         $after=$tx->query('SELECT * FROM lh_chat WHERE id=7')->fetch(PDO::FETCH_ASSOC);
         sellerReadLogCheck(!$tx->inTransaction()&&(int)$after['has_unread_messages']===1&&erLhcoreClassChat::$readCalls===0,'Failed latest lookup cannot mark newer messages read');
         if($fault==='committed-false')sellerReadLogCheck(json_decode($after['chat_variables'],true)['koshop_seller_read_message_id']===10,'Actual commit retains only displayed read cursor');
