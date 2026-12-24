@@ -24,6 +24,9 @@ export function createJsonFileStore(file, { fileMode = 0o600, directoryMode = 0o
   function write(value) {
     const snapshot = JSON.stringify(value)
     if (snapshot === undefined) throw new TypeError('JSON store value is not serializable')
+    // A successful write must produce the same top-level object contract as read().
+    // Validate the serialized output, not merely the input: toJSON can change it.
+    if (!snapshot.startsWith('{')) throw new TypeError('JSON store must contain an object')
 
     const task = writeQueue.then(async () => {
       const directory = resolve(dirname(file))

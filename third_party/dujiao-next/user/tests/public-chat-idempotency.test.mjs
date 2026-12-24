@@ -284,3 +284,60 @@ test('clock rollback blocks a matching legacy record while retaining its status 
   assert.equal(storage.getItem(first.key), null)
   assert.deepEqual(listPendingPublicChatRequests(storage, 7, 4000).map(x => x.requestId), [first.requestId])
 })
+
+test('transient read error or malformed pending key never replaces an unresolved send',()=>{
+  for(const kind of ['text','card','media']){
+    const storage=memoryStorage(),payload={value:kind}
+    const first=getPendingPublicChatRequest(storage,7,kind,payload,()=> 'original-request',1000)
+    const read=storage.getItem, original=read(first.key)
+    let allocated=0
+    const allocate=()=>{allocated++;return 'duplicate-request'}
+    let fail=true
+    storage.getItem=key=>{
+      if(key===first.key&&fail){fail=false;throw Error('temporary storage read failure')}
+      return read(key)
+    }
+    assert.throws(()=>getPendingPublicChatRequest(storage,7,kind,payload,allocate,2000), error=>error.code==='IDEMPOTENCY_STORAGE_UNAVAILABLE')
+    assert.equal(read(first.key),original)
+    for(const bad of ['{broken','null',JSON.stringify({...JSON.parse(original),createdAt:'1000'}),JSON.stringify({...JSON.parse(original),signature:'wrong'})]){
+      storage.setItem(first.key,bad)
+      assert.throws(()=>getPendingPublicChatRequest(storage,7,kind,payload,allocate,2000), error=>error.code==='IDEMPOTENCY_STORAGE_UNAVAILABLE')
+      assert.equal(read(first.key),bad)
+    }
+    assert.equal(allocated,0)
+    storage.setItem(first.key,original)
+    assert.equal(getPendingPublicChatRequest(storage,7,kind,payload,allocate,2000).requestId, first.requestId)
+  }
+})
+test('malformed legacy record and observed concurrent update block a fresh allocation',()=>{
+  const storage=memoryStorage(),payload={content:'same'}
+  const first=getPendingPublicChatRequest(storage,7,'text',payload,()=> 'original-request',1000)
+  const raw=storage.getItem(first.key),read=storage.getItem
+  storage.removeItem(first.key)
+  const oldKey='koshop_public_chat_pending:7:text'
+  storage.setItem(oldKey,'{unrecognized')
+  const allocate=()=>{throw Error('must not allocate')}
+  assert.throws(()=>getPendingPublicChatRequest(storage,7,'text',payload,allocate,2000), error=>error.code==='IDEMPOTENCY_STORAGE_UNAVAILABLE')
+  assert.equal(read(oldKey),'{unrecognized')
+  storage.removeItem(oldKey)
+  let reads=0
+  storage.getItem=key=>{
+    if(key===first.key&&++reads===2)storage.setItem(first.key,raw)
+    return read(key)
+  }
+  assert.throws(()=>getPendingPublicChatRequest(storage,7,'text',payload,allocate,2000), error=>error.code==='IDEMPOTENCY_STORAGE_UNAVAILABLE')
+  assert.equal(read(first.key),raw)
+})
+
+test('stored metadata cannot redirect receipt cleanup to another storage record',()=>{
+ const storage=memoryStorage(),payload={content:'same'}
+ const first=getPendingPublicChatRequest(storage,7,'text',payload,()=> 'request-1',1000)
+ const other=getPendingPublicChatRequest(storage,8,'text',payload,()=> 'request-1',1000)
+ storage.setItem(first.key,JSON.stringify({...JSON.parse(storage.getItem(first.key)),key:other.key}))
+ const retry=getPendingPublicChatRequest(storage,7,'text',payload,()=> 'request-2',2000)
+ assert.equal(retry.key,first.key)
+ assert.equal(readPendingPublicChatRequest(storage,7,'text',payload,2000).key,first.key)
+ clearPendingPublicChatRequest(storage,retry)
+ assert.equal(storage.getItem(first.key),null)
+ assert.ok(storage.getItem(other.key))
+})
