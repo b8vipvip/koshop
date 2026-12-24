@@ -1,0 +1,37 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import test from 'node:test'
+import { mapUpstreamHttpStatus, safeUpstreamErrorMessage } from '../server/upstream-status.mjs'
+
+const source=readFileSync(new URL('../server/server.mjs',import.meta.url),'utf8')
+const start=source.indexOf('async function getChatContext')
+const end=source.indexOf('async function lrequest',start)
+assert.ok(start>=0&&end>start)
+const component=source.slice(start,end)
+
+function getContext(response){
+  const lhc={base:'https://example.invalid',token:'fixture-only'}
+  const fetchWithTimeout=async()=>response
+  const get=new Function('lhc','fetchWithTimeout','fetch','lhcRequestTimeoutMs','mapUpstreamHttpStatus','safeUpstreamErrorMessage',component+'\nreturn getChatContext')(
+    lhc,fetchWithTimeout,()=>{throw new Error('No real network')},1000,mapUpstreamHttpStatus,safeUpstreamErrorMessage)
+  return get({koshopLhcOperatorId:1},'fixture')
+}
+const response=(status,data)=>({ok:status>=200&&status<300,status,json:async()=>data})
+
+test('LHC context preserves denied access and uses safe status messages',async()=>{
+  await assert.rejects(getContext(response(403,{ok:false,message:'private fixture upstream detail'})),e=>e.status===403&&e.message==='无权执行此操作')
+})
+test('LHC context rejects logical failure and missing or malformed context instead of empty success',async()=>{
+  for(const data of [{ok:false},{ok:true},{conversation:{}},{conversation:{context:'invalid'}}]){
+    await assert.rejects(getContext(response(200,data)),e=>e.status===502)
+  }
+})
+test('normal context including legitimate empty context remains readable',async()=>{
+  assert.deepEqual(await getContext(response(200,{ok:true,conversation:{context:{koshop_user_id:'fixture'}}})),{koshop_user_id:'fixture'})
+  assert.deepEqual(await getContext(response(200,{conversation:{context:[]}})),[])
+  assert.deepEqual(await getContext(response(200,{conversation:{context:{}}})),{})
+})
+test('a stalled response body is not misclassified as malformed JSON',async()=>{
+  const err=Object.assign(new Error('fixture timeout'),{name:'TimeoutError'})
+  await assert.rejects(getContext({ok:true,status:200,json:async()=>{throw err}}),e=>e===err)
+})
