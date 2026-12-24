@@ -1,6 +1,7 @@
 package repository
 
 import (
+	"database/sql"
 	"errors"
 	"strings"
 	"time"
@@ -13,6 +14,8 @@ import (
 const ProtectedAdminUsername = "admin"
 
 var ErrAdminIdentityProtected = errors.New("protected admin identity")
+var ErrAdminDeleteSelf = errors.New("admin cannot delete self")
+var ErrAdminDeleteLast = errors.New("last admin cannot be deleted")
 
 // AdminAuthzPatch describes only fields explicitly changed by the operator.
 type AdminAuthzPatch struct {
@@ -33,6 +36,7 @@ type AdminRepository interface {
 	UpdateAuthzFieldsIfCurrent(id uint, tokenVersion uint64, username string, isSuper bool, patch AdminAuthzPatch, at time.Time) (bool, error)
 	RecordLoginIfCurrent(id uint, tokenVersion uint64, totpEnabled bool, at time.Time) (bool, error)
 	Delete(id uint) error
+	DeleteAuthzIfCurrent(operatorID, id uint, tokenVersion uint64, username string, isSuper bool) (bool, error)
 
 	// TOTP 相关
 	UpdateTOTPPending(adminID uint, encSecret string, expiresAt time.Time) error
@@ -267,4 +271,25 @@ func (r *GormAdminRepository) UpdateAuthzFieldsIfCurrent(id uint, tokenVersion u
 	if len(fields) == 0 { return false, errors.New("empty admin update") }
 	result := r.db.Model(&models.Admin{}).Where("id = ? AND token_version = ? AND username = ? AND is_super = ?", id, tokenVersion, username, isSuper).Updates(fields)
 	return result.RowsAffected == 1, result.Error
+}
+
+// DeleteAuthzIfCurrent serializes the last-account predicate and the guarded
+// soft delete. A protected, renamed, revoked or replaced target cannot be
+// deleted from an older administration snapshot.
+func (r *GormAdminRepository) DeleteAuthzIfCurrent(operatorID, id uint, tokenVersion uint64, username string, isSuper bool) (bool, error) {
+	if operatorID == 0 || id == 0 || username == "" { return false, errors.New("invalid admin delete snapshot") }
+	if operatorID == id { return false, ErrAdminDeleteSelf }
+	if strings.EqualFold(strings.TrimSpace(username), ProtectedAdminUsername) { return false, ErrAdminIdentityProtected }
+	deleted := false
+	err := r.db.Transaction(func(tx *gorm.DB) error {
+		var count int64
+		if err := tx.Model(&models.Admin{}).Count(&count).Error; err != nil { return err }
+		if count <= 1 { return ErrAdminDeleteLast }
+		result := tx.Where("id = ? AND token_version = ? AND username = ? AND is_super = ? AND LOWER(TRIM(username)) <> ?", id, tokenVersion, username, isSuper, ProtectedAdminUsername).Delete(&models.Admin{})
+		if result.Error != nil { return result.Error }
+		deleted = result.RowsAffected == 1
+		return nil
+	}, &sql.TxOptions{Isolation: sql.LevelSerializable})
+	if err != nil { return false, err }
+	return deleted, nil
 }
