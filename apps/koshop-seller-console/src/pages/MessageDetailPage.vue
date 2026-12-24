@@ -80,7 +80,11 @@ const picker = ref('')
 const choices = ref<any[]>([])
 const choicesLoading = ref(false)
 const nextChoicePage = ref<number|null>(null)
-const sendingCard = ref(false)
+// A pending card owns only its conversation. Another chat can send
+// independently, but reopening the original chat must not start a second
+// attempt until its original request has settled.
+const cardSendOwners = ref(new Map<string, symbol>())
+const sendingCard = computed(() => cardSendOwners.value.has(String(route.value.chatId || '')))
 const draftScope = String(currentUser.value?.username || 'unknown')
 const draftsByConversation = ref(loadConversationDrafts(undefined, draftScope))
 const currentDraft = computed(() => getConversationDraft(draftsByConversation.value, route.value.chatId))
@@ -244,12 +248,14 @@ function appendMessages(incoming: any[], forceScroll = false, advanceCursor = fa
 
 async function sendCard(item: any) {
   const id = route.value.chatId
-  if (!id || sendingCard.value || readOnly.value || !['products','orders'].includes(picker.value)) return
+  const chatKey = String(id || '')
+  if (!id || cardSendOwners.value.has(chatKey) || readOnly.value || !['products','orders'].includes(picker.value)) return
+  const cardOwner = Symbol('card-send')
   const viewOwner=readViewGeneration
   const pickerOwner=choicesSequence
   const isCurrent=()=>route.value.chatId===id && readViewGeneration===viewOwner && !readOnly.value
-  sendingCard.value = true
   const operation = beginOperation(15000)
+  cardSendOwners.value.set(chatKey,cardOwner)
   let responseStatus: number | undefined
   let responseParsed = true
   const product = picker.value === 'products'
@@ -321,15 +327,15 @@ async function sendCard(item: any) {
     }
     if (isCurrent()) {
       if (uncertain) {
-        error.value = uncertainMessageRequestText('卡片发送')
+        if (choicesSequence===pickerOwner || !error.value) error.value = uncertainMessageRequestText('卡片发送')
         void reconcilePendingSends(id, 3)
-      } else if (e?.name !== 'AbortError') {
+      } else if (e?.name !== 'AbortError' && choicesSequence===pickerOwner) {
         error.value = e.message || '卡片发送失败'
       }
     }
   } finally {
     operation.finish()
-    sendingCard.value = false
+    if (cardSendOwners.value.get(chatKey)===cardOwner) cardSendOwners.value.delete(chatKey)
   }
 }
 
