@@ -73,7 +73,7 @@ function fixture({ firstSession = true, secondSession = true, compress = async f
     location: { search: '' },
     document: { hidden: false, body: { style: {} } },
     fetch: async (url, options) => {
-      const call = { action: url.pathname.split('/').at(-1), chat: url.searchParams.get('id'), requestId: url.searchParams.get('requestId'), body: options.body, signal: options.signal, queryHash:url.searchParams.get('hash'),afterId:url.searchParams.get('after_id'),beforeId:url.searchParams.get('before_id'),limit:url.searchParams.get('limit'),sessionHeader:new Headers(options.headers).get('X-Koshop-Chat-Session'),accountAuth:new Headers(options.headers).get('Authorization'),redirect:options.redirect }
+      const call = { action: url.pathname.split('/').at(-1), chat: url.searchParams.get('id'), requestId: url.searchParams.get('requestId'), body: options.body, signal: options.signal, queryHash:url.searchParams.get('hash'),afterId:url.searchParams.get('after_id'),beforeId:url.searchParams.get('before_id'),page:url.searchParams.get('page'),limit:url.searchParams.get('limit'),sessionHeader:new Headers(options.headers).get('X-Koshop-Chat-Session'),accountAuth:new Headers(options.headers).get('Authorization'),redirect:options.redirect }
       calls.push(call)
       const sent=typeof call.body==='string'?JSON.parse(call.body):null
       const media=call.action==='upload'?call.body?.get('file'):null
@@ -89,7 +89,7 @@ function fixture({ firstSession = true, secondSession = true, compress = async f
     },
   }
   const component = new Function(...Object.keys(deps), stripTypeScriptTypes(script) +
-    '\nreturn { session, draft, isComposing, sendingUpload, sending, messages, status, upload, send, sendCard, picker, choices, openPicker, load, loadOlderMessages, hasOlderMessages, getCursor:()=>messageCursor, reconcilePendingRequests, more, emoji, close, start, uncertainTextSessionNotice, confirmUncertainTextRetry }')(...Object.values(deps))
+    '\nreturn { session, draft, isComposing, sendingUpload, sending, messages, status, upload, send, sendCard, picker, choices, openPicker, loadMoreOrderChoices, nextOrderPickerPage, loadingOrderPickerPage, load, loadOlderMessages, hasOlderMessages, getCursor:()=>messageCursor, reconcilePendingRequests, more, emoji, close, start, uncertainTextSessionNotice, confirmUncertainTextRetry }')(...Object.values(deps))
   function switchAccount(id = 202) {
     auth.user = { id }
     auth.token = 'fixture-token-b'
@@ -572,7 +572,7 @@ test('buyer session credential stays out of URL and is bound to captured account
 
 test('latest card picker request owns its list even when earlier response resolves last',async()=>{
   const first=deferred()
-  const f=fixture({reply:call=>call.action==='products'?first.promise:{ok:true,items:[{id:21,orderNo:'KS-21',amount:'1.00'}]}})
+  const f=fixture({reply:call=>call.action==='products'?first.promise:{ok:true,items:[{id:21,orderNo:'KS-21',amount:'1.00'}],page:1,nextPage:null}})
   const old=f.openPicker('products')
   await f.openPicker('orders')
   assert.equal(f.picker.value,'orders')
@@ -584,7 +584,7 @@ test('latest card picker request owns its list even when earlier response resolv
 
 test('an earlier failed card picker cannot clear a newer successful picker',async()=>{
   const first=deferred()
-  const f=fixture({reply:call=>call.action==='products'?first.promise:{ok:true,items:[{id:21,orderNo:'KS-21'}]}})
+  const f=fixture({reply:call=>call.action==='products'?first.promise:{ok:true,items:[{id:21,orderNo:'KS-21'}],page:1,nextPage:null}})
   const old=f.openPicker('products')
   await f.openPicker('orders')
   first.resolve({ok:false,fixtureHttpStatus:502,message:'old failure'})
@@ -595,7 +595,7 @@ test('an earlier failed card picker cannot clear a newer successful picker',asyn
 
 test('old card completion preserves newer picker while merging the committed same-session message',async()=>{
   const send=deferred()
-  const f=fixture({reply:call=>call.action==='send-card'?send.promise:call.action==='products'?{ok:true,items:[{id:7,title:'fixture',price:'1.00'}]}:{ok:true,items:[{id:21,orderNo:'KS-21',amount:'1.00'}]}})
+  const f=fixture({reply:call=>call.action==='send-card'?send.promise:call.action==='products'?{ok:true,items:[{id:7,title:'fixture',price:'1.00'}]}:{ok:true,items:[{id:21,orderNo:'KS-21',amount:'1.00'}],page:1,nextPage:null}})
   await f.openPicker('products')
   const running=f.sendCard(f.choices.value[0])
   await f.openPicker('orders')
@@ -635,7 +635,7 @@ test('closing overlay discards old picker and delayed response',async()=>{
   await f.openPicker('products')
   const running=f.openPicker('orders')
   f.close()
-  late.resolve({ok:true,items:[{id:21,orderNo:'KS-21'}]})
+  late.resolve({ok:true,items:[{id:21,orderNo:'KS-21'}],page:1,nextPage:null})
   await running
   assert.equal(f.picker.value,'')
   assert.deepEqual(f.choices.value,[])
@@ -770,4 +770,54 @@ test('canonical legacy string ID normalizes to numeric identity and start never 
  for(const call of f.calls.slice(1)) {
    assert.equal(call.chat,'123');assert.equal(call.sessionHeader,'fixture-a');assert.equal(call.redirect,'error')
  }
+})
+
+
+test('buyer order picker follows raw page boundaries even when authorization filters a whole page',async()=>{
+ const f=fixture({reply:call=>{
+   if(call.action!=='orders')return {ok:true,items:[]}
+   if(call.page==='1')return {ok:true,page:1,nextPage:2,items:[{id:'101',orderNo:'A',amount:'1.00'}]}
+   if(call.page==='2')return {ok:true,page:2,nextPage:3,items:[]}
+   return {ok:true,page:3,nextPage:null,items:[{id:'101',orderNo:'A',amount:'1.00'},{id:'102',orderNo:'B',amount:'2.00'}]}
+ }})
+ await f.openPicker('orders')
+ assert.equal(f.nextOrderPickerPage.value,2)
+ await f.loadMoreOrderChoices()
+ assert.equal(f.nextOrderPickerPage.value,3)
+ assert.deepEqual(f.choices.value.map(x=>x.id),['101'])
+ await f.loadMoreOrderChoices()
+ assert.equal(f.nextOrderPickerPage.value,null)
+ assert.deepEqual(f.choices.value.map(x=>x.id),['101','102'])
+ assert.deepEqual(f.calls.filter(x=>x.action==='orders').map(x=>x.page),['1','2','3'])
+})
+
+test('buyer order picker load more is single-flight and a changed picker discards obsolete rows',async()=>{
+ const pending=deferred()
+ const f=fixture({reply:call=>call.action==='products'?{ok:true,items:[{id:8,title:'new product'}]}
+   :call.page==='1'?{ok:true,page:1,nextPage:2,items:[{id:'101',orderNo:'A'}]}:pending.promise})
+ await f.openPicker('orders')
+ const first=f.loadMoreOrderChoices()
+ await f.loadMoreOrderChoices()
+ assert.equal(f.calls.filter(x=>x.action==='orders'&&x.page==='2').length,1)
+ assert.equal(f.loadingOrderPickerPage.value,true)
+ await f.openPicker('products')
+ pending.resolve({ok:true,page:2,nextPage:null,items:[{id:'102',orderNo:'obsolete'}]})
+ await first
+ assert.equal(f.picker.value,'products')
+ assert.deepEqual(f.choices.value.map(x=>x.id),[8])
+ assert.equal(f.nextOrderPickerPage.value,null)
+ assert.equal(f.loadingOrderPickerPage.value,false)
+})
+
+test('malformed buyer order page preserves previous choices and retry boundary',async()=>{
+ let retry=0
+ const f=fixture({reply:call=>call.page==='1'?{ok:true,page:1,nextPage:2,items:[{id:'101'}]}
+   :++retry===1?{ok:true,page:2,nextPage:4,items:[{id:'102'}]}:{ok:true,page:2,nextPage:null,items:[{id:'102'}]}})
+ await f.openPicker('orders');await f.loadMoreOrderChoices()
+ assert.deepEqual(f.choices.value.map(x=>x.id),['101'])
+ assert.equal(f.nextOrderPickerPage.value,2)
+ assert.match(f.status.value,/分页返回异常/)
+ await f.loadMoreOrderChoices()
+ assert.deepEqual(f.choices.value.map(x=>x.id),['101','102'])
+ assert.equal(f.nextOrderPickerPage.value,null)
 })

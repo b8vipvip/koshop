@@ -91,7 +91,7 @@ try {
 }
 $start=strpos($publicSource,'function publicOrders(');$end=strpos($publicSource,'function savePublicCard(',$start);
 function fixturePublicDujiao($path,$query){return $GLOBALS['fixtureOrderList'];}
-function fixturePublicOrderDetail($path,$query,$allow404) { $GLOBALS['fixtureDetailPaths'][]=[$path,$query,$allow404];return $GLOBALS['fixtureOrderDetail']; }
+function fixturePublicOrderDetail($path,$query,$allow404,$pageRequest=null) { $GLOBALS['fixtureDetailPaths'][]=$pageRequest===null?[$path,$query,$allow404]:[$path,$query,$allow404,$pageRequest];return $GLOBALS['fixtureOrderDetail']; }
 eval(str_replace(['publicDujiao(','publicDujiaoData('],['fixturePublicDujiao(','fixturePublicOrderDetail('],substr($publicSource,$start,$end-$start)));
 $GLOBALS['fixtureOrderList']=null;
 try{
@@ -226,3 +226,35 @@ foreach([true,[42],'01',1.5,'1e2','18446744073709551616'] as $invalid)publicProd
 publicProductCheck(count($GLOBALS['fixtureProductPaths'])===$count,'Malformed product ID made an upstream request');
 publicProductCheck(strpos($publicSource,'publicProductPicker(vars($c))')!==false,'Actual product list uses current authoritative picker');
 echo "PASS buyer product picker explicit current active metadata, invalid ID and upstream availability.\n";
+
+
+// Native outer pagination controls explicit order-picker pages, before owner filtering.
+$foreignRows=array_fill(0,30,['id'=>1,'user_id'=>99,'order_no'=>'foreign']);
+$last=[['id'=>'18446744073709551615','user_id'=>42,'order_no'=>'fixture-last','items'=>[['title'=>'fixture']],'total_amount'=>'2.00','status'=>'paid']];
+$envelope=static function($rows,$page,$total,$size=30){return json_encode(['status_code'=>0,'data'=>$rows,'pagination'=>['page'=>$page,'page_size'=>$size,'total'=>$total]]);};
+$firstPage=koshopPublicDujiaoOrderPage(200,$envelope($foreignRows,1,31),1,30);
+$lastPage=koshopPublicDujiaoOrderPage(200,$envelope($last,2,31),2,30);
+publicProductCheck($firstPage!==null&&$firstPage['nextPage']===2&&count($firstPage['rows'])===30,'Raw full page has another page even if no rows survive owner filtering');
+publicProductCheck($lastPage!==null&&$lastPage['nextPage']===null,'Last raw page has exact exhaustion proof');
+foreach([
+  $envelope(array_slice($foreignRows,0,29),1,31),
+  $envelope($foreignRows,2,31),
+  $envelope($foreignRows,1,31,100),
+  $envelope($foreignRows,1,'broken'),
+  '{"status_code":0,"data":[]}',
+] as $badPage)publicProductCheck(koshopPublicDujiaoOrderPage(200,$badPage,1,30)===null,'Malformed page must not be presented as valid/complete');
+publicProductCheck(koshopPublicDujiaoOrderPage(200,$envelope([],1,0),1,30)===['rows'=>[],'nextPage'=>null],'Verified empty raw page');
+$GLOBALS['fixtureDetailPaths']=[];
+$GLOBALS['fixtureOrderDetail']=$firstPage;
+$picker=publicOrderPickerPage(['koshop_user_id'=>'42'],'42',1);
+publicProductCheck($picker===['items'=>[],'nextPage'=>2],'Owner filtering cannot truncate order picker');
+$GLOBALS['fixtureOrderDetail']=$lastPage;
+$picker=publicOrderPickerPage(['koshop_user_id'=>'42'],'42',2);
+publicProductCheck($picker['items'][0]['id']==='18446744073709551615'&&$picker['nextPage']===null,'Later owned order must be reachable with exact ID');
+publicProductCheck($GLOBALS['fixtureDetailPaths'][1][1]===['user_id'=>'42','page'=>2,'page_size'=>30],'Explicit picker uses bounded requested page and verified buyer');
+publicProductCheck($GLOBALS['fixtureDetailPaths'][1][3]===['page'=>2,'pageSize'=>30],'Native pagination metadata required');
+$GLOBALS['fixtureOrderDetail']=null;
+try{publicOrderPickerPage(['koshop_user_id'=>'42'],'42',2);throw new RuntimeException('Invalid page treated as success');}
+catch(KoshopPublicIdempotencyException $e){publicProductCheck($e->httpStatus===503,'Unavailable page retryable, not success');}
+publicProductCheck(strpos($publicSource,'$paged?null:count($orders)')!==false,'Single filtered picker page cannot overwrite bound order count');
+echo "PASS buyer order picker raw page boundary, owner filtering, exact later ID and unavailable-page handling.\n";
