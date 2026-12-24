@@ -20,7 +20,14 @@ class OperatorFixtureUser {
 }
 class erLhcoreClassModelUser {
     public static array $users = array();
-    public static function fetch($id) { return self::$users[$id] ?? null; }
+    public static array $cached=array(),$fetchModes=array();
+    public static function fetch($id,$useCache=true) {
+        self::$fetchModes[]=[$id,$useCache];
+        if($useCache&&isset(self::$cached[$id]))return self::$cached[$id];
+        $user=isset(self::$users[$id])?clone self::$users[$id]:null;
+        if($useCache&&$user!==null)self::$cached[$id]=$user;
+        return $user;
+    }
 }
 class erLhcoreClassUserDep {
     public static array $departments = array();
@@ -218,3 +225,83 @@ if(getenv('KOSHOP_TEST_BUYER_READ_MYSQL')==='1'){
     scopedAggregateFixture(new PDO('mysql:host=127.0.0.1;port=3306;dbname=koshop_bench;charset=utf8mb4','root','root',[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION,PDO::ATTR_EMULATE_PREPARES=>false]));
 }
 operatorAccessCheck(strpos($apiSource,'koshopComputeOperatorUnreadAggregate(ezcDbInstance::get(), $operator, $operatorId)')!==false,'Production unread path must use scoped aggregate before PHP fallback');
+
+foreach ([true,1.0,' 17','017',"17\n",[]] as $invalid)
+    operatorAccessCheck(koshopOperatorIdFromRequest($invalid)===0,'Malformed mapped operator token must not alias an operator');
+operatorAccessCheck(!koshopOperatorCanReadChat((object)['dep_id'=>0,'status'=>1],26),'Missing owner is not proof of an unrestricted chat');
+operatorAccessCheck(!koshopOperatorCanReadChat((object)['user_id'=>0,'dep_id'=>null,'status'=>1],26),'Missing department metadata fails closed');
+operatorAccessCheck(!koshopOperatorCanReadChat((object)['user_id'=>0,'dep_id'=>0,'status'=>'1.0'],26),'Invalid status metadata fails closed');
+
+// Evaluate the actual locked write/status helpers with current SQLite rows.
+// Prime the old ORM/session permission cache, then change only DB authority.
+$authStart=strpos($apiSource,'class KoshopIdempotencyException');
+$authEnd=strpos($apiSource,'function koshopUnreadCounts(',$authStart);
+operatorAccessCheck($authStart!==false&&$authEnd>$authStart,'Actual seller authorizer helpers present');
+eval(substr($apiSource,$authStart,$authEnd-$authStart));
+$freshDb=new PDO('sqlite::memory:',null,null,[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]);
+ezcDbInstance::$connection=$freshDb;
+$freshDb->exec('CREATE TABLE lh_chat(id INTEGER PRIMARY KEY,user_id INTEGER NOT NULL,dep_id INTEGER NOT NULL,status INTEGER NOT NULL)');
+$freshDb->exec('CREATE TABLE lh_userdep(id INTEGER PRIMARY KEY,user_id INTEGER NOT NULL,dep_id INTEGER NOT NULL,ro INTEGER NOT NULL)');
+$freshDb->exec('CREATE TABLE lh_msg(id INTEGER PRIMARY KEY,chat_id INTEGER,user_id INTEGER)');
+$freshDb->exec('CREATE TABLE lh_koshop_message_idempotency(chat_id INTEGER,action TEXT,request_id TEXT,message_id INTEGER,response_json TEXT)');
+$freshDb->exec('INSERT INTO lh_chat VALUES(501,0,5,1),(502,99,0,1)');
+$freshDb->exec('INSERT INTO lh_userdep VALUES(1,41,5,0)');
+operatorFixture(41,0,[],[5],[]);
+operatorAccessCheck(koshopOperatorCanWriteChat(chatFixture(0,5),41),'Old department context primes writable cache');
+$chat=new class {public int $id=501;public bool $refreshed=false;public function setState(array $row){$this->refreshed=true;}};
+$freshDb->exec('UPDATE lh_userdep SET ro=1 WHERE user_id=41');
+$freshDb->beginTransaction();
+try{koshopSellerReplyAuthorizer($chat,41)($freshDb);throw new RuntimeException('Stale writable department cache authorized a send');}
+catch(KoshopIdempotencyException $e){operatorAccessCheck($e->httpStatus===403&&!$chat->refreshed,'Current read-only assignment denies physical write');}
+finally{$freshDb->rollBack();}
+$freshDb->exec('DELETE FROM lh_userdep WHERE user_id=41');
+$freshDb->beginTransaction();
+try{koshopSellerReplyAuthorizer($chat,41)($freshDb);throw new RuntimeException('Removed department still authorized read');}
+catch(KoshopIdempotencyException $e){operatorAccessCheck($e->httpStatus===404&&!$chat->refreshed,'Removed department denies before write');}
+finally{$freshDb->rollBack();}
+operatorFixture(42,1,['allowopenremotechat'=>true],[],[]);
+operatorAccessCheck(koshopOperatorCanReadChat(chatFixture(99,0),42),'Old remote role primes readable cache');
+$key='seller-current-role-fixture';
+$freshDb->exec('INSERT INTO lh_msg VALUES(77,502,42)');
+$freshDb->prepare('INSERT INTO lh_koshop_message_idempotency VALUES(?,?,?,?,?)')->execute([502,'text',$key,77,'{"ok":true,"message":{"id":77,"content":"fixture"}}']);
+operatorAccessCheck(koshopGetSellerReplyStatus(502,'text',$key,42)['status']==='committed','Currently permitted operator can reconcile');
+operatorFixture(42,1,[],[],[]);
+try{koshopGetSellerReplyStatus(502,'text',$key,42);throw new RuntimeException('Revoked remote role saw committed response');}
+catch(KoshopIdempotencyException $e){operatorAccessCheck($e->httpStatus===404,'Current role revocation hides old response/record existence');}
+operatorFixture(43,1,[],[],[]);
+operatorAccessCheck(koshopOperatorCanReadChat(chatFixture(0,0),43),'Enabled user primes request cache');
+operatorFixture(43,1,[],[],[],1);
+operatorAccessCheck(!koshopOperatorCanReadChat(chatFixture(0,0),43,true),'Disabled current user bypasses cached enabled model');
+operatorAccessCheck(in_array([43,false],erLhcoreClassModelUser::$fetchModes,true),'Refresh uses native uncached model fetch');
+echo "PASS locked write and status refresh current operator/department/role authority.\n";
+
+if(getenv('KOSHOP_TEST_BUYER_READ_MYSQL')==='1'){
+    // Isolated hosted MariaDB only, using its actual locked read and current
+    // department query. The test model still supplies synthetic role metadata.
+    $mysql=new PDO('mysql:host=127.0.0.1;port=3306;dbname=koshop_bench;charset=utf8mb4','root','root',[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION,PDO::ATTR_EMULATE_PREPARES=>false]);
+    ezcDbInstance::$connection=$mysql;
+    $mysql->exec('CREATE TEMPORARY TABLE lh_chat(id INTEGER PRIMARY KEY,user_id INTEGER NOT NULL,dep_id INTEGER NOT NULL,status INTEGER NOT NULL) ENGINE=InnoDB');
+    $mysql->exec('CREATE TEMPORARY TABLE lh_userdep(id INTEGER PRIMARY KEY,user_id INTEGER NOT NULL,dep_id INTEGER NOT NULL,ro INTEGER NOT NULL) ENGINE=InnoDB');
+    $mysql->exec('CREATE TEMPORARY TABLE lh_msg(id INTEGER PRIMARY KEY,chat_id INTEGER,user_id INTEGER) ENGINE=InnoDB');
+    $mysql->exec('CREATE TEMPORARY TABLE lh_koshop_message_idempotency(chat_id INTEGER,action VARCHAR(16),request_id VARCHAR(128),message_id INTEGER,response_json TEXT) ENGINE=InnoDB');
+    $mysql->exec('INSERT INTO lh_chat VALUES(501,0,5,1),(502,99,0,1)');
+    $mysql->exec('INSERT INTO lh_userdep VALUES(1,141,5,0)');
+    operatorFixture(141,0,[],[5],[]);
+    operatorAccessCheck(koshopOperatorCanWriteChat(chatFixture(0,5),141),'MariaDB fixture caches old writable membership');
+    $mysql->exec('UPDATE lh_userdep SET ro=1 WHERE user_id=141');
+    $chat=new class {public int $id=501;public bool $refreshed=false;public function setState(array $row){$this->refreshed=true;}};
+    $mysql->beginTransaction();
+    try{koshopSellerReplyAuthorizer($chat,141)($mysql);throw new RuntimeException('Stale department permission passed MariaDB FOR UPDATE');}
+    catch(KoshopIdempotencyException $e){operatorAccessCheck($e->httpStatus===403&&!$chat->refreshed,'MariaDB locked write must refresh read-only authority');}
+    finally{$mysql->rollBack();}
+    operatorFixture(142,1,['allowopenremotechat'=>true],[],[]);
+    operatorAccessCheck(koshopOperatorCanReadChat(chatFixture(99,0),142),'MariaDB fixture caches old remote role');
+    $key='seller-current-mysql-fixture';
+    $mysql->exec('INSERT INTO lh_msg VALUES(77,502,142)');
+    $mysql->prepare('INSERT INTO lh_koshop_message_idempotency VALUES(?,?,?,?,?)')->execute([502,'text',$key,77,'{"ok":true,"message":{"id":77,"content":"fixture"}}']);
+    operatorAccessCheck(koshopGetSellerReplyStatus(502,'text',$key,142)['status']==='committed','Current role permits MariaDB status');
+    operatorFixture(142,1,[],[],[]);
+    try{koshopGetSellerReplyStatus(502,'text',$key,142);throw new RuntimeException('Revoked MariaDB role saw status');}
+    catch(KoshopIdempotencyException $e){operatorAccessCheck($e->httpStatus===404,'Revoked role hides MariaDB status');}
+    echo "PASS actual MariaDB locked write and status authority refresh.\n";
+}
