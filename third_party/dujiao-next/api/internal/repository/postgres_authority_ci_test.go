@@ -12,6 +12,7 @@ import (
     "time"
 
     "github.com/dujiao-next/internal/models"
+    "github.com/dujiao-next/internal/constants"
     "gorm.io/driver/postgres"
     "gorm.io/gorm"
     "gorm.io/gorm/logger"
@@ -121,4 +122,55 @@ func TestCIPostgresAdminDeleteKeepsAccount(t *testing.T) {
     count,err:=repo.Count()
     if err!=nil||winners!=1||count!=1{t.Fatalf("delete winners=%d remaining=%d err=%v",winners,count,err)}
     t.Log("two concurrent deletion attempts, one account retained")
+}
+
+func TestCIPostgresOAuthMoveSingleBinding(t *testing.T){
+    db:=setupCIPostgresAuthority(t,&models.User{},&models.UserOAuthIdentity{})
+    repo:=NewUserOAuthIdentityRepository(db)
+    owners:=[]*models.User{
+        {Email:"telegram_80501@login.local",PasswordHash:"synthetic",Status:constants.UserStatusActive},
+        {Email:"telegram_80502@login.local",PasswordHash:"synthetic",Status:constants.UserStatusActive},
+    }
+    target:=&models.User{Email:"synthetic-target@example.invalid",PasswordHash:"synthetic",Status:constants.UserStatusActive}
+    for _,u:=range append(append([]*models.User{},owners...),target){if err:=db.Create(u).Error;err!=nil{t.Fatal(err)}}
+    identities:=[]*models.UserOAuthIdentity{
+        {UserID:owners[0].ID,Provider:"telegram",ProviderUserID:"80501"},
+        {UserID:owners[1].ID,Provider:"telegram",ProviderUserID:"80502"},
+    }
+    for _,id:=range identities{if err:=repo.Create(id);err!=nil{t.Fatal(err)}}
+    winners:=raceCIPostgresAuthority(t,2,func(i int)ciAuthorityResult{
+        previous:=identities[i]
+        next:=*previous
+        next.UserID=target.ID
+        next.UpdatedAt=time.Now().UTC()
+        ok,err:=repo.MoveIfCurrent(previous,&next,owners[i],target)
+        return ciAuthorityResult{ok,err}
+    },nil)
+    var count int64
+    if err:=db.Model(&models.UserOAuthIdentity{}).Where("user_id = ? AND provider = ?",target.ID,"telegram").Count(&count).Error;err!=nil||winners!=1||count!=1{t.Fatalf("transfers winners=%d target bindings=%d err=%v",winners,count,err)}
+    for i,before:=range identities{
+        current,err:=repo.GetByProviderUserID(before.Provider,before.ProviderUserID)
+        if err!=nil||current==nil{t.Fatal("identity lost")}
+        var owner models.User
+        if err:=db.First(&owner,owners[i].ID).Error;err!=nil{t.Fatal(err)}
+        if current.UserID==target.ID{
+            if owner.TokenVersion!=owners[i].TokenVersion+1{t.Fatal("transferred former owner not retired")}
+        }else if current.UserID!=owners[i].ID||owner.TokenVersion!=owners[i].TokenVersion{t.Fatal("losing transfer changed owner or credentials")}
+    }
+    t.Log("two concurrent ownership transfers, one target binding and only winning former owner retired")
+}
+
+func TestCIPostgresEmailVerifyClaimSingleWinner(t *testing.T){
+    db:=setupCIPostgresAuthority(t,&models.EmailVerifyCode{})
+    repo:=NewEmailVerifyCodeRepository(db)
+    now:=time.Now().UTC().Truncate(time.Microsecond)
+    row:=&models.EmailVerifyCode{Email:"synthetic-claim@example.invalid",Purpose:"reset",Code:"synthetic",SentAt:now,CreatedAt:now,ExpiresAt:now.Add(time.Minute)}
+    if err:=repo.Create(row);err!=nil{t.Fatal(err)}
+    winners:=raceCIPostgresAuthority(t,8,func(i int)ciAuthorityResult{
+        ok,err:=repo.MarkVerified(row.ID,row.Email,row.Purpose,now,5)
+        return ciAuthorityResult{ok,err}
+    },nil)
+    var persisted models.EmailVerifyCode
+    if err:=db.First(&persisted,row.ID).Error;err!=nil||persisted.VerifiedAt==nil||winners!=1{t.Fatalf("verification winners=%d err=%v",winners,err)}
+    t.Log("8 concurrent verification claims, one durable winner; no delivery or real OTP")
 }
