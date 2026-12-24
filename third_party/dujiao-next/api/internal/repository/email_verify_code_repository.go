@@ -13,8 +13,8 @@ import (
 type EmailVerifyCodeRepository interface {
 	Create(code *models.EmailVerifyCode) error
 	GetLatest(email, purpose string) (*models.EmailVerifyCode, error)
-	MarkVerified(id uint, verifiedAt time.Time) error
-	IncrementAttempt(id uint) error
+	MarkVerified(id uint, email, purpose string, verifiedAt time.Time, maxAttempts int) (bool, error)
+	IncrementAttempt(id uint, email, purpose string, attemptedAt time.Time, maxAttempts int) (bool, error)
 }
 
 // GormEmailVerifyCodeRepository GORM 实现
@@ -46,16 +46,36 @@ func (r *GormEmailVerifyCodeRepository) GetLatest(email, purpose string) (*model
 	return &record, nil
 }
 
-// MarkVerified 标记验证码已验证
-func (r *GormEmailVerifyCodeRepository) MarkVerified(id uint, verifiedAt time.Time) error {
-	return r.db.Model(&models.EmailVerifyCode{}).
-		Where("id = ?", id).
-		Update("verified_at", verifiedAt).Error
+// activeLatestCode builds the same ordering used by GetLatest into the
+// write predicate. A code may be consumed/charged only while it is the latest,
+// unverified, unexpired record and its attempt budget is still available.
+func (r *GormEmailVerifyCodeRepository) activeLatestCode(id uint, email, purpose string, now time.Time, maxAttempts int) *gorm.DB {
+	latest := r.db.Model(&models.EmailVerifyCode{}).
+		Select("id").
+		Where("email = ? AND purpose = ?", email, purpose).
+		Order("sent_at desc, id desc").
+		Limit(1)
+	query := r.db.Model(&models.EmailVerifyCode{}).
+		Where("id = ? AND verified_at IS NULL AND expires_at >= ?", id, now).
+		Where("id = (?)", latest)
+	if maxAttempts > 0 {
+		query = query.Where("attempt_count < ?", maxAttempts)
+	}
+	return query
 }
 
-// IncrementAttempt 增加验证次数
-func (r *GormEmailVerifyCodeRepository) IncrementAttempt(id uint) error {
-	return r.db.Model(&models.EmailVerifyCode{}).
-		Where("id = ?", id).
-		UpdateColumn("attempt_count", gorm.Expr("attempt_count + 1")).Error
+// MarkVerified atomically claims a code. A competing request that observed
+// the same pre-claim snapshot receives false, not another success.
+func (r *GormEmailVerifyCodeRepository) MarkVerified(id uint, email, purpose string, verifiedAt time.Time, maxAttempts int) (bool, error) {
+	result := r.activeLatestCode(id, email, purpose, verifiedAt, maxAttempts).
+		Update("verified_at", verifiedAt)
+	return result.RowsAffected == 1, result.Error
+}
+
+// IncrementAttempt charges one failed attempt atomically against the same
+// live record, never exceeding a finite configured budget.
+func (r *GormEmailVerifyCodeRepository) IncrementAttempt(id uint, email, purpose string, attemptedAt time.Time, maxAttempts int) (bool, error) {
+	result := r.activeLatestCode(id, email, purpose, attemptedAt, maxAttempts).
+		UpdateColumn("attempt_count", gorm.Expr("attempt_count + 1"))
+	return result.RowsAffected == 1, result.Error
 }
