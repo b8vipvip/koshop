@@ -116,3 +116,42 @@ try {
     }
 } finally { @unlink($GLOBALS['flagInputPath']); }
 echo "PASS concurrent conversation flags: preserve metadata, retry conflict, current-state toggle and replay.\n";
+
+class FlagTxnFaultDb extends PDO{
+    public string $fault='';
+    public function __construct(){
+        parent::__construct('sqlite::memory:',null,null,[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]);
+        $this->setAttribute(PDO::ATTR_STATEMENT_CLASS,[FlagTxnFaultStatement::class,[$this]]);
+    }
+    public function beginTransaction():bool{if($this->fault==='begin-false')return false;return parent::beginTransaction();}
+    public function commit():bool{
+        if($this->fault==='commit-false')return false;
+        if($this->fault==='committed-false'){parent::commit();return false;}
+        return parent::commit();
+    }
+}
+class FlagTxnFaultStatement extends PDOStatement{
+    protected function __construct(private FlagTxnFaultDb $db){}
+    public function execute(?array $params=null):bool{
+        if($this->db->fault==='read-false'&&str_starts_with($this->queryString,'SELECT chat_variables FROM lh_chat'))return false;
+        if($this->db->fault==='write-false'&&str_starts_with($this->queryString,'UPDATE lh_chat SET chat_variables'))return false;
+        return parent::execute($params);
+    }
+}
+foreach(['commit-false','committed-false','begin-false','read-false','write-false'] as $fault){
+    $tx=new FlagTxnFaultDb();
+    $tx->exec('CREATE TABLE lh_chat(id INTEGER PRIMARY KEY,chat_variables TEXT)');
+    $tx->prepare('INSERT INTO lh_chat VALUES(7,?)')->execute(['{"koshop_starred":0,"koshop_pinned":1}']);
+    $before=$tx->query('SELECT chat_variables FROM lh_chat WHERE id=7')->fetchColumn();
+    $authorize=static function(PDO $db){checkFlag($db->inTransaction(),'Flag authorizer must hold transaction');};
+    $tx->fault=$fault;$failed=false;
+    try{koshopPersistAuthorizedConversationFlag($tx,7,'star',['value'=>true],$authorize);}
+    catch(RuntimeException $error){$failed=true;}
+    checkFlag($failed&&!$tx->inTransaction(),'Flag mutation must not report false transaction result as success');
+    $tx->fault='';$after=$tx->query('SELECT chat_variables FROM lh_chat WHERE id=7')->fetchColumn();
+    if($fault==='committed-false')checkFlag(json_decode($after,true)['koshop_starred']===1,'Actual commit may precede lost acknowledgment');
+    else checkFlag($after===$before,'Uncommitted flag update must leave stored data unchanged');
+    checkFlag(koshopPersistAuthorizedConversationFlag($tx,7,'star',['value'=>true],$authorize)['value']===true,'Explicit flag retry remains idempotent');
+    checkFlag(json_decode($tx->query('SELECT chat_variables FROM lh_chat WHERE id=7')->fetchColumn(),true)===['koshop_starred'=>1,'koshop_pinned'=>1],'Retry preserves independent pin');
+}
+echo "PASS flag query failures and unconfirmed transaction results preserve state.\n";
