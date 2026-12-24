@@ -133,6 +133,29 @@ if ($mode === 'authorization') {
         catch(RuntimeException $e){if($e->getMessage()!=='Stored seller message idempotency response is invalid')throw $e;}
         if($cardCalls!==1)throw new RuntimeException('Corrupt ledger must not write again');
     }
+    // Actual InnoDB legacy seller card replay with mutable metadata.
+    $db->exec("INSERT INTO lh_chat VALUES (202,8,1,1,'{}')");
+    $cardChat=new class {
+        public int $id=202;
+        public function setState(array $row): void {}
+    };
+    $cardAuth=koshopSellerReplyAuthorizer($cardChat,8);
+    $payload=['koshopType'=>'product_card','productId'=>'42','title'=>'Original','price'=>'1.00'];
+    $changed=['koshopType'=>'product_card','productId'=>'42','title'=>'Changed','price'=>'2.00'];
+    $intent=['type'=>'product_card','id'=>'42'];$request='mariadb-seller-card-0001';
+    $original=koshopExecuteIdempotentSellerReply(202,'card',$request,koshopSellerReplyPayloadHash('card',$payload),function()use($db,$payload){
+        $insert=$db->prepare('INSERT INTO lh_msg(chat_id,msg,user_id) VALUES(?,?,8)');
+        $insert->execute([202,json_encode($payload)]);
+        return ['ok'=>true,'message'=>['id'=>(int)$db->lastInsertId(),'sender'=>'seller','type'=>'product_card','card'=>$payload]];
+    },$cardAuth);
+    $replayed=koshopExecuteIdempotentSellerReply(202,'card',$request,koshopSellerReplyPayloadHash('card',$changed),
+        function(){throw new LogicException('Changed metadata must not write a second seller card');},$cardAuth,$intent);
+    if(empty($replayed['idempotentReplay'])||$replayed['message']!==$original['message']||(int)$db->query('SELECT COUNT(*) FROM lh_msg WHERE chat_id=202')->fetchColumn()!==1)throw new RuntimeException('Seller card replay must return original exactly once');
+    try{koshopExecuteIdempotentSellerReply(202,'card',$request,koshopSellerReplyPayloadHash('card',$changed),fn()=>[], $cardAuth,['type'=>'product_card','id'=>'43']);throw new LogicException('Wrong seller card received replay');}
+    catch(KoshopIdempotencyException $e){if($e->httpStatus!==409)throw $e;}
+    $db->exec('UPDATE lh_chat SET user_id=9 WHERE id=202');
+    try{koshopExecuteIdempotentSellerReply(202,'card',$request,koshopSellerReplyPayloadHash('card',$changed),fn()=>[],$cardAuth,$intent);throw new LogicException('Transferred operator received replay');}
+    catch(KoshopIdempotencyException $e){if($e->httpStatus!==404)throw $e;}
     echo json_encode(['authorized'=>true]);
     exit;
 }
