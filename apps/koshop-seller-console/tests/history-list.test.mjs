@@ -19,7 +19,7 @@ test('history merge ignores records without stable conversation IDs', () => {
   assert.deepEqual(mergeHistoryConversations([{ buyerName: 'bad' }], [{ id: 2 }]).map(item => item.id), [2])
 })
 
-const historyPage=(ids,nextBeforeId,hasMore=true,truncated=false)=>({ok:true,items:ids.map(id=>({id})),pagination:{nextBeforeId,hasMore,truncated}})
+const historyPage=(ids,nextBeforeId,hasMore=true,truncated=hasMore,scanned=truncated?500:ids.length)=>({ok:true,items:ids.map(id=>({id})),pagination:{pageSize:50,scanned,nextBeforeId,hasMore,truncated}})
 test('history accepts sparse empty pages and rejects invalid or non-advancing continuation',()=>{
   assert.deepEqual(validateHistoryPage(historyPage([],121,true,true),621),{items:[],nextBeforeId:121,hasMore:true,truncated:true})
   assert.equal(validateHistoryPage(historyPage([82,81],80),131).nextBeforeId,80)
@@ -31,6 +31,30 @@ test('history accepts sparse empty pages and rejects invalid or non-advancing co
   ])assert.equal(validateHistoryPage(page,82),null)
   assert.equal(validateHistoryPage(historyPage([81],81,true),82).nextBeforeId,81)
 })
+test('history validates scan metadata before accepting exhaustion or cursor advancement',()=>{
+  // Valid short sparse page exhausted the raw budget, including zero matches.
+  assert.ok(validateHistoryPage(historyPage([],500,true,true,500),1000))
+  // True exhaustion can be sparse, but a scanned terminal cursor cannot lie
+  // outside the returned range. A zero-scan page retains its requested cursor.
+  assert.ok(validateHistoryPage(historyPage([80,79],75,false,false,20),100))
+  assert.ok(validateHistoryPage(historyPage([],100,false,false,0),100))
+  const fullIds=Array.from({length:50},(_,i)=>900-i)
+  assert.ok(validateHistoryPage(historyPage(fullIds,851,true,false,100),1000))
+  const malformed=[
+    historyPage([80],90,false,false,20), // terminal cursor above returned ID
+    historyPage([],90,false,false,0), // empty scan advances cursor
+    historyPage([],90,false,false,500), // claims exhaustion at budget
+    historyPage([80],75,true,false,25), // short nonterminal without truncation
+    historyPage(fullIds,800,true,false,100), // continuation skips unseen matches
+    historyPage(fullIds,851,true,false,50), // no extra row was scanned
+    historyPage([80,79],75,false,false,1), // more matches than scanned
+    historyPage([79,80],75,false,false,20), // out of raw cursor order
+    {...historyPage([80],75,false,false,20),pagination:{nextBeforeId:75,hasMore:false,truncated:false}},
+    {...historyPage([80],75,false,false,20),pagination:{...historyPage([],75,false,false,20).pagination,pageSize:100}},
+  ]
+  for(const page of malformed)assert.equal(validateHistoryPage(page,1000),null)
+})
+
 test('actual history page clears old search cursor and retries malformed continuation',async()=>{
   const page=readFileSync(new URL('../src/pages/MessageHistoryPage.vue',import.meta.url),'utf8')
   const script=page.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)[1].split('\n').filter(line=>!line.startsWith('import ')).join('\n')
@@ -48,6 +72,11 @@ test('actual history page clears old search cursor and retries malformed continu
   assert.equal(state.nextBeforeId.value,98)
   assert.equal(state.hasMore.value,true)
   assert.match(state.tip.value,/分页响应异常/)
+  response=historyPage([97],98,false,false,5)
+  await state.load(false)
+  assert.equal(state.nextBeforeId.value,98)
+  assert.equal(state.hasMore.value,true)
+  assert.deepEqual(state.items.value.map(x=>x.id),[100,99])
   response=historyPage([97,96],95)
   await state.load(false)
   assert.equal(calls.at(-1).get('before_id'),'98')
