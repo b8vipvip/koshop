@@ -439,7 +439,7 @@ func (s *UserAuthService) verifyCode(email, purpose, code string) (*models.Email
 		return nil, ErrVerifyCodeExpired
 	}
 
-	maxAttempts := resolveMaxAttempts(s.cfg.Email.VerifyCode)
+	maxAttempts := resolveMaxAttempts(s.verifyCodePolicy())
 	if maxAttempts > 0 && record.AttemptCount >= maxAttempts {
 		return nil, ErrVerifyCodeAttemptsExceeded
 	}
@@ -468,9 +468,10 @@ func (s *UserAuthService) sendVerifyCode(email, purpose, locale string) error {
 
 func (s *UserAuthService) sendVerifyCodeWithSender(email, purpose, locale string, send func(string, string, string, string) error) error {
 	now := time.Now()
-	interval := time.Duration(resolveSendIntervalSeconds(s.cfg.Email.VerifyCode)) * time.Second
+	policy := s.verifyCodePolicy()
+	interval := time.Duration(resolveSendIntervalSeconds(policy)) * time.Second
 
-	code, err := randomNumericCode(resolveCodeLength(s.cfg.Email.VerifyCode))
+	code, err := randomNumericCode(resolveCodeLength(policy))
 	if err != nil {
 		return err
 	}
@@ -479,7 +480,7 @@ func (s *UserAuthService) sendVerifyCodeWithSender(email, purpose, locale string
 		Email:     email,
 		Purpose:   strings.ToLower(purpose),
 		Code:      code,
-		ExpiresAt: now.Add(time.Duration(resolveExpireMinutes(s.cfg.Email.VerifyCode)) * time.Minute),
+		ExpiresAt: now.Add(time.Duration(resolveExpireMinutes(policy)) * time.Minute),
 		SentAt:    now,
 		CreatedAt: now,
 	}
@@ -592,4 +593,11 @@ func (s *UserAuthService) recordUserLogin(user *models.User, now time.Time) erro
 		user.LastLoginAt = &now
 	}
 	return nil
+}
+
+// verifyCodePolicy reads the live service snapshot, not a mutable global config.
+func (s *UserAuthService) verifyCodePolicy() config.VerifyCodeConfig {
+	if cfg := s.emailService.ConfigSnapshot(); cfg != nil { return cfg.VerifyCode }
+	if s.cfg != nil { return s.cfg.Email.VerifyCode }
+	return config.VerifyCodeConfig{}
 }

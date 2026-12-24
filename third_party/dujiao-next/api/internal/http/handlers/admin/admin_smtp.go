@@ -40,9 +40,9 @@ func (h *Handler) UpdateSMTPSettings(c *gin.Context) {
 		return
 	}
 
-	h.Config.Email = service.SMTPSettingToConfig(setting)
+	configForSend := service.SMTPSettingToConfig(setting)
 	if h.EmailService != nil {
-		h.EmailService.SetConfig(&h.Config.Email)
+		h.EmailService.SetConfig(&configForSend)
 	}
 
 	response.Success(c, service.MaskSMTPSettingForAdmin(setting))
