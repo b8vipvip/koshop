@@ -17,7 +17,7 @@ function normalizeContent(value) {
   return content
 }
 
-function normalizeImportedItems(input) {
+function normalizeImportedItems(input, { importing = false } = {}) {
   if (!Array.isArray(input)) throw invalid('导入数据必须是数组')
   if (input.length > MAX_ITEMS) throw invalid(`最多允许 ${MAX_ITEMS} 条快捷短语`)
 
@@ -25,7 +25,9 @@ function normalizeImportedItems(input) {
   return input.map(value => {
     const content = normalizeContent(typeof value === 'string' ? value : value?.content)
     const id = typeof value?.id === 'string' && value.id.trim() ? value.id.trim() : randomUUID()
-    if (id.length > 128 || ids.has(id)) throw invalid('快捷短语 ID 无效或重复')
+    // Dot segments are normalized away by URLs even when percent encoded.
+    // Preserve readable old stores; do not introduce new unaddressable IDs.
+    if ((importing && (id === '.' || id === '..')) || id.length > 128 || ids.has(id)) throw invalid('快捷短语 ID 无效或重复')
     ids.add(id)
     return { id, content }
   })
@@ -111,7 +113,7 @@ export function createQuickRepliesStore(file) {
   }
 
   function replace(input) {
-    const normalized = normalizeImportedItems(input)
+    const normalized = normalizeImportedItems(input, { importing: true })
     return mutate(items => {
       items.splice(0, items.length, ...normalized)
       return items
