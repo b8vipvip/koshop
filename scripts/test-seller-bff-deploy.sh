@@ -28,6 +28,13 @@ NGINX_CONFIG="$REPO_ROOT/deploy/nginx/sell.cn12.vip.conf"
 grep -Fq 'set $koshop_client_ip $remote_addr;' "$NGINX_CONFIG"
 grep -Fq 'proxy_set_header X-Real-IP $koshop_client_ip;' "$NGINX_CONFIG"
 grep -Fq 'if ($remote_addr = 127.0.0.1) { set $koshop_client_ip $http_cf_connecting_ip; }' "$NGINX_CONFIG"
+# Exercise the actual checked-in indented Nginx config, not a simplified line.
+assert_seller_bff_runtime_paths /var/www/koshop "$SERVICE_UNIT" "$NGINX_CONFIG"
+preflight_line=$(grep -nF 'assert_seller_bff_runtime_paths "$DEPLOY_ROOT"' "$DEPLOY_SCRIPT" | cut -d: -f1)
+lhc_sync_line=$(grep -nF "rsync -a --delete --exclude='/settings/settings.ini.php'" "$DEPLOY_SCRIPT" | cut -d: -f1)
+buyer_probe_line=$(grep -nF 'verify_buyer_chat_header_runtime' "$DEPLOY_SCRIPT" | cut -d: -f1)
+buyer_activate_line=$(grep -nF 'rsync -a --delete "$REPO/third_party/dujiao-next/user/dist/"' "$DEPLOY_SCRIPT" | cut -d: -f1)
+[[ "$preflight_line" -lt "$lhc_sync_line" && "$lhc_sync_line" -lt "$buyer_probe_line" && "$buyer_probe_line" -lt "$buyer_activate_line" ]]
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
@@ -56,12 +63,55 @@ test ! -e "$deploy_root/$app/server/stale.mjs"
 runtime_systemd="$tmp/koshop-seller-bff.service"
 runtime_nginx="$tmp/sell.cn12.vip.conf"
 printf '%s\n' "WorkingDirectory=$deploy_root/$app/server" > "$runtime_systemd"
-printf '%s\n' "root $deploy_root/$app/dist;" > "$runtime_nginx"
+sed "s|/var/www/koshop|$deploy_root|g" "$NGINX_CONFIG" > "$runtime_nginx"
 assert_seller_bff_runtime_paths "$deploy_root" "$runtime_systemd" "$runtime_nginx"
 if assert_seller_bff_runtime_paths "$tmp/wrong-root" "$runtime_systemd" "$runtime_nginx"; then
   echo "Mismatched systemd/Nginx paths must fail preflight" >&2
   exit 1
 fi
+
+sed 's|proxy_pass http://127.0.0.1:18100;|proxy_pass http://127.0.0.1:18100/;|' "$runtime_nginx" > "$tmp/trailing-slash.conf"
+if assert_seller_bff_runtime_paths "$deploy_root" "$runtime_systemd" "$tmp/trailing-slash.conf"; then
+  echo "Trailing proxy URI rewrites the API path and must fail" >&2
+  exit 1
+fi
+sed 's|proxy_set_header X-Forwarded-Proto https;|proxy_set_header X-Forwarded-Proto http;|' "$runtime_nginx" > "$tmp/wrong-scheme.conf"
+if assert_seller_bff_runtime_paths "$deploy_root" "$runtime_systemd" "$tmp/wrong-scheme.conf"; then
+  echo "Wrong public scheme must fail" >&2
+  exit 1
+fi
+
+# Local fixtures only: replace curl within a subshell, never contact the
+# real storefront or LHC service as part of this deployment regression.
+(
+  fixture_headers='Content-Type, Authorization, X-Koshop-Chat-Session'
+  fixture_origin='https://buyer.fixture.invalid'
+  fixture_status=204
+  fixture_methods='GET, POST, OPTIONS'
+  curl() {
+    local output=''
+    while (($#)); do
+      if [[ "$1" == --dump-header ]]; then output="$2"; shift 2; else shift; fi
+    done
+    [[ -n "$output" ]] || return 99
+    printf 'HTTP/2 %s\r\nAccess-Control-Allow-Origin: %s\r\nAccess-Control-Allow-Headers: %s\r\nAccess-Control-Allow-Methods: %s\r\n\r\n' \
+      "$fixture_status" "$fixture_origin" "$fixture_headers" "$fixture_methods" > "$output"
+    printf '%s' "$fixture_status"
+  }
+  verify_buyer_chat_header_runtime 'https://chat.fixture.invalid/public' 'https://buyer.fixture.invalid'
+  fixture_headers='Content-Type, Authorization'
+  if verify_buyer_chat_header_runtime 'https://chat.fixture.invalid/public' 'https://buyer.fixture.invalid'; then exit 1; fi
+  fixture_headers='Content-Type, Authorization, X-Koshop-Chat-Session'
+  fixture_origin='https://other.fixture.invalid'
+  if verify_buyer_chat_header_runtime 'https://chat.fixture.invalid/public' 'https://buyer.fixture.invalid'; then exit 1; fi
+  fixture_origin='https://buyer.fixture.invalid'
+  fixture_status=200
+  if verify_buyer_chat_header_runtime 'https://chat.fixture.invalid/public' 'https://buyer.fixture.invalid'; then exit 1; fi
+  fixture_status=204
+  fixture_methods='GET, OPTIONS'
+  if verify_buyer_chat_header_runtime 'https://chat.fixture.invalid/public' 'https://buyer.fixture.invalid'; then exit 1; fi
+)
+echo "PASS deployed API prefix, scheme, and buyer runtime compatibility preflight."
 
 test_user=$(id -un)
 test_group=$(id -gn)
