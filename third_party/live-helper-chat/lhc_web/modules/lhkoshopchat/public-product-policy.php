@@ -26,17 +26,7 @@ function koshopPublicProductSafeURL($value)
     return in_array(strtolower((string)($parts['scheme'] ?? '')), array('http', 'https'), true) ? $value : '';
 }
 
-/** Native Money marshals decimal(20,2) as an exact two-place string. */
-function koshopPublicExactProductPrice($value)
-{
-    if (is_int($value) || is_float($value)) {
-        if (!is_finite((float)$value) || $value < 0 || $value > 1e12) return null;
-        $value = json_encode($value);
-    }
-    if (!is_string($value) || !preg_match('/^(\d{1,18})(?:\.(\d{1,2}))?$/D', trim($value), $match)) return null;
-    $whole = ltrim($match[1], '0');
-    return ($whole === '' ? '0' : $whole) . '.' . str_pad($match[2] ?? '', 2, '0');
-}
+require_once __DIR__ . '/public-money.php';
 
 /**
  * Build a buyer-visible product card exclusively from an authoritative admin
@@ -53,7 +43,7 @@ function koshopBuildVerifiedPublicProductCard($requestedProductId, $product)
         || !filter_var($product['is_active'], FILTER_VALIDATE_BOOLEAN)) return null;
 
     $title = koshopPublicProductLocalizedTitle($product['title'] ?? $product['title_json'] ?? '');
-    $price = koshopPublicExactProductPrice(array_key_exists('price_amount',$product) ? $product['price_amount'] : ($product['price'] ?? null));
+    $price = koshopPublicExactMoney(array_key_exists('price_amount',$product) ? $product['price_amount'] : ($product['price'] ?? null));
     if ($title === '' || $price === null) return null;
 
     $images = $product['images'] ?? array();
