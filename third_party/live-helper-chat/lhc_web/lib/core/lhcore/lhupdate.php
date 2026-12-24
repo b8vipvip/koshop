@@ -27,6 +27,7 @@ class erLhcoreClassUpdate
     public static function executeUpdateQueries($updateInformation, $db) {
         $errorMessages = array();
         $migrationFailed = false;
+        $versionMarkers = array();
 
         foreach ($updateInformation as $table => $tableData) {
             if (empty($tableData['error'])) {
@@ -45,8 +46,10 @@ class erLhcoreClassUpdate
                 $isVersionMarker = strpos($normalizedQuery, 'update `lh_chat_config` set value') === 0
                     && strpos($normalizedQuery, "where `identifier` = 'version_updates'") !== false;
 
-                if ($isVersionMarker && $migrationFailed) {
-                    $errorMessages[] = 'DB version marker skipped because one or more migration queries failed';
+                // Marker writes are always deferred, even if an upstream
+                // definition lists them before a later schema conflict.
+                if ($isVersionMarker) {
+                    $versionMarkers[] = $query;
                     continue;
                 }
 
@@ -59,6 +62,16 @@ class erLhcoreClassUpdate
             }
         }
 
+        if (count($versionMarkers) > 1) {
+            $errorMessages[] = 'DB version marker skipped because more than one marker query was supplied';
+        } elseif (count($versionMarkers) === 1) {
+            if ($migrationFailed) {
+                $errorMessages[] = 'DB version marker skipped because one or more migration queries failed';
+            } else {
+                try { $db->query($versionMarkers[0]); }
+                catch (Throwable $e) { $errorMessages[] = $e->getMessage(); }
+            }
+        }
         return $errorMessages;
     }
 
@@ -75,6 +88,9 @@ class erLhcoreClassUpdate
                 'sequence' => (int)($row['Seq_in_index'] ?? $row['seq_in_index'] ?? 0),
                 'column' => (string)($row['Column_name'] ?? $row['column_name'] ?? ''),
                 'non_unique' => (int)($row['Non_unique'] ?? $row['non_unique'] ?? 1),
+                'full_column' => (array_key_exists('Sub_part', $row) && $row['Sub_part'] === null)
+                    || (!array_key_exists('Sub_part', $row) && array_key_exists('sub_part', $row) && $row['sub_part'] === null),
+                'index_type' => strtoupper((string)($row['Index_type'] ?? $row['index_type'] ?? '')),
             );
         }
         foreach ($grouped as &$rows) {
@@ -101,9 +117,14 @@ class erLhcoreClassUpdate
                     break;
                 }
             }
-            if ($actualColumns !== $expectedColumns || !$uniqueMatches) {
+            $fullIndexMatches = array_column($actual, 'sequence') === range(1, count($expectedColumns));
+            foreach ($actual as $part) {
+                if (!$part['full_column'] || $part['index_type'] !== 'BTREE') $fullIndexMatches = false;
+            }
+            if ($actualColumns !== $expectedColumns || !$uniqueMatches || !$fullIndexMatches) {
                 $actualDescription = implode(', ', $actualColumns)
-                    . '; ' . ($uniqueMatches ? 'uniqueness matches' : 'uniqueness mismatch');
+                    . '; ' . ($uniqueMatches ? 'uniqueness matches' : 'uniqueness mismatch')
+                    . '; ' . ($fullIndexMatches ? 'full BTREE parts match' : 'prefix, sequence or index type mismatch');
                 $expectedDescription = implode(', ', $expectedColumns)
                     . '; ' . (!empty($expected['unique']) ? 'UNIQUE' : 'NON-UNIQUE');
                 $conflicts[$name] = $name . ' expected [' . $expectedDescription
@@ -356,10 +377,10 @@ class erLhcoreClassUpdate
         try {
             $stmt = $db->prepare('SHOW INDEX FROM lh_msg');
             $stmt->execute();
-            $existingIndexes = array();
-            foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $indexData) {
-                $existingIndexes[] = $indexData['key_name'];
-            }
+            $reconciliation = self::reconcileIndexDefinitions($stmt->fetchAll(PDO::FETCH_ASSOC), array(
+                'chat_user_id_id' => array('columns' => array('chat_id', 'user_id', 'id'), 'unique' => false,
+                    'sql' => "ALTER TABLE `lh_msg` ADD INDEX `chat_user_id_id` (`chat_id`, `user_id`, `id`);")
+            ));
             $alreadyScheduled = false;
             foreach (($tablesStatus['lh_msg']['queries'] ?? array()) as $scheduledQuery) {
                 if (strpos($scheduledQuery, 'ADD INDEX `chat_user_id_id`') !== false) {
@@ -367,10 +388,17 @@ class erLhcoreClassUpdate
                     break;
                 }
             }
-            if (!in_array('chat_user_id_id', $existingIndexes, true) && !$alreadyScheduled) {
-                $tablesStatus['lh_msg']['queries'][] = "ALTER TABLE `lh_msg` ADD INDEX `chat_user_id_id` (`chat_id`, `user_id`, `id`);";
+            if (isset($reconciliation['missing']['chat_user_id_id']) && !$alreadyScheduled) {
+                $tablesStatus['lh_msg']['queries'][] = $reconciliation['missing']['chat_user_id_id'];
                 $tablesStatus['lh_msg']['status'] = trim(($tablesStatus['lh_msg']['status'] ?? '') . ', chat_user_id_id index was not found', ', ');
                 $tablesStatus['lh_msg']['error'] = true;
+            }
+            if (!empty($reconciliation['conflicts'])) {
+                $tablesStatus['koshop_index_definition_conflicts_unread'] = array(
+                    'error' => true,
+                    'status' => 'Koshop unread index definition requires manual repair: ' . implode('; ', array_values($reconciliation['conflicts'])),
+                    'queries' => array()
+                );
             }
         } catch (Exception $e) {
             // The regular table checks report a missing lh_msg table separately.

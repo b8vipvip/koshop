@@ -60,12 +60,12 @@ $indexSpecs = array(
     'state_updated' => array('columns' => array('state', 'updated_at', 'id'), 'unique' => false, 'sql' => 'ADD INDEX'),
 );
 $correctIndexRows = array(
-    array('Key_name' => 'chat_action_request', 'Non_unique' => 0, 'Seq_in_index' => 1, 'Column_name' => 'chat_id'),
-    array('Key_name' => 'chat_action_request', 'Non_unique' => 0, 'Seq_in_index' => 2, 'Column_name' => 'action'),
-    array('Key_name' => 'chat_action_request', 'Non_unique' => 0, 'Seq_in_index' => 3, 'Column_name' => 'request_id'),
-    array('Key_name' => 'state_updated', 'Non_unique' => 1, 'Seq_in_index' => 1, 'Column_name' => 'state'),
-    array('Key_name' => 'state_updated', 'Non_unique' => 1, 'Seq_in_index' => 2, 'Column_name' => 'updated_at'),
-    array('Key_name' => 'state_updated', 'Non_unique' => 1, 'Seq_in_index' => 3, 'Column_name' => 'id'),
+    array('Key_name' => 'chat_action_request', 'Non_unique' => 0, 'Seq_in_index' => 1, 'Column_name' => 'chat_id', 'Sub_part' => null, 'Index_type' => 'BTREE'),
+    array('Key_name' => 'chat_action_request', 'Non_unique' => 0, 'Seq_in_index' => 2, 'Column_name' => 'action', 'Sub_part' => null, 'Index_type' => 'BTREE'),
+    array('Key_name' => 'chat_action_request', 'Non_unique' => 0, 'Seq_in_index' => 3, 'Column_name' => 'request_id', 'Sub_part' => null, 'Index_type' => 'BTREE'),
+    array('Key_name' => 'state_updated', 'Non_unique' => 1, 'Seq_in_index' => 1, 'Column_name' => 'state', 'Sub_part' => null, 'Index_type' => 'BTREE'),
+    array('Key_name' => 'state_updated', 'Non_unique' => 1, 'Seq_in_index' => 2, 'Column_name' => 'updated_at', 'Sub_part' => null, 'Index_type' => 'BTREE'),
+    array('Key_name' => 'state_updated', 'Non_unique' => 1, 'Seq_in_index' => 3, 'Column_name' => 'id', 'Sub_part' => null, 'Index_type' => 'BTREE'),
 );
 $correctResult = erLhcoreClassUpdate::reconcileIndexDefinitions($correctIndexRows, $indexSpecs);
 assertMigrationGate($correctResult === array('missing' => array(), 'conflicts' => array()), 'Correct index definitions must pass exact validation.');
@@ -92,3 +92,40 @@ $wrongOrderResult = erLhcoreClassUpdate::reconcileIndexDefinitions($wrongOrderRo
 assertMigrationGate(isset($wrongOrderResult['conflicts']['chat_action_request']), 'Wrong index column order must be a blocking conflict.');
 
 echo "PASS LHC DB version marker only advances after successful migrations." . PHP_EOL;
+
+$prefix=$correctIndexRows;$prefix[2]['Sub_part']=8;
+$result=erLhcoreClassUpdate::reconcileIndexDefinitions($prefix,$indexSpecs);
+assertMigrationGate(isset($result['conflicts']['chat_action_request'])&&!isset($result['missing']['chat_action_request']),'A same-name unique prefix index must be a blocking conflict, not a full idempotency key.');
+$wrongType=$correctIndexRows;$wrongType[3]['Index_type']='HASH';
+$result=erLhcoreClassUpdate::reconcileIndexDefinitions($wrongType,$indexSpecs);
+assertMigrationGate(isset($result['conflicts']['state_updated']),'Incorrect index type cannot prove ordered cleanup readiness.');
+$wrongSequence=$correctIndexRows;$wrongSequence[2]['Seq_in_index']=4;
+$result=erLhcoreClassUpdate::reconcileIndexDefinitions($wrongSequence,$indexSpecs);
+assertMigrationGate(isset($result['conflicts']['chat_action_request']),'Missing index sequence must not pass.');
+$unknown=$correctIndexRows;unset($unknown[2]['Sub_part']);
+assertMigrationGate(isset(erLhcoreClassUpdate::reconcileIndexDefinitions($unknown,$indexSpecs)['conflicts']['chat_action_request']),'Incomplete index metadata cannot prove full-column uniqueness.');
+$lower=array_map(static fn($row)=>array_change_key_case($row,CASE_LOWER),$correctIndexRows);
+assertMigrationGate(erLhcoreClassUpdate::reconcileIndexDefinitions($lower,$indexSpecs)===array('missing'=>array(),'conflicts'=>array()),'PDO lower-case SHOW INDEX metadata remains compatible.');
+$early=array('update_queries'=>array('error'=>true,'queries'=>array($marker)),
+    'later_conflict'=>array('error'=>true,'status'=>'Index requires manual repair','queries'=>array()));
+$dbEarly=new KoshopMigrationFakeDb();$errors=erLhcoreClassUpdate::executeUpdateQueries($early,$dbEarly);
+assertMigrationGate(count($errors)===2&&!in_array($marker,$dbEarly->queries,true),'A marker ordered before a later conflict must never execute.');
+$early['later_conflict']=array('error'=>true,'queries'=>array('CREATE TABLE later_fixture'));
+$dbEarly=new KoshopMigrationFakeDb();$errors=erLhcoreClassUpdate::executeUpdateQueries($early,$dbEarly);
+assertMigrationGate($errors===array()&&$dbEarly->queries===array('CREATE TABLE later_fixture',$marker),'Successful marker must always be last.');
+$duplicate=array('one'=>array('error'=>true,'queries'=>array($marker)), 'two'=>array('error'=>true,'queries'=>array($marker)));
+$dbDuplicate=new KoshopMigrationFakeDb();$errors=erLhcoreClassUpdate::executeUpdateQueries($duplicate,$dbDuplicate);
+assertMigrationGate(count($errors)===1&&$dbDuplicate->queries===array(),'Ambiguous multiple marker queries fail without advancement.');
+if(getenv('KOSHOP_TEST_INDEX_MYSQL')==='1'){
+    // GitHub's isolated ephemeral MariaDB fixture only. No deployed database.
+    $db=new PDO('mysql:host=127.0.0.1;port=3306;dbname=koshop_bench;charset=utf8mb4','root','root',array(PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION));
+    $db->exec('CREATE TEMPORARY TABLE koshop_index_prefix_fixture (chat_id BIGINT UNSIGNED NOT NULL, action VARCHAR(16) NOT NULL, request_id VARCHAR(128) NOT NULL, UNIQUE KEY chat_action_request(chat_id,action,request_id(8))) ENGINE=InnoDB');
+    $rows=$db->query('SHOW INDEX FROM koshop_index_prefix_fixture')->fetchAll(PDO::FETCH_ASSOC);
+    $spec=array('chat_action_request'=>$indexSpecs['chat_action_request']);
+    assertMigrationGate(isset(erLhcoreClassUpdate::reconcileIndexDefinitions($rows,$spec)['conflicts']['chat_action_request']),'Real MariaDB SHOW INDEX prefix must block migration.');
+    $db->exec('CREATE TEMPORARY TABLE koshop_index_full_fixture (chat_id BIGINT UNSIGNED NOT NULL, action VARCHAR(16) NOT NULL, request_id VARCHAR(128) NOT NULL, UNIQUE KEY chat_action_request(chat_id,action,request_id)) ENGINE=InnoDB');
+    $rows=$db->query('SHOW INDEX FROM koshop_index_full_fixture')->fetchAll(PDO::FETCH_ASSOC);
+    assertMigrationGate(erLhcoreClassUpdate::reconcileIndexDefinitions($rows,$spec)===array('missing'=>array(),'conflicts'=>array()),'Real MariaDB full-column key must pass.');
+    echo "PASS actual MariaDB prefix vs full key metadata." . PHP_EOL;
+}
+echo "PASS complete index metadata and order-independent DB marker gate." . PHP_EOL;

@@ -129,6 +129,7 @@ jobs:
       - name: Run pagination regression
         env:
           KOSHOP_TEST_BUYER_READ_MYSQL: '1'
+          KOSHOP_TEST_INDEX_MYSQL: '1'
         run: |
           php apps/koshop-seller-console/tests/conversation-pagination-metadata.php
           php apps/koshop-seller-console/tests/message-history-pagination.php
