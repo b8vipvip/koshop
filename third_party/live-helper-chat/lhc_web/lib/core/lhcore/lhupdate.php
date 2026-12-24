@@ -134,6 +134,89 @@ class erLhcoreClassUpdate
         return array('missing' => $missing, 'conflicts' => $conflicts);
     }
 
+    /** Existing KoShop-owned tables must match the transactional runtime contract.
+     * Unknown/incompatible definitions are conflicts, never automatic destructive repair.
+     */
+    public static function reconcileKoshopTableColumns($rows, $required) {
+        $columns = array();
+        foreach ((array)$rows as $row) {
+            $row = array_change_key_case($row, CASE_LOWER);
+            $field = (string)($row['field'] ?? '');
+            if ($field !== '') $columns[$field][] = $row;
+        }
+        $conflicts = array();
+        foreach ($required as $name => $spec) {
+            if (count($columns[$name] ?? array()) !== 1) {
+                $conflicts[$name] = 'missing or duplicate column metadata';
+                continue;
+            }
+            $actual = $columns[$name][0];
+            $type = strtolower(trim((string)($actual['type'] ?? '')));
+            // MariaDB exposes integer display widths; MySQL may omit them.
+            $type = preg_replace('/\\b(bigint|tinyint|int)\\(\\d+\\)/', '$1', $type);
+            $extra = strtolower(trim((string)($actual['extra'] ?? '')));
+            $nullable = strtoupper((string)($actual['null'] ?? ''));
+            if ($type !== $spec[0] || $nullable !== ($spec[1] ? 'YES' : 'NO')
+                || $extra !== (!empty($spec[2]) ? 'auto_increment' : '')
+                || (!empty($spec[3]) && (!array_key_exists('default', $actual) || (string)$actual['default'] !== '0'))) {
+                $conflicts[$name] = 'incompatible type, nullability, auto increment or required default';
+            }
+        }
+        return $conflicts;
+    }
+
+    public static function koshopTableColumnContract($table) {
+        $id = array('bigint unsigned', false, true);
+        $int = array('bigint unsigned', false);
+        $zero = array('bigint unsigned', false, false, true);
+        $specs = array(
+            'lh_koshop_message_idempotency' => array(
+                'id' => $id, 'chat_id' => $int, 'action' => array('varchar(16)', false),
+                'request_id' => array('varchar(128)', false), 'payload_hash' => array('char(64)', false),
+                'message_id' => $zero, 'response_json' => array('longtext', true),
+                'created_at' => $int, 'updated_at' => $int
+            ),
+            'lh_koshop_media_uploads' => array(
+                'id' => $id, 'upload_id' => array('char(32)', false), 'chat_id' => $int,
+                'request_id' => array('varchar(128)', false), 'file_name' => array('varchar(255)', false),
+                'thumbnail_name' => array('varchar(255)', true), 'state' => array('tinyint unsigned', false, false, true),
+                'created_at' => $int, 'updated_at' => $int
+            ),
+            'lh_koshop_unread_cache' => array(
+                'id' => array('tinyint unsigned', false), 'unread_count' => $zero, 'refreshed_at' => $zero,
+                'refresh_count' => $zero, 'generation' => $zero
+            )
+        );
+        return $specs[$table] ?? array();
+    }
+
+    public static function verifyKoshopExistingTable($db, $table, &$tablesStatus) {
+        $required = self::koshopTableColumnContract($table);
+        if (!$required) return false; // never interpolate arbitrary table input
+        $conflicts = array();
+        try {
+            $status = $db->query("SHOW TABLE STATUS WHERE Name = '" . $table . "'")->fetch(PDO::FETCH_ASSOC);
+            $status = is_array($status) ? array_change_key_case($status, CASE_LOWER) : array();
+            if (strtolower((string)($status['engine'] ?? '')) !== 'innodb') $conflicts['engine'] = 'InnoDB required';
+            $rows = $db->query('SHOW COLUMNS FROM `' . $table . '`')->fetchAll(PDO::FETCH_ASSOC);
+            $conflicts += self::reconcileKoshopTableColumns($rows, $required);
+            $primary = self::reconcileIndexDefinitions($db->query('SHOW INDEX FROM `' . $table . '`')->fetchAll(PDO::FETCH_ASSOC),
+                array('PRIMARY' => array('columns' => array('id'), 'unique' => true, 'sql' => '')));
+            if (!empty($primary['missing']) || !empty($primary['conflicts'])) $conflicts['primary'] = 'full unique primary key on id required';
+        } catch (Throwable $e) {
+            $conflicts['metadata'] = 'table metadata could not be verified';
+        }
+        if (!$conflicts) return true;
+        // The generic local/remote schema comparison may also have queued
+        // changes to this existing owned table. Leave it for manual review.
+        unset($tablesStatus[$table]);
+        $tablesStatus['koshop_table_contract_conflicts_' . $table] = array(
+            'error' => true, 'status' => 'Koshop table requires manual schema repair: ' . $table . ' (' . implode(', ', array_keys($conflicts)) . ')',
+            'queries' => array()
+        );
+        return false;
+    }
+
     public static function getTablesStatus($definition){
 		$db = ezcDbInstance::get();
 		
@@ -420,7 +503,7 @@ class erLhcoreClassUpdate
                     "CREATE TABLE IF NOT EXISTS `lh_koshop_message_idempotency` (\n  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,\n  `chat_id` bigint(20) unsigned NOT NULL,\n  `action` varchar(16) NOT NULL,\n  `request_id` varchar(128) NOT NULL,\n  `payload_hash` char(64) NOT NULL,\n  `message_id` bigint(20) unsigned NOT NULL DEFAULT 0,\n  `response_json` longtext DEFAULT NULL,\n  `created_at` bigint(20) unsigned NOT NULL,\n  `updated_at` bigint(20) unsigned NOT NULL,\n  PRIMARY KEY (`id`),\n  UNIQUE KEY `chat_action_request` (`chat_id`, `action`, `request_id`),\n  KEY `created_at` (`created_at`),\n  KEY `message_id` (`message_id`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;"
                 )
             );
-        } else {
+        } elseif (self::verifyKoshopExistingTable($db, 'lh_koshop_message_idempotency', $tablesStatus)) {
             $stmt = $db->query('SHOW INDEX FROM `lh_koshop_message_idempotency`');
             $reconciliation = self::reconcileIndexDefinitions($stmt->fetchAll(PDO::FETCH_ASSOC), array(
                 'chat_action_request' => array('columns' => array('chat_id', 'action', 'request_id'), 'unique' => true, 'sql' => "ALTER TABLE `lh_koshop_message_idempotency` ADD UNIQUE KEY `chat_action_request` (`chat_id`, `action`, `request_id`);"),
@@ -446,17 +529,26 @@ class erLhcoreClassUpdate
         // The unread cache is optional until DB_VERSION 356 completes; the API
         // falls back to the bounded legacy scan when this table or its seed row is unavailable.
         $unreadCacheReady = false;
+        $unreadCacheConflict = false;
+        $unreadCacheTableExists = false;
         try {
             $stmt = $db->query("SHOW TABLES LIKE 'lh_koshop_unread_cache'");
             $unreadCacheTableExists = $stmt && $stmt->fetchColumn() !== false;
-            if ($unreadCacheTableExists) {
+            if ($unreadCacheTableExists && !self::verifyKoshopExistingTable($db, 'lh_koshop_unread_cache', $tablesStatus)) {
+                $unreadCacheConflict = true;
+            } elseif ($unreadCacheTableExists) {
                 $rowCount = $db->query("SELECT COUNT(*) FROM `lh_koshop_unread_cache` WHERE `id` = 1")->fetchColumn();
                 $unreadCacheReady = (int)$rowCount > 0;
             }
         } catch (Exception $e) {
             $unreadCacheReady = false;
+            if ($unreadCacheTableExists) {
+                $unreadCacheConflict = true;
+                $tablesStatus['koshop_unread_seed_check_failed'] = array('error' => true,
+                    'status' => 'Koshop unread cache seed could not be verified', 'queries' => array());
+            }
         }
-        if (!$unreadCacheReady) {
+        if (!$unreadCacheReady && !$unreadCacheConflict) {
             $tablesStatus['lh_koshop_unread_cache'] = array(
                 'error' => true,
                 'status' => 'Koshop shared unread cache table or seed row was not found',
@@ -512,7 +604,7 @@ class erLhcoreClassUpdate
 
         // Attached upload manifests are metadata-only retention records. Add an
         // index for bounded state=1 purge without scanning the full manifest.
-        if ($mediaUploadTableReady) {
+        if ($mediaUploadTableReady && self::verifyKoshopExistingTable($db, 'lh_koshop_media_uploads', $tablesStatus)) {
             $stmt = $db->query('SHOW INDEX FROM `lh_koshop_media_uploads`');
             $reconciliation = self::reconcileIndexDefinitions($stmt->fetchAll(PDO::FETCH_ASSOC), array(
                 'upload_id' => array('columns' => array('upload_id'), 'unique' => true, 'sql' => "ALTER TABLE `lh_koshop_media_uploads` ADD UNIQUE KEY `upload_id` (`upload_id`);"),
