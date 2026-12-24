@@ -6,7 +6,7 @@ import { mapDujiaoResponseStatus, mapUpstreamHttpStatus, safeUpstreamErrorMessag
 
 test('seller login preserves response-body timeout failures', () => {
   const source = readFileSync(new URL('../server/server.mjs', import.meta.url), 'utf8')
-  assert.match(source, /const data=await readJsonWithTimeout\(r,null\)/)
+  assert.match(source, /const data=await readJsonWithTimeout\(r,null,upstreamResponseMaxBytes\)/)
   assert.doesNotMatch(source, /const data=await r\.json\(\)\.catch\(\(\)=>\(\{\}\)\)/)
 })
 
@@ -16,12 +16,13 @@ test('actual seller login helper accepts explicit success only, keeps challenge 
   const helpers=source.slice(source.indexOf('const tokenFrom='),source.indexOf('function mappedLhcOperatorId('))
   const validToken=source.slice(source.indexOf('const validSellerToken='),source.indexOf(';',source.indexOf('const validSellerToken='))+1)
   function run(response) {
-    const login=new Function('base','paths','fetchWithTimeout','fetch','readJsonWithTimeout','mapDujiaoResponseStatus','mapUpstreamHttpStatus','safeUpstreamErrorMessage',
-      helpers+validToken+source.slice(start,end)+';return adminLogin')('http://fixture.test',{login:'/login'},async()=>response,null,readJsonWithTimeout,mapDujiaoResponseStatus,mapUpstreamHttpStatus,safeUpstreamErrorMessage)
+    const login=new Function('base','paths','fetchWithTimeout','fetch','readJsonWithTimeout','mapDujiaoResponseStatus','mapUpstreamHttpStatus','safeUpstreamErrorMessage','upstreamResponseMaxBytes',
+      helpers+validToken+source.slice(start,end)+';return adminLogin')('http://fixture.test',{login:'/login'},async()=>response,null,readJsonWithTimeout,mapDujiaoResponseStatus,mapUpstreamHttpStatus,safeUpstreamErrorMessage,1024)
     return login('fixture','synthetic')
   }
   const valid=await run(new Response('{"status_code":0,"data":{"token":"fixture-token"}}'))
   assert.equal(valid,'fixture-token')
+  await assert.rejects(run(new Response(JSON.stringify({status_code:0,data:{token:'fixture-token',fixture:'x'.repeat(2048)}}))),e=>e.status===502&&e.code==='UPSTREAM_RESPONSE_TOO_LARGE')
   for(const raw of ['{"data":{"token":"fixture-token"}}','{"status_code":null,"data":{"token":"fixture-token"}}','{"status_code":false,"data":{"token":"fixture-token"}}','{"status_code":0,"token":"fixture-token"}','null','<html>']) {
     await assert.rejects(run(new Response(raw)),e=>e.status===502,raw)
   }

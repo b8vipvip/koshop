@@ -1,6 +1,6 @@
 import { fetchWithTimeout, readJsonWithTimeout } from './upstream-request.mjs'
 
-export async function checkLhcApiToken(fetchImpl, base, token, timeoutMs = 5000) {
+export async function checkLhcApiToken(fetchImpl, base, token, timeoutMs = 5000, maxBytes) {
   const configured = Boolean(String(base || '').trim())
   const tokenConfigured = Boolean(String(token || '').trim())
   if (!configured || !tokenConfigured) {
@@ -12,7 +12,7 @@ export async function checkLhcApiToken(fetchImpl, base, token, timeoutMs = 5000)
     const response = await fetchWithTimeout(fetchImpl, url, {
       headers: { accept: 'application/json', authorization: `Bearer ${token}` },
     }, timeoutMs)
-    const data = await readJsonWithTimeout(response, null)
+    const data = await readJsonWithTimeout(response, null, maxBytes)
     const authenticated = Boolean(response.ok && data?.ok === true)
     return {
       configured: true,

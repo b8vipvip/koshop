@@ -28,6 +28,12 @@ test('context distinguishes stalled body from invalid JSON', { timeout: 12000 },
   }))
   let orderRequests = 0
   const upstream = http.createServer((req, res) => {
+    if (req.url.startsWith('/api/v1/admin/dashboard')) {
+      res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify({status_code:0,data:{today_orders:1,fixture:'x'.repeat(2048)}}));return
+    }
+    if (req.url.includes('/(id)/10')) {
+      res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify({ok:true,conversation:{context:{fixture:'x'.repeat(2048)}},items:[]}));return
+    }
     if (req.url.startsWith('/api/v1/admin/orders')) {
       orderRequests++
       res.writeHead(200,{'content-type':'application/json'})
@@ -78,7 +84,7 @@ test('context distinguishes stalled body from invalid JSON', { timeout: 12000 },
       HOST:'127.0.0.1', PORT:String(bffPort),
       DUJIAO_API_BASE:'http://127.0.0.1:'+port,
       LHC_API_BASE:'http://127.0.0.1:'+port, LHC_REQUEST_TIMEOUT_MS:'1000',
-      SELLER_SESSION_FILE:sessionFile,
+      SELLER_SESSION_FILE:sessionFile, SELLER_UPSTREAM_RESPONSE_MAX_BYTES:'1024',
       KOSHOP_SELLER_OPERATOR_MAP:'{"fixture":1}',
       QUICK_REPLIES_FILE:path.join(dir, 'replies.json'),
       DUJIAO_ADMIN_TOKEN:'fixture-only', NO_PROXY:'127.0.0.1'
@@ -159,6 +165,11 @@ test('context distinguishes stalled body from invalid JSON', { timeout: 12000 },
     assert.equal(guest.status,200)
     assert.deepEqual((await guest.json()).items.map(item=>String(item.id)),['202'])
     assert.equal(orderRequests,2)
+    for (const route of [url(10),'http://127.0.0.1:'+bffPort+'/api/koshop-seller/messages/conversations/10/messages','http://127.0.0.1:'+bffPort+'/api/koshop-seller/dashboard']) {
+      const oversized=await fetch(route,{headers:{cookie:'koshop_seller_session='+sessionId},signal:AbortSignal.timeout(5000)})
+      assert.equal(oversized.status,502,route)
+      assert.match((await oversized.json()).message,/上游服务响应过大/)
+    }
     const stalled = await get(1)
     assert.equal(stalled.status, 504)
     assert.equal((await stalled.json()).message, '上游客服服务响应超时')

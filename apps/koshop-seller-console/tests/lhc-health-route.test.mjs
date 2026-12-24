@@ -10,7 +10,7 @@ test('deep health check is authenticated and does not disclose configured URLs o
   assert.ok(server.includes("timingSafeEqual(supplied,expected)"))
   assert.ok(server.includes("await fs.writeFile(probe,'ok'"))
   assert.ok(server.includes("new URL('/health',base)"))
-  assert.ok(server.includes("checkLhcApiToken(fetch,lhc.base,lhc.token,5000)"))
+  assert.ok(server.includes("checkLhcApiToken(fetch,lhc.base,lhc.token,5000,upstreamResponseMaxBytes)"))
   assert.ok(server.includes("dujiaoCheck.reachable"))
   assert.ok(server.includes("stateWritable"))
   assert.ok(server.includes("healthToken=String(env.SELLER_BFF_HEALTH_TOKEN||'')"))
