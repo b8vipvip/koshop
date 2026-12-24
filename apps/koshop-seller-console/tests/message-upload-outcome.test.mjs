@@ -14,21 +14,23 @@ function fixture(fetchImpl, timedOut = false) {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   })
   const route = { value: { chatId: 'chat-a' } }
+  const readOnly={value:false}
   const error = { value: '' }
   const operation = { controller: new AbortController(), timedOut: () => timedOut, finish() {} }
   const storage = { values: new Map(), get length() { return this.values.size }, key(i) { return [...this.values.keys()][i] ?? null }, getItem(k) { return this.values.get(k) ?? null }, setItem(k, v) { this.values.set(k, v) }, removeItem(k) { this.values.delete(k) } }
   const durableKey = (chatId, action, payload) => getOrCreateIdempotencyKey(chatId, action, payload, storage)
   const beginOperation = () => operation
-  const appendMessages = () => {}
-  const upload = new Function('route', 'error', 'beginOperation', 'appendMessages', 'fetch',
+  const appended=[]
+  const appendMessages = records=>appended.push(...records)
+  const controls = new Function('route', 'readOnly', 'error', 'beginOperation', 'appendMessages', 'fetch',
     'isUncertainMessageRequest', 'uncertainMessageRequestText', 'getOrCreateIdempotencyKey', 'clearIdempotencyKey', 'isImage', 'isVideo',
-    'compressImage', 'getVideoThumbnail', 'FormData', 'reconcilePendingSends', 'isCommittedSellerMessage', outputText + '; return upload')(
-    route, error, beginOperation, appendMessages, fetchImpl,
+    'compressImage', 'getVideoThumbnail', 'FormData', 'reconcilePendingSends', 'isCommittedSellerMessage', 'let readViewGeneration=0;'+outputText + '; return {upload,advanceView(){readViewGeneration++}}')(
+    route, readOnly,error, beginOperation, appendMessages, fetchImpl,
     isUncertainMessageRequest, uncertainMessageRequestText, durableKey, (id, action, payload, requestId) => clearIdempotencyKey(id, action, payload, requestId, storage),
     file => file.name.endsWith('.png'), () => false,
     async file => file, async () => null, class FormDataFixture { constructor() { this.values = new Map() } append(key, value) { this.values.set(key, value) } get(key) { return this.values.get(key) } }, () => {}, isCommittedSellerMessage,
   )
-  return { upload, route, error }
+  return { ...controls, route, readOnly,error,appended }
 }
 
 test('a timed-out image upload reports an uncertain result and always releases the composer', async () => {
@@ -107,4 +109,28 @@ test('unsafe media URL cannot acknowledge otherwise matching seller upload; same
  }
  assert.equal(new Set(ids).size,1)
  assert.equal(view.error.value,'')
+})
+
+
+test('media preparation for an earlier A view cannot dispatch after A→B→A',async()=>{
+ let calls=0,done=0
+ const view=fixture(async()=>{calls++;throw Error('unexpected')})
+ const running=view.upload({name:'buyer-proof.png',size:1234,lastModified:77},()=>done++)
+ view.route.value={chatId:'chat-b'};view.advanceView()
+ view.route.value={chatId:'chat-a'};view.advanceView()
+ await running
+ assert.equal(calls,0);assert.equal(done,1)
+ assert.deepEqual(view.appended,[])
+})
+
+test('media acknowledgement from earlier A view cannot update reopened A',async()=>{
+ let resolve,done=0
+ const view=fixture(()=>new Promise(r=>resolve=r))
+ const running=view.upload({name:'buyer-proof.png',size:1234,lastModified:77},()=>done++)
+ await new Promise(setImmediate)
+ view.route.value={chatId:'chat-b'};view.advanceView()
+ view.route.value={chatId:'chat-a'};view.advanceView();view.error.value='new view status'
+ resolve({ok:true,status:200,json:async()=>({ok:true,message:{id:9,sender:'seller',type:'image',content:'fixture',url:'/fixture.png',fileName:'buyer-proof.png',size:1234}})})
+ await running
+ assert.deepEqual(view.appended,[]);assert.equal(view.error.value,'new view status');assert.equal(done,1)
 })
