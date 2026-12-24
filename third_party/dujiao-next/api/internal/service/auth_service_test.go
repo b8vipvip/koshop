@@ -60,7 +60,7 @@ func TestLoginWithoutTOTP(t *testing.T) {
 func TestLoginWithTOTPReturnsChallenge(t *testing.T) {
 	auth, totpSvc, repo := newAuthTestService(t)
 	admin := createAuthTestAdmin(t, repo, "alice", "secret123")
-	setupRes, _ := totpSvc.Setup(admin.ID)
+	setupRes, _ := totpSvc.Setup(admin.ID, currentAdminChallengeVersion(t, repo, admin.ID))
 	code, _ := totp.GenerateCode(setupRes.Secret, time.Now())
 	if _, err := totpSvc.Enable(admin.ID, currentAdminChallengeVersion(t, repo, admin.ID), code); err != nil {
 		t.Fatalf("enable: %v", err)
