@@ -8,10 +8,12 @@ $autoStart = strpos($source, 'function koshopAutoAcceptChat(');
 $autoEnd = strpos($source, "\nfunction ", $autoStart + 1);
 sellerReadLogCheck($autoStart !== false && $autoEnd !== false, 'Auto-accept helper must exist.');
 $auto = substr($source, $autoStart, $autoEnd - $autoStart);
-sellerReadLogCheck(strpos($auto, 'Failed to persist auto-accepted chat state') !== false,
-    'Both failed auto-accept persistence attempts must be logged.');
-sellerReadLogCheck(strpos($auto, 'Failed to auto-accept queued chat') !== false,
-    'Unexpected auto-accept failures must be logged.');
+sellerReadLogCheck(strpos($auto, 'Could not persist or verify seller chat acceptance') !== false,
+    'Failed or unverified acceptance must be logged without customer payloads.');
+sellerReadLogCheck(strpos($auto, 'saveThis(') === false && strpos($auto,'throw new KoshopIdempotencyException(503') !== false,
+    'An acceptance failure must propagate and roll back, not fall back to an unchecked broad save.');
+sellerReadLogCheck(strpos($auto,'SELECT status,user_id,support_informed FROM lh_chat') !== false,
+    'Native acceptance must be verified in the same transaction before success.');
 
 $readStart = strpos($source, "if (\$action === 'read')");
 $readEnd = strpos($source, "if (\$action === 'star'", $readStart + 1);
@@ -33,7 +35,7 @@ class SellerReadResponse extends RuntimeException {
     public function __construct(int $status) { $this->status = $status; parent::__construct('captured read response'); }
 }
 function out($payload, $status = 200) { throw new SellerReadResponse((int)$status); }
-function koshopAutoAcceptChat(...$args) { if (empty($GLOBALS['readFixtureReady'])) throw new RuntimeException('A non-POST read must not accept a conversation'); $GLOBALS['readAccepted']++; }
+function koshopAutoAcceptChat(...$args) { if (empty($GLOBALS['readFixtureReady'])) throw new RuntimeException('A non-POST read must not accept a conversation'); if(!empty($GLOBALS['readAcceptFault']))throw new KoshopIdempotencyException(503,'fixture acceptance unavailable'); $GLOBALS['readAccepted']++; }
 function koshopOperatorDisplayName($operatorId) { return 'fixture'; }
 
 // Exercise the actual admission block after shared token authentication.
@@ -175,7 +177,7 @@ class SellerReadTxnFaultStatement extends PDOStatement{
 }
 $GLOBALS['readFixtureInput']=tempnam(sys_get_temp_dir(),'koshop-read-transaction-');
 try{
-    foreach(['latest-false','latest-fetch-error','own-false','begin-false','commit-false','committed-false'] as $fault){
+    foreach(['latest-false','latest-fetch-error','own-false','begin-false','commit-false','committed-false','acceptance-failure'] as $fault){
         $tx=new SellerReadTxnFaultDb();ezcDbInstance::$db=$tx;$GLOBALS['readFixtureReady']=true;$GLOBALS['readAccepted']=0;erLhcoreClassChat::$readCalls=0;
         $tx->exec('CREATE TABLE lh_chat(id INTEGER PRIMARY KEY,user_id INTEGER,dep_id INTEGER,status INTEGER,chat_variables TEXT,user_status INTEGER,has_unread_messages INTEGER,has_unread_op_messages INTEGER,last_msg_id INTEGER)');
         $tx->exec('CREATE TABLE lh_msg(id INTEGER PRIMARY KEY,chat_id INTEGER)');
@@ -183,9 +185,9 @@ try{
         $tx->exec('INSERT INTO lh_msg VALUES(10,7),(20,7)');
         $chat=new FixtureSellerReadChat();$chat->setState($tx->query('SELECT * FROM lh_chat WHERE id=7')->fetch(PDO::FETCH_ASSOC));
         $before=$tx->query('SELECT * FROM lh_chat WHERE id=7')->fetch(PDO::FETCH_ASSOC);
-        $tx->fault=$fault;
+        $tx->fault=$fault;$GLOBALS['readAcceptFault']=$fault==='acceptance-failure';
         sellerReadLogCheck(runSellerReadFixture($readFixtureBranch,$chat,['messageId'=>10])===503,'Failed read lookup/transaction must not confirm read: '.$fault);
-        $tx->fault='';
+        $tx->fault='';$GLOBALS['readAcceptFault']=false;
         $after=$tx->query('SELECT * FROM lh_chat WHERE id=7')->fetch(PDO::FETCH_ASSOC);
         sellerReadLogCheck(!$tx->inTransaction()&&(int)$after['has_unread_messages']===1&&erLhcoreClassChat::$readCalls===0,'Failed latest lookup cannot mark newer messages read');
         if($fault==='committed-false')sellerReadLogCheck(json_decode($after['chat_variables'],true)['koshop_seller_read_message_id']===10,'Actual commit retains only displayed read cursor');

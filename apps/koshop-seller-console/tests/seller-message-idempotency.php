@@ -587,3 +587,73 @@ $statusDb->fault='';
 idempotencyCheck(koshopGetSellerReplyStatus(7,'text',$statusKey,8)['status']==='not_found','Verified missing seller status remains distinct');
 ezcDbInstance::$db=$db;
 echo "PASS seller ledger status prepare/execute/fetch failures remain unavailable.\n";
+
+$acceptStart=strpos($source,'function koshopAutoAcceptChat(');
+$acceptEnd=strpos($source,'function koshopSaveChatVariables(',$acceptStart);
+idempotencyCheck($acceptStart!==false&&$acceptEnd>$acceptStart,'Actual auto-accept helper exists');
+eval(substr($source,$acceptStart,$acceptEnd-$acceptStart));
+$operatorSource=file_get_contents(dirname(__DIR__,3).'/third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/operator-access.php');
+$idStart=strpos($operatorSource,'function koshopOperatorNonNegativeId(');
+$idEnd=strpos($operatorSource,"\n}\n",$idStart)+2;
+eval(substr($operatorSource,$idStart,$idEnd-$idStart));
+function verifySellerAcceptanceStorage(PDO $db){
+    ezcDbInstance::$db=$db;
+    $driver=$db->getAttribute(PDO::ATTR_DRIVER_NAME);
+    $auto=$driver==='mysql'?'BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY':'INTEGER PRIMARY KEY AUTOINCREMENT';
+    $engine=$driver==='mysql'?' ENGINE=InnoDB':'';
+    $db->exec('CREATE TEMPORARY TABLE lh_chat(id INTEGER PRIMARY KEY,status INTEGER NOT NULL,user_id INTEGER NOT NULL,support_informed INTEGER NOT NULL,chat_variables TEXT)'.$engine);
+    $db->exec('CREATE TEMPORARY TABLE lh_msg(id '.$auto.',chat_id INTEGER NOT NULL,user_id INTEGER NOT NULL,msg TEXT NOT NULL)'.$engine);
+    $db->exec('CREATE TEMPORARY TABLE lh_koshop_message_idempotency(id '.$auto.',chat_id INTEGER NOT NULL,action VARCHAR(16) NOT NULL,request_id VARCHAR(128) NOT NULL,payload_hash VARCHAR(64) NOT NULL,message_id INTEGER NOT NULL DEFAULT 0,response_json TEXT,created_at BIGINT NOT NULL,updated_at BIGINT NOT NULL,UNIQUE(chat_id,action,request_id))'.$engine);
+    $fixture=function($fault)use($db){
+        return new class($db,$fault){
+            public int $id=7,$status=0,$user_id=0,$support_informed=0,$accept_time=0;
+            public $user=false;
+            public array $updated=[];public int $fallbacks=0;
+            public function __construct(private PDO $db,public string $fault){}
+            public function updateThis($params=[]){
+                $this->updated=$params['update']??['status','user_id','support_informed'];
+                if($this->fault==='throw')throw new RuntimeException('fixture update exception');
+                if($this->fault==='false')return false;
+                if($this->fault==='noop')return;
+                $columns=$this->fault==='partial'?['status']:$this->updated;
+                $sets=[];$values=[];
+                foreach($columns as $column){$sets[]=$column.'=?';$values[]=$this->$column;}
+                $values[]=$this->id;
+                $this->db->prepare('UPDATE lh_chat SET '.implode(',',$sets).' WHERE id=?')->execute($values);
+            }
+            public function saveThis(){++$this->fallbacks;throw new RuntimeException('fixture broad save prohibited');}
+        };
+    };
+    foreach(['throw'=>'text','false'=>'media','noop'=>'card','partial'=>'text'] as $fault=>$kind){
+        $db->exec('DELETE FROM lh_msg');
+        $db->exec('DELETE FROM lh_koshop_message_idempotency');
+        $db->exec('DELETE FROM lh_chat');
+        $db->exec("INSERT INTO lh_chat VALUES(7,0,0,0,'fixture metadata')");
+        $chat=$fixture($fault);$created=0;
+        $key='acceptance-'.$fault.'-fixture';$hash=koshopSellerReplyPayloadHash($kind,['fixture'=>'acceptance']);
+        $callback=function()use($db,&$chat,&$created){
+            koshopAutoAcceptChat($chat,'fixture seller',8);
+            ++$created;
+            $db->exec("INSERT INTO lh_msg(chat_id,user_id,msg) VALUES(7,8,'fixture')");
+            return ['ok'=>true,'message'=>['id'=>(int)$db->lastInsertId(),'content'=>'fixture']];
+        };
+        try{koshopExecuteIdempotentSellerReply(7,$kind,$key,$hash,$callback);throw new RuntimeException('Unconfirmed acceptance committed a message');}
+        catch(KoshopIdempotencyException $e){idempotencyCheck($e->httpStatus===503,'Unconfirmed acceptance must be retryable as unavailable');}
+        idempotencyCheck($created===0&&$chat->fallbacks===0&&!$db->inTransaction(),'Failed acceptance cannot reach insertion or invoke a broad save');
+        $row=$db->query('SELECT status,user_id,support_informed,chat_variables FROM lh_chat WHERE id=7')->fetch(PDO::FETCH_NUM);
+        idempotencyCheck(array_map('intval',array_slice($row,0,3))===[0,0,0]&&$row[3]==='fixture metadata','Failed acceptance rolls back native state');
+        idempotencyCheck((int)$db->query('SELECT COUNT(*) FROM lh_msg')->fetchColumn()===0&&(int)$db->query('SELECT COUNT(*) FROM lh_koshop_message_idempotency')->fetchColumn()===0,'Failed acceptance rolls back ledger and never inserts message');
+        $chat=$fixture('');
+        $sent=koshopExecuteIdempotentSellerReply(7,$kind,$key,$hash,$callback);
+        idempotencyCheck($sent['ok']===true&&$created===1&&$chat->updated===['status','user_id','support_informed']&&!isset($chat->user)&&$chat->accept_time===0,'Retry updates only native columns and never writes virtual user or accept_time');
+        $row=$db->query('SELECT status,user_id,support_informed,chat_variables FROM lh_chat WHERE id=7')->fetch(PDO::FETCH_NUM);
+        idempotencyCheck(array_map('intval',array_slice($row,0,3))===[1,8,1]&&$row[3]==='fixture metadata','Retry commits exact accepted state without disturbing metadata');
+        $replay=koshopExecuteIdempotentSellerReply(7,$kind,$key,$hash,$callback);
+        idempotencyCheck(!empty($replay['idempotentReplay'])&&$created===1,'Acceptance retry remains idempotent');
+    }
+    echo "PASS seller auto-accept storage failure rolls back text/media/card and exact retry ($driver).\n";
+}
+verifySellerAcceptanceStorage(new PDO('sqlite::memory:',null,null,[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]));
+if(getenv('KOSHOP_TEST_BUYER_READ_MYSQL')==='1'){
+    verifySellerAcceptanceStorage(new PDO('mysql:host=127.0.0.1;port=3306;dbname=koshop_bench;charset=utf8mb4','root','root',[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION,PDO::ATTR_EMULATE_PREPARES=>false]));
+}
