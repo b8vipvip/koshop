@@ -1,25 +1,29 @@
+function oversizedBody(){
+  return Object.assign(new Error('请求内容过大'), { status: 413, closeConnection: true })
+}
+
 export async function readBodyLimited(stream, maxBytes, declaredLength = 0) {
   const limit = Math.max(0, Number(maxBytes) || 0)
   const declared = Number(declaredLength || 0)
   if (Number.isFinite(declared) && declared > limit) {
-    throw Object.assign(new Error('请求内容过大'), { status: 413 })
+    throw oversizedBody()
   }
 
   const chunks = []
   let total = 0
-  let exceeded = false
-  for await (const chunk of stream) {
+  // Stop at the byte limit instead of draining an unbounded chunked upload.
+  // Preserve the IncomingMessage socket until the BFF sends its 413 with
+  // Connection: close; the default Readable iterator would destroy it.
+  const source = typeof stream.iterator === 'function' ? stream.iterator({ destroyOnReturn: false }) : stream
+  for await (const chunk of source) {
     const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
     total += buffer.length
     if (total > limit) {
-      exceeded = true
       chunks.length = 0
-      continue
+      throw oversizedBody()
     }
-    if (!exceeded) chunks.push(buffer)
+    chunks.push(buffer)
   }
-
-  if (exceeded) throw Object.assign(new Error('请求内容过大'), { status: 413 })
   return Buffer.concat(chunks, total)
 }
 
