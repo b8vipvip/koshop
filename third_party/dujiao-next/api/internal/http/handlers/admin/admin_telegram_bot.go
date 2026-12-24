@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"errors"
 	"github.com/dujiao-next/internal/http/handlers/shared"
 	"github.com/dujiao-next/internal/http/response"
 	"github.com/dujiao-next/internal/service"
@@ -20,14 +21,20 @@ func (h *Handler) GetTelegramBotConfig(c *gin.Context) {
 
 // UpdateTelegramBotConfig 更新 Telegram Bot 配置（整对象覆盖）
 func (h *Handler) UpdateTelegramBotConfig(c *gin.Context) {
-	var req service.TelegramBotConfigSetting
+	var req struct {
+		service.TelegramBotConfigSetting
+		ConfigVersion *int `json:"config_version"`
+	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		shared.RespondBindError(c, err)
 		return
 	}
 
-	setting, err := h.SettingService.UpdateTelegramBotConfig(req)
+	if req.ConfigVersion==nil{shared.RespondError(c,409,"error.telegram_bot_config_conflict",nil);return}
+	req.TelegramBotConfigSetting.ConfigVersion=*req.ConfigVersion
+	setting, err := h.SettingService.UpdateTelegramBotConfig(req.TelegramBotConfigSetting)
 	if err != nil {
+        if errors.Is(err,service.ErrTelegramBotConfigConflict){shared.RespondError(c,409,"error.telegram_bot_config_conflict",nil);return}
 		shared.RespondError(c, response.CodeInternal, "error.settings_save_failed", err)
 		return
 	}
