@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { stripTypeScriptTypes } from 'node:module'
 import test from 'node:test'
+import { safePublicChatMediaURL } from '../src/utils/publicChatMediaURL.mjs'
 import { listPublicChatRetryWarnings, recordPublicChatRetryWarning, clearObservedPublicChatRetryWarnings, publicChatRetryWarningPrefix } from '../src/utils/publicChatRetryWarning.mjs'
 
 function deferred() {
@@ -52,6 +53,7 @@ function fixture({ firstSession = true, secondSession = true, compress = async f
     compressImage: compress,
     getVideoThumbnail: async () => null,
     publicChatSessionKey,
+    safePublicChatMediaURL,
     listPublicChatRetryWarnings, recordPublicChatRetryWarning, clearObservedPublicChatRetryWarnings, publicChatRetryWarningPrefix,
     getPendingPublicChatRequest: (_s, chatId, kind, payload) => {
       allocated.push({ chatId, kind, payload })
