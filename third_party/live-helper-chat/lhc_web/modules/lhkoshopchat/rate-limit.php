@@ -90,6 +90,17 @@ function koshopPublicClientIp($server = null, $trustedProxyIps = null) {
     return $remote;
 }
 
+// A worker may have opened an expired inode before cleanup removed it.
+// Revalidate the directory entry after acquiring the lock, before counting.
+function koshopRateLimitBucketMatchesPath($handle, $file) {
+    clearstatcache(true, $file);
+    if (is_link($file) || !is_file($file)) return false;
+    $opened = fstat($handle);
+    $current = @stat($file);
+    return is_array($opened) && is_array($current)
+        && $opened['dev'] === $current['dev'] && $opened['ino'] === $current['ino'];
+}
+
 /**
  * Fixed-window limiter. A per-key flock makes counter increments atomic across PHP-FPM workers
  * sharing the same local directory. Keys are hashed so IP/session data is not stored in filenames.
@@ -105,16 +116,27 @@ function koshopRateLimitCheck($directory, $key, $limit, $windowSeconds, $now = n
     @chmod($directory, 0700);
 
     $file = rtrim($directory, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . hash('sha256', (string)$key) . '.json';
-    $handle = @fopen($file, 'c+');
+    $handle = false;
+    for ($attempt = 0; $attempt < 3; $attempt++) {
+        clearstatcache(true, $file);
+        if (is_link($file)) break;
+        $opened = @fopen($file, 'c+');
+        if ($opened === false) break;
+        if (!flock($opened, LOCK_EX)) {
+            fclose($opened);
+            break;
+        }
+        if (koshopRateLimitBucketMatchesPath($opened, $file)) {
+            $handle = $opened;
+            break;
+        }
+        flock($opened, LOCK_UN);
+        fclose($opened);
+    }
     if ($handle === false) {
         return array('allowed' => false, 'storage_error' => true, 'retry_after' => $windowSeconds, 'remaining' => 0);
     }
     @chmod($file, 0600);
-
-    if (!flock($handle, LOCK_EX)) {
-        fclose($handle);
-        return array('allowed' => false, 'storage_error' => true, 'retry_after' => $windowSeconds, 'remaining' => 0);
-    }
 
     rewind($handle);
     $raw = stream_get_contents($handle);
@@ -165,10 +187,24 @@ function koshopRateLimitCleanup($directory, $now = null, $maximum = 200) {
         }
         $checked++;
         $path = rtrim($directory, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $name;
+        clearstatcache(true, $path);
+        if (is_link($path) || !is_file($path)) continue;
         $modified = @filemtime($path);
-        if ($modified !== false && $modified < $now - 86400) {
-            @unlink($path);
+        if ($modified === false || $modified >= $now - 86400) continue;
+
+        // Never remove a bucket while a request owns its lock. Recheck both
+        // identity and expiry under the lock; a queued opener will retry the
+        // current path if this expired inode is removed.
+        $bucket = @fopen($path, 'r+');
+        if ($bucket === false) continue;
+        if (flock($bucket, LOCK_EX | LOCK_NB)) {
+            if (koshopRateLimitBucketMatchesPath($bucket, $path)) {
+                $state = fstat($bucket);
+                if (is_array($state) && $state['mtime'] < $now - 86400) @unlink($path);
+            }
+            flock($bucket, LOCK_UN);
         }
+        fclose($bucket);
     }
     closedir($handle);
 }
