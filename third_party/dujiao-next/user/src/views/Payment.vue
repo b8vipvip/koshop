@@ -487,6 +487,7 @@ import { NavigationFailureType, isNavigationFailure, useRoute, useRouter } from 
 import { useI18n } from 'vue-i18n'
 import { guestOrderAPI, paymentAPI, userOrderAPI, walletAPI } from '../api'
 import { useAppStore } from '../stores/app'
+import { useUserAuthStore } from '../stores/userAuth'
 import { useTelegramMiniAppStore } from '../stores/telegramMiniApp'
 import { orderStatusLabel } from '../utils/status'
 import { fulfillmentTypeLabel } from '../utils/fulfillment'
@@ -504,6 +505,7 @@ import { pageAlertClass, type PageAlert } from '../utils/alerts'
 const route = useRoute()
 const router = useRouter()
 const appStore = useAppStore()
+const userAuthStore = useUserAuthStore()
 const telegramMiniAppStore = useTelegramMiniAppStore()
 const { t } = useI18n()
 
@@ -592,6 +594,38 @@ const orderNoQuery = computed(() => {
 const orderNoResolved = computed(() => {
   return order.value?.order_no || orderNoQuery.value || ''
 })
+// A payment view may be reused for a different order, guest proof or buyer.
+// Never let an old receipt start provider actions, navigation or polling in
+// the replacement view. Mutations already sent are not automatically retried.
+let paymentViewEpoch = 0
+let paymentViewDisposed = false
+let orderLoadOwner: symbol | null = null
+let latestPaymentOwner: symbol | null = null
+let walletLoadOwner: symbol | null = null
+let verifiedOrderScope: (() => boolean) | null = null
+const capturePaymentView = () => {
+  const epoch = paymentViewEpoch
+  const orderNo = orderNoQuery.value
+  const guest = isGuest.value
+  const token = userAuthStore.token
+  const email = guestAuth.value.email
+  const password = guestAuth.value.order_password
+  return () => !paymentViewDisposed && epoch === paymentViewEpoch && orderNo === orderNoQuery.value
+    && guest === isGuest.value && (guest
+      ? email === guestAuth.value.email && password === guestAuth.value.order_password
+      : Boolean(token) && token === userAuthStore.token && token === localStorage.getItem('user_token'))
+}
+const invalidatePaymentView = () => {
+  paymentViewEpoch++
+  orderLoadOwner = null
+  latestPaymentOwner = null
+  walletLoadOwner = null
+  verifiedOrderScope = null
+  orderPaymentChannelsRequestId.value++
+}
+const markVerifiedOrderScope = (current: () => boolean) => { verifiedOrderScope = current }
+const hasCurrentPaymentOrder = () => verifiedOrderScope?.() === true && !!order.value && String(order.value.order_no ?? '') === orderNoQuery.value
+
 const backLink = computed(() => (isGuest.value ? '/guest/orders' : '/me/orders'))
 const hasGuestAuth = computed(() => Boolean(guestAuth.value.email && guestAuth.value.order_password))
 const showGuestAuthForm = computed(() => isGuest.value && (!hasGuestAuth.value || guestAuthError.value))
@@ -647,8 +681,12 @@ const resultChannel = computed(() => findChannelByID(paymentResult.value?.channe
 const resultChannelName = computed(() => resolveChannelName(resultChannel.value, paymentResult.value?.channel_type, paymentResult.value?.channel_name))
 
 const currentPaymentID = () => {
-  const paymentID = Number(paymentResult.value?.payment_id || paymentResult.value?.id || 0)
-  return Number.isFinite(paymentID) && paymentID > 0 ? paymentID : 0
+  const raw = paymentResult.value?.payment_id ?? paymentResult.value?.id
+  if (typeof raw !== 'number' && (typeof raw !== 'string' || !/^[1-9][0-9]*$/.test(raw))) return 0
+  const paymentID = Number(raw)
+  // The current capture API takes a JS number. Never round an unsafe ID
+  // or reinterpret a fractional/exponent string as another payment.
+  return Number.isSafeInteger(paymentID) && paymentID > 0 ? paymentID : 0
 }
 
 const paymentProviderType = computed(() => String(paymentResult.value?.provider_type || resultChannel.value?.provider_type || '').toLowerCase())
@@ -959,12 +997,15 @@ const paymentOnlinePayDisplay = computed(() => {
 })
 
 const loadOrderPaymentChannels = async () => {
+  const requestID = ++orderPaymentChannelsRequestId.value
+  const current = capturePaymentView()
+  if (!current()) return
   if (isGuest.value) {
     orderPaymentChannels.value = []
     orderPaymentChannelsLoaded.value = false
     return
   }
-  if (!orderNoResolved.value) {
+  if (!hasCurrentPaymentOrder() || !orderNoResolved.value) {
     orderPaymentChannels.value = []
     orderPaymentChannelsLoaded.value = false
     return
@@ -982,18 +1023,17 @@ const loadOrderPaymentChannels = async () => {
     return
   }
 
-  const requestID = ++orderPaymentChannelsRequestId.value
   try {
     const response = await userOrderAPI.getPaymentChannels({
       order_no: orderNoResolved.value,
       amount,
     })
-    if (requestID !== orderPaymentChannelsRequestId.value) return
+    if (!current() || requestID !== orderPaymentChannelsRequestId.value) return
     const channels = response.data.data
     orderPaymentChannels.value = Array.isArray(channels) ? channels : []
     orderPaymentChannelsLoaded.value = true
   } catch {
-    if (requestID !== orderPaymentChannelsRequestId.value) return
+    if (!current() || requestID !== orderPaymentChannelsRequestId.value) return
     orderPaymentChannels.value = []
     orderPaymentChannelsLoaded.value = false
   }
@@ -1002,75 +1042,66 @@ const loadOrderPaymentChannels = async () => {
 const debouncedLoadOrderPaymentChannels = debounceAsync(loadOrderPaymentChannels, 250)
 
 const loadWallet = async () => {
-  if (isGuest.value) return
+  const current = capturePaymentView()
+  if (!current() || isGuest.value) return
+  const owner = Symbol()
+  walletLoadOwner = owner
+  const owns = () => current() && walletLoadOwner === owner
   walletLoading.value = true
   try {
     const response = await walletAPI.account()
-    walletBalance.value = String(response.data.data?.balance || '0')
+    if (owns()) walletBalance.value = String(response.data.data?.balance || '0')
   } catch {
-    walletBalance.value = '0'
+    if (owns()) walletBalance.value = '0'
   } finally {
-    walletLoading.value = false
+    if (owns()) { walletLoadOwner = null; walletLoading.value = false }
   }
 }
 
 const loadOrder = async (options?: { silent?: boolean }) => {
+  const current = capturePaymentView()
+  if (!current()) { loading.value = false; return }
+  const owner = Symbol()
+  orderLoadOwner = owner
+  const owns = () => current() && orderLoadOwner === owner
   const silent = options?.silent && !!order.value
-  if (!silent) {
-    loading.value = true
-  }
+  if (!silent) loading.value = true
   try {
-    if (isGuest.value) {
-      if (!hasGuestAuth.value) {
-        order.value = null
-        guestAuthError.value = t('payment.guestAuthRequired')
-        return
-      }
-      if (!orderNoQuery.value) {
-        order.value = null
-        orderPaymentChannels.value = []
-        orderPaymentChannelsLoaded.value = false
-        return
-      }
-      const response = await guestOrderAPI.detail(orderNoQuery.value, {
-        email: guestAuth.value.email,
-        order_password: guestAuth.value.order_password,
-      }, { silentBusinessError: true })
-      order.value = response.data.data
-      guestAuthError.value = ''
-    } else {
-      if (!orderNoQuery.value) {
-        order.value = null
-        orderPaymentChannels.value = []
-        orderPaymentChannelsLoaded.value = false
-        return
-      }
-      const response = await userOrderAPI.detail(orderNoQuery.value, { silentBusinessError: true })
-      order.value = response.data.data
-    }
-  } catch (err) {
-    if (!silent) {
+    if (!orderNoQuery.value || (isGuest.value && !hasGuestAuth.value)) {
       order.value = null
       orderPaymentChannels.value = []
       orderPaymentChannelsLoaded.value = false
-      if (isGuest.value) {
-        guestAuthError.value = t('payment.guestAuthInvalid')
-      }
+      if (isGuest.value && !hasGuestAuth.value) guestAuthError.value = t('payment.guestAuthRequired')
+      return
+    }
+    const requested = orderNoQuery.value
+    const response = isGuest.value
+      ? await guestOrderAPI.detail(requested, { email: guestAuth.value.email, order_password: guestAuth.value.order_password }, { silentBusinessError: true })
+      : await userOrderAPI.detail(requested, { silentBusinessError: true })
+    if (!owns()) return
+    const next = response.data.data
+    if (!next || String(next.order_no ?? '') !== requested) throw new Error(t('payment.orderNotFound'))
+    markVerifiedOrderScope(current)
+    order.value = next
+    if (isGuest.value) guestAuthError.value = ''
+  } catch {
+    if (owns() && !silent) {
+      order.value = null
+      orderPaymentChannels.value = []
+      orderPaymentChannelsLoaded.value = false
+      if (isGuest.value) guestAuthError.value = t('payment.guestAuthInvalid')
     }
   } finally {
     try {
-      if (order.value) {
+      if (!owns()) return
+      if (hasCurrentPaymentOrder()) {
         if (orderCanceled.value) {
-          if (!silent) {
-            error.value = t('payment.orderCanceled')
-          }
+          if (!silent) error.value = t('payment.orderCanceled')
           cachedPayment.value = null
           return
         }
         if (orderExpired.value) {
-          if (!silent) {
-            error.value = t('payment.orderExpired')
-          }
+          if (!silent) error.value = t('payment.orderExpired')
           cachedPayment.value = null
           return
         }
@@ -1080,9 +1111,7 @@ const loadOrder = async (options?: { silent?: boolean }) => {
         }
       }
     } finally {
-      if (!silent) {
-        loading.value = false
-      }
+      if (owns()) { orderLoadOwner = null; loading.value = false }
     }
   }
 }
@@ -1111,7 +1140,8 @@ const shouldCaptureCurrentPayment = () => {
 }
 
 const captureCurrentPayment = async (options?: { silent?: boolean }) => {
-  if (capturing.value || !shouldCaptureCurrentPayment()) return
+  const current = capturePaymentView()
+  if (!current() || !hasCurrentPaymentOrder() || capturing.value || !shouldCaptureCurrentPayment()) return
   capturing.value = true
   if (!options?.silent) {
     error.value = ''
@@ -1134,7 +1164,7 @@ const captureCurrentPayment = async (options?: { silent?: boolean }) => {
       await paymentAPI.capture(paymentID)
     }
   } catch (err: any) {
-    if (!options?.silent) {
+    if (current() && !options?.silent) {
       error.value = err?.message || t('payment.captureFailed')
     }
   } finally {
@@ -1143,10 +1173,12 @@ const captureCurrentPayment = async (options?: { silent?: boolean }) => {
 }
 
 const startPolling = () => {
-  if (pollTimer.value) return
+  const current = capturePaymentView()
+  if (!current() || pollTimer.value) return
   pollTimer.value = window.setInterval(async () => {
+    if (!current()) return
     await captureCurrentPayment({ silent: true })
-    await debouncedLoadOrder({ silent: true })
+    if (current()) await debouncedLoadOrder({ silent: true })
   }, 5000)
 }
 
@@ -1157,24 +1189,29 @@ const stopPolling = () => {
 }
 
 const handleCopyPayLink = async () => {
-  if (!payLink.value) return
+  const current = capturePaymentView()
+  if (!current() || !hasCurrentPaymentOrder() || !payLink.value) return
+  const link = payLink.value
   try {
-    await copyText(payLink.value)
+    await copyText(link)
+    if (!current() || payLink.value !== link) return
     copied.value = true
     if (copiedTimer.value) {
       window.clearTimeout(copiedTimer.value)
     }
-    copiedTimer.value = window.setTimeout(() => {
-      copied.value = false
+    const timer = window.setTimeout(() => {
+      if (copiedTimer.value !== timer) return
+      if (current()) copied.value = false
       copiedTimer.value = null
     }, 1500)
+    copiedTimer.value = timer
   } catch (err: any) {
-    error.value = err?.message || t('payment.copyFailed')
+    if (current()) error.value = err?.message || t('payment.copyFailed')
   }
 }
 
 const openPayLinkInCompatibleWindow = () => {
-  if (!payLink.value) return
+  if (!capturePaymentView()() || !hasCurrentPaymentOrder() || !payLink.value) return
   if (isTelegramMiniApp.value) {
     telegramMiniAppStore.openLink(payLink.value)
   } else {
@@ -1189,22 +1226,20 @@ const handleOpenPayLink = () => {
 }
 
 const loadLatestPayment = async () => {
-  if (!order.value || order.value.status !== 'pending_payment') return
-  if (paymentResult.value) return
-  if (isGuest.value && !hasGuestAuth.value) return
-  if (!orderNoResolved.value) return
+  const current = capturePaymentView()
+  if (!current() || !hasCurrentPaymentOrder() || order.value.status !== 'pending_payment') return
+  if (paymentResult.value || (isGuest.value && !hasGuestAuth.value)) return
+  const owner = Symbol()
+  latestPaymentOwner = owner
+  const owns = () => current() && latestPaymentOwner === owner
+  const requested = orderNoResolved.value
   try {
-    let response
-    if (isGuest.value) {
-      response = await guestOrderAPI.latestPayment({
-        order_no: orderNoResolved.value,
-        email: guestAuth.value.email,
-        order_password: guestAuth.value.order_password,
-      })
-    } else {
-      response = await paymentAPI.latest({ order_no: orderNoResolved.value })
-    }
+    const response = isGuest.value
+      ? await guestOrderAPI.latestPayment({ order_no: requested, email: guestAuth.value.email, order_password: guestAuth.value.order_password })
+      : await paymentAPI.latest({ order_no: requested })
+    if (!owns() || !hasCurrentPaymentOrder() || order.value.status !== 'pending_payment' || paymentResult.value) return
     const data = response.data.data
+    if (data?.order_no !== undefined && String(data.order_no) !== requested) return
     if (data && (data.pay_url || data.qr_code)) {
       cachedPayment.value = data
       paymentResult.value = data
@@ -1212,14 +1247,13 @@ const loadLatestPayment = async () => {
       startPolling()
       void captureCurrentPayment({ silent: true })
       startCountdown()
-      // 对 redirect 模式自动打开支付链接
       const mode = String(data.interaction_mode || '').toLowerCase()
-      if (mode === 'redirect' && data.pay_url) {
-        openPayLinkInCompatibleWindow()
-      }
+      if (mode === 'redirect' && data.pay_url) openPayLinkInCompatibleWindow()
     }
-  } catch (err) {
-    // 没有历史支付记录时忽略错误
+  } catch {
+    // No historic payment is normal; ignore stale or failed reads.
+  } finally {
+    if (latestPaymentOwner === owner) latestPaymentOwner = null
   }
 }
 
@@ -1266,7 +1300,8 @@ const redirectToWalletRecharge = async () => {
 }
 
 const capturePaypalIfNeeded = async () => {
-  if (capturing.value) return
+  const current = capturePaymentView()
+  if (!current() || !hasCurrentPaymentOrder() || capturing.value) return
   const paymentID = currentPaymentID()
   if (!paymentID) return
   if (!(paymentProviderType.value === 'official' && paymentChannelType.value === 'paypal')) return
@@ -1291,20 +1326,23 @@ const capturePaypalIfNeeded = async () => {
     } else {
       await paymentAPI.capture(paymentID)
     }
+    if (!current() || currentPaymentID() !== paymentID) return
     await debouncedLoadOrder({ silent: true })
+    if (!current()) return
     await router.replace({
       path: route.path,
       query: buildPayRouteQuery(),
     })
   } catch (err: any) {
-    error.value = err?.message || t('payment.captureFailed')
+    if (current()) error.value = err?.message || t('payment.captureFailed')
   } finally {
     capturing.value = false
   }
 }
 
 const captureStripeIfNeeded = async () => {
-  if (capturing.value) return
+  const current = capturePaymentView()
+  if (!current() || !hasCurrentPaymentOrder() || capturing.value) return
   const paymentID = currentPaymentID()
   if (!paymentID) return
   if (!(paymentProviderType.value === 'official' && paymentChannelType.value === 'stripe')) return
@@ -1328,19 +1366,23 @@ const captureStripeIfNeeded = async () => {
     } else {
       await paymentAPI.capture(paymentID)
     }
+    if (!current() || currentPaymentID() !== paymentID) return
     await debouncedLoadOrder({ silent: true })
+    if (!current()) return
     await router.replace({
       path: route.path,
       query: buildPayRouteQuery(),
     })
   } catch (err: any) {
-    error.value = err?.message || t('payment.captureFailed')
+    if (current()) error.value = err?.message || t('payment.captureFailed')
   } finally {
     capturing.value = false
   }
 }
 
 const syncPaymentReturnIfNeeded = async () => {
+  const current = capturePaymentView()
+  if (!current()) return
   // 支持所有支付方式的回调同步跳转
   const hasReturn = paymentReturnMarkers.some(marker => readRouteQueryValue(marker).toLowerCase() === '1')
 
@@ -1349,9 +1391,9 @@ const syncPaymentReturnIfNeeded = async () => {
 
   try {
     await debouncedLoadOrder({ silent: true })
-    await loadLatestPayment()
+    if (current()) await loadLatestPayment()
   } finally {
-    await router.replace({
+    if (current()) await router.replace({
       path: route.path,
       query: buildPayRouteQuery(),
     })
@@ -1359,6 +1401,8 @@ const syncPaymentReturnIfNeeded = async () => {
 }
 
 const performPayment = async () => {
+  const current = capturePaymentView()
+  if (!current() || submitting.value || !hasCurrentPaymentOrder() || order.value.status !== 'pending_payment') return
   error.value = ''
   if (!orderNoResolved.value) {
     error.value = t('payment.orderNotFound')
@@ -1402,7 +1446,10 @@ const performPayment = async () => {
         order_no: orderNoResolved.value,
         channel_id: selectedChannelId.value,
       })
-      paymentResult.value = response.data.data
+      if (!current()) return
+      const created = response.data.data
+      if (created?.order_no !== undefined && String(created.order_no) !== orderNoQuery.value) throw new Error(t('payment.createFailed'))
+      paymentResult.value = created
       if (paymentResult.value?.pay_url || paymentResult.value?.qr_code) {
         cachedPayment.value = paymentResult.value
       }
@@ -1418,7 +1465,9 @@ const performPayment = async () => {
         payload.channel_id = selectedChannelId.value
       }
       const response = await paymentAPI.create(payload)
+      if (!current()) return
       const created = response.data.data || {}
+      if (created.order_no !== undefined && String(created.order_no) !== orderNoQuery.value) throw new Error(t('payment.createFailed'))
       if (created.order_paid && !created.payment_id) {
         paymentResult.value = null
         cachedPayment.value = null
@@ -1430,7 +1479,7 @@ const performPayment = async () => {
           debouncedLoadOrder({ silent: true }),
           loadWallet(),
         ])
-        redirectToOrderDetail()
+        if (current()) redirectToOrderDetail()
         return
       }
       paymentResult.value = created
@@ -1442,13 +1491,14 @@ const performPayment = async () => {
       void captureCurrentPayment({ silent: true })
       await loadWallet()
     }
+    if (!current()) return
     window.scrollTo({ top: 0, behavior: 'smooth' })
     const mode = String(paymentResult.value?.interaction_mode || '').toLowerCase()
     if (mode === 'redirect' && payLink.value) {
       openPayLinkInCompatibleWindow()
     }
   } catch (err: any) {
-    error.value = err.message || t('payment.createFailed')
+    if (current()) error.value = err.message || t('payment.createFailed')
   } finally {
     submitting.value = false
   }
@@ -1467,7 +1517,8 @@ const resetRedirectState = () => {
 }
 
 const redirectToOrderDetail = () => {
-  if (redirected.value || redirecting.value) return
+  const current = capturePaymentView()
+  if (!current() || !hasCurrentPaymentOrder() || redirected.value || redirecting.value) return
   const resolvedOrderNo = String(order.value?.order_no || orderNoQuery.value || '').trim()
   if (!resolvedOrderNo) return
 
@@ -1491,23 +1542,21 @@ const redirectToOrderDetail = () => {
     redirectTimer.value = null
   }
 
-  redirectTimer.value = window.setTimeout(async () => {
+  const timer = window.setTimeout(async () => {
+    if (!current() || redirectTimer.value !== timer) return
     try {
       const failure = await router.push(target)
-      if (failure && !isNavigationFailure(failure, NavigationFailureType.duplicated)) {
+      if (current() && failure && !isNavigationFailure(failure, NavigationFailureType.duplicated)) {
         resetRedirectState()
         window.location.assign(fallbackPath)
       }
     } catch (_err) {
-      resetRedirectState()
-      window.location.assign(fallbackPath)
+      if (current()) { resetRedirectState(); window.location.assign(fallbackPath) }
     } finally {
-      if (redirectTimer.value !== null) {
-        window.clearTimeout(redirectTimer.value)
-        redirectTimer.value = null
-      }
+      if (redirectTimer.value === timer) redirectTimer.value = null
     }
   }, 600)
+  redirectTimer.value = timer
 }
 
 const resetPayment = () => {
@@ -1519,6 +1568,21 @@ const resetPayment = () => {
 }
 
 const resetPaymentRouteState = () => {
+  invalidatePaymentView()
+  debouncedLoadOrder.cancel()
+  debouncedLoadOrderPaymentChannels.cancel()
+  handlePayment.cancel()
+  if (redirectTimer.value !== null) window.clearTimeout(redirectTimer.value)
+  redirectTimer.value = null
+  if (copiedTimer.value !== null) window.clearTimeout(copiedTimer.value)
+  copiedTimer.value = null
+  copied.value = false
+  guestAuthError.value = ''
+  walletBalance.value = '0'
+  walletLoading.value = false
+  useBalance.value = walletOnlyPayment.value
+  qrRenderVersion.value++
+  qrImageUrl.value = ''
   stopPolling()
   stopCountdown()
   resetPayment()
@@ -1530,7 +1594,7 @@ const resetPaymentRouteState = () => {
 }
 
 const restoreCachedPayment = () => {
-  if (!cachedPayment.value) return
+  if (!capturePaymentView()() || !hasCurrentPaymentOrder() || !cachedPayment.value) return
   paymentResult.value = cachedPayment.value
   selectedChannelId.value = cachedPayment.value.channel_id || null
   openedPayWindow.value = false
@@ -1662,14 +1726,16 @@ watch(
 )
 
 watch(
-  () => [isGuest.value, orderNoQuery.value],
-  async ([, orderNo], [, previousOrderNo]) => {
-    if (!previousOrderNo || orderNo === previousOrderNo) return
+  () => [isGuest.value, orderNoQuery.value, userAuthStore.token] as const,
+  ([guest, orderNo, token], [previousGuest, previousOrderNo, previousToken]) => {
+    if (guest === previousGuest && orderNo === previousOrderNo && (guest || token === previousToken)) return
     resetPaymentRouteState()
+    loading.value = Boolean(orderNo)
     if (!orderNo) return
-    await loadOrder()
+    void loadOrder()
     void loadWallet()
-  }
+  },
+  { flush: 'sync' }
 )
 
 watch(
@@ -1717,6 +1783,9 @@ watch(remainingMs, (value) => {
 })
 
 onUnmounted(() => {
+  paymentViewDisposed = true
+  invalidatePaymentView()
+  handlePayment.cancel()
   stopPolling()
   stopCountdown()
   if (redirectTimer.value) {
@@ -1737,6 +1806,8 @@ const handleGuestAuthSubmit = async () => {
     guestAuthError.value = t('payment.guestAuthRequired')
     return
   }
+  resetPaymentRouteState()
+  loading.value = true
   localStorage.setItem('guest_order_auth', JSON.stringify({
     email: guestAuth.value.email,
     order_password: guestAuth.value.order_password,
@@ -1745,7 +1816,10 @@ const handleGuestAuthSubmit = async () => {
 }
 
 const handleRefresh = async () => {
+  const current = capturePaymentView()
+  if (!current()) return
   await captureCurrentPayment()
+  if (!current()) return
   await Promise.all([
     debouncedLoadOrder(),
     loadWallet(),
