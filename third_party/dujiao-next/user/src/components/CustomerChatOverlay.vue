@@ -351,16 +351,29 @@ const appendEmoji = (value: string) => {
 // A successful HTTP response alone does not prove a message was committed.
 // Keep the pending request ID until the API returns its explicit success and
 // a structurally valid buyer message (including status reconciliation).
-function isCommittedBuyerMessage(message: any) {
+function isCommittedBuyerMessage(message: any, kind?: string, expected?: any) {
   if (!message || typeof message !== 'object' || Array.isArray(message)) return false
   const id = message.id
   const validId = typeof id === 'number' ? Number.isSafeInteger(id) && id > 0
     : typeof id === 'string' && /^[1-9][0-9]*$/.test(id) && Number.isSafeInteger(Number(id))
-  return validId && message.sender === 'buyer' && typeof message.content === 'string'
-    && ['text', 'image', 'video', 'product_card', 'order_card'].includes(message.type)
+  if(!validId||message.sender!=='buyer'||typeof message.content!=='string'||!['text','image','video','product_card','order_card'].includes(message.type))return false
+  if(kind===undefined)return true
+  if(kind==='text')return message.type==='text'&&(!expected||message.content===expected.content)
+  if(kind==='card'){
+    if(!['product_card','order_card'].includes(message.type)||!message.card||typeof message.card!=='object'||Array.isArray(message.card)||message.card.koshopType!==message.type)return false
+    const key=message.type==='product_card'?'productId':'orderId'
+    const exactId=(value:any)=>typeof value==='string'&&value?value:Number.isSafeInteger(value)&&value>0?String(value):''
+    const id=exactId(message.card[key])
+    return Boolean(id)&&(!expected||expected.koshopType===message.type&&id===exactId(expected[key]))
+  }
+  if(kind==='media'){
+    if(!['image','video'].includes(message.type)||typeof message.url!=='string'||!message.url.trim()||typeof message.fileName!=='string'||!message.fileName||!Number.isSafeInteger(message.size)||message.size<=0)return false
+    return !expected||message.type===expected.type&&message.size===expected.size&&(!expected.fileName||message.fileName===expected.fileName)
+  }
+  return false
 }
 
-const request = async (action: string, options: RequestInit = {}) => {
+const request = async (action: string, options: RequestInit = {}, expected?: any) => {
   const controller = identityController
   const isCurrent = captureChatOperation(true)
   const s = session.value
@@ -403,8 +416,8 @@ const request = async (action: string, options: RequestInit = {}) => {
       error.status = r.status
       throw error
     }
-    if ((['send', 'upload', 'send-card'].includes(operation) || (operation === 'send-status' && data.status === 'committed'))
-      && !isCommittedBuyerMessage(data.message)) {
+    const kind = operation==='send'?'text':operation==='upload'?'media':operation==='send-card'?'card':operation==='send-status'&&data.status==='committed'?url.searchParams.get('kind')??'invalid':undefined
+    if (kind!==undefined && !isCommittedBuyerMessage(data.message,kind,expected)) {
       const error: any = new Error('发送结果尚未确认，请稍后重试')
       error.status = r.status
       throw error
@@ -448,10 +461,10 @@ function clearPendingRequest(pending: { key: string; requestId: string }) {
   clearPendingPublicChatRequest(pendingStorage(), pending)
 }
 
-async function reconcilePendingRequest(kind: 'text' | 'card' | 'media', pending: { key: string; requestId: string }) {
+async function reconcilePendingRequest(kind: 'text' | 'card' | 'media', pending: { key: string; requestId: string }, expected?: any) {
   const isCurrent = captureChatOperation(true)
   try {
-    const result = await request(`send-status?kind=${kind}&requestId=${encodeURIComponent(pending.requestId)}`)
+    const result = await request(`send-status?kind=${kind}&requestId=${encodeURIComponent(pending.requestId)}`,{},expected)
     if (!isCurrent()) return false
     if (result.status === 'committed' && result.message) {
       messages.value = mergePublicChatMessages(messages.value, [result.message])
@@ -508,6 +521,7 @@ const upload = async (e: Event, type: string) => {
 
   const isCurrent = captureChatOperation(true)
   let pending: { key: string; requestId: string } | null = null
+  let expectedMedia:any
   sendingUpload.value = true
   status.value = '正在上传...'
   try {
@@ -523,15 +537,18 @@ const upload = async (e: Event, type: string) => {
     fd.append('type', type)
     fd.append('requestId', currentPending.requestId)
 
-    const data = await request('upload', { method: 'POST', body: fd, headers: {} })
+    const sentName=f.name.trim()
+    expectedMedia={type,size:uploadFile.size,fileName:new TextEncoder().encode(sentName).length<=255?sentName:undefined}
+    const data = await request('upload', { method: 'POST', body: fd, headers: {} }, expectedMedia)
     if (!isCurrent()) return
     clearPendingRequest(currentPending)
     messages.value = mergePublicChatMessages(messages.value, [data.message])
     more.value = false
+    status.value = '上传成功'
     await scroll()
   } catch (err: any) {
     if (isCurrent() && err?.name !== 'AbortError') {
-      const reconciled = pending ? await reconcilePendingRequest('media', pending) : false
+      const reconciled = pending ? await reconcilePendingRequest('media', pending, expectedMedia) : false
       if (!isCurrent()) return
       status.value = reconciled ? '上传成功' : (err.message || '上传失败，请重试')
     }
@@ -747,7 +764,7 @@ const send = async (canRebuildSession: boolean | Event = true) => {
     const postMessage = () => request('send', {
       method: 'POST',
       body: JSON.stringify({ content, requestId: currentPending.requestId })
-    })
+    }, {content})
     let data: any
     try {
       data = await postMessage()
@@ -757,7 +774,7 @@ const send = async (canRebuildSession: boolean | Event = true) => {
         markUncertainTextSession()
         return
       }
-      if (await reconcilePendingRequest('text', currentPending)) {
+      if (await reconcilePendingRequest('text', currentPending, {content})) {
         if (!isCurrent()) return
         if (draft.value.trim() === content) draft.value = ''
         status.value = '店铺客服在线，您可以直接留言'
@@ -805,9 +822,12 @@ const send = async (canRebuildSession: boolean | Event = true) => {
     if (e?.code === 'IDEMPOTENCY_STORAGE_UNAVAILABLE') {
       status.value = e.message
     } else if (e?.name !== 'AbortError') {
-      const reconciled = pending ? await reconcilePendingRequest('text', pending) : false
+      const reconciled = pending ? await reconcilePendingRequest('text', pending, {content}) : false
       if (!isCurrent()) return
-      if (!reconciled) {
+      if (reconciled) {
+        if (draft.value.trim() === content) draft.value = ''
+        status.value = '店铺客服在线，您可以直接留言'
+      } else {
         console.warn('[KoshopChat]', 'send', { status: e?.status || 0 })
         status.value = '消息发送失败，请稍后重试'
       }
@@ -846,6 +866,7 @@ async function sendCard(x:any){
   const isCurrent = captureChatOperation(true)
   sendingCard.value=true
   let pending:{key:string;requestId:string}|null=null
+  let expectedCard:any
   try{
     const product=picker.value==='products'
     const payload:any=product
@@ -855,7 +876,8 @@ async function sendCard(x:any){
     const currentPending=pendingRequest('card',identity)
     pending=currentPending
     payload.requestId=currentPending.requestId
-    const d=await request('send-card',{method:'POST',body:JSON.stringify(payload)})
+    expectedCard=payload
+    const d=await request('send-card',{method:'POST',body:JSON.stringify(payload)},expectedCard)
     if (!isCurrent()) return
     clearPendingRequest(currentPending)
     messages.value=mergePublicChatMessages(messages.value,[d.message])
@@ -863,7 +885,7 @@ async function sendCard(x:any){
     await scroll()
   }catch(error:any){
     if(isCurrent() && error?.name!=='AbortError'){
-      const reconciled=pending?await reconcilePendingRequest('card',pending):false
+      const reconciled=pending?await reconcilePendingRequest('card',pending,expectedCard):false
       if (!isCurrent()) return
       if(reconciled)picker.value=''
       else status.value=error.message||'卡片发送失败，请重试'
