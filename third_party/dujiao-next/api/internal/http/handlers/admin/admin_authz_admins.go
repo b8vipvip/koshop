@@ -13,12 +13,13 @@ import (
 	"github.com/dujiao-next/internal/i18n"
 	"github.com/dujiao-next/internal/logger"
 	"github.com/dujiao-next/internal/models"
+	"github.com/dujiao-next/internal/repository"
 	"github.com/dujiao-next/internal/service"
 
 	"github.com/gin-gonic/gin"
 )
 
-const protectedSuperAdminUsername = "admin"
+const protectedSuperAdminUsername = repository.ProtectedAdminUsername
 
 type authzCreateAdminPayload struct {
 	Username string `json:"username" binding:"required"`
@@ -139,6 +140,8 @@ func (h *Handler) UpdateAuthzAdmin(c *gin.Context) {
 		return
 	}
 
+	expectedUsername, expectedSuper, expectedVersion := admin.Username, admin.IsSuper, admin.TokenVersion
+	patch := repository.AdminAuthzPatch{}
 	updatedFields := make([]string, 0, 3)
 
 	if req.Username != nil {
@@ -158,6 +161,7 @@ func (h *Handler) UpdateAuthzAdmin(c *gin.Context) {
 				return
 			}
 			admin.Username = normalizedUsername
+			patch.Username = &normalizedUsername
 			updatedFields = append(updatedFields, "username")
 		}
 	}
@@ -169,6 +173,7 @@ func (h *Handler) UpdateAuthzAdmin(c *gin.Context) {
 		}
 		if admin.IsSuper != nextIsSuper {
 			admin.IsSuper = nextIsSuper
+			patch.IsSuper = &nextIsSuper
 			updatedFields = append(updatedFields, "is_super")
 		}
 	}
@@ -191,10 +196,7 @@ func (h *Handler) UpdateAuthzAdmin(c *gin.Context) {
 			shared.RespondError(c, response.CodeInternal, "error.admin_update_failed", err)
 			return
 		}
-		admin.PasswordHash = hash
-		now := time.Now()
-		admin.TokenVersion++
-		admin.TokenInvalidBefore = &now
+		patch.PasswordHash = &hash
 		updatedFields = append(updatedFields, "password")
 	}
 
@@ -203,11 +205,24 @@ func (h *Handler) UpdateAuthzAdmin(c *gin.Context) {
 		return
 	}
 
-	if err := h.AdminRepo.Update(admin); err != nil {
+	changed, err := h.AdminRepo.UpdateAuthzFieldsIfCurrent(admin.ID, expectedVersion, expectedUsername, expectedSuper, patch, time.Now())
+	if errors.Is(err, repository.ErrAdminIdentityProtected) {
+		shared.RespondError(c, response.CodeBadRequest, "error.bad_request", nil)
+		return
+	}
+	if err != nil {
 		shared.RespondError(c, response.CodeInternal, "error.admin_update_failed", err)
 		return
 	}
-	_ = cache.SetAdminAuthState(c.Request.Context(), cache.BuildAdminAuthState(admin))
+	if !changed {
+		shared.RespondError(c, response.CodeBadRequest, "error.admin_update_failed", nil)
+		return
+	}
+	admin, err = h.AdminRepo.GetByID(adminID)
+	if err != nil || admin == nil {
+		shared.RespondError(c, response.CodeInternal, "error.admin_update_failed", err)
+		return
+	}
 
 	sort.Strings(updatedFields)
 	if c.GetUint("admin_id") == admin.ID {
