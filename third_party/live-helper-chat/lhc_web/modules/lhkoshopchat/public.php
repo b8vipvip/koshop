@@ -71,7 +71,27 @@ function messageItem($m,$c){$v=vars($c);$s=sender($m);$a=attachment($m->msg,$m->
 function setprop($o,$n,$v){try{$o->$n=$v;}catch(Throwable $e){}}
 
 function publicProduct($v){if(empty($v['koshop_last_product_id']))return null;return array('id'=>$v['koshop_last_product_id'],'title'=>$v['koshop_last_product_title']??('商品 #'.$v['koshop_last_product_id']),'price'=>$v['koshop_last_product_price']??'0.00','cover'=>purl($v['koshop_last_product_cover']??''),'url'=>purl($v['koshop_last_product_url']??''));}
-function publicDujiaoData($path,$query=array(),$emptyOnNotFound=false){$base=rtrim((string)getenv('DUJIAO_API_BASE'),'/');$token=(string)getenv('DUJIAO_ADMIN_TOKEN');if($base===''||$token==='')return null;$url=$base.$path.($query?'?'.http_build_query($query):'');$response=koshopPublicFetchDujiaoResponse($url,'Bearer '.$token,8,KOSHOP_PUBLIC_ADMIN_RESPONSE_MAX_BYTES);if($emptyOnNotFound&&$response!==null&&$response['status']===404)return array();return $response===null?null:koshopPublicDujiaoResponseData($response['status'],$response['raw']);}function publicDujiao($path,$query=array()){return koshopPublicDujiaoListData(publicDujiaoData($path,$query));}function publicProductById($productId){$path=getenv('DUJIAO_PRODUCT_DETAIL_PATH')?:'/api/v1/admin/products/:id';$path=str_replace(':id',rawurlencode((string)$productId),$path);$d=publicDujiaoData($path);if(!is_array($d))return null;if(isset($d['product'])&&is_array($d['product']))$d=$d['product'];elseif(isset($d['item'])&&is_array($d['item']))$d=$d['item'];return koshopBuildVerifiedPublicProductCard($productId,$d);}
+function publicDujiaoData($path,$query=array(),$emptyOnNotFound=false){$base=rtrim((string)getenv('DUJIAO_API_BASE'),'/');$token=(string)getenv('DUJIAO_ADMIN_TOKEN');if($base===''||$token==='')return null;$url=$base.$path.($query?'?'.http_build_query($query):'');$response=koshopPublicFetchDujiaoResponse($url,'Bearer '.$token,8,KOSHOP_PUBLIC_ADMIN_RESPONSE_MAX_BYTES);if($emptyOnNotFound&&$response!==null&&$response['status']===404)return array();return $response===null?null:koshopPublicDujiaoResponseData($response['status'],$response['raw']);}function publicDujiao($path,$query=array()){return koshopPublicDujiaoListData(publicDujiaoData($path,$query));}function publicProductById($productId,$strict=false){
+    $id=koshopPublicCanonicalNativeId($productId);
+    if($id===null)return null;
+    $path=getenv('DUJIAO_PRODUCT_DETAIL_PATH')?:'/api/v1/admin/products/:id';
+    $path=str_replace(':id',rawurlencode($id),$path);
+    $d=publicDujiaoData($path,array(),$strict);
+    if(!is_array($d)){
+        if($strict)throw new KoshopPublicIdempotencyException(503,'商品服务暂时不可用，请稍后重试');
+        return null;
+    }
+    if(isset($d['product'])&&is_array($d['product']))$d=$d['product'];
+    elseif(isset($d['item'])&&is_array($d['item']))$d=$d['item'];
+    return koshopBuildVerifiedPublicProductCard($id,$d);
+}
+function publicProductPicker($variables){
+    $id=koshopPublicCanonicalNativeId($variables['koshop_last_product_id']??null);
+    if($id===null)return null;
+    $card=publicProductById($id,true);
+    if($card===null)return null;
+    return array('id'=>$card['productId'],'title'=>$card['title'],'price'=>$card['price'],'cover'=>$card['cover'],'url'=>$card['url']);
+}
 function publicOrders($v,$verifiedUserId=''){
     $uid=trim((string)$verifiedUserId);
     if($uid===''||koshopPublicOrderUserId($v,array('id'=>$uid))==='')return array();
@@ -125,7 +145,7 @@ if($action==='context'){
     }
     pout(array('ok'=>true,'buyer'=>array('id'=>$verifiedUserId,'name'=>$v['koshop_buyer_name']??'访客','avatar'=>koshopChatSafeContentURL($v['koshop_buyer_avatar']??'')),'product'=>publicProduct($v),'hasOrders'=>count($orders)>0,'orderCount'=>count($orders)));
 }
-if($action==='products'){enforcePublicLimit('products',120,300,$sessionRateKey,30,300);pout(array('ok'=>true,'items'=>array_values(array_filter(array(publicProduct(vars($c)))))));}
+if($action==='products'){enforcePublicLimit('products',120,300,$sessionRateKey,30,300);pout(array('ok'=>true,'items'=>array_values(array_filter(array(publicProductPicker(vars($c)))))));}
 if($action==='orders'){
     enforcePublicLimit('order_lookup',60,300,$sessionRateKey,20,300);
     $identity=koshopVerifyBuyerIdentity();$bound=koshopPublicBindOrderIdentity(ezcDbInstance::get(),$c,$hash,$identity);
@@ -160,7 +180,7 @@ if($action==='send-card'){
         $productId=$cardIntent['id'];
         $replay=koshopPublicReplayCommittedCard(ezcDbInstance::get(),$id,$requestId,$cardIntent,koshopPublicReplyAuthorizer($c,$hash));
         if($replay!==null)pout($replay);
-        $verifiedProduct=publicProductById($productId);
+        $verifiedProduct=publicProductById($productId,true);
         if($verifiedProduct===null)pout(array('ok'=>false,'message'=>'商品不存在、已下架或商品信息无效'),404);
         $b=$verifiedProduct;
     }else{
