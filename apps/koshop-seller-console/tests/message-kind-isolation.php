@@ -42,6 +42,7 @@ function readstate(...$args){return false;}
 function invalidatePublicBuyerUnreadCache($response){}
 
 $root=dirname(__DIR__,3).'/third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/';
+require_once $root.'chat-content-url.php';
 $seller=file_get_contents($root.'api.php');
 $buyer=file_get_contents($root.'public.php');
 function evaluateBetween($source,$from,$to){
@@ -85,3 +86,22 @@ foreach([[false,$seller],[true,$buyer]] as [$isBuyer,$source]){
 $legacy=new erLhcoreClassModelmsg();$legacy->msg=$plain;$legacy->saveThis();$chat=new KindChat();
 kindCheck(koshopMessageItem($legacy,$chat)['type']==='product_card'&&messageItem($legacy,$chat)['type']==='product_card','Legacy structured content must remain compatible');
 echo "PASS buyer/seller text route metadata, exact native text, preview, structured read compatibility.\n";
+
+// Old or corrupted structured rows may contain unsafe navigation metadata.
+// Project them inert without modifying native stored bytes or text kind semantics.
+foreach (['javascript:fixture','//external.invalid/media','/\\external.invalid/media','https://user:pass@external.invalid/media',"https://external.invalid/\nmedia",['unexpected']] as $url) {
+    $row=new erLhcoreClassModelmsg();$row->msg=json_encode(['koshopType'=>'image','url'=>$url,'thumbnailUrl'=>$url,'cover'=>$url,'text'=>'fixture']);
+    $storedBytes=$row->msg;
+    foreach ([koshopMessageItem($row,$chat),messageItem($row,$chat)] as $item) {
+        kindCheck($item['type']==='image'&&$item['url']===''&&$item['thumbnailUrl']===''&&$item['card']['url']===''&&$item['card']['cover']==='','Unsafe persisted content URL must project inert');
+    }
+    kindCheck($row->msg===$storedBytes,'Native stored history is never rewritten');
+}
+foreach (['/uploads/fixture.png','https://shop.cn12.vip/uploads/fixture.png','https://cdn.invalid/a%20b.png'] as $url) {
+    $row=new erLhcoreClassModelmsg();$row->msg=json_encode(['koshopType'=>'image','url'=>$url,'thumbnailUrl'=>$url,'cover'=>$url]);
+    foreach ([koshopMessageItem($row,$chat),messageItem($row,$chat)] as $item) {
+        kindCheck($item['url']===$url&&$item['thumbnailUrl']===$url&&$item['card']['cover']===$url,'Valid legacy media URLs must remain usable');
+    }
+}
+kindCheck(koshopChatSafeContentURL('/uploads/a.png',false)==='', 'Absolute-only URL policy must reject relatives');
+echo "PASS buyer/seller history content URL projection preserves valid media and makes malformed URLs inert." . PHP_EOL;

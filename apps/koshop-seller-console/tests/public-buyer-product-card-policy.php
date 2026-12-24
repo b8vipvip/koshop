@@ -126,3 +126,11 @@ $orders=publicOrders(['koshop_user_id'=>'42'],'42');
 publicProductCheck(array_column($orders,'id')===[31,32,33,34,35],'Price display must preserve exact owner filtering');
 publicProductCheck(array_column($orders,'amount')===['999999999999999999.99',null,null,'12.50',null],'Exact native order amounts must remain strings, unknown amounts never become zero');
 echo "PASS public buyer order list exact money and explicit unknown." . PHP_EOL;
+
+foreach (['/\\external.invalid/image','https://user:pass@external.invalid/image',"https://external.invalid/\nimage",'//external.invalid/image'] as $url) {
+    $fixture=$valid; $fixture['images']=[$url];
+    publicProductCheck(koshopBuildVerifiedPublicProductCard('42',$fixture)['cover']==='','Malformed native image URL must be inert.');
+}
+$fixture=$valid;$fixture['images']=['https://cdn.invalid/product%20cover.png'];
+publicProductCheck(koshopBuildVerifiedPublicProductCard('42',$fixture)['cover']==='https://cdn.invalid/product%20cover.png','Native HTTP image URLs remain supported.');
+echo "PASS public product image URL validation." . PHP_EOL;
