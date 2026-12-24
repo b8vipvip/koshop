@@ -323,8 +323,38 @@ function koshopSellerReplyPayloadHash($kind, $payload) {
  * idempotency result. A transfer or close after the initial HTTP access check
  * must not permit a new send or reveal a cached reply to a stale operator.
  */
-function koshopSellerReplyAuthorizer($chat, $operatorId) {
-    return function (PDO $db) use ($chat, $operatorId) {
+/** An order card's verified buyer scope must still hold under the chat row lock. */
+function koshopSellerOrderProofForCard($card) {
+    if (($card['koshopType']??'') !== 'order_card') return null;
+    $proof=$card['koshopOrderAuthorization']??null;
+    if (!is_array($proof)) throw new KoshopIdempotencyException(403,'订单会话身份未核验');
+    $kind=$proof['kind']??'';
+    if ($kind==='registered' && is_string($proof['userId']??null)
+        && preg_match('/^[1-9][0-9]*$/D',$proof['userId'])===1) return ['kind'=>'registered','userId'=>$proof['userId']];
+    if ($kind==='guest' && is_string($proof['proof']??null) && $proof['proof']!==''
+        && (in_array($proof['proof'],array($card['orderId']??null,$card['orderNo']??null),true))) {
+        return ['kind'=>'guest','proof'=>$proof['proof']];
+    }
+    throw new KoshopIdempotencyException(403,'订单会话身份未核验');
+}
+function koshopSellerOrderScopeMatches($row,$proof) {
+    if ($proof===null) return true;
+    $v=koshopChatVariables((object)$row);
+    $uid=$v['koshop_user_id']??null;
+    if ($proof['kind']==='registered') {
+        return (is_string($uid)||is_int($uid)) && (string)$uid===$proof['userId']
+            && in_array($v['koshop_identity_verified']??null,array(1,'1'),true);
+    }
+    if ($proof['kind']!=='guest' || !($uid===null||$uid==='')) return false;
+    $guestIds=$v['koshop_guest_order_ids']??null;
+    if (!is_array($guestIds)||!array_is_list($guestIds)) return false;
+    foreach ($guestIds as $id) {
+        if ((is_string($id)||is_int($id)) && (string)$id===$proof['proof']) return true;
+    }
+    return false;
+}
+function koshopSellerReplyAuthorizer($chat, $operatorId, $orderProof = null) {
+    return function (PDO $db) use ($chat, $operatorId, $orderProof) {
         if (!$db->inTransaction()) throw new RuntimeException('Seller reply authorization requires a transaction');
         $lock = $db->getAttribute(PDO::ATTR_DRIVER_NAME) === 'mysql' ? ' FOR UPDATE' : '';
         $stmt = $db->prepare('SELECT * FROM lh_chat WHERE id = ? LIMIT 1' . $lock);
@@ -335,6 +365,9 @@ function koshopSellerReplyAuthorizer($chat, $operatorId) {
         }
         if (!koshopOperatorCanWriteChat((object)$row, $operatorId)) {
             throw new KoshopIdempotencyException(403, '当前客服对该会话只有只读权限');
+        }
+        if (!koshopSellerOrderScopeMatches($row,$orderProof)) {
+            throw new KoshopIdempotencyException(403,'订单归属或当前会话买家身份已变更');
         }
         // The native LHC model supports setState(); refresh its entire row
         // under the lock before auto-accept and reply state persistence.
@@ -854,6 +887,10 @@ try {
         $requestId = koshopRequireIdempotencyKey($b['requestId'] ?? '');
         unset($b['requestId']);
         if (!in_array($b['koshopType'] ?? '', array('product_card', 'order_card'), true)) throw new Exception('卡片类型无效');
+        $orderProof = koshopSellerOrderProofForCard($b);
+        // The BFF's internal authorization evidence must never reach the
+        // message payload, nor change stable pre-upgrade request fingerprints.
+        unset($b['koshopOrderAuthorization']);
         $sellerName = koshopOperatorDisplayName($operatorId);
         $hashPayload = $b;
         unset($hashPayload['sellerName'], $hashPayload['sellerAvatar']);
@@ -869,7 +906,7 @@ try {
             $m->saveThis();
             koshopPersistSellerReply($c, $m, 'card', true);
             return array('ok' => true, 'message' => koshopMessageItem($m, $c));
-        }, koshopSellerReplyAuthorizer($c, $operatorId));
+        }, koshopSellerReplyAuthorizer($c, $operatorId, $orderProof));
         out($response);
     }
 
