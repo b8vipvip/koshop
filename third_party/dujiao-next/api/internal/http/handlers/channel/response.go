@@ -63,6 +63,7 @@ var channelOrderCreateErrorRules = []mappedChannelError{
 
 var channelPaymentCreateErrorRules = []mappedChannelError{
 	{target: service.ErrPaymentInvalid, httpCode: http.StatusBadRequest, code: response.CodeBadRequest, errorCode: "validation_error", key: "error.payment_invalid"},
+    {target:service.ErrPaymentInProgress,httpCode:http.StatusConflict,code:409,errorCode:"payment_in_progress",key:"error.payment_in_progress"},
 	{target: service.ErrOrderNotFound, httpCode: http.StatusNotFound, code: response.CodeNotFound, errorCode: "order_not_found", key: "error.order_not_found"},
 	{target: service.ErrOrderStatusInvalid, httpCode: http.StatusBadRequest, code: response.CodeBadRequest, errorCode: "order_status_invalid", key: "error.order_status_invalid"},
 	{target: service.ErrPaymentChannelNotFound, httpCode: http.StatusNotFound, code: response.CodeNotFound, errorCode: "payment_method_unavailable", key: "error.payment_channel_not_found"},
