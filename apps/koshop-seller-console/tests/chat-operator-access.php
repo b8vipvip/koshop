@@ -333,3 +333,87 @@ operatorUnreadSparseFallbackFixture(new PDO('sqlite::memory:',null,null,[PDO::AT
 if(getenv('KOSHOP_TEST_BUYER_READ_MYSQL')==='1'){
     operatorUnreadSparseFallbackFixture(new PDO('mysql:host=127.0.0.1;port=3306;dbname=koshop_bench;charset=utf8mb4','root','root',[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION,PDO::ATTR_EMULATE_PREPARES=>false]),155,$apiSource);
 }
+
+class SellerAuthorizationFaultDb extends PDO{
+    public string $fault='';
+    public function __construct($dsn='sqlite::memory:',$username=null,$password=null){
+        parent::__construct($dsn,$username,$password,[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]);
+        $this->setAttribute(PDO::ATTR_STATEMENT_CLASS,[SellerAuthorizationFaultStatement::class,[$this]]);
+    }
+    public function prepare(string $query,array $options=[]):PDOStatement|false{
+        if($this->fault==='prepare-false'&&str_starts_with($query,'SELECT * FROM lh_chat WHERE id'))return false;
+        return parent::prepare($query,$options);
+    }
+}
+class SellerAuthorizationFaultStatement extends PDOStatement{
+    protected function __construct(private SellerAuthorizationFaultDb $db){}
+    private function authQuery():bool{return str_starts_with($this->queryString,'SELECT * FROM lh_chat WHERE id');}
+    public function execute(?array $params=null):bool{
+        if($this->db->fault==='execute-false'&&$this->authQuery())return false;
+        return parent::execute($params);
+    }
+    public function fetch(int $mode=PDO::FETCH_DEFAULT,int $cursorOrientation=PDO::FETCH_ORI_NEXT,int $cursorOffset=0):mixed{
+        if($this->db->fault==='fetch-error'&&$this->authQuery())return false;
+        return parent::fetch($mode,$cursorOrientation,$cursorOffset);
+    }
+    private function departmentError():bool{return $this->db->fault==='department-fetch-error'&&str_starts_with($this->queryString,'SELECT dep_id, ro FROM lh_userdep');}
+    public function fetchAll(int $mode=PDO::FETCH_DEFAULT,mixed ...$args):array{
+        if($this->departmentError())return [];
+        return parent::fetchAll($mode,...$args);
+    }
+    public function errorCode():?string{
+        if(($this->db->fault==='fetch-error'&&$this->authQuery())||$this->departmentError())return 'HY000';
+        return parent::errorCode();
+    }
+}
+
+function verifyOperatorAuthFault(SellerAuthorizationFaultDb $authDb,$operatorId){
+ezcDbInstance::$connection=$authDb;
+$driver=$authDb->getAttribute(PDO::ATTR_DRIVER_NAME);
+$authDb->exec('CREATE TEMPORARY TABLE lh_userdep(id INTEGER PRIMARY KEY,user_id INTEGER NOT NULL,dep_id INTEGER NOT NULL,ro INTEGER NOT NULL)'.($driver==='mysql'?' ENGINE=InnoDB':''));
+$authDb->exec('CREATE TEMPORARY TABLE lh_chat(id INTEGER PRIMARY KEY,user_id INTEGER NOT NULL,dep_id INTEGER NOT NULL,status INTEGER NOT NULL)'.($driver==='mysql'?' ENGINE=InnoDB':''));
+$authDb->prepare('INSERT INTO lh_userdep VALUES(1,?,5,1)')->execute([$operatorId]);
+$authDb->prepare('INSERT INTO lh_chat VALUES(7,?,0,1)')->execute([$operatorId]);
+operatorFixture($operatorId,1,['allowopenremotechat'=>true],[5],[5]);
+operatorAccessCheck(!koshopOperatorCanWriteChat(chatFixture(0,5),$operatorId,true),'Read-only department is denied for all-department operator');
+$authDb->fault='department-fetch-error';
+operatorAccessCheck(!koshopOperatorCanWriteChat(chatFixture(0,5),$operatorId,true),'Failed current department fetch must not turn read-only department into writable');
+$authDb->fault='';
+operatorAccessCheck(!koshopOperatorCanWriteChat(chatFixture(0,5),$operatorId,true),'Known read-only department stays denied after retry');
+$authDb->exec('UPDATE lh_userdep SET ro=0');
+operatorAccessCheck(koshopOperatorCanWriteChat(chatFixture(0,5),$operatorId,true),'Verified writable membership still permits write');
+foreach(['execute-false','fetch-error','prepare-false'] as $fault){
+    $chat=new class{public int $id=7;public bool $refreshed=false;public function setState(array $row){$this->refreshed=true;}};
+    $authDb->fault=$fault;$authDb->beginTransaction();
+    try{koshopSellerReplyAuthorizer($chat,$operatorId)($authDb);throw new RuntimeException('Unverified authorization granted');}
+    catch(KoshopIdempotencyException $e){operatorAccessCheck($e->httpStatus===503&&!$chat->refreshed,'Failed seller auth storage cannot act as real permission denial or authorize write');}
+    finally{$authDb->rollBack();}
+}
+$authDb->fault='';$authDb->beginTransaction();
+try{koshopSellerReplyAuthorizer($chat,$operatorId)($authDb);operatorAccessCheck($chat->refreshed,'Authorized retry refreshes current chat');}
+finally{$authDb->rollBack();}
+echo 'PASS failed department fetch remains fail-closed and seller authorization storage unavailable ('.$driver.").\n";
+}
+verifyOperatorAuthFault(new SellerAuthorizationFaultDb(),901);
+if(getenv('KOSHOP_TEST_BUYER_READ_MYSQL')==='1'){
+    verifyOperatorAuthFault(new SellerAuthorizationFaultDb('mysql:host=127.0.0.1;port=3306;dbname=koshop_bench;charset=utf8mb4','root','root'),1901);
+}
+
+foreach([
+    [902,'invalid',902,1,[]],
+    [903,0,'903x',1,[]],
+    [904,0,904,'malformed',[]],
+    [905,0,905,0,['5x']]
+] as [$id,$disabled,$identity,$all,$departments]){
+    $user=new class{
+        public $id,$disabled,$all_departments;
+        public $cache_version=1;
+        public function hasAccessTo($module,$permission){return true;}
+    };
+    $user->id=$identity;$user->disabled=$disabled;$user->all_departments=$all;
+    erLhcoreClassModelUser::$users[$id]=$user;
+    erLhcoreClassUserDep::$departments[$id]=$departments;
+    erLhcoreClassUserDep::$readOnly[$id]=[];
+    operatorAccessCheck(!koshopOperatorCanReadChat(chatFixture(0,$id===905?5:0),$id),'Malformed native user/membership metadata cannot grant permission');
+}
+echo "PASS malformed mapped operator identity and cached department metadata fail closed.\n";
