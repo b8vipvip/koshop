@@ -24,7 +24,12 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Verify unified version and successful CI on this commit
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+
+      - name: Verify unified version and successful main CI on this commit
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -35,16 +40,7 @@ jobs:
             echo "Tag $GITHUB_REF_NAME does not match VERSION ($expected_tag)" >&2
             exit 1
           }
-          conclusion="$(gh run list --workflow ci.yml --commit "$GITHUB_SHA" --json conclusion,status --jq '[.[] | select(.status == "completed") | .conclusion] | first // ""')"
-          [[ "$conclusion" == "success" ]] || {
-            echo "No successful koshop CI run found for tagged commit $GITHUB_SHA" >&2
-            exit 1
-          }
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version: '24'
+          bash scripts/verify-release-github-ci.sh
 
       - name: Build buyer storefront
         working-directory: third_party/dujiao-next/user
@@ -137,6 +133,11 @@ jobs:
             ${{ runner.temp }}/koshop-${{ github.ref_name }}.tar.gz.sha256
           if-no-files-found: error
           retention-days: 30
+
+      - name: Recheck required main CI before publication
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/verify-release-github-ci.sh
 
       - name: Publish GitHub release
         uses: softprops/action-gh-release@v2
