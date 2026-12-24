@@ -170,6 +170,7 @@ export function useTelegramBotSettings() {
   const uploadingCover = ref(false)
   const coverFileInput = ref<HTMLInputElement>()
   const form = ref<TelegramBotSettingsForm>(createTelegramBotSettingsForm())
+  const configVersion = ref<number | null>(null)
 
   const languages = computed(() => [
     { code: 'zh-CN' as SupportedLanguage, name: t('admin.common.lang.zhCN') },
@@ -178,14 +179,16 @@ export function useTelegramBotSettings() {
   ])
 
   const fetchConfig = async () => {
+    if (loading.value || saving.value) return
     loading.value = true
+    configVersion.value = null
     try {
       form.value = createTelegramBotSettingsForm()
 
       const res = await adminAPI.getTelegramBotSettings()
       const data = res.data?.data as Record<string, unknown> | undefined
-      if (!data) {
-        return
+      if (!data || !Number.isSafeInteger(data.config_version) || Number(data.config_version) < 0) {
+        throw new Error("Invalid Telegram configuration revision")
       }
 
       form.value.enabled = (data.enabled as boolean) ?? false
@@ -221,6 +224,7 @@ export function useTelegramBotSettings() {
       if (menu && Array.isArray(menu.items)) {
         form.value.menu.items = menu.items.map(parseMenuItem)
       }
+      configVersion.value = Number(data.config_version)
     } catch {
       notifyError(t('telegramBot.settings.loadFailed'))
     } finally {
@@ -229,11 +233,20 @@ export function useTelegramBotSettings() {
   }
 
   const saveConfig = async () => {
+    if (saving.value || loading.value || configVersion.value === null) return
+    const expected = configVersion.value
     saving.value = true
     try {
-      await adminAPI.updateTelegramBotSettings({
+      const res = await adminAPI.updateTelegramBotSettings({
         ...form.value,
+        config_version: expected,
       })
+      const receipt = res.data?.data as Record<string, unknown> | undefined
+      if (!receipt || receipt.config_version !== expected + 1) {
+        configVersion.value = null
+        throw new Error("Invalid Telegram configuration save receipt")
+      }
+      configVersion.value = expected + 1
       notifySuccess(t('telegramBot.settings.saveSuccess'))
     } catch {
       notifyError(t('telegramBot.settings.saveFailed'))
