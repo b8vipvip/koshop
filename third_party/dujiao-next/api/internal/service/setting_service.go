@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/mail"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/dujiao-next/internal/config"
@@ -38,6 +39,7 @@ type OrderRefundConfig struct {
 
 // SettingService 设置业务服务
 type SettingService struct {
+	smtpPatchMu sync.Mutex
 	repo                  repository.SettingRepository
 	defaultOrderConfig    config.OrderConfig
 	hasDefaultOrderConfig bool
