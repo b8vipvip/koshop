@@ -14,3 +14,79 @@ checkFlag($pinned['value'] === true && $pinned['variables']['koshop_pinned'] ===
 checkFlag(!isset($pinned['variables']['koshop_starred']) || $pinned['variables']['koshop_starred'] === 0, 'Pinning must not alter the star flag.');
 
 echo "PASS conversation flags: star and pin state persist independently.\\n";
+
+
+class CapturedFlagResponse extends RuntimeException {
+    public function __construct(public array $payload) { parent::__construct('captured flag'); }
+}
+class FlagFixtureDb extends PDO {
+    public bool $interleave = false;
+    public function prepare(string $query, array $options = []): PDOStatement|false {
+        if ($this->interleave && str_starts_with($query, 'UPDATE lh_chat SET chat_variables')) {
+            $this->interleave = false;
+            $state = json_decode($this->query('SELECT chat_variables FROM lh_chat WHERE id=7')->fetchColumn(), true);
+            $state['koshop_seller_read_message_id'] = 91;
+            $state['case_label'] = 'keep';
+            $update = parent::prepare('UPDATE lh_chat SET chat_variables=? WHERE id=7');
+            $update->execute([json_encode($state)]);
+        }
+        return parent::prepare($query,$options);
+    }
+}
+class ezcDbInstance {
+    public static PDO $db;
+    public static function get(): PDO { return self::$db; }
+}
+function out($payload) { throw new CapturedFlagResponse($payload); }
+function koshopChatVariables($c) { return json_decode((string)$c->chat_variables,true) ?: []; }
+function koshopSaveChatVariables($c,$v) {
+    $c->chat_variables = json_encode($v);
+    $write=ezcDbInstance::get()->prepare('UPDATE lh_chat SET chat_variables=? WHERE id=?');
+    $write->execute([$c->chat_variables,$c->id]);
+}
+$apiSource=file_get_contents(dirname(__DIR__,3).'/third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/api.php');
+$branchStart=strpos($apiSource,"if (\$action === 'star' || \$action === 'pin') {");
+$branchEnd=strpos($apiSource,"\n\n} catch",$branchStart);
+checkFlag($branchStart!==false&&$branchEnd!==false,'Could not locate seller flag endpoint.');
+$flagBranch=str_replace("'php://input'", '$GLOBALS["flagInputPath"]', substr($apiSource,$branchStart,$branchEnd-$branchStart));
+$GLOBALS['flagInputPath']=tempnam(sys_get_temp_dir(),'koshop-flag-');
+function runFlagEndpoint($flagBranch,$action,$c,$payload){
+    $_SERVER['REQUEST_METHOD']='POST';
+    file_put_contents($GLOBALS['flagInputPath'],json_encode($payload));
+    try { eval($flagBranch); } catch(CapturedFlagResponse $r) { return $r->payload; }
+    throw new RuntimeException('Expected flag endpoint response');
+}
+function runConcurrentFlagStorageFixture(FlagFixtureDb $db,$flagBranch){
+    ezcDbInstance::$db=$db;
+    $driver=$db->getAttribute(PDO::ATTR_DRIVER_NAME);
+    $db->exec($driver==='mysql'?'CREATE TEMPORARY TABLE lh_chat (id INTEGER PRIMARY KEY, chat_variables LONGTEXT) ENGINE=InnoDB':'CREATE TABLE lh_chat (id INTEGER PRIMARY KEY, chat_variables TEXT)');
+    $initial=['case_label'=>'Keep','koshop_seller_read_message_id'=>70];
+    $seed=$db->prepare('INSERT INTO lh_chat VALUES(?,?)');
+    $seed->execute([7,json_encode($initial)]);
+    $a=(object)['id'=>7,'chat_variables'=>json_encode($initial)];
+    $b=clone $a;
+    $stored=static function() use($db){return json_decode($db->query('SELECT chat_variables FROM lh_chat WHERE id=7')->fetchColumn(),true);};
+    checkFlag(runFlagEndpoint($flagBranch,'star',$a,['value'=>true])['value']===true,'Explicit star must succeed.');
+    $db->interleave=true;
+    checkFlag(runFlagEndpoint($flagBranch,'pin',$b,['value'=>true])['value']===true,'Explicit pin must succeed from a stale loaded chat.');
+    $current=$stored();
+    checkFlag($current['koshop_starred']===1&&$current['koshop_pinned']===1&&$current['koshop_seller_read_message_id']===91&&$current['case_label']==='keep',
+        'Independent flag updates must preserve other metadata and concurrent writes.');
+    $b->chat_variables=json_encode($initial);
+    checkFlag(runFlagEndpoint($flagBranch,'star',$b,[])['value']===false&&$stored()['koshop_starred']===0,
+        'Toggle must be evaluated against current persisted state, not stale request state.');
+    $before=$stored();
+    checkFlag(runFlagEndpoint($flagBranch,'star',$b,['value'=>false])['value']===false&&$stored()===$before,
+        'Repeating an explicit flag state must preserve all other values.');
+}
+try {
+    runConcurrentFlagStorageFixture(new FlagFixtureDb('sqlite::memory:',null,null,[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]),$flagBranch);
+    // Explicit CI-only opt-in; temporary table on disposable MariaDB service.
+    if(getenv('KOSHOP_TEST_BUYER_READ_MYSQL')==='1'){
+        runConcurrentFlagStorageFixture(new FlagFixtureDb('mysql:host=127.0.0.1;port=3306;dbname=koshop_bench;charset=utf8mb4','root','root',[
+            PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION,PDO::ATTR_EMULATE_PREPARES=>false,
+        ]),$flagBranch);
+        echo "PASS MariaDB conversation flag compare-and-set fixture.\n";
+    }
+} finally { @unlink($GLOBALS['flagInputPath']); }
+echo "PASS concurrent conversation flags: preserve metadata, retry conflict, current-state toggle and replay.\n";
