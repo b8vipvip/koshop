@@ -7,8 +7,8 @@ const source=readFileSync(new URL('../server/server.mjs',import.meta.url),'utf8'
 const start=source.indexOf("for(const type of['products','orders'])")
 const end=source.indexOf("const sm=",start)
 assert.ok(start>=0&&end>start)
-const financeStart=source.indexOf("if(req.method==='GET'&&p.endsWith('/finance'))")
-const financeEnd=source.indexOf("if(req.method==='GET'&&p.endsWith('/settings'))",financeStart)
+const financeStart=source.indexOf("if(req.method==='GET'&&p==='/api/koshop-seller/finance')")
+const financeEnd=source.indexOf("if(req.method==='GET'&&p==='/api/koshop-seller/settings')",financeStart)
 assert.ok(financeStart>=0&&financeEnd>financeStart)
 const route=Object.getPrototypeOf(async function(){}).constructor('req','res','p','u','dujiao','paths','query','unwrap','listOf','normalizeProduct','normalizeOrder','normalizePagination','normalizeVerifiedSellerPage','verifiedSellerDetail','normalizeFinanceItem','summarizeFinancePage','json',source.slice(start,end)+source.slice(financeStart,financeEnd))
 function run(type,raw,id=''){
