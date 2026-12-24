@@ -110,7 +110,8 @@ test('startup reconciliation prunes only expired pending keys without skipping a
   }))
 
   const pending = listPendingPublicChatRequests(storage, 7, 1000 + 31 * 24 * 60 * 60 * 1000)
-  assert.deepEqual(pending.map(item => item.requestId), [active.requestId])
+  assert.deepEqual(pending.map(item => item.requestId), [active.requestId, 'future-request-000000000000'],
+    'Future-dated unresolved requests remain available for status reconciliation.')
   assert.equal(storage.getItem(prefix + 'expired-a'), null)
   assert.equal(storage.getItem(prefix + 'expired-b'), null)
   assert.ok(storage.getItem('koshop_public_chat_pending:8:text:expired-other-chat'))
@@ -246,4 +247,40 @@ test('expiry cleanup pairs the expiration decision with the exact bytes observed
   listPendingPublicChatRequests(storage, 7, now)
   assert.equal(refreshed, true)
   assert.equal(backing.getItem(first.key), freshValue)
+})
+
+test('clock rollback preserves the buyer send ID without issuing a second send', () => {
+  for (const kind of ['text', 'card', 'media']) {
+    const storage = memoryStorage()
+    let created = 0
+    const createId = () => `request-${++created}-000000000000`
+    const payload = { value: kind }
+    const first = getPendingPublicChatRequest(storage, 7, kind, payload, createId, 5000)
+    const snapshot = storage.getItem(first.key)
+    assert.throws(() => getPendingPublicChatRequest(storage, 7, kind, payload, createId, 4000),
+      error => error.code === 'IDEMPOTENCY_STORAGE_UNAVAILABLE' && /时间/.test(error.message))
+    assert.equal(created, 1)
+    assert.equal(storage.getItem(first.key), snapshot)
+    assert.deepEqual(listPendingPublicChatRequests(storage, 7, 4000).map(x => x.requestId), [first.requestId])
+    assert.equal(getPendingPublicChatRequest(storage, 7, kind, payload, createId, 5001).requestId, first.requestId)
+    clearPendingPublicChatRequest(storage, first)
+    assert.notEqual(getPendingPublicChatRequest(storage, 7, kind, payload, createId, 4000).requestId, first.requestId,
+      'Confirmed sends may be followed by an intentional identical send even after a clock rollback.')
+  }
+})
+
+test('clock rollback blocks a matching legacy record while retaining its status lookup', () => {
+  const storage = memoryStorage()
+  const payload = { content: 'legacy retry' }
+  const first = getPendingPublicChatRequest(storage, 7, 'text', payload, () => 'legacy-request-000000', 5000)
+  const oldKey = 'koshop_public_chat_pending:7:text'
+  const snapshot = storage.getItem(first.key)
+  storage.setItem(oldKey, snapshot)
+  storage.removeItem(first.key)
+  assert.throws(() => getPendingPublicChatRequest(storage, 7, 'text', payload, () => {
+    throw new Error('must not allocate')
+  }, 4000), error => error.code === 'IDEMPOTENCY_STORAGE_UNAVAILABLE')
+  assert.equal(storage.getItem(oldKey), snapshot)
+  assert.equal(storage.getItem(first.key), null)
+  assert.deepEqual(listPendingPublicChatRequests(storage, 7, 4000).map(x => x.requestId), [first.requestId])
 })
