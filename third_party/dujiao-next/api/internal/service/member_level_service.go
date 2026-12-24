@@ -12,6 +12,7 @@ import (
 
 var (
 	ErrMemberLevelNotFound      = errors.New("member_level_not_found")
+	ErrMemberLevelInactiveDefault = repository.ErrMemberLevelInactiveDefault
 	ErrMemberLevelSlugExists    = errors.New("member_level_slug_exists")
 	ErrMemberLevelSortOrderUsed = errors.New("member_level_sort_order_used")
 	ErrMemberLevelDeleteDefault = errors.New("member_level_cannot_delete_default")
@@ -63,7 +64,9 @@ func (s *MemberLevelService) CreateLevel(level *models.MemberLevel) error {
 	if err := s.ensureActiveSortOrderAvailable(level); err != nil {
 		return err
 	}
-	return s.levelRepo.Create(level)
+	err = s.levelRepo.Create(level)
+	if errors.Is(err, repository.ErrMemberLevelRankConflict) { return ErrMemberLevelSortOrderUsed }
+	return err
 }
 
 func (s *MemberLevelService) UpdateLevel(level *models.MemberLevel) error {
@@ -79,6 +82,7 @@ func (s *MemberLevelService) UpdateLevel(level *models.MemberLevel) error {
 	}
 	if err := s.levelRepo.Update(level); err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) { return ErrMemberLevelNotFound }
+		if errors.Is(err, repository.ErrMemberLevelRankConflict) { return ErrMemberLevelSortOrderUsed }
 		return err
 	}
 	return nil
@@ -109,7 +113,10 @@ func (s *MemberLevelService) DeleteLevel(id uint) error {
 	if level.IsDefault {
 		return ErrMemberLevelDeleteDefault
 	}
-	return s.levelRepo.Delete(id)
+	err = s.levelRepo.Delete(id)
+	if errors.Is(err, repository.ErrMemberLevelProtectedDefault) { return ErrMemberLevelDeleteDefault }
+	if errors.Is(err, gorm.ErrRecordNotFound) { return ErrMemberLevelNotFound }
+	return err
 }
 
 // --- 等级价 CRUD ---
