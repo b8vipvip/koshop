@@ -1,6 +1,9 @@
 package repository
 
 import (
+	"time"
+	"github.com/dujiao-next/internal/constants"
+	"gorm.io/gorm/logger"
 	"errors"
 
 	"github.com/dujiao-next/internal/models"
@@ -15,8 +18,8 @@ type ApiCredentialRepository interface {
 	GetAnyByUserID(userID uint) (*models.ApiCredential, error)
 	GetByApiKey(apiKey string) (*models.ApiCredential, error)
 	Create(cred *models.ApiCredential) error
-	Update(cred *models.ApiCredential) error
-	UpdateAny(cred *models.ApiCredential) error
+	UpdateIfCurrent(before,next *models.ApiCredential,restore bool)(bool,error)
+	RecordUseIfCurrent(before *models.ApiCredential,at time.Time)(bool,error)
 	Delete(id uint) error
 	List(filter ApiCredentialListFilter) ([]models.ApiCredential, int64, error)
 }
@@ -78,7 +81,7 @@ func (r *GormApiCredentialRepository) GetAnyByUserID(userID uint) (*models.ApiCr
 // GetByApiKey 根据 API Key 获取（预加载 User 用于状态校验）
 func (r *GormApiCredentialRepository) GetByApiKey(apiKey string) (*models.ApiCredential, error) {
 	var cred models.ApiCredential
-	if err := r.db.Preload("User").Where("api_key = ?", apiKey).First(&cred).Error; err != nil {
+	if err := r.db.Session(&gorm.Session{Logger:logger.Default.LogMode(logger.Silent)}).Preload("User").Where("api_key = ?", apiKey).First(&cred).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, nil
 		}
@@ -92,14 +95,30 @@ func (r *GormApiCredentialRepository) Create(cred *models.ApiCredential) error {
 	return r.db.Create(cred).Error
 }
 
-// Update 更新凭证
-func (r *GormApiCredentialRepository) Update(cred *models.ApiCredential) error {
-	return r.db.Save(cred).Error
+// UpdateIfCurrent writes one observed credential generation, including the
+// explicit reapplication of that exact deleted row. No Save/upsert fallback.
+func (r *GormApiCredentialRepository) UpdateIfCurrent(before,next *models.ApiCredential,restore bool)(bool,error){
+    if before==nil||next==nil||before.ID==0||before.ID!=next.ID||before.UserID!=next.UserID||restore!=before.DeletedAt.Valid||next.DeletedAt.Valid{return false,errors.New("invalid credential snapshot")}
+    q:=r.db.Session(&gorm.Session{Logger:logger.Default.LogMode(logger.Silent)}).Unscoped().Model(&models.ApiCredential{}).Where("id = ? AND user_id = ? AND COALESCE(api_key,'') = ? AND COALESCE(api_secret,'') = ? AND status = ? AND is_active = ? AND updated_at = ?",before.ID,before.UserID,before.ApiKey,before.ApiSecret,before.Status,before.IsActive,before.UpdatedAt)
+    if restore{q=q.Where("deleted_at = ?",before.DeletedAt.Time)}else{q=q.Where("deleted_at IS NULL")}
+    fields:=map[string]interface{}{"api_key":next.ApiKey,"api_secret":next.ApiSecret,"status":next.Status,"is_active":next.IsActive,"reject_reason":next.RejectReason,"approved_at":next.ApprovedAt}
+    if restore{fields["deleted_at"]=nil}
+    // A new key/secret has no last-used telemetry from the retired key.
+    if restore||before.ApiKey!=next.ApiKey||before.ApiSecret!=next.ApiSecret{fields["last_used_at"]=nil}
+    result:=q.Updates(fields)
+    return result.RowsAffected==1,result.Error
 }
 
-// UpdateAny 更新凭证，包含软删除记录。
-func (r *GormApiCredentialRepository) UpdateAny(cred *models.ApiCredential) error {
-	return r.db.Unscoped().Save(cred).Error
+// RecordUseIfCurrent is a narrow, authoritative final authentication check:
+// exact key/secret, still approved and active, still-active owning user and
+// exact observed user credential version. No stale full-row or association Save.
+func (r *GormApiCredentialRepository) RecordUseIfCurrent(before *models.ApiCredential,at time.Time)(bool,error){
+    if before==nil||before.ID==0||before.User==nil||before.User.ID!=before.UserID||at.IsZero(){return false,errors.New("invalid API credential snapshot")}
+    q:=r.db.Session(&gorm.Session{Logger:logger.Default.LogMode(logger.Silent)}).Model(&models.ApiCredential{}).
+        Where("id = ? AND user_id = ? AND api_key = ? AND api_secret = ? AND status = ? AND is_active = ?",before.ID,before.UserID,before.ApiKey,before.ApiSecret,constants.ApiCredentialStatusApproved,true).
+        Where("EXISTS (SELECT 1 FROM users WHERE users.id = api_credentials.user_id AND users.deleted_at IS NULL AND users.status = ? AND users.token_version = ?)",constants.UserStatusActive,before.User.TokenVersion)
+    result:=q.UpdateColumn("last_used_at",gorm.Expr("CASE WHEN last_used_at IS NULL OR last_used_at < ? THEN ? ELSE last_used_at END",at,at))
+    return result.RowsAffected==1,result.Error
 }
 
 // Delete 软删除凭证
