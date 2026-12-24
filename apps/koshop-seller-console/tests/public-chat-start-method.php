@@ -61,6 +61,10 @@ try {
     $valid = '{"name":"买家","product":{"id":2}}';
     file_put_contents($GLOBALS['fixtureBodyPath'], $valid);
     publicStartGuardCheck(pbody(strlen($valid)) === ['name'=>'买家','product'=>['id'=>2]], 'Valid object and exact byte limit must pass.');
+    $large='{"product":{"id":18446744073709551615}}';
+    file_put_contents($GLOBALS['fixtureBodyPath'],$large);
+    publicStartGuardCheck(pbody()['product']['id']==='18446744073709551615','Native uint64 numeric request ID must remain exact');
+    file_put_contents($GLOBALS['fixtureBodyPath'],$valid);
     try {
         pbody(strlen($valid) - 1);
         publicStartGuardCheck(false, 'Oversized request must not be decoded.');

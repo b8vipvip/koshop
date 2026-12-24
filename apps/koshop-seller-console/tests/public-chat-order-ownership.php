@@ -1,5 +1,6 @@
 <?php
 require_once dirname(__DIR__, 3) . '/third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/identity.php';
+require_once dirname(__DIR__, 3) . '/third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/public-dujiao-policy.php';
 require_once dirname(__DIR__, 3) . '/third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/public-idempotency.php';
 require_once dirname(__DIR__, 3) . '/third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/chat-content-url.php';
 
@@ -74,6 +75,15 @@ foreach ([['Bearer fixture-valid-looking', null, 503], ['invalid authorization h
     checkOwnership($actual === $status && $saved === [] && $GLOBALS['fixtureProductLookups'] === 0,
         'Credentials supplied without verified identity must not create a guest chat.');
 }
+foreach ([true, 1.0, ' 1', '01', '1e2', [], '18446744073709551616'] as $invalid) {
+    $GLOBALS['fixtureProduct'] = ['id'=>$invalid];
+    [$status,$saved]=runFixtureStart($startBranch,null,null);
+    checkOwnership($status===200&&count($saved)===1&&$GLOBALS['fixtureProductLookups']===0&&$saved[0]['koshop_last_product_id']==='',
+        'Invalid optional product identity must be ignored without querying an unrelated product');
+}
+$GLOBALS['fixtureProduct'] = ['id'=>'18446744073709551615'];
+[$status,$saved]=runFixtureStart($startBranch,null,null);
+checkOwnership($status===200&&count($saved)===1&&$GLOBALS['fixtureProductLookups']===1,'Valid exact uint64 optional product may be looked up');
 $GLOBALS['fixtureProduct'] = [];
 [$status, $guest] = runFixtureStart($startBranch, null, null);
 checkOwnership($status === 200 && count($guest)===1 && $guest[0]['koshop_user_id']==='', 'Credential-free guest start must remain available.');

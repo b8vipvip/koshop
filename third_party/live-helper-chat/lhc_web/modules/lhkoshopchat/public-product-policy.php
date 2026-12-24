@@ -22,6 +22,7 @@ function koshopPublicProductSafeURL($value)
 }
 
 require_once __DIR__ . '/public-money.php';
+require_once __DIR__ . '/public-dujiao-policy.php';
 
 /**
  * Build a buyer-visible product card exclusively from an authoritative admin
@@ -29,10 +30,10 @@ require_once __DIR__ . '/public-money.php';
  */
 function koshopBuildVerifiedPublicProductCard($requestedProductId, $product)
 {
-    $requestedProductId = trim((string)$requestedProductId);
-    if ($requestedProductId === '' || !is_array($product)) return null;
-    $actualId = trim((string)($product['id'] ?? ''));
-    if ($actualId === '' || $actualId !== $requestedProductId) return null;
+    $requestedProductId = koshopPublicCanonicalNativeId($requestedProductId);
+    if ($requestedProductId === null || !is_array($product)) return null;
+    $actualId = koshopPublicCanonicalNativeId($product['id'] ?? null);
+    if ($actualId === null || $actualId !== $requestedProductId) return null;
 
     if (!array_key_exists('is_active', $product)
         || !filter_var($product['is_active'], FILTER_VALIDATE_BOOLEAN)) return null;

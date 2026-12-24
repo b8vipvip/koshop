@@ -258,3 +258,32 @@ try{publicOrderPickerPage(['koshop_user_id'=>'42'],'42',2);throw new RuntimeExce
 catch(KoshopPublicIdempotencyException $e){publicProductCheck($e->httpStatus===503,'Unavailable page retryable, not success');}
 publicProductCheck(strpos($publicSource,'$paged?null:count($orders)')!==false,'Single filtered picker page cannot overwrite bound order count');
 echo "PASS buyer order picker raw page boundary, owner filtering, exact later ID and unavailable-page handling.\n";
+
+// Native product identity must never be normalized from a malformed scalar.
+foreach ([42.0,' 42',"42\n",true,[],['42']] as $bad) {
+    publicProductCheck(koshopBuildVerifiedPublicProductCard('42',array_replace($active,['id'=>$bad]))===null,'Malformed upstream product ID must not alias a valid selected product');
+    publicProductCheck(koshopBuildVerifiedPublicProductCard($bad,$active)===null,'Malformed requested product ID must not normalize to selected product');
+}
+publicProductCheck(koshopBuildVerifiedPublicProductCard('1',array_replace($active,['id'=>true]))===null,'Boolean native product ID cannot alias product one');
+$max='18446744073709551615';
+$maxProduct=array_replace($active,['id'=>$max]);
+publicProductCheck(koshopBuildVerifiedPublicProductCard($max,$maxProduct)['productId']===$max,'Exact uint64 product ID remains valid');
+publicProductCheck(koshopBuildVerifiedPublicProductCard('18446744073709551616',array_replace($active,['id'=>'18446744073709551616']))===null,'Overflowing uint64 product ID must be rejected');
+
+// Evaluate the actual optional startup product lookup, before chat creation.
+$startProductBegin=strpos($publicSource,"\$product=is_array(\$b['product']");
+$startProductEnd=strpos($publicSource,'$c=new erLhcoreClassModelChat()',$startProductBegin);
+publicProductCheck($startProductBegin!==false&&$startProductEnd>$startProductBegin,'Actual startup product lookup precedes creation');
+$startProduct=substr($publicSource,$startProductBegin,$startProductEnd-$startProductBegin);
+$GLOBALS['fixtureProductDetail']=$maxProduct;
+$GLOBALS['fixtureProductPaths']=[];
+foreach ([true,1.0,' 1','01','1e2',[], '18446744073709551616'] as $invalid) {
+    $b=['product'=>['id'=>$invalid]];
+    eval($startProduct);
+    publicProductCheck($verifiedProduct===null,'Malformed optional startup product must be ignored');
+}
+publicProductCheck($GLOBALS['fixtureProductPaths']===[],'Malformed startup product must never query upstream');
+$b=['product'=>['id'=>$max]];
+eval($startProduct);
+publicProductCheck($verifiedProduct['productId']===$max&&count($GLOBALS['fixtureProductPaths'])===1,'Canonical startup product resolves exact authoritative ID');
+echo "PASS exact startup and authoritative product IDs.\n";
