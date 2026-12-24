@@ -119,3 +119,55 @@ operatorAccessCheck(strpos($apiSource, '$sellerName = koshopOperatorDisplayName(
 
 
 echo "PASS seller operator authorization: mapped identity, department/owner scope, read-only writes, remote/closed permissions and fail-closed cases.\\n";
+
+require_once dirname(__DIR__,3).'/third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/unread-query-plan.php';
+require_once dirname(__DIR__,3).'/third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/unread-cache.php';
+function koshopSafeProp($o,$n,$default=''){return $o->$n??$default;}
+$varsStart=strpos($apiSource,'function koshopChatVariables(');
+$varsEnd=strpos($apiSource,"\nfunction koshopBuyerName(", $varsStart);
+eval(substr($apiSource,$varsStart,$varsEnd-$varsStart));
+$unreadStart=strpos($apiSource,'function koshopUnreadCounts(');
+$unreadEnd=strpos($apiSource,"\nfunction ",$unreadStart+1);
+eval(substr($apiSource,$unreadStart,$unreadEnd-$unreadStart));
+function fixtureLegacy($values){return 'koshop:'.base64_encode(json_encode($values));}
+$raw=['koshop_user_id'=>'42','koshop_identity_verified'=>1,'koshop_starred'=>0,'koshop_pinned'=>1,'koshop_seller_read_message_id'=>10,'koshop_order_count'=>2];
+$legacy=['koshop_user_id'=>'43','koshop_identity_verified'=>1,'koshop_guest_order_ids'=>['legacy-order'],'koshop_starred'=>1,'koshop_pinned'=>0,'koshop_seller_read_message_id'=>99,'koshop_order_count'=>9,'koshop_buyer_name'=>'legacy name'];
+$chat=(object)['id'=>100,'user_status'=>0,'chat_variables'=>json_encode($raw),'identifier'=>fixtureLegacy($legacy)];
+$merged=koshopChatVariables($chat);
+operatorAccessCheck($merged['koshop_user_id']==='42' && $merged['koshop_identity_verified']===0 && $merged['koshop_guest_order_ids']===[],
+    'Conflicting identity snapshots must not grant seller access to either registered or guest orders');
+operatorAccessCheck($merged['koshop_starred']===0 && $merged['koshop_pinned']===1 && $merged['koshop_order_count']===2
+    && $merged['koshop_seller_read_message_id']===10 && $merged['koshop_buyer_name']==='legacy name',
+    'Current mutable values must win while legacy display fallback remains available');
+$legacy['koshop_user_id']='';$legacy['koshop_identity_verified']=0;
+$chat->identifier=fixtureLegacy($legacy);$merged=koshopChatVariables($chat);
+operatorAccessCheck($merged['koshop_user_id']==='42' && $merged['koshop_identity_verified']===1,'Fresh verified binding must not be hidden by an old guest identifier');
+$chat->identifier=fixtureLegacy(['koshop_user_id'=>'42','koshop_identity_verified'=>1,'koshop_seller_read_message_id'=>999]);
+$chat->chat_variables='{}';$merged=koshopChatVariables($chat);
+operatorAccessCheck($merged['koshop_user_id']==='42' && $merged['koshop_identity_verified']===1 && !isset($merged['koshop_seller_read_message_id']),
+    'Legacy identity fallback must not introduce an unread cursor that SQL cannot see');
+$chat->chat_variables=json_encode($raw);$chat->identifier='koshop:invalid!';
+$merged=koshopChatVariables($chat);
+operatorAccessCheck($merged['koshop_identity_verified']===0 && $merged['koshop_guest_order_ids']===[],'Malformed legacy identity must fail closed');
+function currentMetadataUnreadFixture(PDO $db){
+    ezcDbInstance::$connection=$db;
+    $driver=$db->getAttribute(PDO::ATTR_DRIVER_NAME);
+    $db->exec('CREATE TEMPORARY TABLE lh_chat (id INTEGER PRIMARY KEY,user_status INTEGER,chat_variables TEXT,identifier TEXT)');
+    $db->exec($driver==='mysql'?'CREATE TEMPORARY TABLE lh_msg (id INTEGER PRIMARY KEY,chat_id INTEGER,user_id INTEGER,time INTEGER, INDEX chat_user_id_id (chat_id,user_id,id))':'CREATE TEMPORARY TABLE lh_msg (id INTEGER PRIMARY KEY,chat_id INTEGER,user_id INTEGER,time INTEGER)');
+    $stmt=$db->prepare('INSERT INTO lh_chat VALUES(?,?,?,?)');
+    $stmt->execute([100,0,'{"koshop_seller_read_message_id":10}',fixtureLegacy(['koshop_seller_read_message_id'=>99])]);
+    $stmt->execute([101,0,'{}',fixtureLegacy(['koshop_seller_read_message_id'=>99])]);
+    $db->exec('INSERT INTO lh_msg VALUES(10,100,0,1),(20,100,0,2),(21,101,0,3)');
+    $chats=array_map(fn($row)=>(object)$row,$db->query('SELECT * FROM lh_chat ORDER BY id')->fetchAll(PDO::FETCH_ASSOC));
+    $counts=koshopUnreadCounts($chats);
+    operatorAccessCheck((int)($counts[100]??0)===1 && (int)($counts[101]??0)===1,'PHP unread fallback must use raw cursor or raw queued state');
+    if($driver==='mysql') {
+        $aggregate=$db->query(koshopBuildUnreadAggregateSql(true))->fetchAll(PDO::FETCH_KEY_PAIR);
+        operatorAccessCheck((int)($aggregate[100]??0)===1 && (int)($aggregate[101]??0)===1,'MariaDB aggregate must agree with PHP fallback');
+    }
+    echo 'PASS current metadata unread authority (' . $driver . ')' . PHP_EOL;
+}
+currentMetadataUnreadFixture(new PDO('sqlite::memory:',null,null,[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]));
+if(getenv('KOSHOP_TEST_BUYER_READ_MYSQL')==='1'){
+    currentMetadataUnreadFixture(new PDO('mysql:host=127.0.0.1;port=3306;dbname=koshop_bench;charset=utf8mb4','root','root',[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION,PDO::ATTR_EMULATE_PREPARES=>false]));
+}
