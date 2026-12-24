@@ -309,3 +309,7 @@ func (r *concurrentUserRepository) UpdateAdminUserIfCurrent(id uint, version uin
 func (r *concurrentUserRepository) UpdateTOTPEnabledIfCurrent(id uint, tokenVersion uint64, pendingSecret string, pendingExpiry, checkedAt time.Time, encSecret string, enabledAt time.Time, recoveryCodesJSON string) (bool, error) {
 	return r.base.UpdateTOTPEnabledIfCurrent(id, tokenVersion, pendingSecret, pendingExpiry, checkedAt, encSecret, enabledAt, recoveryCodesJSON)
 }
+
+func (r *concurrentUserRepository) UpdateTOTPPendingIfCurrent(id uint,version uint64,previousSecret string,previousExpiry *time.Time,secret string,expiry *time.Time)(bool,error){
+    return r.base.UpdateTOTPPendingIfCurrent(id,version,previousSecret,previousExpiry,secret,expiry)
+}

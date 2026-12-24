@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -113,7 +112,7 @@ func (s *UserTOTPService) GetStatus(userID uint) (*UserTOTPStatus, error) {
 }
 
 // Setup 生成 pending secret + otpauth URL
-func (s *UserTOTPService) Setup(userID uint) (*UserTOTPSetupResult, error) {
+func (s *UserTOTPService) Setup(userID uint, version uint64) (*UserTOTPSetupResult, error) {
 	user, err := s.userRepo.GetByID(userID)
 	if err != nil {
 		return nil, err
@@ -121,6 +120,7 @@ func (s *UserTOTPService) Setup(userID uint) (*UserTOTPSetupResult, error) {
 	if user == nil {
 		return nil, ErrNotFound
 	}
+	if user.TokenVersion != version || strings.ToLower(strings.TrimSpace(user.Status)) != constants.UserStatusActive { return nil, ErrInvalidCredentials }
 	if user.TOTPEnabledAt != nil {
 		return nil, ErrTOTPAlreadyEnabled
 	}
@@ -146,12 +146,9 @@ func (s *UserTOTPService) Setup(userID uint) (*UserTOTPSetupResult, error) {
 		return nil, fmt.Errorf("encrypt secret: %w", err)
 	}
 	expiresAt := s.now().Add(userTotpPendingTTL)
-	if err := s.userRepo.UpdateTOTPPending(userID, encSecret, expiresAt); err != nil {
-		return nil, err
-	}
-	if s.redis != nil {
-		_ = s.redis.Del(context.Background(), userEnableFailKey(userID)).Err()
-	}
+	changed,err:=s.userRepo.UpdateTOTPPendingIfCurrent(userID,version,user.TOTPPendingSecret,user.TOTPPendingExpiresAt,encSecret,&expiresAt)
+	if err!=nil { return nil,err }
+	if !changed { return nil,ErrInvalidCredentials }
 	return &UserTOTPSetupResult{
 		Secret:     key.Secret(),
 		OtpauthURL: key.URL(),
@@ -383,39 +380,16 @@ func (s *UserTOTPService) updateTOTPEnabledFromPrepared(userID uint, result *tot
 	return nil
 }
 
-func (s *UserTOTPService) clearTOTPEnableFailures(userID uint) {
-	if s.redis != nil {
-		_ = s.redis.Del(context.Background(), userEnableFailKey(userID)).Err()
-	}
+func (s *UserTOTPService) clearTOTPEnableFailures(userID uint, subject totpEnableSubject) {
+    if s.redis!=nil { _=s.redis.Del(context.Background(), enrollmentAttemptKey("user",userID,subject)).Err() }
 }
 
-func userEnableFailKey(userID uint) string {
-	return fmt.Sprintf("2fa:user:enable:%d:fails", userID)
+func (s *UserTOTPService) checkEnableFailures(userID uint, subject totpEnableSubject) error {
+    allowed,err:=reserveEnrollmentAttempt(s.redis,enrollmentAttemptKey("user",userID,subject),userTotpEnableMaxFailures,userTotpPendingTTL)
+    if err!=nil { return err }
+    if allowed { return nil }
+    // A late exhausted request cannot erase a newer setup or enabled secret.
+    if _,err:=s.userRepo.UpdateTOTPPendingIfCurrent(userID,subject.tokenVersion,subject.pendingSecret,subject.pendingExpiresAt,"",nil);err!=nil{return err}
+    return ErrTOTPTooManyAttempts
 }
 
-func (s *UserTOTPService) checkEnableFailures(userID uint) error {
-	if s.redis == nil {
-		return nil
-	}
-	v, err := s.redis.Get(context.Background(), userEnableFailKey(userID)).Int()
-	if err != nil && !errors.Is(err, redis.Nil) {
-		return nil
-	}
-	if v >= userTotpEnableMaxFailures {
-		_ = s.userRepo.UpdateTOTPPending(userID, "", time.Time{})
-		_ = s.redis.Del(context.Background(), userEnableFailKey(userID)).Err()
-		return ErrTOTPTooManyAttempts
-	}
-	return nil
-}
-
-func (s *UserTOTPService) bumpEnableFailures(userID uint) {
-	if s.redis == nil {
-		return
-	}
-	ctx := context.Background()
-	cnt, err := s.redis.Incr(ctx, userEnableFailKey(userID)).Result()
-	if err == nil && cnt == 1 {
-		_ = s.redis.Expire(ctx, userEnableFailKey(userID), userTotpPendingTTL).Err()
-	}
-}
