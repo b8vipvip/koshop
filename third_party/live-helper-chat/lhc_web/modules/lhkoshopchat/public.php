@@ -21,7 +21,52 @@ function purl($value,$allowRelative=true){$value=ptext($value,2048);if($value===
 function enforcePublicLimit($action,$ipLimit,$ipWindow,$sessionKey='',$sessionLimit=null,$sessionWindow=null){$directory=getenv('KOSHOP_RATE_LIMIT_DIR')?:dirname(__DIR__,3).'/var/koshop_rate_limits';$ip=koshopPublicClientIp();$result=koshopPublicRateLimit($directory,$action,$ip,$ipLimit,$ipWindow,$sessionKey,$sessionLimit,$sessionWindow);if(!$result['allowed']){if((int)$result['status']===429)header('Retry-After: '.max(1,(int)$result['retry_after']));pout(array('ok'=>false,'message'=>$result['message']),$result['status']);}}
 function safe($o,$n,$d=''){try{return isset($o->$n)?$o->$n:$d;}catch(Throwable $e){return $d;}}
 function bj($t,$f='m-d H:i'){$d=new DateTime('@'.(int)$t);$d->setTimezone(new DateTimeZone('Asia/Shanghai'));return $d->format($f);} function vars($c){$v=json_decode((string)safe($c,'chat_variables',''),true);return is_array($v)?$v:array();} function sender($m){return (int)safe($m,'user_id',0)>0||trim((string)safe($m,'name_support',''))!==''?'seller':'buyer';}
-function attachment($raw){$x=json_decode((string)$raw,true);return is_array($x)&&isset($x['koshopType'])?$x:null;} function savevars($c,$v){$c->chat_variables=json_encode($v,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES);$c->updateThis();} function markBuyerRead($c,$visibleMessageId=0){$v=vars($c);$lastId=(int)$visibleMessageId;if($lastId<=0){$lastId=(int)safe($c,'last_msg_id',0);if($lastId<=0){try{$latest=erLhcoreClassModelmsg::getList(array('filter'=>array('chat_id'=>$c->id),'sort'=>'id DESC','limit'=>1));$lastId=$latest?(int)reset($latest)->id:0;}catch(Throwable $e){$lastId=0;}}}if($lastId<=0)return;$existing=(int)($v['koshop_buyer_read_message_id']??0);if(array_key_exists('koshop_buyer_read_message_id',$v)&&$lastId<=$existing)return;$v['koshop_buyer_read_at']=time();$v['koshop_buyer_read_message_id']=$lastId;savevars($c,$v);} function readstate($m,$c){$v=vars($c);$buyer=sender($m)==='buyer';$cursorKey=$buyer?'koshop_seller_read_message_id':'koshop_buyer_read_message_id';if(array_key_exists($cursorKey,$v))return (int)$m->id<=(int)$v[$cursorKey];$at=$buyer?(int)($v['koshop_seller_read_at']??0):(int)($v['koshop_buyer_read_at']??0);return (int)$m->time<=$at;}
+function attachment($raw){$x=json_decode((string)$raw,true);return is_array($x)&&isset($x['koshopType'])?$x:null;} function savevars($c,$v){$c->chat_variables=json_encode($v,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES);$c->updateThis();} function markBuyerRead($c,$visibleMessageId=0){
+    $lastId=(int)$visibleMessageId;
+    if($lastId<=0){
+        $lastId=(int)safe($c,'last_msg_id',0);
+        if($lastId<=0){
+            try{
+                $latest=erLhcoreClassModelmsg::getList(array('filter'=>array('chat_id'=>$c->id),'sort'=>'id DESC','limit'=>1));
+                $lastId=$latest?(int)reset($latest)->id:0;
+            }catch(Throwable $e){$lastId=0;}
+        }
+    }
+    if($lastId<=0)return;
+    $db=ezcDbInstance::get();
+    $chatId=(int)$c->id;
+    $read=$db->prepare('SELECT chat_variables FROM lh_chat WHERE id = ? LIMIT 1');
+    $driver=$db->getAttribute(PDO::ATTR_DRIVER_NAME);
+    // Read from current storage and compare exact old bytes at write time.
+    // A stale buyer poll must not lower a newer cursor or replace unrelated
+    // chat variables updated while the request was in flight.
+    for($attempt=0;$attempt<3;$attempt++){
+        $read->execute(array($chatId));
+        $row=$read->fetch(PDO::FETCH_ASSOC);
+        if(!is_array($row))throw new RuntimeException('Buyer read conversation is unavailable');
+        $raw=$row['chat_variables'];
+        $v=($raw===null||$raw==='')?array():json_decode((string)$raw,true);
+        if(!is_array($v))throw new RuntimeException('Buyer read conversation variables are invalid');
+        $existing=(int)($v['koshop_buyer_read_message_id']??0);
+        if(array_key_exists('koshop_buyer_read_message_id',$v)&&$lastId<=$existing){
+            $c->chat_variables=(string)$raw;
+            return;
+        }
+        $v['koshop_buyer_read_at']=time();
+        $v['koshop_buyer_read_message_id']=$lastId;
+        $encoded=json_encode($v,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES|JSON_THROW_ON_ERROR);
+        $where=$raw===null?'chat_variables IS NULL':($driver==='mysql'?'BINARY chat_variables = BINARY ?':'chat_variables COLLATE BINARY = ?');
+        $write=$db->prepare('UPDATE lh_chat SET chat_variables = ? WHERE id = ? AND '.$where);
+        $params=$raw===null?array($encoded,$chatId):array($encoded,$chatId,$raw);
+        $write->execute($params);
+        if($write->rowCount()===1){
+            $c->chat_variables=$encoded;
+            return;
+        }
+    }
+    throw new RuntimeException('Buyer read conversation changed concurrently; retry');
+}
+function readstate($m,$c){$v=vars($c);$buyer=sender($m)==='buyer';$cursorKey=$buyer?'koshop_seller_read_message_id':'koshop_buyer_read_message_id';if(array_key_exists($cursorKey,$v))return (int)$m->id<=(int)$v[$cursorKey];$at=$buyer?(int)($v['koshop_seller_read_at']??0):(int)($v['koshop_buyer_read_at']??0);return (int)$m->time<=$at;}
 function messageItem($m,$c){$v=vars($c);$s=sender($m);$a=attachment($m->msg);$bn=trim((string)($v['koshop_buyer_name']??''))?:((string)safe($c,'nick','访客'));$ba=(string)($v['koshop_buyer_avatar']??'');$sn=trim((string)safe($m,'name_support',''))?:'店铺客服';return array('id'=>(int)$m->id,'sender'=>$s,'type'=>$a?$a['koshopType']:'text','content'=>$a?($a['text']??'附件'):(string)$m->msg,'url'=>$a?($a['url']??''):'','thumbnailUrl'=>$a?($a['thumbnailUrl']??(($a['koshopType']??'')==='image'?($a['url']??''):'')):'','fileName'=>$a?($a['fileName']??''):'','mimeType'=>$a?($a['mimeType']??''):'','size'=>$a?(int)($a['size']??0):0,'createdAt'=>bj($m->time),'createdAtText'=>bj($m->time,'Y-m-d H:i:s'),'read'=>readstate($m,$c),'readText'=>readstate($m,$c)?'已读':'未读','senderName'=>$s==='seller'?$sn:$bn,'senderAvatar'=>$s==='seller'?'':$ba,'buyerName'=>$bn,'buyerAvatar'=>$ba,'sellerName'=>$sn,'sellerAvatar'=>'','card'=>$a);}
 function setprop($o,$n,$v){try{$o->$n=$v;}catch(Throwable $e){}}
 
