@@ -473,3 +473,13 @@ $replay=koshopExecuteIdempotentSellerReply(7,'text',$key,$caseHash,$caseCreate);
 idempotencyCheck(!empty($replay['idempotentReplay'])&&$caseWrites===1,'Exact request still replays');
 ezcDbInstance::$db=$db;
 echo "PASS exact seller request token and legacy collation collision protection.\n";
+foreach ([true,null,0,-1,1.0,' 42','042','+42','1e2','sku-42',"42\n",'18446744073709551616'] as $invalid){
+    foreach (['product_card'=>'productId','order_card'=>'orderId'] as $type=>$field)
+        idempotencyCheck(koshopSellerCardIntent(['koshopType'=>$type,$field=>$invalid])===null,'Malformed native card ID cannot normalize to selected intent');
+}
+foreach (['product_card'=>'productId','order_card'=>'orderId'] as $type=>$field)
+    idempotencyCheck(koshopSellerCardIntent(['koshopType'=>$type,$field=>'18446744073709551615'])===['type'=>$type,'id'=>'18446744073709551615'],'Exact native uint64 intent remains valid');
+echo "PASS strict native card intent.\n";
+
+try{koshopSellerOrderProofForCard(['koshopType'=>'order_card','orderId'=>'7','koshopOrderAuthorization'=>['kind'=>'registered','userId'=>'18446744073709551616']]);throw new RuntimeException('Overflow seller order owner accepted');}
+catch(KoshopIdempotencyException $e){idempotencyCheck($e->httpStatus===403,'Overflow owner proof fails closed');}
