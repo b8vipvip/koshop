@@ -2,6 +2,7 @@ package authz
 
 import (
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
@@ -99,9 +100,23 @@ func (s *Service) Enforce(sub, obj, act string) (bool, error) {
 	if s == nil || s.enforcer == nil {
 		return false, fmt.Errorf("authz service unavailable")
 	}
+	// A local policy cache is never authoritative across API processes.
+	// Compare the exact durable policy snapshot under a shared lock; stable
+	// policies avoid rebuilding Casbin's model. On change, recheck under the
+	// writer lock and reload before any enforcement.
 	s.policyMu.RLock()
-	defer s.policyMu.RUnlock()
-	if !s.policyHealthy { return false, fmt.Errorf("authz policy reload required") }
+	if !s.policyHealthy { s.policyMu.RUnlock(); return false, fmt.Errorf("authz policy reload required") }
+	matches, err := s.policyMatchesStorageLocked()
+	if err != nil { s.policyMu.RUnlock(); return false, err }
+	if matches {
+		result, err := s.enforcer.Enforce(strings.TrimSpace(sub), NormalizeObject(obj), NormalizeAction(act))
+		s.policyMu.RUnlock()
+		return result, err
+	}
+	s.policyMu.RUnlock()
+	s.policyMu.Lock()
+	defer s.policyMu.Unlock()
+	if err := s.ensurePolicyCurrentLocked(); err != nil { return false,err }
 	return s.enforcer.Enforce(strings.TrimSpace(sub), NormalizeObject(obj), NormalizeAction(act))
 }
 
@@ -127,7 +142,7 @@ func (s *Service) EnsureRole(role string) (string, error) {
 	if s == nil || s.enforcer == nil { return "", fmt.Errorf("authz service unavailable") }
 	s.policyMu.Lock()
 	defer s.policyMu.Unlock()
-	if !s.policyHealthy { return "", fmt.Errorf("authz policy reload required") }
+	if err := s.ensurePolicyCurrentLocked(); err != nil { return "", err }
 	return s.ensureRoleLocked(role)
 }
 
@@ -168,9 +183,9 @@ func (s *Service) ListRoles() ([]string, error) {
 	if s == nil || s.enforcer == nil {
 		return nil, fmt.Errorf("authz service unavailable")
 	}
-	s.policyMu.RLock()
-	defer s.policyMu.RUnlock()
-	if !s.policyHealthy { return nil, fmt.Errorf("authz policy reload required") }
+	s.policyMu.Lock()
+	defer s.policyMu.Unlock()
+	if err := s.ensurePolicyCurrentLocked(); err != nil { return nil, err }
 	rules, err := s.enforcer.GetFilteredNamedGroupingPolicy("g", 0)
 	if err != nil {
 		return nil, fmt.Errorf("list roles failed: %w", err)
@@ -210,7 +225,7 @@ func (s *Service) DeleteRole(role string) error {
 	}
 	s.policyMu.Lock()
 	defer s.policyMu.Unlock()
-	if !s.policyHealthy { return fmt.Errorf("authz policy reload required") }
+	if err := s.ensurePolicyCurrentLocked(); err != nil { return err }
 
 	changed := false
 	if removed, err := s.enforcer.RemoveFilteredPolicy(0, normalized); err != nil {
@@ -249,7 +264,7 @@ func (s *Service) GrantRolePolicy(role, object, action string) error {
 	}
 	s.policyMu.Lock()
 	defer s.policyMu.Unlock()
-	if !s.policyHealthy { return fmt.Errorf("authz policy reload required") }
+	if err := s.ensurePolicyCurrentLocked(); err != nil { return err }
 	normalizedRole, err := s.ensureRoleLocked(role)
 	if err != nil { return err }
 
@@ -281,7 +296,7 @@ func (s *Service) RevokeRolePolicy(role, object, action string) error {
 	}
 	s.policyMu.Lock()
 	defer s.policyMu.Unlock()
-	if !s.policyHealthy { return fmt.Errorf("authz policy reload required") }
+	if err := s.ensurePolicyCurrentLocked(); err != nil { return err }
 
 	removed, err := s.enforcer.RemovePolicy(normalizedRole, normalizedObject, normalizedAction)
 	if err != nil {
@@ -304,9 +319,9 @@ func (s *Service) GetRolePolicies(role string) ([]Policy, error) {
 	if s == nil || s.enforcer == nil {
 		return nil, fmt.Errorf("authz service unavailable")
 	}
-	s.policyMu.RLock()
-	defer s.policyMu.RUnlock()
-	if !s.policyHealthy { return nil, fmt.Errorf("authz policy reload required") }
+	s.policyMu.Lock()
+	defer s.policyMu.Unlock()
+	if err := s.ensurePolicyCurrentLocked(); err != nil { return nil, err }
 
 	rules, err := s.enforcer.GetFilteredPolicy(0, normalizedRole)
 	if err != nil {
@@ -365,9 +380,9 @@ func (s *Service) SetAdminRoles(adminID uint, roles []string) error {
 // GetAdminRoles 查询管理员角色
 func (s *Service) GetAdminRoles(adminID uint) ([]string, error) {
 	if s == nil || s.enforcer == nil { return nil, fmt.Errorf("authz service unavailable") }
-	s.policyMu.RLock()
-	defer s.policyMu.RUnlock()
-	if !s.policyHealthy { return nil, fmt.Errorf("authz policy reload required") }
+	s.policyMu.Lock()
+	defer s.policyMu.Unlock()
+	if err := s.ensurePolicyCurrentLocked(); err != nil { return nil, err }
 	return s.getAdminRolesLocked(adminID)
 }
 
@@ -401,9 +416,9 @@ func (s *Service) GetAdminPolicies(adminID uint) ([]Policy, error) {
 	if s == nil || s.enforcer == nil {
 		return nil, fmt.Errorf("authz service unavailable")
 	}
-	s.policyMu.RLock()
-	defer s.policyMu.RUnlock()
-	if !s.policyHealthy { return nil, fmt.Errorf("authz policy reload required") }
+	s.policyMu.Lock()
+	defer s.policyMu.Unlock()
+	if err := s.ensurePolicyCurrentLocked(); err != nil { return nil, err }
 	subject := SubjectForAdmin(adminID)
 	policyMap := map[string]Policy{}
 
@@ -512,4 +527,76 @@ func NormalizeObject(object string) string {
 // NormalizeAction 统一授权动作
 func NormalizeAction(action string) string {
 	return strings.ToUpper(strings.TrimSpace(action))
+}
+
+// snapshotKey preserves the entire tuple, including delimiters contained in
+// names or paths. Sorting makes database order irrelevant without using
+// counts or MAX(id), which cannot prove equality under concurrent edits.
+func snapshotKey(rows [][]string) string {
+	encoded := make([]string,0,len(rows))
+	for _,row := range rows {
+		raw,_ := json.Marshal(row)
+		encoded = append(encoded,string(raw))
+	}
+	sort.Strings(encoded)
+	return strings.Join(encoded,"\n")
+}
+
+func (s *Service) storagePolicyKeyLocked() (string,error) {
+	if s.db == nil { return "",fmt.Errorf("authz database unavailable") }
+	var stored []gormadapter.CasbinRule
+	if err:=s.db.Table(casbinTableName).Select("ptype","v0","v1","v2","v3","v4","v5").Find(&stored).Error;err!=nil{return "",err}
+	rows:=make([][]string,0,len(stored))
+	for _,r:=range stored{
+		switch r.Ptype{
+		case "p":
+			if r.V3!=""||r.V4!=""||r.V5!="" { return "",fmt.Errorf("unexpected policy columns") }
+			rows=append(rows,[]string{"p",r.V0,r.V1,r.V2})
+		case "g":
+			if r.V2!=""||r.V3!=""||r.V4!=""||r.V5!="" { return "",fmt.Errorf("unexpected grouping columns") }
+			rows=append(rows,[]string{"g",r.V0,r.V1})
+		default:
+			return "",fmt.Errorf("unsupported policy type")
+		}
+	}
+	return snapshotKey(rows),nil
+}
+
+func (s *Service) modelPolicyKeyLocked() (string,error) {
+	p,err:=s.enforcer.GetNamedPolicy("p")
+	if err!=nil{return "",err}
+	g,err:=s.enforcer.GetNamedGroupingPolicy("g")
+	if err!=nil{return "",err}
+	rows:=make([][]string,0,len(p)+len(g))
+	for _,r:=range p{
+		if len(r)!=3{return "",fmt.Errorf("unexpected model policy")}
+		rows=append(rows,append([]string{"p"},r...))
+	}
+	for _,r:=range g{
+		if len(r)!=2{return "",fmt.Errorf("unexpected model grouping")}
+		rows=append(rows,append([]string{"g"},r...))
+	}
+	return snapshotKey(rows),nil
+}
+
+func (s *Service) policyMatchesStorageLocked() (bool,error) {
+	stored,err:=s.storagePolicyKeyLocked()
+	if err!=nil{return false,err}
+	current,err:=s.modelPolicyKeyLocked()
+	return err==nil&&stored==current,err
+}
+
+func (s *Service) ensurePolicyCurrentLocked() error {
+	if !s.policyHealthy { return fmt.Errorf("authz policy reload required") }
+	for attempt:=0;attempt<3;attempt++{
+		matches,err:=s.policyMatchesStorageLocked()
+		if err!=nil{return err}
+		if matches{return nil}
+		if err:=s.enforcer.LoadPolicy();err!=nil{
+			s.policyHealthy=false
+			return err
+		}
+	}
+	// Never use a mismatched model if policies are changing continuously.
+	return fmt.Errorf("authz policy changed during refresh")
 }
