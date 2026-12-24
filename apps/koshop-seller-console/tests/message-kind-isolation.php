@@ -28,6 +28,11 @@ function koshopPublicIdempotencyExecute($db,$id,$kind,$rid,$hash,$create,$auth){
 function koshopOperatorDisplayName($id){return 'fixture seller';}
 function koshopAutoAcceptChat(...$args){}
 function koshopPersistSellerReply(...$args){}
+// This route/serialization fixture stubs durable storage just as it does for
+// the seller. The actual buyer projection/rollback uses a separate PDO fixture.
+function koshopPublicPersistBuyerMessageState($db,$chat,$messageId,$time){
+    $GLOBALS['kindBuyerProjection']=['chatId'=>$chat->id,'messageId'=>$messageId,'time'=>$time];
+}
 function koshopMessageSender($m){return $m->user_id>0?'seller':'buyer';}
 function koshopMessageReadState(...$args){return false;}
 function koshopSafeProp($m,$key,$default){return $m->$key??$default;}
@@ -58,6 +63,7 @@ evaluateBetween($buyer,'function messageItem(','function publicProduct(');
 
 function runKindText($source,$isBuyer,$content){
     $GLOBALS['kindInput']=['content'=>$content,'requestId'=>'synthetic-text-fixture'];
+    $GLOBALS['kindBuyerProjection']=null;
     $_SERVER['REQUEST_METHOD']='POST';
     $c=new KindChat();$id=7;$operatorId=1;$hash='fixture';$sessionRateKey='fixture';
     $action=$isBuyer?'send':'messages';
@@ -75,6 +81,8 @@ foreach([[false,$seller],[true,$buyer]] as [$isBuyer,$source]){
         [$reply,$stored,$chat]=runKindText($source,$isBuyer,$content);
         kindCheck(($reply['ok']??false)===true,'Valid text send must succeed');
         kindCheck($stored->msg===$content,'Native LHC message bytes must remain the exact submitted text');
+        if($isBuyer)kindCheck($GLOBALS['kindBuyerProjection']===['chatId'=>$chat->id,'messageId'=>$stored->id,'time'=>$stored->time],
+            'Actual buyer route must delegate exact stored message state to the transactional projection');
         foreach([koshopMessageItem($stored,$chat),messageItem($stored,$chat),$reply['message']] as $message){
             kindCheck($message['type']==='text'&&$message['content']===$content&&$message['card']===null&&$message['url']==='','A text message must not become an attachment or card');
         }
