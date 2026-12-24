@@ -29,6 +29,7 @@ type AdminRepository interface {
 
 	// 密码重置（CLI 运维场景）
 	UpdatePassword(adminID uint, passwordHash string) error
+	UpdatePasswordIfCurrent(adminID uint, tokenVersion uint64, passwordHash string, at time.Time) (bool, error)
 }
 
 // GormAdminRepository GORM 实现
@@ -203,5 +204,21 @@ func (r *GormAdminRepository) RecordLoginIfCurrent(id uint, tokenVersion uint64,
 		q = q.Where("totp_enabled_at IS NULL")
 	}
 	result := q.UpdateColumn("last_login_at", gorm.Expr("CASE WHEN last_login_at IS NULL OR last_login_at < ? THEN ? ELSE last_login_at END", at, at))
+	return result.RowsAffected == 1, result.Error
+}
+
+// UpdatePasswordIfCurrent rotates only credentials from the verified version,
+// preserving concurrent unrelated administration and security state.
+func (r *GormAdminRepository) UpdatePasswordIfCurrent(adminID uint, tokenVersion uint64, passwordHash string, at time.Time) (bool, error) {
+	if adminID == 0 || passwordHash == "" || at.IsZero() {
+		return false, errors.New("invalid password snapshot")
+	}
+	result := r.db.Model(&models.Admin{}).
+		Where("id = ? AND token_version = ?", adminID, tokenVersion).
+		Updates(map[string]interface{}{
+			"password_hash": passwordHash,
+			"token_version": gorm.Expr("token_version + 1"),
+			"token_invalid_before": gorm.Expr("CASE WHEN token_invalid_before IS NULL OR token_invalid_before < ? THEN ? ELSE token_invalid_before END", at, at),
+		})
 	return result.RowsAffected == 1, result.Error
 }
