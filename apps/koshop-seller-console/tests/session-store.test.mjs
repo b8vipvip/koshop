@@ -42,3 +42,77 @@ test('does not silently replace a corrupted session file with an empty store', a
     await fs.rm(f.root, { recursive: true, force: true })
   }
 })
+
+function traceFileSystem(events, { failTempSync = false, failDirectorySync = false, failPermissions = false } = {}) {
+  return {
+    ...fs,
+    mkdir: async (...args) => { events.push('mkdir'); return fs.mkdir(...args) },
+    chmod: async (...args) => {
+      events.push('directory-chmod')
+      if (failPermissions) throw new Error('synthetic directory permission failure')
+      return fs.chmod(...args)
+    },
+    open: async (path, flags, mode) => {
+      const kind=flags==='wx'?'temp':'directory'
+      const handle=await fs.open(path,flags,mode)
+      events.push(kind+'-open')
+      return {
+        writeFile: async (...args)=>{events.push(kind+'-write');return handle.writeFile(...args)},
+        chmod: async (...args)=>{events.push(kind+'-chmod');return handle.chmod(...args)},
+        sync: async ()=>{
+          events.push(kind+'-sync')
+          if(kind==='temp'&&failTempSync){failTempSync=false;throw new Error('synthetic file sync failure')}
+          if(kind==='directory'&&failDirectorySync){failDirectorySync=false;throw new Error('synthetic directory sync failure')}
+          return handle.sync()
+        },
+        close: async ()=>{events.push(kind+'-close');return handle.close()},
+      }
+    },
+    rename: async (...args)=>{events.push('rename');return fs.rename(...args)},
+    rm: async (...args)=>{events.push('cleanup');return fs.rm(...args)},
+  }
+}
+
+test('private snapshot flushes data and permissions before rename, then the Linux directory entry', {skip: process.platform==='win32'}, async () => {
+  const f=await fixture(),events=[]
+  try {
+    const store=createJsonFileStore(f.file,{io:traceFileSystem(events)})
+    await store.write({fixture:'durable'})
+    assert.deepEqual(await store.read(null),{fixture:'durable'})
+    for(const stage of ['directory-chmod','temp-write','temp-chmod','temp-sync','temp-close','rename','directory-sync','cleanup'])assert.ok(events.includes(stage), stage)
+    assert.ok(events.indexOf('directory-chmod')<events.indexOf('temp-open'))
+    assert.ok(events.indexOf('temp-sync')<events.indexOf('rename'))
+    assert.ok(events.indexOf('temp-chmod')<events.indexOf('rename'))
+    assert.ok(events.indexOf('rename')<events.indexOf('directory-sync'))
+    assert.equal(events.filter(x=>x==='directory-sync').length,2,'New private directory and its existing parent must both be flushed')
+  } finally {await fs.rm(f.root,{recursive:true,force:true})}
+})
+
+test('file sync or directory permission failure preserves the prior snapshot and leaves no temp files', async () => {
+  const f=await fixture()
+  try {
+    await f.store.write({revision:1})
+    for(const [option,message] of [[{failTempSync:true},/file sync failure/],[{failPermissions:true},/directory permission failure/]]){
+      const events=[]
+      const store=createJsonFileStore(f.file,{io:traceFileSystem(events,option)})
+      await assert.rejects(store.write({revision:2}),message)
+      assert.deepEqual(await f.store.read(null),{revision:1})
+      assert.ok(!events.includes('rename'),'Failure before commit must not replace the prior snapshot')
+      assert.deepEqual(await fs.readdir(join(f.root,'private')),['sessions.json'])
+    }
+  } finally {await fs.rm(f.root,{recursive:true,force:true})}
+})
+
+test('post-rename directory sync failure is not reported as durable success and the queue recovers', {skip: process.platform==='win32'}, async () => {
+  const f=await fixture(),events=[]
+  try {
+    await f.store.write({revision:1})
+    const store=createJsonFileStore(f.file,{io:traceFileSystem(events,{failDirectorySync:true})})
+    await assert.rejects(store.write({revision:2}),/directory sync failure/)
+    assert.ok(events.includes('rename'))
+    assert.deepEqual(await store.read(null),{revision:2},'Rename may have completed; do not manufacture a rollback')
+    await store.write({revision:3})
+    assert.deepEqual(await store.read(null),{revision:3})
+    assert.deepEqual(await fs.readdir(join(f.root,'private')),['sessions.json'])
+  } finally {await fs.rm(f.root,{recursive:true,force:true})}
+})

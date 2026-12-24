@@ -38,6 +38,8 @@ function fixture({ firstSession = true, secondSession = true, compress = async f
   const allocated = []
   const cleared = []
   let onIdentityChange
+  const timeouts=new Map()
+  let timerSeq=0
   const deps = {
     ref: value => ({ value }),
     computed: getter => ({ get value() { return getter() } }),
@@ -61,16 +63,19 @@ function fixture({ firstSession = true, secondSession = true, compress = async f
     latestPublicChatMessageId: messages => Math.max(0, ...messages.map(m => Number(m.id))),
     localStorage,
     sessionStorage,
-    window: { localStorage, location: { search: '' }, setInterval: () => 1, removeEventListener: () => {} },
+    window: { localStorage, location: { search: '' }, setInterval: () => 1, removeEventListener: () => {},
+      setTimeout: (callback,delay)=>{const id=++timerSeq;timeouts.set(id,{callback,delay});return id},
+      clearTimeout: id=>timeouts.delete(id) },
     location: { search: '' },
     document: { hidden: false, body: { style: {} } },
     fetch: async (url, options) => {
-      const call = { action: url.pathname.split('/').at(-1), chat: url.searchParams.get('id'), requestId: url.searchParams.get('requestId'), body: options.body }
+      const call = { action: url.pathname.split('/').at(-1), chat: url.searchParams.get('id'), requestId: url.searchParams.get('requestId'), body: options.body, signal: options.signal }
       calls.push(call)
       const data = reply ? await reply(call) : { ok: true, message: { id: 900, sender: 'buyer', type: call.action === 'upload' ? 'image' : 'text', content: 'synthetic' } }
       const status = data?.fixtureHttpStatus ?? 200
       return { ok: status >= 200 && status < 300, status, json: async () => {
         if (data?.fixtureMalformedJson) throw new SyntaxError('synthetic invalid JSON')
+        if (data?.fixtureHangingBody) return hangUntilAborted(options.signal)
         return data
       } }
     },
@@ -82,7 +87,8 @@ function fixture({ firstSession = true, secondSession = true, compress = async f
     auth.token = 'fixture-token-b'
     onIdentityChange()
   }
-  return { ...component, switchAccount, calls, allocated, cleared, localStorage }
+  return { ...component, switchAccount, calls, allocated, cleared, localStorage, timeouts,
+    fireTimeout:delay=>{const item=[...timeouts.values()].find(x=>x.delay===delay);assert.ok(item,'expected bounded request timer: '+delay);item.callback()} }
 }
 
 test('prepared image from a previous account must never allocate or POST under the next account', async () => {
@@ -438,4 +444,77 @@ test('failed warning write preserves account-scoped in-memory protection while t
   view.draft.value='synthetic'
   await view.send()
   assert.equal(view.calls.filter(x=>x.action==='send').length,1)
+})
+
+function hangUntilAborted(signal) {
+  return new Promise((_resolve,reject)=>{
+    if(signal.aborted)reject(new DOMException('aborted','AbortError'))
+    else signal.addEventListener('abort',()=>reject(new DOMException('aborted','AbortError')),{once:true})
+  })
+}
+
+test('hanging buyer text response is bounded and never clears the draft or pending ID', async () => {
+  const view=fixture({reply:call=>call.action==='send'?hangUntilAborted(call.signal):{ok:true,status:'not_found'}})
+  view.draft.value='synthetic'
+  const sending=view.send()
+  view.fireTimeout(15000)
+  await sending
+  assert.equal(view.sending.value,false)
+  assert.equal(view.draft.value,'synthetic')
+  assert.equal(view.cleared.length,0)
+  assert.equal(view.calls[0].signal.aborted,true)
+  assert.equal(view.timeouts.size,0)
+})
+
+test('status reconciliation has its own deadline even when response body stalls', async () => {
+  const view=fixture({pendingRows:[{kind:'text',key:'old',requestId:'old-id'}],reply:()=>({fixtureHangingBody:true})})
+  const pending=view.reconcilePendingRequests()
+  await new Promise(setImmediate)
+  view.fireTimeout(5000)
+  await pending
+  assert.equal(view.cleared.length,0)
+  assert.equal(view.calls[0].signal.aborted,true)
+  assert.equal(view.timeouts.size,0)
+})
+
+test('media upload has a longer independent timeout, preserves its pending ID and releases upload state', async () => {
+  const entered=deferred()
+  const view=fixture({reply:call=>{
+    if(call.action==='upload'){entered.resolve();return hangUntilAborted(call.signal)}
+    return {ok:true,status:'not_found'}
+  }})
+  const file=new File(['synthetic'],'fixture.png',{type:'image/png'})
+  const uploading=view.upload({target:{files:[file],value:'fixture'}},'image')
+  await entered.promise
+  view.fireTimeout(90000)
+  await uploading
+  assert.equal(view.sendingUpload.value,false)
+  assert.equal(view.cleared.length,0)
+  assert.equal(view.calls[0].signal.aborted,true)
+  assert.equal(view.timeouts.size,0)
+})
+
+test('identity changes abort the request-local controller without a timeout or new-account mutation', async () => {
+  const view=fixture({reply:call=>hangUntilAborted(call.signal)})
+  view.draft.value='old'
+  const sending=view.send()
+  view.switchAccount(202)
+  view.draft.value='new'
+  await sending
+  assert.equal(view.calls[0].signal.aborted,true)
+  assert.deepEqual(view.calls.map(x=>x.chat),['1'])
+  assert.equal(view.draft.value,'new')
+  assert.equal(view.timeouts.size,0)
+})
+
+test('successful request releases its deadline and detaches its identity abort listener', async () => {
+  const view=fixture()
+  view.draft.value='synthetic'
+  await view.send()
+  assert.equal(view.timeouts.size,0)
+  assert.equal(view.draft.value,'')
+  const signal=view.calls[0].signal
+  assert.equal(signal.aborted,false)
+  view.switchAccount(202)
+  assert.equal(signal.aborted,false,'Completed request is no longer subscribed to identity aborts')
 })

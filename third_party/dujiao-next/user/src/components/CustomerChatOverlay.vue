@@ -365,6 +365,17 @@ const request = async (action: string, options: RequestInit = {}) => {
   const isCurrent = captureChatOperation(true)
   const s = session.value
   const url = new URL(`${apiBase}/${action}`)
+  const operation = action.split('?', 1)[0] ?? ''
+  const timeoutMs = operation === 'upload' ? 90000 : operation === 'send-status' ? 5000 : 15000
+  const requestController = new AbortController()
+  const abortOnIdentityChange = () => requestController.abort()
+  let timedOut = false
+  if (controller.signal.aborted) abortOnIdentityChange()
+  else controller.signal.addEventListener('abort', abortOnIdentityChange, { once: true })
+  const timeout = window.setTimeout(() => {
+    timedOut = true
+    requestController.abort()
+  }, timeoutMs)
 
   if (s) {
     url.searchParams.set('id', String(s.id))
@@ -374,7 +385,7 @@ const request = async (action: string, options: RequestInit = {}) => {
   try {
     const r = await fetch(url, {
       ...options,
-      signal: controller.signal,
+      signal: requestController.signal,
       headers: {
         ...(options.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
         ...(auth.token ? { Authorization: `Bearer ${auth.token}` } : {}),
@@ -383,6 +394,7 @@ const request = async (action: string, options: RequestInit = {}) => {
     })
     const data = await r.json().catch(() => null)
     if (!isCurrent()) throw new DOMException('身份已切换', 'AbortError')
+    if (timedOut) throw new DOMException('Request timed out','TimeoutError')
 
     const envelope = data && typeof data === 'object' && !Array.isArray(data)
     if (!r.ok || !envelope || data.ok !== true) {
@@ -391,7 +403,6 @@ const request = async (action: string, options: RequestInit = {}) => {
       error.status = r.status
       throw error
     }
-    const operation = action.split('?', 1)[0] ?? ''
     if ((['send', 'upload', 'send-card'].includes(operation) || (operation === 'send-status' && data.status === 'committed'))
       && !isCommittedBuyerMessage(data.message)) {
       const error: any = new Error('发送结果尚未确认，请稍后重试')
@@ -401,8 +412,16 @@ const request = async (action: string, options: RequestInit = {}) => {
     return data
   } catch (error: any) {
     if (!isCurrent()) throw new DOMException('身份已切换', 'AbortError')
+    if (timedOut) {
+      const timeoutError = Object.assign(new Error('客服接口响应超时，请稍后重试'), { status: 504 })
+      console.warn('[KoshopChat]', action, { status: 504 })
+      throw timeoutError
+    }
     if (error?.name !== 'AbortError') console.warn('[KoshopChat]', action, { status: error?.status || 0 })
     throw error
+  } finally {
+    window.clearTimeout(timeout)
+    controller.signal.removeEventListener('abort', abortOnIdentityChange)
   }
 }
 
