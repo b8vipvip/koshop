@@ -92,7 +92,11 @@ function koshopOperatorCanReadChat($chat,$operatorId){return (int)$chat->user_id
 function koshopOperatorCanWriteChat($chat,$operatorId){return koshopOperatorCanReadChat($chat,$operatorId)&&(int)$chat->status!==2;}
 class erLhcoreClassChat {
     public static int $readCalls=0;
-    public static function markAsRead($c){self::$readCalls++;$c->user_status=1;$c->updateThis(['update'=>['user_status']]);}
+    public static function markAsRead($c){
+        self::$readCalls++;
+        if (!empty($GLOBALS['privateNativeReadFailure'])) throw new RuntimeException('PRIVATE_NATIVE_READ_FIXTURE');
+        $c->user_status=1;$c->updateThis(['update'=>['user_status']]);
+    }
 }
 #[AllowDynamicProperties]
 class FixtureSellerReadChat {
@@ -101,6 +105,9 @@ class FixtureSellerReadChat {
     public function updateThis(array $params=[]): void {
         $fields=$params['update']??array('chat_variables','user_status','has_unread_messages','has_unread_op_messages','last_msg_id','user_id','dep_id','status');
         if(!empty($GLOBALS['silentReadCursor'])&&in_array('chat_variables',$fields,true))return;
+        if(!empty($GLOBALS['privateFallbackReadFailure'])&&$fields===['user_status'])throw new RuntimeException('PRIVATE_FALLBACK_READ_FIXTURE');
+        if(!empty($GLOBALS['privateCursorReadFailure'])&&in_array('chat_variables',$fields,true))throw new RuntimeException('PRIVATE_CURSOR_READ_FIXTURE');
+        if(!empty($GLOBALS['privateLegacyReadFailure'])&&in_array('has_unread_messages',$fields,true))throw new RuntimeException('PRIVATE_LEGACY_READ_FIXTURE');
         $values=array_map(fn($name)=>$this->$name,$fields);$values[]=$this->id;
         ezcDbInstance::get()->prepare('UPDATE lh_chat SET '.implode(',',array_map(fn($name)=>$name.'=?',$fields)).' WHERE id=?')->execute($values);
     }
@@ -203,3 +210,45 @@ try{
     }
 }finally{@unlink($GLOBALS['readFixtureInput']);}
 echo "PASS seller visible read query errors and unconfirmed transaction retain newer unread.\n";
+
+
+// Capture actual explicit-read diagnostics and distinguish recoverable native
+// fallback from cursor/legacy persistence failures that must roll back.
+$GLOBALS['readFixtureInput']=tempnam(sys_get_temp_dir(),'koshop-read-private-fixture-');
+$log=tempnam(sys_get_temp_dir(),'koshop-read-log-');
+$previousLog=ini_get('error_log');
+try {
+    ini_set('error_log',$log);
+    foreach (['fallback','cursor','legacy'] as $fault) {
+        $db=new PDO('sqlite::memory:',null,null,[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]);
+        ezcDbInstance::$db=$db;$GLOBALS['readFixtureReady']=true;
+        $db->exec('CREATE TABLE lh_chat(id INTEGER PRIMARY KEY,user_id INTEGER,dep_id INTEGER,status INTEGER,chat_variables TEXT,user_status INTEGER,has_unread_messages INTEGER,has_unread_op_messages INTEGER,last_msg_id INTEGER)');
+        $db->exec('CREATE TABLE lh_msg(id INTEGER PRIMARY KEY,chat_id INTEGER)');
+        $db->prepare('INSERT INTO lh_chat VALUES(7,7,1,1,?,0,1,1,20)')->execute(['{"koshop_seller_read_message_id":5}']);
+        $db->exec('INSERT INTO lh_msg VALUES(20,7)');
+        $chat=new FixtureSellerReadChat();$chat->setState($db->query('SELECT * FROM lh_chat WHERE id=7')->fetch(PDO::FETCH_ASSOC));
+        $before=$db->query('SELECT * FROM lh_chat WHERE id=7')->fetch(PDO::FETCH_ASSOC);
+        $GLOBALS['privateNativeReadFailure']=$GLOBALS['privateFallbackReadFailure']=$fault==='fallback';
+        $GLOBALS['privateCursorReadFailure']=$fault==='cursor';
+        $GLOBALS['privateLegacyReadFailure']=$fault==='legacy';
+        $status=null;$error=null;
+        try { $status=runSellerReadFixture($readFixtureBranch,$chat,['messageId'=>20]); }
+        catch(RuntimeException $e) { $error=$e->getMessage(); }
+        finally {
+            foreach(['privateNativeReadFailure','privateFallbackReadFailure','privateCursorReadFailure','privateLegacyReadFailure'] as $key)$GLOBALS[$key]=false;
+        }
+        $after=$db->query('SELECT * FROM lh_chat WHERE id=7')->fetch(PDO::FETCH_ASSOC);
+        sellerReadLogCheck(!$db->inTransaction(),'Read transaction must finish after failure');
+        if($fault==='fallback')sellerReadLogCheck($status===200&&(int)$after['has_unread_messages']===0,'Verified eventual read remains successful');
+        else sellerReadLogCheck($error==='PRIVATE_'.strtoupper($fault).'_READ_FIXTURE'&&$before===$after,'Persistence failure must propagate and roll back unchanged');
+    }
+    $diagnostic=file_get_contents($log);
+    foreach(['LHC markAsRead failed; applying user_status fallback','Failed to persist user_status fallback after read',
+        'Failed to advance seller read cursor on explicit read','Failed to persist legacy unread flags after explicit read'] as $stage)
+        sellerReadLogCheck(strpos($diagnostic,$stage)!==false,'Retain stage diagnostic: '.$stage);
+    sellerReadLogCheck(strpos($diagnostic,'PRIVATE_')===false,'Explicit-read diagnostics must not contain raw exception details');
+} finally {
+    ini_set('error_log',$previousLog);
+    unlink($log);unlink($GLOBALS['readFixtureInput']);
+}
+echo "PASS seller read failure diagnostics without private exception details.\n";
