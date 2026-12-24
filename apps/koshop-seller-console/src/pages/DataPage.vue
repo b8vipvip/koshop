@@ -70,7 +70,7 @@
           </div>
         </article>
       </section>
-      <div v-if="pagination.total > pagination.pageSize" class="data-pagination">
+      <div v-if="pagination.total > pagination.pageSize || pagination.page > 1" class="data-pagination">
         <button type="button" :disabled="loading || pagination.page <= 1" @click="changePage(-1)">上一页</button>
         <span>第 {{pagination.page}} / {{totalPages}} 页 · 共 {{pagination.total}} 条</span>
         <button type="button" :disabled="loading || pagination.page >= totalPages" @click="changePage(1)">下一页</button>
@@ -159,7 +159,7 @@ const detailRows=computed(()=>{
 })
 
 function summaryMoney(value:any){
-  if(value===undefined||value===null||value==='')return '—'
+  if(typeof value!=='number'&&!(typeof value==='string'&&/^-?\d+(?:\.\d+)?$/.test(value.trim())))return '—'
   const amount=Number(value)
   return Number.isFinite(amount)?'¥'+amount.toFixed(2):'—'
 }
@@ -188,6 +188,18 @@ function recordSub(x:any){
   return x.channel || ''
 }
 
+function isRecord(value:any): value is Record<string,any>{
+  return Boolean(value&&typeof value==='object'&&!Array.isArray(value))
+}
+function validRecordId(value:any){
+  return typeof value==='string'&&value.trim()===value&&value.length>0?value:Number.isSafeInteger(value)&&value>0?String(value):''
+}
+function pageInteger(value:any,min:number){
+  if(typeof value!=='number'&&!(typeof value==='string'&&/^\d+$/.test(value)))return null
+  const n=Number(value)
+  return Number.isSafeInteger(n)&&n>=min?n:null
+}
+
 let activeLoad: AbortController | undefined
 let loadedPath: string | undefined
 
@@ -214,18 +226,27 @@ async function load(){
     const r=await fetch(url,{credentials:'include',signal:request.signal})
     const j=await r.json()
     if(activeLoad !== request) return
-    if(!r.ok||!j.ok)throw Error(j.message)
-    if(id)detail.value=j.data
-    else if(props.kind==='settings')data.value=j.data
-    else{
-      items.value=j.items||[]
-      summary.value=j.summary||{}
-      const p=j.pagination||{}
-      pagination.value={
-        page:Number(p.page)||requestedPage,
-        pageSize:Number(p.pageSize)||20,
-        total:Number(p.total)||0
-      }
+    if(!r.ok||j?.ok!==true)throw Error(typeof j?.message==='string'&&j.message?j.message:'数据接口未确认成功')
+    if(id){
+      if(!isRecord(j.data)||validRecordId(j.data.id)!==decodeURIComponent(id))throw Error('详情响应与当前记录不匹配')
+      detail.value=j.data
+    }else if(props.kind==='settings'){
+      if(!isRecord(j.data))throw Error('设置响应格式异常')
+      data.value=j.data
+    }else{
+      if(!Array.isArray(j.items)||j.items.some((x:any)=>!isRecord(x)||!validRecordId(x.id)))throw Error('列表响应格式异常')
+      const ids=j.items.map((x:any)=>validRecordId(x.id))
+      if(new Set(ids).size!==ids.length)throw Error('列表记录标识重复')
+      if(!isRecord(j.pagination))throw Error('分页响应格式异常')
+      const p=j.pagination
+      const page=pageInteger(p.page,1),pageSize=pageInteger(p.pageSize,1),total=pageInteger(p.total,0)
+      if(page===null||pageSize===null||total===null||j.items.length>pageSize||j.items.length>total)throw Error('分页响应格式异常')
+      if(j.summary!==undefined&&!isRecord(j.summary))throw Error('汇总响应格式异常')
+      // Commit the complete validated response together; never combine a new
+      // list with stale or invented pagination metadata.
+      items.value=j.items
+      summary.value=j.summary??{}
+      pagination.value={page,pageSize,total}
     }
   }catch(e:any){
     if(activeLoad === request) error.value=e.message||'Dujiao Admin 接口暂不可用'
@@ -243,8 +264,9 @@ function applyFilters(){
 }
 
 function changePage(delta:number){
-  const next=pagination.value.page+delta
-  if(next<1||next>totalPages.value||loading.value)return
+  const proposed=pagination.value.page+delta
+  const next=delta<0?Math.min(proposed,totalPages.value):proposed
+  if(next<1||next>totalPages.value||loading.value||next===pagination.value.page)return
   pagination.value.page=next
   return load()
 }
