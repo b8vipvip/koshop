@@ -2,6 +2,7 @@ package upstream
 
 import (
 	"errors"
+    "encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -353,26 +354,14 @@ func (h *Handler) CreateOrder(c *gin.Context) {
 		}
 	}
 
-	// 幂等性检查：同一 credential 的相同 downstream_order_no 不允许重复创建
-	if strings.TrimSpace(req.DownstreamOrderNo) != "" {
-		existingRef, _ := h.downstreamRefRepo.GetByCredentialAndDownstreamNo(credentialID, req.DownstreamOrderNo)
-		if existingRef != nil {
-			// 已有相同下游订单号的记录，返回已有订单信息
-			existingOrder, orderErr := h.OrderService.GetOrderByUser(existingRef.OrderID, userID)
-			if orderErr == nil && existingOrder != nil {
-				currency, _ := h.SettingService.GetSiteCurrency("CNY")
-				successResponse(c, gin.H{
-					"ok":       true,
-					"order_id": existingOrder.ID,
-					"order_no": existingOrder.OrderNo,
-					"status":   existingOrder.Status,
-					"amount":   existingOrder.TotalAmount.StringFixed(2),
-					"currency": currency,
-				})
-				return
-			}
-		}
-	}
+    req.DownstreamOrderNo=strings.TrimSpace(req.DownstreamOrderNo)
+    req.TraceID=strings.TrimSpace(req.TraceID)
+    req.CallbackURL=strings.TrimSpace(req.CallbackURL)
+    rawCredential,_:=c.Get("upstream_credential_snapshot")
+    credential,ok:=rawCredential.(*models.ApiCredential)
+    if !ok||credential==nil||credential.ID!=credentialID||credential.UserID!=userID{errorResponse(c,http.StatusForbidden,"invalid_api_key","invalid credential");return}
+    if req.DownstreamOrderNo==""||len(req.DownstreamOrderNo)>64||len(req.TraceID)>64||len(req.CallbackURL)>500{errorResponse(c,http.StatusBadRequest,"bad_request","downstream order number and bounded metadata are required");return}
+    if h.respondExistingDownstreamOrder(c,credential,req){return}
 
 	// 查找 SKU 获取所属商品 ID
 	sku, err := h.ProductSKURepo.GetByID(req.SKUID)
@@ -414,39 +403,25 @@ func (h *Handler) CreateOrder(c *gin.Context) {
 		ClientIP:        c.ClientIP(),
 		ManualFormData:  manualFormData,
 		SkipRiskControl: true,
+        Downstream:&service.DownstreamOrderScope{Credential:credential,OrderNo:req.DownstreamOrderNo,TraceID:req.TraceID,CallbackURL:req.CallbackURL},
 	}
 
 	order, err := h.OrderService.CreateOrder(input)
 	if err != nil {
+        if errors.Is(err,service.ErrDownstreamOrderAlreadyExists){
+            if !h.respondExistingDownstreamOrder(c,credential,req){errorResponse(c,http.StatusConflict,"order_conflict","order request already exists")}
+            return
+        }
+        if errors.Is(err,service.ErrDownstreamOrderAuthority){errorResponse(c,http.StatusForbidden,"invalid_api_key","credential retired");return}
 		mapOrderErrorToResponse(c, err)
 		return
 	}
 
-	// 创建下游订单引用记录（用于回调通知下游）
-	ref := &models.DownstreamOrderRef{
-		OrderID:           order.ID,
-		ApiCredentialID:   credentialID,
-		DownstreamOrderNo: req.DownstreamOrderNo,
-		CallbackURL:       req.CallbackURL,
-		TraceID:           req.TraceID,
-		CallbackStatus:    "pending",
-	}
-	if createErr := h.downstreamRefRepo.Create(ref); createErr != nil {
-		logger.Errorw("upstream_create_downstream_ref_failed",
-			"order_id", order.ID,
-			"credential_id", credentialID,
-			"downstream_order_no", req.DownstreamOrderNo,
-			"callback_url", req.CallbackURL,
-			"trace_id", req.TraceID,
-			"error", createErr,
-		)
-	} else {
-		logger.Infow("upstream_downstream_ref_created",
-			"ref_id", ref.ID,
-			"order_id", order.ID,
-			"callback_url", req.CallbackURL,
-		)
-	}
+    // Order and downstream reference have committed together. Recheck
+    // authorization before any wallet payment; never pay an untracked order.
+    active,authorityErr:=h.ApiCredentialRepo.RecordUseIfCurrent(credential,time.Now())
+    if authorityErr!=nil{errorResponse(c,http.StatusInternalServerError,"internal_error","credential authority unavailable");return}
+    if !active{errorResponse(c,http.StatusForbidden,"invalid_api_key","credential retired");return}
 
 	// 自动使用钱包余额支付（上游 API 订单默认钱包扣款）
 	payResult, payErr := h.PaymentService.CreatePayment(service.CreatePaymentInput{
@@ -463,15 +438,16 @@ func (h *Handler) CreateOrder(c *gin.Context) {
 		if _, cancelErr := h.OrderService.CancelOrder(order.ID, userID); cancelErr != nil {
 			logger.Warnw("upstream_cancel_unpaid_order_failed", "order_id", order.ID, "error", cancelErr)
 		}
-		// 钱包余额不足或支付失败，返回 200 + ok:false 让 A 站正确解析错误码
-		c.JSON(http.StatusOK, gin.H{
-			"ok":            false,
-			"order_id":      order.ID,
-			"order_no":      order.OrderNo,
-			"status":        constants.OrderStatusCanceled,
-			"error_code":    "payment_failed",
-			"error_message": fmt.Sprintf("wallet payment failed: %s", payErr.Error()),
-		})
+        persisted,statusErr:=h.OrderService.GetOrderByUser(order.ID,userID)
+        if statusErr!=nil||persisted==nil{
+            c.JSON(http.StatusOK,gin.H{"ok":false,"order_id":order.ID,"order_no":order.OrderNo,"error_code":"payment_unconfirmed","error_message":"payment result requires reconciliation"})
+            return
+        }
+        if persisted.Status==constants.OrderStatusPaid||persisted.Status==constants.OrderStatusFulfilling||persisted.Status==constants.OrderStatusPartiallyDelivered||persisted.Status==constants.OrderStatusDelivered||persisted.Status==constants.OrderStatusCompleted{
+            successResponse(c,gin.H{"ok":true,"order_id":persisted.ID,"order_no":persisted.OrderNo,"status":persisted.Status,"amount":persisted.TotalAmount.StringFixed(2),"currency":persisted.Currency})
+            return
+        }
+        c.JSON(http.StatusOK,gin.H{"ok":false,"order_id":persisted.ID,"order_no":persisted.OrderNo,"status":persisted.Status,"error_code":"payment_failed","error_message":"wallet payment failed"})
 		return
 	}
 
@@ -482,7 +458,7 @@ func (h *Handler) CreateOrder(c *gin.Context) {
 	}
 
 	// 币种
-	currency, _ := h.SettingService.GetSiteCurrency("CNY")
+	currency := order.Currency
 
 	successResponse(c, gin.H{
 		"ok":       true,
@@ -492,6 +468,33 @@ func (h *Handler) CreateOrder(c *gin.Context) {
 		"amount":   order.TotalAmount.StringFixed(2),
 		"currency": currency,
 	})
+}
+
+// respondExistingDownstreamOrder never falls through after an uncertain
+// lookup, ambiguous historical ref, nonmatching order or requested payload.
+// It returns the existing receipt only; a retry does not initiate payment.
+func (h *Handler) respondExistingDownstreamOrder(c *gin.Context,credential *models.ApiCredential,req createOrderRequest)bool{
+    ref,err:=h.downstreamRefRepo.GetByCredentialAndDownstreamNo(credential.ID,req.DownstreamOrderNo)
+    if err!=nil{errorResponse(c,http.StatusInternalServerError,"internal_error","downstream order lookup failed");return true}
+    if ref==nil{return false}
+    order,err:=h.OrderService.GetOrderByUser(ref.OrderID,credential.UserID)
+    if err!=nil||order==nil||!matchesExistingDownstreamRequest(order,ref,req){errorResponse(c,http.StatusConflict,"order_conflict","existing downstream order requires reconciliation");return true}
+    current,err:=h.ApiCredentialRepo.RecordUseIfCurrent(credential,time.Now())
+    if err!=nil{errorResponse(c,http.StatusInternalServerError,"internal_error","credential authority unavailable");return true}
+    if !current{errorResponse(c,http.StatusForbidden,"invalid_api_key","credential retired");return true}
+    successResponse(c,gin.H{"ok":true,"order_id":order.ID,"order_no":order.OrderNo,"status":order.Status,"amount":order.TotalAmount.StringFixed(2),"currency":order.Currency})
+    return true
+}
+
+func matchesExistingDownstreamRequest(order *models.Order,ref *models.DownstreamOrderRef,req createOrderRequest)bool{
+    if order==nil||ref==nil||order.ID!=ref.OrderID||order.ParentID!=nil||ref.CallbackURL!=req.CallbackURL{return false}
+    items:=append([]models.OrderItem(nil),order.Items...)
+    for _,child:=range order.Children{if child.UserID!=order.UserID{return false};items=append(items,child.Items...)}
+    if len(items)!=1||items[0].SKUID!=req.SKUID||items[0].Quantity!=req.Quantity{return false}
+    existing:=items[0].ManualFormSubmissionJSON
+    if len(existing)==0&&len(req.ManualFormData)==0{return true}
+    a,errA:=json.Marshal(existing);b,errB:=json.Marshal(req.ManualFormData)
+    return errA==nil&&errB==nil&&string(a)==string(b)
 }
 
 // ---- GetOrder ----
