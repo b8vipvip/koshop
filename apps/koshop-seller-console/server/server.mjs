@@ -16,19 +16,54 @@ import { normalizeDashboard,normalizeProduct,normalizeOrder,normalizeFinanceItem
 const env=process.env,host=env.HOST||'127.0.0.1',port=Number(env.PORT||18100),base=env.DUJIAO_API_BASE||'',lhc={base:env.LHC_API_BASE,token:env.LHC_API_TOKEN},healthToken=String(env.SELLER_BFF_HEALTH_TOKEN||''),lhcOperatorMap=createLhcOperatorMap(env.KOSHOP_SELLER_OPERATOR_MAP||''),seller={name:env.SELLER_DISPLAY_NAME||'admin',avatar:env.SELLER_AVATAR_URL||''};
 const boundedNumber=(value,fallback,min,max)=>{const n=Number(value);return Number.isFinite(n)?Math.min(max,Math.max(min,n)):fallback};
 const lhcRequestTimeoutMs=boundedNumber(env.LHC_REQUEST_TIMEOUT_MS,15000,1000,300000),lhcUploadTimeoutMs=boundedNumber(env.LHC_UPLOAD_TIMEOUT_MS,65000,lhcRequestTimeoutMs,300000),lhcUploadMaxBytes=boundedNumber(env.LHC_UPLOAD_MAX_BYTES,54*1024*1024,1024,256*1024*1024),jsonBodyMaxBytes=boundedNumber(env.BFF_JSON_MAX_BYTES,1048576,1024,16*1024*1024);
-const sessionFile=env.SELLER_SESSION_FILE||'/var/lib/koshop-seller-bff/sessions.json',sessionTtl=boundedNumber(env.SELLER_SESSION_TTL_SECONDS,604800,60,2592000),cookieName='koshop_seller_session',sessionStore=createJsonFileStore(sessionFile,{fileMode:0o600,directoryMode:0o700}),loginRateLimitStore=createJsonFileStore(env.SELLER_LOGIN_RATE_LIMIT_FILE||`${dirname(sessionFile)}/login-attempts.json`,{fileMode:0o600,directoryMode:0o700}),loginRateLimiter=createLoginRateLimiter({store:loginRateLimitStore,maxAttempts:boundedNumber(env.SELLER_LOGIN_MAX_ATTEMPTS,8,3,20),windowSeconds:boundedNumber(env.SELLER_LOGIN_WINDOW_SECONDS,900,60,3600),blockSeconds:boundedNumber(env.SELLER_LOGIN_BLOCK_SECONDS,900,60,86400)});let sessions={};
+const sessionFile=env.SELLER_SESSION_FILE||'/var/lib/koshop-seller-bff/sessions.json',sessionTtl=boundedNumber(env.SELLER_SESSION_TTL_SECONDS,604800,60,2592000),cookieName='koshop_seller_session',sessionStore=createJsonFileStore(sessionFile,{fileMode:0o600,directoryMode:0o700}),loginRateLimitStore=createJsonFileStore(env.SELLER_LOGIN_RATE_LIMIT_FILE||`${dirname(sessionFile)}/login-attempts.json`,{fileMode:0o600,directoryMode:0o700}),loginRateLimiter=createLoginRateLimiter({store:loginRateLimitStore,maxAttempts:boundedNumber(env.SELLER_LOGIN_MAX_ATTEMPTS,8,3,20),windowSeconds:boundedNumber(env.SELLER_LOGIN_WINDOW_SECONDS,900,60,3600),blockSeconds:boundedNumber(env.SELLER_LOGIN_BLOCK_SECONDS,900,60,86400)});let sessions=Object.create(null);
 const paths={login:'/api/v1/admin/login',dashboard:env.DUJIAO_DASHBOARD_PATH||'/api/v1/admin/dashboard/overview',products:env.DUJIAO_PRODUCTS_PATH||'/api/v1/admin/products',productDetail:env.DUJIAO_PRODUCT_DETAIL_PATH||'/api/v1/admin/products/:id',orders:env.DUJIAO_ORDERS_PATH||'/api/v1/admin/orders',orderDetail:env.DUJIAO_ORDER_DETAIL_PATH||'/api/v1/admin/orders/:id',finance:env.DUJIAO_FINANCE_PATH||'/api/v1/admin/payments',settings:env.DUJIAO_SETTINGS_PATH||'/api/v1/admin/settings'};
 const json=(r,s,b,h={})=>{r.writeHead(s,{'content-type':'application/json; charset=utf-8','cache-control':'no-store',...h});r.end(JSON.stringify(b))},body=async q=>readJsonLimited(q,jsonBodyMaxBytes,Number(q.headers['content-length']||0));
 async function saveSessions(){await sessionStore.write(sessions)}
-async function loadSessions(){sessions=await sessionStore.read({});const now=Math.floor(Date.now()/1000);for(const[id,s]of Object.entries(sessions))if(!s||typeof s!=='object'||!Number.isFinite(Number(s.expiresAt))||Number(s.expiresAt)<=now)delete sessions[id];await saveSessions()}
-const cookies=req=>Object.fromEntries((req.headers.cookie||'').split(';').map(x=>x.trim().split(/=(.*)/s)).filter(x=>x[0]).map(([k,v])=>[k,decodeURIComponent(v||'')]));
-async function currentSession(req){const id=cookies(req)[cookieName],s=id&&sessions[id],now=Math.floor(Date.now()/1000);if(!s)return null;if(Number(s.expiresAt)<=now){delete sessions[id];await saveSessions();return null}const refreshWindow=Math.min(60,Math.max(1,Math.floor(sessionTtl/10)));if(Number(s.expiresAt)-now<sessionTtl-refreshWindow){s.updatedAt=now;s.expiresAt=now+sessionTtl;await saveSessions()}return{id,session:s}}
+// Session IDs are issued by randomUUID(). Never treat inherited object
+// properties or malformed persisted records as authenticated sessions.
+const validSellerSessionId=id=>typeof id==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(id);
+const validSellerToken=token=>typeof token==='string'&&token.length>0&&!/\s/.test(token);
+function validSellerSession(s,now){
+  return s!==null&&typeof s==='object'&&!Array.isArray(s)&&typeof s.username==='string'&&s.username.trim()!==''&&validSellerToken(s.dujiaoToken)&&Number.isFinite(Number(s.expiresAt))&&Number(s.expiresAt)>now;
+}
+async function loadSessions(){
+  const stored=await sessionStore.read({});
+  const now=Math.floor(Date.now()/1000);
+  sessions=Object.create(null);
+  if(stored&&typeof stored==='object'&&!Array.isArray(stored)){
+    for(const [id,s] of Object.entries(stored))if(validSellerSessionId(id)&&validSellerSession(s,now))sessions[id]=s;
+  }
+  await saveSessions();
+}
+function sellerSessionCookie(req){
+  const raw=req.headers.cookie;
+  if(typeof raw!=='string')return null;
+  let id=null,seen=false;
+  for(const part of raw.split(';')){
+    const separator=part.indexOf('=');
+    if(separator<0||part.slice(0,separator).trim()!==cookieName)continue;
+    if(seen)return null;
+    seen=true;
+    try{id=decodeURIComponent(part.slice(separator+1).trim())}catch{return null}
+  }
+  return validSellerSessionId(id)?id:null;
+}
+async function currentSession(req){
+  const id=sellerSessionCookie(req),now=Math.floor(Date.now()/1000);
+  if(!id||!Object.hasOwn(sessions,id))return null;
+  const s=sessions[id];
+  if(!validSellerSession(s,now)){delete sessions[id];await saveSessions();return null}
+  const refreshWindow=Math.min(60,Math.max(1,Math.floor(sessionTtl/10)));
+  if(Number(s.expiresAt)-now<sessionTtl-refreshWindow){s.updatedAt=now;s.expiresAt=now+sessionTtl;await saveSessions()}
+  return{id,session:s}
+}
 const secure=req=>req.headers['x-forwarded-proto']==='https'||req.socket.encrypted;
 const setCookie=(req,id,maxAge=sessionTtl)=>`${cookieName}=${encodeURIComponent(id)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAge}${secure(req)?'; Secure':''}`;
 const tokenFrom=data=>data?.data?.token||data?.data?.access_token||data?.token||data?.access_token;
 const hasTotp=data=>Boolean(data?.requires_totp||data?.data?.requires_totp||data?.captcha_required||data?.data?.captcha_required||data?.requires_captcha||data?.data?.requires_captcha);
 function mappedLhcOperatorId(username){return resolveLhcOperatorId(lhcOperatorMap,username)}
-async function adminLogin(username,password){if(!base)throw Object.assign(Error('Dujiao API 地址未配置'),{status:503});const r=await fetchWithTimeout(fetch,new URL(paths.login,base),{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({username,password})},10000);const data=await readJsonWithTimeout(r,{});if(hasTotp(data))throw Object.assign(Error('当前 Dujiao Admin 登录需要二次验证，暂不支持自动登录'),{status:422});const t=tokenFrom(data);if(!r.ok||!t||('status_code'in data&&Number(data.status_code)!==0))throw Object.assign(Error(data.message||data.msg||'用户名或密码错误'),{status:r.status===401?401:422});return t}
+async function adminLogin(username,password){if(!base)throw Object.assign(Error('Dujiao API 地址未配置'),{status:503});const r=await fetchWithTimeout(fetch,new URL(paths.login,base),{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({username,password})},10000);const data=await readJsonWithTimeout(r,{});if(hasTotp(data))throw Object.assign(Error('当前 Dujiao Admin 登录需要二次验证，暂不支持自动登录'),{status:422});const t=tokenFrom(data);if(!r.ok||!validSellerToken(t)||('status_code'in data&&Number(data.status_code)!==0))throw Object.assign(Error(data.message||data.msg||'用户名或密码错误'),{status:r.status===401?401:422});return t}
 async function auth(req){const found=await currentSession(req);if(found)return{...found,token:found.session.dujiaoToken};throw Object.assign(Error('请先登录卖家后台'),{status:401})}
 async function expire(req){const found=await currentSession(req);if(found){delete sessions[found.id];await saveSessions()}}
 async function dujiao(req,path,{method='GET',query,body:payload}={}){if(!base)throw Object.assign(Error('Dujiao API 地址未配置'),{status:503});const a=await auth(req),u=new URL(path,base.endsWith('/')?base:`${base}/`);query?.forEach((v,k)=>{if(v!=='')u.searchParams.set(k,v)});const r=await fetchWithTimeout(fetch,u,{method,headers:{accept:'application/json',authorization:`Bearer ${a.token}`,...(payload?{'content-type':'application/json'}:{})},body:payload?JSON.stringify(payload):undefined},10000),text=await r.text();let data;try{data=JSON.parse(text)}catch{data={message:text.slice(0,300)}}const invalid=r.status===401||Number(data.status_code)===401;if(invalid){if(a.id)await expire(req);throw Object.assign(Error('登录已过期，请重新登录'),{status:401})}if(!r.ok)throw Object.assign(Error(safeUpstreamErrorMessage(mapUpstreamHttpStatus(r.status),data,'Dujiao Admin 接口暂不可用')),{status:mapUpstreamHttpStatus(r.status)});if(typeof data.status_code!=='undefined'&&Number(data.status_code)!==0){const status=mapDujiaoResponseStatus(r.status,data.status_code);throw Object.assign(Error(safeUpstreamErrorMessage(status,data,'Dujiao Admin 接口暂不可用')),{status})}return data}
