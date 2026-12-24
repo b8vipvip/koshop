@@ -113,3 +113,16 @@ foreach (['1e309','1e2','3.141','1000000000000000000.00','-0.01',true,NAN,INF,1e
 echo "PASS public product card preserves native decimal precision." . PHP_EOL;
 $fixture=$valid; $fixture['price_amount']=null; $fixture['price']='1.00';
 publicProductCheck(koshopBuildVerifiedPublicProductCard('42',$fixture)===null,'An explicitly invalid native price cannot fall back to another field.');
+
+$GLOBALS['fixtureOrderList']=[
+    ['id'=>31,'user_id'=>42,'total_amount'=>'999999999999999999.99'],
+    ['id'=>32,'user_id'=>42,'total_amount'=>null,'amount'=>'0.00'],
+    ['id'=>33,'user_id'=>42,'total_amount'=>'1e309'],
+    ['id'=>34,'user_id'=>42,'amount'=>'12.5'],
+    ['id'=>35,'user_id'=>42],
+    ['id'=>36,'user_id'=>43,'total_amount'=>'5.00']
+];
+$orders=publicOrders(['koshop_user_id'=>'42'],'42');
+publicProductCheck(array_column($orders,'id')===[31,32,33,34,35],'Price display must preserve exact owner filtering');
+publicProductCheck(array_column($orders,'amount')===['999999999999999999.99',null,null,'12.50',null],'Exact native order amounts must remain strings, unknown amounts never become zero');
+echo "PASS public buyer order list exact money and explicit unknown." . PHP_EOL;
