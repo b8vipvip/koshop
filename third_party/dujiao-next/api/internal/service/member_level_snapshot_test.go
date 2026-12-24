@@ -7,7 +7,6 @@ import (
 	"github.com/dujiao-next/internal/models"
 	"github.com/dujiao-next/internal/repository"
 	"github.com/shopspring/decimal"
-	"gorm.io/gorm"
 )
 
 type memberLevelSnapshotRepo struct {
