@@ -102,7 +102,7 @@ const report = {
     ? 'Single-flight shared unread cache with a 2-second TTL and MySQL named lock; includes cache/lock query latency, excludes HTTP/BFF and LHC ORM overhead.'
     : singleQuery
       ? 'Single set-based SQL unread aggregation with message-ID, timestamp and queued-chat fallbacks; excludes HTTP/BFF and LHC ORM overhead.'
-      : 'Full PHP unread-action query loop simulation; includes chat keyset pagination, chat_variables JSON decoding, identifier override and every batched unread SQL query; excludes HTTP/BFF and LHC ORM overhead.',
+      : 'Full PHP unread-action query loop simulation; includes chat keyset pagination, raw chat_variables JSON decoding and every batched unread SQL query; excludes HTTP/BFF and LHC ORM overhead.',
   query_mode: cached ? 'single-flight-shared-cache' : singleQuery ? 'single-set-based-sql' : 'full-php-loop',
   dataset_chats: datasetChats,
   scanned_chats_per_poll: scanChats,
