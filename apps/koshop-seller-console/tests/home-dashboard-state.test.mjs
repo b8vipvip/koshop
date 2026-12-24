@@ -14,19 +14,19 @@ const render = new Function('Vue', compile(template, { mode: 'function' }).code)
 
 function fixture() {
   const pending = []
-  let initial
+  let initial,dispose
   const icon = { render: () => null }
-  const fetch = url => new Promise(resolve => pending.push({ url, respond: (ok, data) => resolve({
-    ok, json: async () => ok ? { ok, data } : { ok, message: '模拟仪表盘不可用' },
+  const fetch = (url, options) => new Promise(resolve => pending.push({ url, options, respond: (ok, data, body) => resolve({
+    ok, json: async () => body??(ok ? { ok, data } : { ok, message: '模拟仪表盘不可用' }),
   }) }))
-  const view = new Function('ref', 'onMounted', 'Package', 'ClipboardList', 'Wallet', 'MessageCircle', 'Settings', 'fetch',
+  const view = new Function('ref', 'onMounted', 'onBeforeUnmount', 'Package', 'ClipboardList', 'Wallet', 'MessageCircle', 'Settings', 'fetch',
     outputText + '\nreturn {d,error,entries,load,formatMetric,loading:typeof loading==="undefined"?undefined:loading,hasData:typeof hasData==="undefined"?undefined:hasData};')(
-    Vue.ref, fn => { initial = fn }, icon, icon, icon, icon, icon, fetch,
+    Vue.ref, fn => { initial = fn }, fn=>{dispose=fn}, icon, icon, icon, icon, icon, fetch,
   )
   const html = () => renderToString(Vue.createSSRApp({
     render: () => render(Vue.proxyRefs({ ...view, navigate() {} }), []),
   }))
-  return { ...view, html, start: () => initial(), pending }
+  return { ...view, html, start: () => initial(), dispose:()=>dispose?.(), pending }
 }
 
 test('pending and initially unavailable data never render success metric tiles', async () => {
@@ -70,4 +70,47 @@ test('missing dashboard metrics render as unavailable while actual zero remains 
   assert.ok(html.includes('今日订单</span><b>0</b>'))
   assert.ok(html.includes('今日支付金额</span><b>—</b>'))
   assert.ok(html.includes('<b>—</b><span>访客</span>'))
+})
+
+test('out-of-order dashboard refreshes cannot overwrite the newer result or its loading state',async()=>{
+ for(const oldSuccess of [false,true]){
+  const view=fixture()
+  const old=view.start()
+  const latest=view.load()
+  view.pending[1].respond(true,{todayOrders:8})
+  await latest
+  view.pending[0].respond(oldSuccess,{todayOrders:1})
+  await old
+  assert.equal(view.d.value.todayOrders,8)
+  assert.equal(view.error.value,'')
+  assert.equal(view.loading.value,false)
+  assert.equal(view.pending[0].options?.signal?.aborted,true)
+ }
+})
+test('malformed dashboard success does not expose fake metrics or replace validated data',async()=>{
+ for(const body of [{ok:'true',data:{}},{ok:true,data:[]},{ok:true,data:null},{data:{todayOrders:9}}]){
+  const view=fixture(),first=view.start()
+  view.pending[0].respond(true,{todayOrders:6})
+  await first
+  const refresh=view.load()
+  view.pending[1].respond(true,undefined,body)
+  await refresh
+  assert.equal(view.d.value.todayOrders,6)
+  assert.ok(view.error.value)
+ }
+ const view=fixture(),first=view.start()
+ view.pending[0].respond(true,{todayOrders:false,todayPaidAmount:[],pendingDelivery:0})
+ await first
+ const html=await view.html()
+ assert.match(html,/今日支付金额<\/span><b>—<\/b>/)
+ assert.match(html,/今日订单<\/span><b>—<\/b>/)
+ assert.match(html,/<b>0<\/b><span>待发货/)
+})
+test('unmount invalidates and aborts the outstanding dashboard read',async()=>{
+ const view=fixture(),first=view.start()
+ view.dispose()
+ view.pending[0].respond(true,{todayOrders:9})
+ await first
+ assert.equal(view.hasData.value,false)
+ assert.equal(view.pending[0].options?.signal?.aborted,true)
 })

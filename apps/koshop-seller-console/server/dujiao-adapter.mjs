@@ -202,17 +202,28 @@ export function normalizeFinanceItem(x={}){
   }
 }
 
+// Dashboard metrics distinguish unavailable data from real zero; JS Number()
+// otherwise coerces false, arrays and whitespace to zero.
+function dashboardMetric(value,count=false){
+  if(typeof value!=='number' && !(typeof value==='string'&&/^-?\d+(?:\.\d+)?$/.test(value.trim())))return null
+  const n=Number(value)
+  if(!Number.isFinite(n)||count&&(!Number.isSafeInteger(n)||n<0))return null
+  return n
+}
 export function normalizeDashboard(raw={}){
-  const d=unwrap(raw)||{}
+  const d=unwrap(raw)
+  if(!d||typeof d!=='object'||Array.isArray(d))throw Object.assign(Error('Dujiao Admin 经营概览响应格式异常'),{status:502})
+  const recent=d.recent_orders??[]
+  if(!Array.isArray(recent)||recent.some(row=>!row||typeof row!=='object'||Array.isArray(row)))throw Object.assign(Error('Dujiao Admin 最近订单响应格式异常'),{status:502})
   return {
-    todayPaidAmount:numericOrNull(pick(d,'today_revenue','today_paid_amount')),
-    todayOrders:numericOrNull(pick(d,'today_orders')),
+    todayPaidAmount:dashboardMetric(pick(d,'today_revenue','today_paid_amount')),
+    todayOrders:dashboardMetric(pick(d,'today_orders'),true),
     todayVisitors:null,
-    pendingPayment:numericOrNull(pick(d,'pending_orders','pending_payment_orders')),
-    pendingDelivery:numericOrNull(pick(d,'processing_orders','pending_delivery')),
-    afterSale:numericOrNull(pick(d,'after_sale','refund_orders')),
-    lowStock:numericOrNull(pick(d,'low_stock_products')),
-    recentOrders:(d.recent_orders||[]).map(normalizeOrder),
+    pendingPayment:dashboardMetric(pick(d,'pending_orders','pending_payment_orders'),true),
+    pendingDelivery:dashboardMetric(pick(d,'processing_orders','pending_delivery'),true),
+    afterSale:dashboardMetric(pick(d,'after_sale','refund_orders'),true),
+    lowStock:dashboardMetric(pick(d,'low_stock_products'),true),
+    recentOrders:recent.map(normalizeOrder),
     updatedAt:new Date().toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false})
   }
 }
