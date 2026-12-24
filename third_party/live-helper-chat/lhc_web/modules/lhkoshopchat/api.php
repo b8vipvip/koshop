@@ -409,7 +409,10 @@ function koshopSellerOrderProofForCard($card) {
     if (!is_array($proof)) throw new KoshopIdempotencyException(403,'订单会话身份未核验');
     $kind=$proof['kind']??'';
     if ($kind==='registered' && is_string($proof['userId']??null)
-        && preg_match('/^[1-9][0-9]*$/D',$proof['userId'])===1) return ['kind'=>'registered','userId'=>$proof['userId']];
+        && preg_match('/^[1-9][0-9]*$/D',$proof['userId'])===1
+        && strlen($proof['userId'])<=20
+        && (strlen($proof['userId'])<20||strcmp($proof['userId'],'18446744073709551615')<=0))
+        return ['kind'=>'registered','userId'=>$proof['userId']];
     if ($kind==='guest' && is_string($proof['proof']??null) && $proof['proof']!==''
         && (in_array($proof['proof'],array($card['orderId']??null,$card['orderNo']??null),true))) {
         return ['kind'=>'guest','proof'=>$proof['proof']];
@@ -462,8 +465,9 @@ function koshopSellerCardIntent($payload) {
     if ($type!=='product_card'&&$type!=='order_card') return null;
     $value=$payload[$type==='product_card'?'productId':'orderId']??null;
     if (!is_string($value)&&!is_int($value)) return null;
-    $id=trim((string)$value);
-    if ($id===''||strlen($id)>64||preg_match('/[\x00-\x20\x7f]/',$id)!==0) return null;
+    $id=(string)$value;
+    if(preg_match('/^[1-9][0-9]*$/D',$id)!==1||strlen($id)>20||
+        (strlen($id)===20&&strcmp($id,'18446744073709551615')>0))return null;
     return array('type'=>$type,'id'=>$id);
 }
 
