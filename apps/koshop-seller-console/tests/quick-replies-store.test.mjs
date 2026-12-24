@@ -124,7 +124,7 @@ test('all actual BFF quick reply mutation routes pass a live authorization check
  assert.ok(start>=0&&end>start)
  let allowed=true
  const calls=[]
- const mutation=name=>async(...args)=>{calls.push(name);allowed=false;assert.equal(typeof args.at(-1),'function');args.at(-1)();throw Error('revoked write reached commit')}
+ const mutation=name=>async(...args)=>{calls.push(name);allowed=false;const authorize=name==='create'?args[1]:args.at(-1);assert.equal(typeof authorize,'function');authorize();throw Error('revoked write reached commit')}
  const store={create:mutation('create'),replace:mutation('replace'),update:mutation('update'),remove:mutation('remove')}
  const impl=new Function('quickReplies','sellerDispatchAllowed','revokedSellerResponse','body','json','fail','quickRepliesImportMaxBytes',
   source.slice(start,end)+';return quickRepliesApi')(store,()=>allowed,()=>({status:401}),async()=>({content:'fixture',items:['fixture']}),(_r,status)=>({status}),(_r,e)=>({status:e.status}),7*1024*1024)
@@ -207,5 +207,42 @@ test('actual quick reply export at supported limits can be imported without rais
   const wrongVersion=Buffer.from(JSON.stringify({version:2,items:['must not replace']}))
   assert.equal((await impl(request(wrongVersion),{},new URL(root+'/import'))).status,422)
   assert.deepEqual(await f.store.list(),original,'An oversized or unsupported-version import cannot replace the saved library')
+ }finally{await fs.rm(f.root,{recursive:true,force:true})}
+})
+
+test('quick reply creation with the same request ID reconciles lost acknowledgement without duplicate entry',async()=>{
+ const f=await fixture()
+ try{
+  const id='a1a2a3a4-1111-4111-8111-123456789abc'
+  const before=(await f.store.list()).length
+  const first=await f.store.create('same content',undefined,id)
+  const replay=await f.store.create('same content',undefined,id)
+  assert.deepEqual(first,{id,content:'same content'})
+  assert.deepEqual(replay,first)
+  assert.equal((await f.store.list()).length,before+1)
+  await assert.rejects(async()=>f.store.create('different content',undefined,id),e=>e.status===409)
+  await assert.rejects(async()=>f.store.create('bad token',undefined,'not-a-uuid'),e=>e.status===422)
+  assert.equal((await f.store.list()).length,before+1)
+  const legacy=await f.store.create('legacy same content')
+  assert.notEqual(legacy.id,id,'Legacy explicit distinct create still works')
+ }finally{await fs.rm(f.root,{recursive:true,force:true})}
+})
+
+test('actual BFF create route returns the same explicit phrase ID on retry',async()=>{
+ const f=await fixture()
+ try{
+  const source=readFileSync(new URL('../server/server.mjs',import.meta.url),'utf8')
+  const start=source.indexOf('async function quickRepliesApi('),end=source.indexOf('await loadSessions();',start)
+  const requestId='b1b2b3b4-2222-4222-8222-123456789abc'
+  let payload={requestId,content:'first'}
+  const root=new URL('http://fixture/api/koshop-seller/quick-replies')
+  const impl=new Function('quickReplies','sellerDispatchAllowed','revokedSellerResponse','body','json','fail','quickRepliesImportMaxBytes',
+    source.slice(start,end)+';return quickRepliesApi')(f.store,()=>true,()=>({status:401}),async()=>payload,(_r,status,data)=>({status,data}),(_r,e)=>({status:e.status||502}),7*1024*1024)
+  const first=await impl({method:'POST'},{},root),retry=await impl({method:'POST'},{},root)
+  assert.equal(first.status,201);assert.deepEqual(first.data.item,{id:requestId,content:'first'})
+  assert.deepEqual(retry,first)
+  payload={requestId,content:'different'}
+  assert.equal((await impl({method:'POST'},{},root)).status,409)
+  assert.equal((await f.store.list()).filter(x=>x.id===requestId).length,1)
  }finally{await fs.rm(f.root,{recursive:true,force:true})}
 })

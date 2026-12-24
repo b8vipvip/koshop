@@ -285,7 +285,7 @@ async function quickRepliesApi(req,res,u){
  try{
   if(p===root){
    if(req.method==='GET'){const items=await quickReplies.list(u.searchParams.get('keyword')||'');if(!sellerDispatchAllowed(req))return revokedSellerResponse(res);return json(res,200,{ok:true,items})}
-   if(req.method==='POST'){const b=await body(req);if(!sellerDispatchAllowed(req))return revokedSellerResponse(res);const item=await quickReplies.create(b?.content,requireCurrentSession);return json(res,201,{ok:true,item})}
+   if(req.method==='POST'){const b=await body(req);if(!sellerDispatchAllowed(req))return revokedSellerResponse(res);const item=await quickReplies.create(b?.content,requireCurrentSession,b?.requestId);return json(res,201,{ok:true,item})}
    return json(res,405,{ok:false,message:'请求方法不支持'});
   }
   if(p===root+'/export'&&req.method==='GET'){
