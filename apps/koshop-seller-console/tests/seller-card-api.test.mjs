@@ -2,8 +2,8 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { buildVerifiedSellerCatalogCard, sellerCatalogId } from '../server/seller-product-card.mjs'
-import { buildVerifiedProductCard } from '../server/chat-card-policy.mjs'
-import { normalizeProduct } from '../server/dujiao-adapter.mjs'
+import { buildVerifiedProductCard, buildVerifiedOrderCard, findOwnedOrder, verifiedOrderScope } from '../server/chat-card-policy.mjs'
+import { normalizeProduct, normalizeOrder } from '../server/dujiao-adapter.mjs'
 
 test('seller card endpoint verifies the target chat buyer and fetches server catalog records', () => {
   const server = readFileSync(new URL('../server/server.mjs', import.meta.url), 'utf8')
@@ -49,9 +49,19 @@ test('legacy normalization would create an unpublished or zero-priced placeholde
   }
 })
 
-test('BFF passes only server-derived registered or exact guest order proof to the locked seller card path',()=>{
+test('actual order card route binds server-derived registered and guest proof, never client proof',async()=>{
   const server=readFileSync(new URL('../server/server.mjs',import.meta.url),'utf8')
-  assert.ok(server.includes("if(uid){card.koshopOrderAuthorization={kind:'registered',userId:uid}}"))
-  assert.ok(server.includes("guests.find(value=>value===card.orderId||value===card.orderNo)"))
-  assert.ok(server.includes("card.koshopOrderAuthorization={kind:'guest',proof}"))
+  const start=server.indexOf("if(input.koshopType==='order_card'){")
+  const end=server.indexOf("else{const productId=",start)
+  assert.ok(start>=0&&end>start)
+  const route=Object.getPrototypeOf(async function(){}).constructor('input','req','id','getChatContext','verifiedOrderScope','dujiao','paths','findOwnedOrder','listOf','buildVerifiedOrderCard','normalizeOrder','json','res','URLSearchParams','let card; '+server.slice(start,end)+';return card')
+  const order={id:9,user_id:42,order_no:'ORDER-9',items:[{title:'fixture'}],total_amount:'2.00',status:'paid'}
+  // The exact card route is executed with isolated, synthetic upstream responses.
+  const run=(ctx,input={koshopType:'order_card',orderId:'9',koshopOrderAuthorization:{kind:'registered',userId:'999'}})=>route(input,{},'1',async()=>ctx,verifiedOrderScope,async()=>[order],{orders:'/orders'},findOwnedOrder,x=>x,buildVerifiedOrderCard,normalizeOrder,(_res,status,data)=>({status,...data}),{},URLSearchParams)
+  const registered=await run({koshop_user_id:'42',koshop_identity_verified:'1'})
+  assert.deepEqual(registered.koshopOrderAuthorization,{kind:'registered',userId:'42'})
+  const guest=await run({koshop_guest_order_ids:['ORDER-9']})
+  assert.deepEqual(guest.koshopOrderAuthorization,{kind:'guest',proof:'ORDER-9'})
+  assert.equal((await run({koshop_user_id:'99',koshop_identity_verified:'1'})).status,403)
+  assert.equal((await run({koshop_guest_order_ids:['foreign']})).status,403)
 })
