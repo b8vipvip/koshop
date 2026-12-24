@@ -293,13 +293,22 @@ function koshopPublicIdempotencyExecute(PDO $db, $chatId, $kind, $requestId, $pa
             // The indexed insert below reports a missing migration as a controlled 503.
         }
     }
-    $db->beginTransaction();
     try {
+        if ($db->beginTransaction() !== true || !$db->inTransaction()) {
+            throw new KoshopPublicIdempotencyException(503, '消息发送事务未启动，请稍后重试。');
+        }
         $response = koshopPublicIdempotencyExecuteInTransaction($db, $chatId, $kind, $requestId, $payloadHash, $createResponse, $authorize, $cardIntent);
-        $db->commit();
+        if ($db->commit() !== true) {
+            throw new KoshopPublicIdempotencyException(503, '消息发送提交结果未确认，请刷新后确认发送结果。');
+        }
         return $response;
     } catch (Throwable $e) {
-        if ($db->inTransaction()) $db->rollBack();
+        try {
+            if ($db->inTransaction() && $db->rollBack() !== true)
+                error_log('[koshopchat] Buyer message rollback could not be confirmed');
+        } catch (Throwable $rollbackError) {
+            error_log('[koshopchat] Buyer message rollback failed; original send error retained');
+        }
         throw $e;
     }
 }
