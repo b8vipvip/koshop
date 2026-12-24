@@ -47,6 +47,29 @@ $forwarded = koshopPublicClientIp(array(
 ), array('10.0.0.0/8'));
 rateCheck($forwarded === '192.0.2.30', 'The rightmost untrusted X-Forwarded-For hop must be selected.');
 
+
+$cleanupKey = 'expiry-lock-fixture';
+$cleanupPath = $directory . '/' . hash('sha256', $cleanupKey) . '.json';
+file_put_contents($cleanupPath, '{"window_start":100,"count":1}');
+touch($cleanupPath, 100);
+$inFlight = fopen($cleanupPath, 'r+');
+rateCheck(is_resource($inFlight) && flock($inFlight, LOCK_EX), 'Fixture must acquire active bucket lock.');
+koshopRateLimitCleanup($directory, 100000);
+clearstatcache(true, $cleanupPath);
+rateCheck(is_file($cleanupPath), 'Cleanup must not unlink an expired bucket while a request holds its lock.');
+flock($inFlight, LOCK_UN);
+koshopRateLimitCleanup($directory, 100000);
+clearstatcache(true, $cleanupPath);
+rateCheck(!file_exists($cleanupPath), 'Expired bucket must be removable after the active lock is released.');
+
+file_put_contents($cleanupPath, '{"window_start":99960,"count":1}');
+rateCheck(!koshopRateLimitBucketMatchesPath($inFlight, $cleanupPath),
+    'A handle opened before cleanup must not count against the recreated directory entry.');
+fclose($inFlight);
+$replacement = koshopRateLimitCheck($directory, $cleanupKey, 1, 60, 100000);
+rateCheck(!$replacement['allowed'] && $replacement['count'] === 2,
+    'The new path must retain its own counter rather than the unlinked inode.');
+
 foreach (glob($directory . '/*') ?: array() as $file) @unlink($file);
 @rmdir($directory);
 
