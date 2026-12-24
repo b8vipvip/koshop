@@ -142,7 +142,7 @@ function koshopMediaUploadGuardMatches($path,$uploadId)
 function koshopDeleteMediaUploadManifest(PDO $db, $uploadId, $uploadDir = null)
 {
     $stmt = $db->prepare('DELETE FROM lh_koshop_media_uploads WHERE upload_id = ? AND state IN (0, 2)');
-    $stmt->execute(array((string)$uploadId));
+    if ($stmt === false || $stmt->execute(array((string)$uploadId)) !== true) return 0;
     $deleted = $stmt->rowCount();
     if ($deleted === 1 && is_string($uploadDir) && is_dir($uploadDir)) {
         $directory = realpath($uploadDir);
@@ -209,20 +209,20 @@ function koshopRecoverFailedMediaUpload(PDO $db, $uploadDir, $uploadId)
         // wait on the request path; cron can recover a deferred orphan.
         if ($db->getAttribute(PDO::ATTR_DRIVER_NAME) === 'mysql') {
             $lock = $db->prepare('SELECT GET_LOCK(?, 0)');
-            $lock->execute(array($lockName));
+            if ($lock === false || $lock->execute(array($lockName)) !== true) return false;
             $locked = (int)$lock->fetchColumn() === 1;
             if (!$locked) return false;
         }
         $stmt = $db->prepare('SELECT upload_id, file_name, thumbnail_name, state FROM lh_koshop_media_uploads WHERE upload_id = ? LIMIT 1');
-        $stmt->execute(array((string)$uploadId));
+        if ($stmt === false || $stmt->execute(array((string)$uploadId)) !== true) return false;
         $row = $stmt->fetch(PDO::FETCH_ASSOC);
         if (!is_array($row)) return false;
 
-        if ((int)$row['state'] === 1) {
+        if (in_array($row['state']??null,array(1,'1'),true)) {
             return koshopRemoveMediaUploadGuard($uploadDir, $uploadId);
         }
         // A cleanup claim belongs to the sweeper, not the failed request.
-        if ((int)$row['state'] !== 0) return false;
+        if (!in_array($row['state']??null,array(0,'0'),true)) return false;
         $directory = is_string($uploadDir) && is_dir($uploadDir) ? realpath($uploadDir) : false;
         if ($directory === false) return false;
 
@@ -230,8 +230,8 @@ function koshopRecoverFailedMediaUpload(PDO $db, $uploadDir, $uploadId)
         // might commit between the read and cleanup. Claim pending state
         // atomically first, making state=1 attachment mutually exclusive.
         $claim = $db->prepare('UPDATE lh_koshop_media_uploads SET state = 2, updated_at = ? WHERE upload_id = ? AND state = 0');
-        $claim->execute(array(time(), (string)$uploadId));
-        if ($claim->rowCount() !== 1) return false;
+        if ($claim === false || $claim->execute(array(time(), (string)$uploadId)) !== true) return false;
+        if ($claim->rowCount() !== 1 || $db->inTransaction()) return false;
         $result = koshopRemoveGuardedMediaFiles($directory, $row);
         if (!$result['safe']) return false;
         return koshopDeleteMediaUploadManifest($db, $uploadId, $directory) === 1;
@@ -256,6 +256,7 @@ function koshopRecoverFailedMediaUpload(PDO $db, $uploadDir, $uploadId)
  */
 function koshopCleanupStaleMediaUploads(PDO $db, $uploadDir, $now = null, $graceSeconds = 86400, $limit = 100)
 {
+    if ($db->inTransaction()) throw new RuntimeException('Media cleanup cannot run inside another transaction');
     $now = $now === null ? time() : (int)$now;
     $graceSeconds = max(3600, (int)$graceSeconds);
     $limit = min(500, max(1, (int)$limit));
@@ -268,51 +269,80 @@ function koshopCleanupStaleMediaUploads(PDO $db, $uploadDir, $now = null, $grace
     try {
         if ($driver === 'mysql') {
             $lock = $db->prepare('SELECT GET_LOCK(?, 0)');
-            $lock->execute(array($lockName));
-            $locked = (int)$lock->fetchColumn() === 1;
-            if (!$locked) return $result;
+            if ($lock === false || $lock->execute(array($lockName)) !== true)
+                throw new RuntimeException('Media cleanup advisory lock query failed');
+            $lockValue = $lock->fetchColumn();
+            if ($lockValue === 0 || $lockValue === '0') return $result;
+            if ($lockValue !== 1 && $lockValue !== '1')
+                throw new RuntimeException('Media cleanup advisory lock result unavailable');
+            $locked = true;
         }
 
-        $db->beginTransaction();
+        if ($db->beginTransaction() !== true || !$db->inTransaction())
+            throw new RuntimeException('Media cleanup claim transaction did not start');
         // Put recently attempted failures behind older, unprocessed manifests.
         $sql = 'SELECT upload_id, file_name, thumbnail_name FROM lh_koshop_media_uploads ' .
             'WHERE state IN (0, 2) AND created_at <= ? ORDER BY updated_at ASC, id ASC LIMIT ' . $limit;
         if ($driver === 'mysql') $sql .= ' FOR UPDATE';
         $stmt = $db->prepare($sql);
-        $stmt->execute(array($cutoff));
+        if ($stmt === false || $stmt->execute(array($cutoff)) !== true)
+            throw new RuntimeException('Media cleanup pending selection failed');
         $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+        if (!is_array($rows) || ($stmt->errorCode() !== null && $stmt->errorCode() !== '00000'))
+            throw new RuntimeException('Media cleanup pending fetch failed');
 
         $claim = $db->prepare(
             'UPDATE lh_koshop_media_uploads SET state = 2, updated_at = ? ' .
             'WHERE upload_id = ? AND state IN (0, 2)'
         );
+        if ($claim === false) throw new RuntimeException('Media cleanup claim preparation failed');
+        $claimedRows = array();
         foreach ($rows as $row) {
-            $claim->execute(array($now, $row['upload_id']));
-            if ($claim->rowCount() === 1) $result['claimed']++;
+            if ($claim->execute(array($now, $row['upload_id'])) !== true)
+                throw new RuntimeException('Media cleanup claim update failed');
+            // Selection is not deletion authority. Only a row that actually
+            // transitioned under the conditional update may reach the disk.
+            if ($claim->rowCount() === 1) {
+                $result['claimed']++;
+                $claimedRows[] = $row;
+            } else {
+                $result['failed']++;
+            }
         }
-        $db->commit();
+        if ($db->commit() !== true || $db->inTransaction())
+            throw new RuntimeException('Media cleanup claim commit could not be confirmed');
 
         $directory = is_dir($uploadDir) ? realpath($uploadDir) : false;
         if ($directory === false) {
-            $result['failed'] = count($rows);
+            $result['failed'] += count($claimedRows);
             return $result;
         }
         $delete = $db->prepare('DELETE FROM lh_koshop_media_uploads WHERE upload_id = ? AND state = 2');
-        foreach ($rows as $row) {
+        if ($delete === false) throw new RuntimeException('Media cleanup row delete preparation failed');
+        foreach ($claimedRows as $row) {
             $cleanup = koshopRemoveGuardedMediaFiles($directory, $row);
             $result['removed_files'] += $cleanup['removed_files'];
             if (!$cleanup['safe']) {
                 $result['failed']++;
                 continue;
             }
-            $delete->execute(array($row['upload_id']));
+            if ($delete->execute(array($row['upload_id'])) !== true) {
+                $result['failed']++;
+                continue;
+            }
             $deleted = $delete->rowCount();
+            if ($deleted !== 1) $result['failed']++;
             $result['removed_rows'] += $deleted;
             if ($deleted === 1 && !koshopRemoveMediaUploadGuard($directory,$row['upload_id'])) $result['failed']++;
         }
         return $result;
     } catch (Throwable $e) {
-        if ($db->inTransaction()) $db->rollBack();
+        try {
+            if ($db->inTransaction() && $db->rollBack() !== true)
+                error_log('[koshopchat] Media cleanup rollback could not be confirmed');
+        } catch (Throwable $rollbackError) {
+            error_log('[koshopchat] Media cleanup rollback failed; original error retained');
+        }
         throw $e;
     } finally {
         if ($locked) {
