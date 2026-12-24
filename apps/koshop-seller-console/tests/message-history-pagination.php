@@ -1,4 +1,5 @@
 <?php
+require_once __DIR__.'/../../../third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/message-page-request.php';
 class CapturedMessagePage extends Exception {}
 class erLhcoreClassModelmsg {
     public static array $rows = [];
@@ -17,7 +18,8 @@ class erLhcoreClassModelmsg {
 function koshopMessageItem($message, $chat): array {
     return array('id' => (int)$message->id, 'chatId' => (int)$message->chat_id, 'content' => (string)$message->content);
 }
-function out($payload): void {
+function out($payload,$status=null): void {
+    if($status!==null)http_response_code($status);
     throw new CapturedMessagePage(json_encode($payload, JSON_THROW_ON_ERROR));
 }
 function messagePageCheck(bool $condition, string $message): void {
