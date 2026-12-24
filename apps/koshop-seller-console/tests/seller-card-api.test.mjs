@@ -4,7 +4,7 @@ import test from 'node:test'
 import { buildVerifiedSellerOrderCard, sellerOrderLookupId, sellerOrderPickerItem } from '../server/seller-order-card.mjs'
 import { buildVerifiedSellerCatalogCard, sellerCatalogId, sellerProductPickerItem } from '../server/seller-product-card.mjs'
 import { buildVerifiedProductCard, buildVerifiedOrderCard, findOwnedOrder, verifiedOrderScope } from '../server/chat-card-policy.mjs'
-import { normalizeProduct, normalizeOrder, verifiedSellerDetail } from '../server/dujiao-adapter.mjs'
+import { normalizeProduct, normalizeOrder, verifiedSellerDetail, listOf, normalizeVerifiedSellerPage } from '../server/dujiao-adapter.mjs'
 
 test('seller card endpoint verifies the target chat buyer and fetches server catalog records', () => {
   const server = readFileSync(new URL('../server/server.mjs', import.meta.url), 'utf8')
@@ -124,6 +124,32 @@ test('conversation picker returns only verified sendable card fields, not intern
  assert.ok(!JSON.stringify([p,o]).includes('private'))
  assert.ok(!JSON.stringify([p,o]).includes('internal'))
  const source=readFileSync(new URL('../server/server.mjs',import.meta.url),'utf8')
- assert.ok(source.includes("items:listOf(raw).map(sellerProductPickerItem).filter(Boolean)"))
+ assert.ok(source.includes("items:rows.map(sellerProductPickerItem).filter(Boolean)"))
  assert.ok(source.includes("filterOwnedOrders(rows,uid,guests).map(sellerOrderPickerItem).filter(Boolean)"))
+})
+
+
+test('seller product picker native raw page is bounded and keyword retained even when all cards are inactive',async()=>{
+ const source=readFileSync(new URL('../server/server.mjs',import.meta.url),'utf8')
+ const start=source.indexOf("if(a==='products'&&req.method==='GET')"),end=source.indexOf("if(a==='conversation')",start)
+ const route=Object.getPrototypeOf(async function(){}).constructor('a','req','u','dujiao','paths','query','listOf','normalizeVerifiedSellerPage','sellerProductPickerItem','json','res',source.slice(start,end))
+ const inactive=Array.from({length:30},(_,i)=>({id:i+1,is_active:false,title:'fixture',price_amount:'1.00'}))
+ const active={id:31,is_active:true,title:'fixture',price_amount:'1.00'}
+ const run=(requested,raw)=>{
+   const u=new URL('https://fixture.invalid/products?keyword=fixture'+(requested===null?'':'&page='+encodeURIComponent(requested)))
+   return route('products',{method:'GET'},u,async(_r,_path,{query:params})=>{
+     assert.equal(params.get('keyword'),'fixture')
+     if(requested!==null){assert.equal(params.get('page'),String(requested));assert.equal(params.get('page_size'),'30')}
+     return raw
+   },{products:'/products'},x=>new URLSearchParams(x.search),listOf,normalizeVerifiedSellerPage,sellerProductPickerItem,(_res,status,data)=>({status,...data}),{})
+ }
+ const page1=await run(1,{data:inactive,pagination:{page:1,page_size:30,total:31}})
+ assert.deepEqual(page1,{status:200,ok:true,items:[],page:1,nextPage:2})
+ const page2=await run(2,{data:[active],pagination:{page:2,page_size:30,total:31}})
+ assert.equal(page2.nextPage,null)
+ assert.deepEqual(page2.items.map(x=>x.id),['31'])
+ assert.equal((await run(1,{data:inactive.slice(0,29),pagination:{page:1,page_size:30,total:31}})).status,502)
+ for(const invalid of ['01','1e3','1\n','10001'])assert.equal((await run(invalid,{})).status,422)
+ const legacy=await run(null,{data:[active]})
+ assert.equal(legacy.items.length,1);assert.equal(legacy.page,undefined)
 })
