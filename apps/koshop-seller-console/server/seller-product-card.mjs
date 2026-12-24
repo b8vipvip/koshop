@@ -4,9 +4,10 @@ import { normalizeProduct } from './dujiao-adapter.mjs'
 // A catalog display adapter may intentionally have defaults. Those defaults
 // must never become authoritative customer-visible product-card data.
 export function sellerCatalogId(value) {
-  if (typeof value !== 'string' && !(Number.isSafeInteger(value) && value > 0)) return ''
-  const id = String(value).trim()
-  return id && id.length <= 80 && !/[\u0000-\u001f\u007f]/.test(id) ? id : ''
+  // Dujiao's native product ID is uint; lookup uses the canonical decimal
+  // ID, while product navigation separately uses the server-owned slug.
+  const id=typeof value==='string'?value:Number.isSafeInteger(value)&&value>0?String(value):''
+  return /^[1-9]/.test(id)&&!/[^0-9]/.test(id)&&id.length<=20&&(id.length<20||id<='18446744073709551615')?id:''
 }
 function isExplicitlyActive(value) {
   return value === true || value === 1 || (typeof value === 'string' && ['1','true','yes','on'].includes(value.trim().toLowerCase()))
