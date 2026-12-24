@@ -295,8 +295,8 @@ foreach ([1234567890123456,true,[],null,' request-id-00000001',"request-id-00000
 // A case variant is not the same attempt, even with identical payload.
 $caseDb=new PDO('sqlite::memory:',null,null,[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]);
 publicIdempotencyFixture($caseDb,true);
-$caseDb->exec("CREATE TABLE lh_chat(id INTEGER PRIMARY KEY,hash TEXT NOT NULL)");
-$caseDb->exec("INSERT INTO lh_chat VALUES (7,'fixture-hash')");
+$caseDb->exec("CREATE TABLE lh_chat(id INTEGER PRIMARY KEY,hash TEXT NOT NULL,chat_variables TEXT)");
+$caseDb->exec("INSERT INTO lh_chat VALUES (7,'fixture-hash','{}')");
 $caseWrites=0;
 $caseCreate=function()use($caseDb,&$caseWrites){
     $caseWrites++;
@@ -324,3 +324,19 @@ $firstCase=koshopPublicIdempotencyExecute($binaryDb,7,'text',$key,$hash,$binaryC
 $secondCase=koshopPublicIdempotencyExecute($binaryDb,7,'text',$alias,$hash,$binaryCreate);
 publicIdempotencyCheck($firstCase['message']['id']!==$secondCase['message']['id'],'Case-sensitive schema distinguishes intentionally different keys');
 echo "PASS exact buyer request ID and legacy collation collision protection.\n";
+
+$cardKey='Case-sensitive-card-01';$cardAlias=strtolower($cardKey);
+$caseCard=['koshopType'=>'product_card','productId'=>'42','title'=>'case fixture','price'=>'1.00'];
+$caseIntent=['type'=>'product_card','id'=>'42'];
+$caseAuth=koshopPublicReplyAuthorizer($chat,'fixture-hash');
+$caseCardResponse=koshopPublicIdempotencyExecute($caseDb,7,'card',$cardKey,koshopPublicIdempotencyPayloadHash('card',$caseCard),function()use($caseDb,$caseCard){
+    $caseDb->prepare('INSERT INTO lh_msg VALUES(901,7,0,?)')->execute([json_encode($caseCard)]);
+    return ['ok'=>true,'message'=>['id'=>901,'sender'=>'buyer','type'=>'product_card','card'=>$caseCard]];
+},$caseAuth,$caseIntent);
+try{koshopPublicReplayCommittedCard($caseDb,7,$cardAlias,$caseIntent,$caseAuth);throw new RuntimeException('Case alias preflight returned another card');}
+catch(KoshopPublicIdempotencyException $e){publicIdempotencyCheck($e->httpStatus===409,'Card preflight rejects nonmatching case token before returning stored card');}
+publicIdempotencyCheck(koshopPublicReplayCommittedCard($caseDb,7,$cardKey,$caseIntent,$caseAuth)['message']===$caseCardResponse['message'],'Exact committed card preflight remains valid');
+$caseDb->exec("UPDATE lh_chat SET hash='rotated' WHERE id=7");
+try{koshopPublicReplayCommittedCard($caseDb,7,$cardAlias,$caseIntent,$caseAuth);throw new RuntimeException('Rotated session learned token collision');}
+catch(KoshopPublicIdempotencyException $e){publicIdempotencyCheck($e->httpStatus===403,'Card preflight authorization precedes token comparison');}
+echo "PASS exact buyer card preflight token and current session protection.\n";

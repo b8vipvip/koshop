@@ -25,8 +25,7 @@ function koshopPublicRequireIdempotencyKey($value) {
 
 function koshopPublicIdempotencyAction($kind) {
     $actions = array('text' => 'public_text', 'card' => 'public_card', 'media' => 'public_media');
-    $kind = (string)$kind;
-    if (!isset($actions[$kind])) throw new KoshopPublicIdempotencyException(400, '发送类型无效。');
+    if (!is_string($kind)||!isset($actions[$kind])) throw new KoshopPublicIdempotencyException(400, '发送类型无效。');
     return $actions[$kind];
 }
 
@@ -187,11 +186,13 @@ function koshopPublicReplayCommittedCard(PDO $db,$chatId,$requestId,$intent,call
     $db->beginTransaction();
     try {
         $lock=$db->getAttribute(PDO::ATTR_DRIVER_NAME)==='mysql'?' FOR UPDATE':'';
-        $stmt=$db->prepare('SELECT message_id,response_json FROM lh_koshop_message_idempotency WHERE chat_id=? AND action=? AND request_id=?'.$lock);
+        $stmt=$db->prepare('SELECT request_id,message_id,response_json FROM lh_koshop_message_idempotency WHERE chat_id=? AND action=? AND request_id=?'.$lock);
         $stmt->execute(array((int)$chatId,koshopPublicIdempotencyAction('card'),$requestId));
         $existing=$stmt->fetch(PDO::FETCH_ASSOC);
         if (!is_array($existing)) { $db->commit(); return null; }
         $authorize($db);
+        if (!is_string($existing['request_id']??null)||!hash_equals($existing['request_id'],$requestId))
+            throw new KoshopPublicIdempotencyException(409,'请求 ID 与已保存的发送记录不完全匹配');
         if (!is_string($existing['response_json'])||$existing['response_json']==='') {
             throw new KoshopPublicIdempotencyException(409,'相同发送请求仍在处理中，请稍后查询发送结果。');
         }

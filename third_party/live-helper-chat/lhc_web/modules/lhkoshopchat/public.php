@@ -13,6 +13,12 @@ function pbody($maxBytes=16384){
     if(json_last_error()!==JSON_ERROR_NONE||!is_array($v)||ltrim($raw)[0]!=='{'){
         pout(array('ok'=>false,'message'=>'请求内容必须为有效的 JSON 对象'),400);
     }
+    // Native ID precision must not coerce an unquoted JSON number into
+    // an opaque request string when JSON_BIGINT_AS_STRING is enabled.
+    if(is_string($v['requestId']??null)&&preg_match('/^[0-9]{19,}$/D',$v['requestId'])===1){
+        $original=json_decode($raw,true);
+        if(!is_string($original['requestId']??null))pout(array('ok'=>false,'message'=>'发送请求 ID 必须为字符串'),400);
+    }
     return $v;
 }
 function ptext($value,$maxBytes,$fallback=''){if(!is_scalar($value))return $fallback;return koshopSafeUtf8Cut(trim((string)$value),(int)$maxBytes);}
@@ -137,7 +143,7 @@ $c=erLhcoreClassModelChat::fetch($id);if(!$c||$hash===null||!hash_equals((string
 if($action==='send-status'){
     if(($_SERVER['REQUEST_METHOD']??'GET')!=='GET')pout(array('ok'=>false,'message'=>'发送状态查询仅支持 GET'),405);
     enforcePublicLimit('send_status',120,300,$sessionRateKey,60,300);
-    $kind=ptext($_GET['kind']??'',16);
+    $kind=$_GET['kind']??'';
     $requestId=koshopPublicRequireIdempotencyKey($_GET['requestId']??'');
     $status=koshopPublicIdempotencyStatus(ezcDbInstance::get(),$id,$kind,$requestId,$hash);
     pout(array_merge(array('ok'=>true),$status));
@@ -304,9 +310,10 @@ if($action==='send'){
     enforcePublicLimit('send',120,60,$sessionRateKey,30,60);
     $payload=pbody(16384);
     $requestId=koshopPublicRequireIdempotencyKey($payload['requestId']??'');
-    $rawContent=$payload['content']??'';
-    if(is_scalar($rawContent)&&strlen((string)$rawContent)>12000)pout(array('ok'=>false,'message'=>'消息内容不能超过 12000 字节'),413);
-    $content=ptext($rawContent,12000);
+    $rawContent=$payload['content']??null;
+    if(!is_string($rawContent))pout(array('ok'=>false,'message'=>'消息内容必须为非空文本'),422);
+    if(strlen($rawContent)>12000)pout(array('ok'=>false,'message'=>'消息内容不能超过 12000 字节'),413);
+    $content=trim($rawContent);
     if($content==='')pout(array('ok'=>false,'message'=>'消息不能为空'),422);
     $payloadHash=koshopPublicIdempotencyPayloadHash('text',array('content'=>$content));
     $response=koshopPublicIdempotencyExecute(ezcDbInstance::get(),$id,'text',$requestId,$payloadHash,function()use($c,$id,$content){
