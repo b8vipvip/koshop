@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import {spawnSync} from 'node:child_process';
+import os from 'node:os';
+import path from 'node:path';
 
 const read = (path) => fs.readFileSync(path, 'utf8');
 const version = read('VERSION').trim();
@@ -7,11 +10,15 @@ const releaseWorkflow = read('.github/workflows/release.yml');
 const ciWorkflow = read('.github/workflows/ci.yml');
 const goMod = read('third_party/dujiao-next/api/go.mod');
 const updater = read('third_party/live-helper-chat/lhc_web/lib/core/lhcore/lhupdate.php');
+const gate = read('scripts/verify-release-github-ci.sh');
 
 assert.match(version, /^\d+\.\d+\.\d+$/, 'VERSION must be a semantic product version');
 assert.match(releaseWorkflow, /koshop-v\*/, 'release workflow must be tag-triggered');
 assert.match(releaseWorkflow, /contents:\s*write[\s\S]*actions:\s*read/, 'release workflow needs release and Actions read permissions');
-assert.match(releaseWorkflow, /gh run list --workflow ci\.yml --commit "\$GITHUB_SHA"/, 'release must require CI for the exact tagged commit');
+assert.match(gate, /gh run list --workflow ci\.yml --commit "\$sha" --branch main --event push/, 'release requires main-push CI for the exact tagged commit');
+assert.match(gate, /git merge-base --is-ancestor "\$sha" refs\/remotes\/origin\/main/, 'release commit must be reachable from main');
+assert.equal((releaseWorkflow.match(/bash scripts\/verify-release-github-ci\.sh/g)||[]).length, 2, 'release checks both before build and before publish');
+assert.match(gate, /gh run view "\$run_id" --json databaseId,headSha,headBranch,event,status,conclusion,jobs/, 'release checks exact run and required job evidence');
 assert.match(releaseWorkflow, /product_version="\$\(tr -d '\\r\\n' < \.\.\/\.\.\/\.\.\/VERSION\)"/, 'Go build must read the root product VERSION from the API working directory');
 assert.match(releaseWorkflow, /-X github\.com\/dujiao-next\/internal\/version\.Version=v\$\{product_version\}/, 'Go API binary must embed the coordinated product version');
 
@@ -32,3 +39,58 @@ assert.match(releaseWorkflow, /fail_on_unmatched_files:\s*true/, 'release must f
 assert.match(ciWorkflow, /test-release-workflow-contract\.mjs/, 'main CI must execute this release contract test');
 
 console.log(JSON.stringify({ version, moduleName, dbVersion, lhcRelease, result: 'release workflow contract passed' }));
+
+const sha='a'.repeat(40);
+const base={headSha:sha,headBranch:'main',event:'push',status:'completed',conclusion:'success',createdAt:'2026-01-01T00:00:00Z',databaseId:10};
+const later={...base,databaseId:11,createdAt:'2026-01-02T00:00:00Z'};
+function execute(mode, data, id) {
+  return spawnSync(process.execPath,['scripts/verify-release-ci.mjs',mode,sha,...(id!==undefined?[String(id)]:[])],{input:JSON.stringify(data),encoding:'utf8'});
+}
+assert.equal(execute('select',[later,base]).stdout.trim(),'11');
+assert.equal(execute('select',[base,later]).stdout.trim(),'11');
+for(const invalid of [
+  [], [base,{...later,status:'in_progress',conclusion:null}], [base,{...later,conclusion:'failure'}],
+  [{...base,status:'queued'},later], [{...base,event:'pull_request'}], [{...base,headBranch:'feature'}],
+  [{...base,headSha:'b'.repeat(40)}], [{...base,createdAt:null}], [null]
+])assert.notEqual(execute('select',invalid).status,0,'invalid CI list must fail closed');
+
+const jobNames=['Deployment safety regression','PHP regression (PHP 8.2)','PHP regression (PHP 8.4)','Seller console build','Buyer storefront build','Dujiao-Next admin build','Dujiao-Next API tests'];
+const jobs=jobNames.map(name=>({name,status:'completed',conclusion:'success'}));
+const verified={...later,jobs};
+assert.equal(execute('verify',verified,11).status,0);
+for(const invalid of [
+  {...verified,status:'in_progress'}, {...verified,conclusion:'failure'}, {...verified,databaseId:10},
+  {...verified,jobs:[]}, {...verified,jobs:jobs.slice(1)},
+  {...verified,jobs:[...jobs,{...jobs[0]}]},
+  {...verified,jobs:[{...jobs[0],conclusion:'skipped'},...jobs.slice(1)]},
+  {...verified,jobs:[{...jobs[0],status:'in_progress'},...jobs.slice(1)]},
+  {...verified,headBranch:'feature'}
+])assert.notEqual(execute('verify',invalid,11).status,0,'required release job evidence must fail closed');
+console.log('PASS exact main-push release CI gate and all seven required jobs.');
+
+const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'koshop-release-gate-'));
+try {
+  fs.writeFileSync(path.join(tmp,'git'),`#!/usr/bin/env bash
+set -eu
+if [[ "\${1-}" == rev-parse && "\${2-}" == HEAD ]]; then printf '%s\n' "$FIXTURE_HEAD"; exit 0; fi
+if [[ "\${1-}" == merge-base && "\${2-}" == --is-ancestor && "\${3-}" == "$GITHUB_SHA" && "\${4-}" == refs/remotes/origin/main ]]; then [[ "$FIXTURE_ANCESTRY" == yes ]]; exit; fi
+exit 99
+`,{mode:0o700});
+  fs.writeFileSync(path.join(tmp,'gh'),`#!/usr/bin/env bash
+set -eu
+if [[ "\${1-}" == run && "\${2-}" == list ]]; then printf '%s' "$FIXTURE_LIST"; exit 0; fi
+if [[ "\${1-}" == run && "\${2-}" == view && "\${3-}" == 11 ]]; then printf '%s' "$FIXTURE_VIEW"; exit 0; fi
+exit 99
+`,{mode:0o700});
+  const runGate=(overrides={})=>spawnSync('bash',['scripts/verify-release-github-ci.sh'],{
+    encoding:'utf8',env:{...process.env,PATH:tmp+path.delimiter+process.env.PATH,GITHUB_SHA:sha,
+      FIXTURE_HEAD:sha,FIXTURE_ANCESTRY:'yes',FIXTURE_LIST:JSON.stringify([base,later]),
+      FIXTURE_VIEW:JSON.stringify(verified),...overrides}
+  });
+  assert.equal(runGate().status,0,'valid exact main ancestry and CI fixture must pass full gate');
+  assert.notEqual(runGate({FIXTURE_HEAD:'b'.repeat(40)}).status,0,'checkout mismatch must fail');
+  assert.notEqual(runGate({FIXTURE_ANCESTRY:'no'}).status,0,'non-main commit must fail before release');
+  assert.notEqual(runGate({FIXTURE_LIST:JSON.stringify([base,{...later,status:'queued'}])}).status,0,'pending newest CI must fail');
+  assert.notEqual(runGate({FIXTURE_VIEW:JSON.stringify({...verified,status:'in_progress'})}).status,0,'run changed between list and view must fail');
+} finally { fs.rmSync(tmp,{recursive:true,force:true}); }
+console.log('PASS release shell integration with isolated git/GitHub CLI fixtures.');
