@@ -240,7 +240,7 @@ async function sendCard(item: any) {
       throw new Error('发送结果尚未确认')
     }
     if (!response.ok || !data.ok) throw new Error(data.message || '卡片发送失败')
-    if (!isCommittedSellerMessage(data.message)) {
+    if (!isCommittedSellerMessage(data.message, 'card', requestPayload)) {
       responseParsed = false
       throw new Error('发送结果尚未确认')
     }
@@ -432,7 +432,7 @@ async function send(content: string, complete: (success: boolean) => void = () =
       throw new Error('发送结果尚未确认')
     }
     if (!response.ok || !data.ok) throw new Error(data.message || '发送失败')
-    if (!isCommittedSellerMessage(data.message)) {
+    if (!isCommittedSellerMessage(data.message, 'text', requestPayload)) {
       responseParsed = false
       throw new Error('发送结果尚未确认')
     }
@@ -510,12 +510,15 @@ async function upload(file: File, done: () => void) {
       throw new Error('发送结果尚未确认')
     }
     if (!response.ok || !data.ok) throw new Error(data.message || '上传失败')
-    if (!isCommittedSellerMessage(data.message)) {
+    if (!isCommittedSellerMessage(data.message, 'media', { type, fileName: file.name, size: uploadFile.size })) {
       responseParsed = false
       throw new Error('发送结果尚未确认')
     }
     clearIdempotencyKey(id, 'media', { type, name: file.name, size: file.size, lastModified: file.lastModified }, requestId)
-    if (route.value.chatId === id && data.message) appendMessages([data.message], true, false)
+    if (route.value.chatId === id) {
+      if (error.value === '正在上传...') error.value = ''
+      appendMessages([data.message], true, false)
+    }
   } catch (e: any) {
     const blockedBeforeSend = !requestId && e?.code === 'IDEMPOTENCY_STORAGE_UNAVAILABLE'
     const uncertain = !blockedBeforeSend && isUncertainMessageRequest({ timedOut: operation.timedOut(), status: responseStatus, responseParsed, errorName: e?.name })
@@ -595,7 +598,7 @@ async function reconcilePendingSends(chatId: string | number, attempts = 1) {
           signal: AbortSignal.timeout(5000),
         })
         const data = await response.json().catch(() => ({}))
-        if (response.ok && data?.ok === true && data.status === 'committed' && isCommittedSellerMessage(data.message)) {
+        if (response.ok && data?.ok === true && data.status === 'committed' && isCommittedSellerMessage(data.message, record.action)) {
           const cleared = clearIdempotencyKeyByRequestId(id, record.action, record.requestId)
           // A delayed status response may refer to an older send while the seller is
           // already composing another reply. Only clear the exact committed text.
