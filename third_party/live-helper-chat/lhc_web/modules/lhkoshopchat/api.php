@@ -939,9 +939,19 @@ try {
             http_response_code(405);
             out(array('ok' => false, 'message' => '请求方法不支持'));
         }
-        $payload = json_decode((string)file_get_contents('php://input'), true);
-        if (!is_array($payload)) $payload = array();
-        $update = koshopPersistConversationFlag(ezcDbInstance::get(), (int)$c->id, $action, $payload);
+        $raw = file_get_contents('php://input', false, null, 0, 4097);
+        if (is_string($raw) && strlen($raw) > 4096) out(array('ok' => false, 'message' => '请求内容过大'), 413);
+        if (!is_string($raw)) out(array('ok' => false, 'message' => '无法读取请求内容'), 400);
+        $payload = trim($raw) === '' ? array() : json_decode($raw, true);
+        if (!is_array($payload) || (trim($raw) !== '' && substr(ltrim($raw), 0, 1) !== '{')) {
+            out(array('ok' => false, 'message' => '请求内容必须为有效的 JSON 对象'), 400);
+        }
+        if (array_key_exists('value', $payload)
+            && (!is_scalar($payload['value']) || $payload['value'] === '' || filter_var($payload['value'], FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE) === null)) {
+            out(array('ok' => false, 'message' => '标记值无效'), 400);
+        }
+        $update = koshopPersistAuthorizedConversationFlag(ezcDbInstance::get(), (int)$c->id, $action, $payload,
+            koshopSellerReplyAuthorizer($c, $operatorId));
         out(array('ok' => true, 'value' => $update['value']));
     }
 

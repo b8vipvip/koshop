@@ -45,3 +45,18 @@ function koshopPersistConversationFlag(PDO $db, $chatId, $action, $payload = arr
     }
     throw new RuntimeException('Conversation flag changed concurrently; retry');
 }
+
+/** Hold the fresh conversation authorization lock through the flag update. */
+function koshopPersistAuthorizedConversationFlag(PDO $db, $chatId, $action, $payload, callable $authorize) {
+    if ($db->inTransaction()) throw new RuntimeException('Conversation flag transaction state is invalid');
+    $db->beginTransaction();
+    try {
+        $authorize($db);
+        $result = koshopPersistConversationFlag($db, $chatId, $action, $payload);
+        $db->commit();
+        return $result;
+    } catch (Throwable $e) {
+        if ($db->inTransaction()) $db->rollBack();
+        throw $e;
+    }
+}
