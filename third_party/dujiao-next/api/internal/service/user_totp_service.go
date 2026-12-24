@@ -173,7 +173,7 @@ func (s *UserTOTPService) Enable(userID uint, tokenVersion uint64, code string) 
 }
 
 // Disable 关闭 2FA
-func (s *UserTOTPService) Disable(userID uint, code string, isRecoveryCode bool) error {
+func (s *UserTOTPService) Disable(userID uint, version uint64, code string, isRecoveryCode bool) error {
 	user, err := s.userRepo.GetByID(userID)
 	if err != nil {
 		return err
@@ -181,6 +181,7 @@ func (s *UserTOTPService) Disable(userID uint, code string, isRecoveryCode bool)
 	if user == nil {
 		return ErrNotFound
 	}
+	if user.TokenVersion != version || strings.ToLower(strings.TrimSpace(user.Status)) != constants.UserStatusActive { return ErrInvalidCredentials }
 	if user.TOTPEnabledAt == nil {
 		return ErrTOTPNotEnabled
 	}
@@ -197,15 +198,15 @@ func (s *UserTOTPService) Disable(userID uint, code string, isRecoveryCode bool)
 			return ErrTOTPCodeInvalid
 		}
 	}
-	if err := s.userRepo.ClearTOTP(userID); err != nil {
-		return err
-	}
+	changed,err:=s.userRepo.ClearTOTPIfCurrent(userID,version,*user.TOTPEnabledAt,user.TOTPSecret)
+	if err!=nil { return err }
+	if !changed { return ErrInvalidCredentials }
 	_ = cache.DelUserAuthState(context.Background(), userID)
 	return nil
 }
 
 // RegenerateRecoveryCodes 重新生成恢复码（必须当前 TOTP code）
-func (s *UserTOTPService) RegenerateRecoveryCodes(userID uint, code string) ([]string, error) {
+func (s *UserTOTPService) RegenerateRecoveryCodes(userID uint, version uint64, code string) ([]string, error) {
 	user, err := s.userRepo.GetByID(userID)
 	if err != nil {
 		return nil, err
@@ -213,6 +214,7 @@ func (s *UserTOTPService) RegenerateRecoveryCodes(userID uint, code string) ([]s
 	if user == nil {
 		return nil, ErrNotFound
 	}
+	if user.TokenVersion != version || strings.ToLower(strings.TrimSpace(user.Status)) != constants.UserStatusActive { return nil, ErrInvalidCredentials }
 	if user.TOTPEnabledAt == nil {
 		return nil, ErrTOTPNotEnabled
 	}

@@ -163,7 +163,7 @@ func (s *TOTPService) Enable(adminID uint, tokenVersion uint64, code string) (*E
 }
 
 // Disable 关闭 2FA：使用 TOTP code 或恢复码二次确认
-func (s *TOTPService) Disable(adminID uint, code string, isRecoveryCode bool) error {
+func (s *TOTPService) Disable(adminID uint, version uint64, code string, isRecoveryCode bool) error {
 	admin, err := s.adminRepo.GetByID(adminID)
 	if err != nil {
 		return err
@@ -171,6 +171,7 @@ func (s *TOTPService) Disable(adminID uint, code string, isRecoveryCode bool) er
 	if admin == nil {
 		return ErrNotFound
 	}
+	if admin.TokenVersion != version { return ErrInvalidCredentials }
 	if admin.TOTPEnabledAt == nil {
 		return ErrTOTPNotEnabled
 	}
@@ -187,16 +188,16 @@ func (s *TOTPService) Disable(adminID uint, code string, isRecoveryCode bool) er
 			return ErrTOTPCodeInvalid
 		}
 	}
-	if err := s.adminRepo.ClearTOTP(adminID); err != nil {
-		return err
-	}
+	changed,err:=s.adminRepo.ClearTOTPIfCurrent(adminID,version,*admin.TOTPEnabledAt,admin.TOTPSecret)
+	if err!=nil { return err }
+	if !changed { return ErrInvalidCredentials }
 	// 立即清除 Redis 鉴权快照，防止旧 TokenVersion 在 cache TTL 内继续放行旧 token
 	_ = cache.DelAdminAuthState(context.Background(), adminID)
 	return nil
 }
 
 // RegenerateRecoveryCodes 重新生成恢复码（必须当前 TOTP code，不允许用恢复码）
-func (s *TOTPService) RegenerateRecoveryCodes(adminID uint, code string) ([]string, error) {
+func (s *TOTPService) RegenerateRecoveryCodes(adminID uint, version uint64, code string) ([]string, error) {
 	admin, err := s.adminRepo.GetByID(adminID)
 	if err != nil {
 		return nil, err
@@ -204,6 +205,7 @@ func (s *TOTPService) RegenerateRecoveryCodes(adminID uint, code string) ([]stri
 	if admin == nil {
 		return nil, ErrNotFound
 	}
+	if admin.TokenVersion != version { return nil, ErrInvalidCredentials }
 	if admin.TOTPEnabledAt == nil {
 		return nil, ErrTOTPNotEnabled
 	}
