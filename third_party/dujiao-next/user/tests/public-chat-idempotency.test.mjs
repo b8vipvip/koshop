@@ -420,124 +420,96 @@ test('observed concurrent legacy numeric alias update refuses a new card allocat
   assert.equal(backing.getItem(alias),raw)
 })
 
-function fixtureLockManager() {
-  let tail=Promise.resolve()
-  const names=[]
-  return {names,request(name,options,callback){
-    names.push(name)
-    const job=tail.then(()=>{
-      if(options.signal?.aborted)throw Object.assign(Error('aborted'),{name:'AbortError'})
-      return callback()
-    })
-    tail=job.catch(()=>{})
-    return job
-  }}
-}
-
-test('shared browser lock allocates one durable request for competing tabs',async()=>{
-  const storage=memoryStorage(),lockManager=fixtureLockManager()
-  let allocated=0
-  const create=()=>`request-${++allocated}-000000000000`
-  const first=getPendingPublicChatRequestAtomic(storage,7,'card',{type:'product_card',productId:42},create,{lockManager})
-  const second=getPendingPublicChatRequestAtomic(storage,7,'card',{type:'product_card',productId:'42'},create,{lockManager})
-  const results=await Promise.all([first,second])
-  assert.equal(allocated,1)
-  assert.deepEqual(results[0],results[1])
-  assert.deepEqual(lockManager.names,['koshop_public_chat_send:7','koshop_public_chat_send:7'])
-})
-
-test('old account waiting for a browser lock does not allocate a request',async()=>{
-  const storage=memoryStorage(),lockManager=fixtureLockManager()
-  let release;const gate=new Promise(done=>release=done)
-  const held=lockManager.request('koshop_public_chat_send:7',{},()=>gate)
-  const controller=new AbortController()
-  let allocated=0
-  const pending=getPendingPublicChatRequestAtomic(storage,7,'text',{content:'old'},()=>{allocated++;return 'request-old-0000000000'},{lockManager,signal:controller.signal})
-  controller.abort();release();await held
-  await assert.rejects(pending,e=>e.name==='AbortError')
-  assert.equal(allocated,0)
-  assert.equal(storage.length,0)
-})
 
 function fixtureIndexedDb() {
   let tail=Promise.resolve(),transactions=0
-  return {get transactions(){return transactions},open(){
-    const opening={}
-    queueMicrotask(()=>{
-      opening.result={close(){},transaction(name,mode){
-        assert.equal(name,'mutex');assert.equal(mode,'readwrite')
-        transactions++
-        let aborted=false,release
-        const previous=tail
-        tail=new Promise(done=>release=done)
-        const tx={abort(){aborted=true;release();queueMicrotask(()=>tx.onabort?.())},objectStore(){
-          return {get(key){
-            assert.equal(key,'mutex')
-            const req={}
-            previous.then(()=>{
-              if(aborted)return
-              req.onsuccess?.()
-              if(!aborted){tx.oncomplete?.();release()}
-            })
-            return req
+  const data=new Map()
+  return {
+    get transactions(){return transactions},
+    hold(){
+      const previous=tail
+      let release;const done=new Promise(resolve=>release=resolve)
+      tail=previous.then(()=>done)
+      return release
+    },
+    open(){
+      const opening={}
+      queueMicrotask(()=>{
+        opening.result={close(){},transaction(name,mode){
+          assert.equal(name,'state');assert.equal(mode,'readwrite')
+          transactions++
+          let aborted=false,release,write
+          const previous=tail,done=new Promise(resolve=>release=resolve)
+          tail=previous.then(()=>done)
+          const tx={abort(){aborted=true;release();queueMicrotask(()=>tx.onabort?.())},objectStore(){
+            return {get(key){
+              const req={}
+              previous.then(()=>{
+                if(aborted)return
+                req.result=data.has(key)?structuredClone(data.get(key)):undefined
+                req.onsuccess?.()
+                if(!aborted){if(write)data.set(write.key,structuredClone(write.value));tx.oncomplete?.();release()}
+              })
+              return req
+            },put(value,key){write={value,key};return {}}}
           }}
+          return tx
         }}
-        return tx
-      }}
-      opening.onsuccess?.()
-    })
-    return opening
-  }}
+        opening.onsuccess?.()
+      })
+      return opening
+    }
+  }
 }
 
-test('IndexedDB readwrite mutex is the cross-tab fallback, not unchecked allocation',async()=>{
-  const storage=memoryStorage(),indexedDB=fixtureIndexedDb()
+test('authoritative IndexedDB transaction allocates a single token even with stale renderer localStorage',async()=>{
+  const a=memoryStorage(),b=memoryStorage(),indexedDB=fixtureIndexedDb()
   let allocated=0;const create=()=>`request-${++allocated}-000000000000`
-  const results=await Promise.all([1,2].map(()=>getPendingPublicChatRequestAtomic(storage,8,'text',{content:'same'},create,{indexedDB})))
-  assert.equal(indexedDB.transactions,2)
-  assert.equal(allocated,1)
+  const first=getPendingPublicChatRequestAtomic(a,7,'card',{type:'product_card',productId:42},create,{indexedDB})
+  const second=getPendingPublicChatRequestAtomic(b,7,'card',{type:'product_card',productId:'42'},create,{indexedDB})
+  const results=await Promise.all([first,second])
+  assert.equal(allocated,1);assert.equal(indexedDB.transactions,2)
   assert.deepEqual(results[0],results[1])
-  await assert.rejects(getPendingPublicChatRequestAtomic(storage,8,'text',{content:'different'},create,{}),e=>e.code==='IDEMPOTENCY_STORAGE_UNAVAILABLE')
-  assert.equal(allocated,1,'No safe cross-tab lock means no new request ID')
+  assert.equal(a.length,0);assert.equal(b.length,0,'Legacy shadows are not authoritative')
+  assert.deepEqual((await listPendingPublicChatRequestsAtomic(b,7,{indexedDB})).map(x=>x.requestId),[results[0].requestId])
 })
 
-test('allocation, acknowledgement removal and expiry pruning share one chat lock',async()=>{
- const storage=memoryStorage(),lockManager=fixtureLockManager()
- let allocated=0;const create=()=>`request-${++allocated}-000000000000`
- const first=await getPendingPublicChatRequestAtomic(storage,7,'text',{content:'same'},create,{lockManager})
+test('old account waiting for a transaction does not allocate a request',async()=>{
+  const storage=memoryStorage(),indexedDB=fixtureIndexedDb(),release=indexedDB.hold()
+  const controller=new AbortController()
+  let allocated=0
+  const pending=getPendingPublicChatRequestAtomic(storage,7,'text',{content:'old'},()=>{allocated++;return 'request-old-0000000000'},{indexedDB,signal:controller.signal})
+  controller.abort();release()
+  await assert.rejects(pending,e=>e.name==='AbortError')
+  assert.equal(allocated,0)
+  assert.deepEqual(await listPendingPublicChatRequestsAtomic(storage,7,{indexedDB}),[])
+})
+
+test('legacy pending record migrates once and late removal cannot delete a newer token',async()=>{
+ const storage=memoryStorage(),indexedDB=fixtureIndexedDb()
+ const legacy=getPendingPublicChatRequest(storage,7,'text',{content:'same'},()=> 'request-legacy-fixture')
+ let allocated=0;const create=()=>`request-new-${++allocated}-fixture`
+ const first=await getPendingPublicChatRequestAtomic(storage,7,'text',{content:'same'},create,{indexedDB})
+ assert.deepEqual(first,legacy);assert.equal(allocated,0)
  await Promise.all([
-   clearPendingPublicChatRequestAtomic(storage,7,first,{lockManager}),
-   getPendingPublicChatRequestAtomic(storage,7,'text',{content:'same'},create,{lockManager})
+   clearPendingPublicChatRequestAtomic(storage,7,first,{indexedDB}),
+   getPendingPublicChatRequestAtomic(storage,7,'text',{content:'same'},create,{indexedDB})
  ])
- assert.equal(allocated,2,'Intentional same-text send after verified clear allocates a new request')
- await clearPendingPublicChatRequestAtomic(storage,7,first,{lockManager})
- const records=await listPendingPublicChatRequestsAtomic(storage,7,{lockManager})
+ assert.equal(allocated,1,'Intentional same-text send after verified clear allocates a new request')
+ assert.ok(storage.getItem(legacy.key),'Legacy shadow stays read-only')
+ await clearPendingPublicChatRequestAtomic(storage,7,first,{indexedDB})
+ const records=await listPendingPublicChatRequestsAtomic(storage,7,{indexedDB})
  assert.equal(records.length,1,'Late old clear must not remove the new token')
  assert.notEqual(records[0].requestId,first.requestId)
- assert.ok(lockManager.names.every(name=>name==='koshop_public_chat_send:7'))
+ await assert.rejects(getPendingPublicChatRequestAtomic(storage,7,'text',{content:'different'},create,{}),e=>e.code==='IDEMPOTENCY_STORAGE_UNAVAILABLE')
+ assert.equal(allocated,1)
 })
-
-test('competing tab at last storage recheck cannot replace a freshly allocated token',async()=>{
-  const raw=memoryStorage(),lockManager=fixtureLockManager()
-  const legacy='koshop_public_chat_pending:7:text'
-  let reads=0,other,created=0
-  const create=()=>`request-tab-${++created}-fixture`
-  const storage={get length(){return raw.length},key:raw.key,setItem:raw.setItem,removeItem:raw.removeItem,getItem(key){
-    const value=raw.getItem(key)
-    if(key===legacy&&++reads===2)other=getPendingPublicChatRequestAtomic(raw,7,'text',{content:'fixture'},create,{lockManager})
-    return value
-  }}
-  const first=await getPendingPublicChatRequestAtomic(storage,7,'text',{content:'fixture'},create,{lockManager})
-  assert.ok(other,'The second tab attempted at the last pre-write recheck')
-  assert.deepEqual(await other,first)
-  assert.equal(created,1,'Only the shared lock owner can allocate')
-})
-test('read-only enumeration retains expired storage until shared-lock pruning',async()=>{
-  const storage=memoryStorage(),lockManager=fixtureLockManager()
-  const old=await getPendingPublicChatRequestAtomic(storage,7,'text',{content:'old'},()=> 'request-expired-fixture',{lockManager,now:()=>1})
+test('expiry pruning uses authoritative transaction and does not delete legacy shadow',async()=>{
+  const storage=memoryStorage(),indexedDB=fixtureIndexedDb()
+  const old=getPendingPublicChatRequest(storage,7,'text',{content:'old'},()=> 'request-expired-fixture',1)
+  assert.equal((await listPendingPublicChatRequestsAtomic(storage,7,{indexedDB,now:()=>2})).length,1)
   const expired=31*24*60*60*1000
-  assert.deepEqual(listPendingPublicChatRequests(storage,7,expired,false),[])
-  assert.ok(storage.getItem(old.key),'Read-only path cannot delete a key')
-  assert.deepEqual(await listPendingPublicChatRequestsAtomic(storage,7,{lockManager,now:()=>expired}),[])
-  assert.equal(storage.getItem(old.key),null)
+  assert.deepEqual(await listPendingPublicChatRequestsAtomic(storage,7,{indexedDB,now:()=>expired}),[])
+  assert.ok(storage.getItem(old.key),'Legacy shadow is never destructively pruned')
+  assert.deepEqual(await listPendingPublicChatRequestsAtomic(storage,7,{indexedDB,now:()=>2}),[],'Empty authoritative state cannot re-import legacy shadow')
 })
