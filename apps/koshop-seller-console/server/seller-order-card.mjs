@@ -46,3 +46,15 @@ export function buildVerifiedSellerOrderCard(payload,raw){
   const normalized=normalizeOrder({...raw,status:status.trim()})
   return buildVerifiedOrderCard({orderId:requested},{...normalized,id,orderNo:orderNo.trim(),productTitle,amount})
 }
+
+
+// Chat card pickers need only the verified card preview, not customer contact,
+// delivery credentials, internal order items, payments or operation logs.
+export function sellerOrderPickerItem(raw){
+  const id=sellerOrderLookupId(raw?.id)
+  if(!id)return null
+  const card=buildVerifiedSellerOrderCard({orderId:id},raw)
+  if(!card)return null
+  const {orderNo,productTitle,amount,statusText,createdAt}=card
+  return {id,orderNo,productTitle,amount,statusText,createdAt}
+}

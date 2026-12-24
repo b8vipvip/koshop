@@ -57,3 +57,15 @@ export function buildVerifiedSellerCatalogCard(payload, raw) {
   card.url=slug&&slug.length<=200&&slug!=='.'&&slug!=='..'&&!/[\\/\u0000-\u001f\u007f]/.test(slug)?'/products/'+encodeURIComponent(slug):''
   return card
 }
+
+
+// Only active, authoritative catalog cards appear in the conversation picker.
+// Do not return cost price, full SKU records or fulfillment configuration.
+export function sellerProductPickerItem(raw){
+  const id=sellerCatalogId(raw?.id)
+  if(!id)return null
+  const card=buildVerifiedSellerCatalogCard({productId:id},raw)
+  if(!card)return null
+  const {title,price,cover,url}=card
+  return {id,title,price,cover,url}
+}
