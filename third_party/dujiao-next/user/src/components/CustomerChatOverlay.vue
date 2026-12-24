@@ -390,20 +390,23 @@ const request = async (action: string, options: RequestInit = {}, expected?: any
     requestController.abort()
   }, timeoutMs)
 
-  if (s) {
-    url.searchParams.set('id', String(s.id))
-    url.searchParams.set('hash', s.hash)
-  }
+  const headers = new Headers(options.headers)
+  if (!(options.body instanceof FormData) && !headers.has('Content-Type')) headers.set('Content-Type','application/json')
+  if (auth.token && !headers.has('Authorization')) headers.set('Authorization',`Bearer ${auth.token}`)
+  // The chat session credential is separate from the account Authorization.
+  // Never include it in an access URL or forward it through a redirect.
+  url.searchParams.delete('hash')
+  if(s && operation!=='start'){
+    url.searchParams.set('id',String(s.id))
+    headers.set('X-Koshop-Chat-Session',s.hash)
+  }else headers.delete('X-Koshop-Chat-Session')
 
   try {
     const r = await fetch(url, {
       ...options,
+      ...(s && operation!=='start'?{redirect:'error'}:{}),
       signal: requestController.signal,
-      headers: {
-        ...(options.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
-        ...(auth.token ? { Authorization: `Bearer ${auth.token}` } : {}),
-        ...(options.headers || {})
-      }
+      headers
     })
     const data = await r.json().catch(() => null)
     if (!isCurrent()) throw new DOMException('身份已切换', 'AbortError')
