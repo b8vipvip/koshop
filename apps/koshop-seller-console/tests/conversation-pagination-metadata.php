@@ -59,6 +59,16 @@ $b=strpos($source, '$c = koshopSellerRequireCurrentReadChat($id,$operatorId);', 
 check($a!==false && $b!==false,'Could not find endpoint branch');
 $source=substr($source,$a,$b-$a);
 for($i=1;$i<=201;$i++) erLhcoreClassModelChat::$rows[]=(object)['id'=>$i,'time'=>$i,'last_msg_id'=>$i===71?9999:$i,'latestMessageTime'=>$i===71?999:$i,'status'=>$i<=70?2:1,'user_id'=>0,'dep_id'=>0];
+
+function loadPureLiveFixtureDb():void{
+    $db=new PDO('sqlite::memory:',null,null,[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]);
+    ezcDbInstance::$connection=$db;
+    $db->exec('CREATE TABLE lh_userdep(id INTEGER PRIMARY KEY,user_id INTEGER,dep_id INTEGER,ro INTEGER)');
+    $db->exec('CREATE TABLE lh_chat(id INTEGER PRIMARY KEY,user_id INTEGER,dep_id INTEGER,status INTEGER,last_msg_id INTEGER)');
+    $insert=$db->prepare('INSERT INTO lh_chat VALUES(?,?,?,?,?)');
+    foreach(erLhcoreClassModelChat::$rows as $row)$insert->execute([$row->id,$row->user_id,$row->dep_id,$row->status,$row->last_msg_id]);
+}
+loadPureLiveFixtureDb();
 $latest=runPage($source,1);
 check(($latest['items'][0]['id']??null)===71,'An older conversation with a new message must remain inside the latest-activity candidate window.');
 $closed=runPage($source,3,'closed');
@@ -95,6 +105,14 @@ check(runPage($source,500,'online',false,1)['items']===[],'Canonical bounded pag
 echo "PASS live inbox page validation and bounded offset before ORM.\n";
 
 
+
+function runLivePageDetailed(string $source,int $operatorId,array $params=[]):array{
+    $action='conversations';
+    $_GET=array_replace(['page'=>1,'pageSize'=>100,'filter'=>'online','poll'=>'1'],$params);
+    try{eval($source);}
+    catch(CapturedOutput $e){return json_decode($e->getMessage(),true,flags:JSON_THROW_ON_ERROR);}
+    throw new RuntimeException('No live page response');
+}
 function runScopedHistoryPage(string $source,int $operatorId,array $params=[]):array{
     $action='conversations';
     $_GET=array_replace(['history'=>'1','pageSize'=>50,'filter'=>'all'],$params);
@@ -179,6 +197,41 @@ function verifyScopedLiveWindow(PDO $db,string $source){
         erLhcoreClassModelChat::$afterQuery=null;$db->exec('UPDATE lh_chat SET dep_id=5 WHERE id=37');
     }
     echo "PASS actual scoped history before budget/ORM, cursor and current authority ($driver).\n";
+
+    // Native ORM rows and the role context can become stale after the SQL
+    // window is hydrated. This tests actual live response construction,
+    // not merely a standalone policy helper.
+    erLhcoreClassModelChat::$afterQuery=function()use($db){$db->exec('DELETE FROM lh_userdep WHERE user_id=2');};
+    try{
+        $live=runLivePageDetailed($source,2);
+        check($live['status']===403&&!isset($live['payload']['items'])&&!isset($live['payload']['pagination']),'Live inbox must not publish previews/counts after role scope is revoked during hydration');
+    }finally{
+        erLhcoreClassModelChat::$afterQuery=null;$db->exec('INSERT INTO lh_userdep VALUES(1,2,5,0)');
+        koshopLoadOperatorContext(2,true,true);
+    }
+    erLhcoreClassModelChat::$afterQuery=function()use($db){$db->exec('UPDATE lh_chat SET dep_id=9 WHERE id=37');};
+    try{
+        $live=runLivePageDetailed($source,2);
+        check($live['status']===403&&!isset($live['payload']['items'])&&!isset($live['payload']['pagination']),'Live inbox must not expose stale preview or counts after shop reassignment during hydration');
+    }finally{erLhcoreClassModelChat::$afterQuery=null;$db->exec('UPDATE lh_chat SET dep_id=5 WHERE id=37');}
+    erLhcoreClassModelUser::$fault=true;erLhcoreClassModelChat::$queries=0;
+    try{
+        $live=runLivePageDetailed($source,2);
+        check($live['status']===503&&!isset($live['payload']['items'])&&erLhcoreClassModelChat::$queries===0,'Current authority storage outage cannot become definite denial or use stale permissions');
+    }finally{erLhcoreClassModelUser::$fault=false;}
+    erLhcoreClassModelChat::$afterQuery=function(){erLhcoreClassModelUser::$fault=true;};
+    try{
+        $live=runLivePageDetailed($source,2);
+        check($live['status']===503&&!isset($live['payload']['items'])&&!isset($live['payload']['pagination']),'Live inbox current authority outage after hydration remains unavailable');
+    }finally{erLhcoreClassModelChat::$afterQuery=null;erLhcoreClassModelUser::$fault=false;koshopLoadOperatorContext(2,true,true);}
+    $live=runLivePageDetailed($source,2);
+    check($live['status']===200&&array_column($live['payload']['items'],'id')===range(37,8),'Verified current authority recovers authorized live window');
+    erLhcoreClassModelChat::$afterQuery=function()use($db){$db->exec('UPDATE lh_chat SET status=0 WHERE id=37');};
+    try{
+        $live=runLivePageDetailed($source,2);
+        check($live['status']===200&&in_array(37,array_column($live['payload']['items'],'id'),true),'Normal status changes within current read scope must not falsely revoke the live view');
+    }finally{erLhcoreClassModelChat::$afterQuery=null;$db->exec('UPDATE lh_chat SET status=1 WHERE id=37');}
+    echo "PASS live inbox post-hydration ownership/scope and temporary authority ($driver).\n";
     // Simulate a row reassigned between scoped SQL and ORM hydration.
     foreach(erLhcoreClassModelChat::$rows as $row)if($row->id===37)$row->dep_id=9;
     $r=runPage($source,1,'online',true,100,2);
@@ -194,6 +247,7 @@ erLhcoreClassModelChat::$rows=[
     (object)['id'=>901,'last_msg_id'=>901,'latestMessageTime'=>901,'status'=>1,'user_id'=>0,'dep_id'=>0,'lastMessage'=>str_repeat('汉',3000).'TAIL_NEEDLE'],
     (object)['id'=>900,'last_msg_id'=>900,'latestMessageTime'=>900,'status'=>1,'user_id'=>0,'dep_id'=>0,'lastMessage'=>'short fixture']
 ];
+loadPureLiveFixtureDb();
 $list=runPage($source,1,'online',false,500);
 check(strlen($list['items'][0]['lastMessage'])<=2048&&preg_match('//u',$list['items'][0]['lastMessage'])===1&&!empty($list['items'][0]['lastMessageTruncated']),
     'Expanded list must return a bounded UTF-8 preview instead of full message');

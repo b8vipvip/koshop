@@ -260,29 +260,42 @@ function koshopGetOperatorHistoryChatIds($operatorContext,$operatorId,$closed,$b
     return $ids;
 }
 
-/** Before returning previews, revalidate the bounded returned ID set against
+/** Before returning projections, revalidate a bounded selected ID set against
  * current shop ownership, including transfers after native row hydration. */
-function koshopOperatorHistoryIdsStillVisible($operatorContext,$operatorId,$closed,array $ids):bool{
+function koshopOperatorSelectedIdsStillVisible($operatorContext,$operatorId,$closed,array $ids,$limit):bool{
     if(!$ids)return true;
-    if(count($ids)>100)return false;
+    if(!in_array($limit,array(100,500),true)||count($ids)>$limit)return false;
+    $requested=array();
+    foreach($ids as $value){
+        $id=koshopOperatorNonNegativeId($value);
+        if(!$id||isset($requested[$id]))return false;
+        $requested[$id]=$id;
+    }
     $scope=koshopBuildOperatorChatScope($operatorContext,$operatorId);
     $where='('.$scope['where'].')';
     if($closed)$where.=' AND status = 2';
-    $where.=' AND id IN ('.implode(',',array_fill(0,count($ids),'?')).')';
+    $where.=' AND id IN ('.implode(',',array_fill(0,count($requested),'?')).')';
     $stmt=ezcDbInstance::get()->prepare('SELECT id FROM lh_chat WHERE '.$where);
-    if(!$stmt||$stmt->execute(array_merge($scope['params'],$ids))!==true)
-        throw new RuntimeException('Could not verify current history ownership');
+    if(!$stmt||$stmt->execute(array_merge($scope['params'],array_values($requested)))!==true)
+        throw new RuntimeException('Could not verify current conversation ownership');
     $rows=$stmt->fetchAll(PDO::FETCH_COLUMN);
     if(!is_array($rows)||($stmt->errorCode()!==null&&$stmt->errorCode()!=='00000'))
-        throw new RuntimeException('Could not fetch current history ownership');
+        throw new RuntimeException('Could not fetch current conversation ownership');
     $visible=array();
     foreach($rows as $row){
         $id=koshopOperatorNonNegativeId($row);
-        if(!$id||isset($visible[$id]))throw new RuntimeException('Invalid current history ownership');
+        if(!$id||isset($visible[$id]))throw new RuntimeException('Invalid current conversation ownership');
         $visible[$id]=true;
     }
-    foreach($ids as $id)if(!isset($visible[$id]))return false;
-    return count($visible)===count($ids);
+    foreach($requested as $id)if(!isset($visible[$id]))return false;
+    return count($visible)===count($requested);
+}
+function koshopOperatorHistoryIdsStillVisible($operatorContext,$operatorId,$closed,array $ids):bool{
+    return koshopOperatorSelectedIdsStillVisible($operatorContext,$operatorId,$closed,$ids,100);
+}
+function koshopOperatorLiveIdsStillVisible($operatorContext,$operatorId,array $ids):bool{
+    // A normal status change within the seller's scope is not revocation.
+    return koshopOperatorSelectedIdsStillVisible($operatorContext,$operatorId,false,$ids,500);
 }
 
 function koshopGetOperatorChatBatchPage($operatorId, $beforeId = null, $limit = 500) {
