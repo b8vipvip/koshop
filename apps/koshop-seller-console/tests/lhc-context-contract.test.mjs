@@ -15,7 +15,7 @@ function getContext(response){
   const fetchWithTimeout=async()=>response
   const get=new Function('lhc','fetchWithTimeout','fetch','lhcRequestTimeoutMs','mapUpstreamHttpStatus','safeUpstreamErrorMessage','readJsonWithTimeout','upstreamResponseMaxBytes',component+'\nreturn getChatContext')(
     lhc,fetchWithTimeout,()=>{throw new Error('No real network')},1000,mapUpstreamHttpStatus,safeUpstreamErrorMessage,readJsonWithTimeout,1024)
-  return get({koshopLhcOperatorId:1},'fixture')
+  return get({koshopLhcOperatorId:1},'7')
 }
 const response=(status,data)=>({ok:status>=200&&status<300,status,json:async()=>data})
 
@@ -23,16 +23,22 @@ test('LHC context preserves denied access and uses safe status messages',async()
   await assert.rejects(getContext(response(403,{ok:false,message:'private fixture upstream detail'})),e=>e.status===403&&e.message==='无权执行此操作')
 })
 test('LHC context rejects logical failure and missing or malformed context instead of empty success',async()=>{
-  for(const data of [{ok:false},{ok:true},{conversation:{}},{conversation:{context:'invalid'}}]){
+  for(const data of [{ok:false},{ok:true},{conversation:{}},{conversation:{id:7,context:'invalid'}}]){
     await assert.rejects(getContext(response(200,data)),e=>e.status===502)
   }
 })
 test('normal context including legitimate empty context remains readable',async()=>{
-  assert.deepEqual(await getContext(response(200,{ok:true,conversation:{context:{koshop_user_id:'fixture'}}})),{koshop_user_id:'fixture'})
-  assert.deepEqual(await getContext(response(200,{conversation:{context:[]}})),[])
-  assert.deepEqual(await getContext(response(200,{conversation:{context:{}}})),{})
+  assert.deepEqual(await getContext(response(200,{ok:true,conversation:{id:7,context:{koshop_user_id:'fixture'}}})),{koshop_user_id:'fixture'})
+  assert.deepEqual(await getContext(response(200,{ok:true,conversation:{id:7,context:[]}})),[])
+  assert.deepEqual(await getContext(response(200,{ok:true,conversation:{id:7,context:{}}})),{})
 })
 test('a stalled response body is not misclassified as malformed JSON',async()=>{
   const err=Object.assign(new Error('fixture timeout'),{name:'TimeoutError'})
   await assert.rejects(getContext({ok:true,status:200,json:async()=>{throw err}}),e=>e.status===504&&e.code==='UPSTREAM_TIMEOUT')
+})
+
+test('conversation context must confirm exact native ID and success before order scope is usable',async()=>{
+ for(const data of [{ok:true,conversation:{id:8,context:{koshop_user_id:'42'}}},{ok:true,conversation:{context:{}}},{conversation:{id:7,context:{}}},{ok:true,conversation:{id:'07',context:{}}}]){
+  await assert.rejects(getContext(response(200,data)),e=>e.status===502)
+ }
 })
