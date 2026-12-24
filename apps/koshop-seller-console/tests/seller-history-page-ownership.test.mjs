@@ -14,7 +14,7 @@ function fixture(){
  const appendMessages=incoming=>{messages.value=[...messages.value,...incoming];lastMessageId.value=messages.value.at(-1).id}
  const conversationLoader={load:()=>new Promise((resolve,reject)=>calls.push({resolve,reject}))}
  const api=new Function('route','readOnly','initialLoaded','lastMessageId','messages','hasOlder','loadingOlder','error','conversation','fetch','appendMessages','conversationLoader','window','document','scrollY','scrollTo','nextTick','clearTimeout','mergeMessages','latestMessageId','nearBottom','presentTail','validateSellerMessagePage',
-  'let readViewGeneration=0,pollController,olderController;'+script+';return {load,pollNewer,loadOlder,advanceView(){readViewGeneration++;pollController?.abort();olderController?.abort();pollController=undefined;olderController=undefined;loadingOlder.value=false}}')(
+  'let readViewGeneration=0,pollController,olderController,oldestFetchedMessageId=10;'+script+';return {load,pollNewer,loadOlder,setFetchedBoundary(id){oldestFetchedMessageId=id},advanceView(){readViewGeneration++;pollController?.abort();olderController?.abort();pollController=undefined;olderController=undefined;loadingOlder.value=false}}')(
   route,readOnly,initialLoaded,lastMessageId,messages,hasOlder,loadingOlder,error,conversation,fetch,appendMessages,conversationLoader,
   {setTimeout:()=>1},{documentElement:{scrollHeight:100}},0,()=>{},async()=>{},()=>{},(older,current)=>[...older,...current],m=>m.at(-1)?.id||0,()=>false,()=>{},validateSellerMessagePage)
  return {...api,route,readOnly,messages,hasOlder,lastMessageId,error,calls,conversation}
@@ -59,3 +59,29 @@ for(const method of ['load','pollNewer','loadOlder']){
  assert.equal(f.error.value,'new view status')
  })
 }
+
+
+test('older committed replay cannot skip unseen rows below the fetched backward page',async()=>{
+ const f=fixture();f.setFetchedBoundary(100);f.messages.value=[{id:20},{id:100}]
+ const first=f.loadOlder()
+ assert.match(f.calls[0].url,/before_id=100/)
+ const firstIds=Array.from({length:50},(_,i)=>({id:50+i}))
+ await resolve(f.calls[0],page('older',firstIds,{hasOlder:true}))
+ await first
+ const second=f.loadOlder()
+ assert.match(f.calls[1].url,/before_id=50/)
+ await resolve(f.calls[1],page('older',[{id:21},{id:22}]))
+ await second
+ assert.ok(f.messages.value.some(x=>x.id===99))
+ assert.ok(f.messages.value.some(x=>x.id===21))
+ assert.equal(f.hasOlder.value,false)
+})
+
+test('initial seller snapshot retains concurrent committed row but does not advance past fetched server boundary',async()=>{
+ const f=fixture(),pending=f.load(true)
+ f.messages.value=[{id:99}]
+ f.calls[0].resolve({conversation:{id:101},messages:[{id:10}],messagePagination:{hasOlder:false,nextBeforeId:10,nextAfterId:10}})
+ await pending
+ assert.deepEqual(f.messages.value.map(x=>x.id).sort((a,b)=>a-b),[10,99])
+ assert.equal(f.lastMessageId.value,10)
+})
