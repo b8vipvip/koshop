@@ -29,6 +29,7 @@ export function createLoginRateLimiter({
 
   let entries = {}
   let loaded = false
+  let loading = null
 
   const accountKey = username => `account:${digest(String(username || '').trim().toLowerCase())}`
   const ipKey = ip => `ip:${digest(String(ip || '').trim())}`
@@ -39,19 +40,23 @@ export function createLoginRateLimiter({
         delete entries[key]
       }
     }
-    const keys = Object.keys(entries)
-    if (keys.length > maxEntries) {
-      keys.sort((a, b) => Math.max(Number(entries[a]?.windowEndsAt || 0), Number(entries[a]?.blockedUntil || 0)) - Math.max(Number(entries[b]?.windowEndsAt || 0), Number(entries[b]?.blockedUntil || 0)))
-      for (const key of keys.slice(0, keys.length - maxEntries)) delete entries[key]
-    }
+    // Never evict a live account/IP counter to admit a new one. A full
+    // limiter may reject new entries until natural expiry; existing
+    // counters, including active blocks, remain authoritative.
   }
 
   async function load() {
-    const value = await store.read({})
-    entries = value && typeof value === 'object' && !Array.isArray(value) ? value : {}
-    prune(Math.floor(now() / 1000))
-    await store.write(entries)
-    loaded = true
+    if (loaded) return
+    if (!loading) {
+      loading = (async () => {
+        const value = await store.read({})
+        entries = value && typeof value === 'object' && !Array.isArray(value) ? value : {}
+        prune(Math.floor(now() / 1000))
+        await store.write(entries)
+        loaded = true
+      })().finally(() => { loading = null })
+    }
+    await loading
   }
 
   async function ensureLoaded() {
@@ -72,6 +77,16 @@ export function createLoginRateLimiter({
       }
     }
     if (retryAfter > 0) return { allowed: false, retryAfter }
+
+    const newKeys = keys.filter(key => !Object.hasOwn(entries, key)).length
+    if (newKeys && Object.keys(entries).length + newKeys > maxEntries) {
+      let nextExpiry = Number.POSITIVE_INFINITY
+      for (const entry of Object.values(entries)) {
+        const expiry = Math.max(Number(entry.windowEndsAt || 0), Number(entry.blockedUntil || 0))
+        if (expiry > nowSeconds) nextExpiry = Math.min(nextExpiry, expiry)
+      }
+      return { allowed: false, retryAfter: Math.max(1, Number.isFinite(nextExpiry) ? nextExpiry - nowSeconds : windowSeconds) }
+    }
 
     let blocked = false
     for (const key of keys) {

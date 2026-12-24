@@ -174,6 +174,7 @@ try {
     $unreachableDb = new class extends PDO {
         public function __construct() {}
         public function inTransaction(): bool { return false; }
+        public function getAttribute(int $attribute): mixed { return PDO::ATTR_DRIVER_NAME === $attribute ? 'sqlite' : null; }
         public function prepare(string $query, array $options = array()): PDOStatement|false {
             throw new PDOException('simulated unavailable manifest state');
         }
@@ -199,7 +200,7 @@ try {
     $blockedId = koshopRegisterMediaUpload($db, 44, 'unexpected-directory', $blockedFile, null, 1000, $dir);
     mkdir($dir . '/' . $blockedFile);
     mediaReconcileCheck(!koshopRecoverFailedMediaUpload($db, $dir, $blockedId), 'A non-file at the media path must defer request cleanup');
-    mediaReconcileCheck(koshopMediaUploadState($db, $blockedId) === 0, 'Blocked request cleanup preserves manifest');
+    mediaReconcileCheck(koshopMediaUploadState($db, $blockedId) === 2, 'Blocked request cleanup preserves its retryable cleanup claim');
     $blockedSweep = koshopCleanupStaleMediaUploads($db, $dir, 200000, 3600, 100);
     mediaReconcileCheck($blockedSweep['failed'] === 1 && $blockedSweep['removed_rows'] === 0, 'Cron must not consume the manifest of a non-file path');
     mediaReconcileCheck(koshopMediaUploadState($db, $blockedId) === 2 && is_dir($dir . '/' . $blockedFile), 'Blocked cron cleanup retains directory and claim');
@@ -271,4 +272,53 @@ try {
     @rmdir($dir);
     @rmdir($dir . '-wrong');
     @unlink($dir . '-outside');
+}
+
+
+// A deterministic state change after the pending SELECT models a successful
+// attachment arriving before a failed request tries to reclaim its files.
+class MediaClaimRaceDb extends PDO {
+    public bool $attachAfterRead=false;
+}
+class MediaClaimRaceStatement extends PDOStatement {
+    protected function __construct(private MediaClaimRaceDb $db) {}
+    public function fetch(int $mode=PDO::FETCH_DEFAULT,int $cursorOrientation=PDO::FETCH_ORI_NEXT,int $cursorOffset=0): mixed {
+        $row=parent::fetch($mode,$cursorOrientation,$cursorOffset);
+        if ($this->db->attachAfterRead && is_array($row) && (int)($row['state']??-1)===0
+            && str_starts_with($this->queryString,'SELECT upload_id, file_name, thumbnail_name, state')) {
+            $this->db->attachAfterRead=false;
+            koshopMarkMediaUploadAttached($this->db,$row['upload_id'],1001);
+        }
+        return $row;
+    }
+}
+function verifyMediaClaimRace(MediaClaimRaceDb $db): void {
+    $db->setAttribute(PDO::ATTR_STATEMENT_CLASS,[MediaClaimRaceStatement::class,[$db]]);
+    $driver=$db->getAttribute(PDO::ATTR_DRIVER_NAME);
+    $db->exec($driver==='mysql'
+        ? 'CREATE TEMPORARY TABLE lh_koshop_media_uploads (id INTEGER PRIMARY KEY AUTO_INCREMENT,upload_id VARCHAR(32) UNIQUE,chat_id INTEGER,request_id VARCHAR(128),file_name VARCHAR(80),thumbnail_name VARCHAR(80),state INTEGER,created_at INTEGER,updated_at INTEGER) ENGINE=InnoDB'
+        : 'CREATE TEMPORARY TABLE lh_koshop_media_uploads (id INTEGER PRIMARY KEY AUTOINCREMENT,upload_id TEXT UNIQUE,chat_id INTEGER,request_id TEXT,file_name TEXT,thumbnail_name TEXT,state INTEGER,created_at INTEGER,updated_at INTEGER)');
+    $dir=sys_get_temp_dir().'/koshop-media-claim-'.bin2hex(random_bytes(6));
+    if(!mkdir($dir,0700))throw new RuntimeException('Could not create media claim fixture');
+    try {
+        $file=str_repeat('a',40).'.jpg';
+        $uploadId=koshopRegisterMediaUpload($db,7,'fixture-commit-race',$file,null,1000,$dir);
+        file_put_contents($dir.'/'.$file,'committed fixture bytes');
+        $db->attachAfterRead=true;
+        mediaReconcileCheck(!koshopRecoverFailedMediaUpload($db,$dir,$uploadId),'Lost recovery claim must defer cleanup');
+        mediaReconcileCheck(koshopMediaUploadState($db,$uploadId)===1 && is_file($dir.'/'.$file) && file_get_contents($dir.'/'.$file)==='committed fixture bytes',
+            'Attachment committed after pending read must preserve both message media and manifest');
+        mediaReconcileCheck(koshopRecoverFailedMediaUpload($db,$dir,$uploadId),'Current attached state can resolve guard on retry');
+        mediaReconcileCheck(is_file($dir.'/'.$file),'Resolving attached state must not remove media');
+        echo 'PASS pending media claim protects committed attachment (' . $driver . ')' . PHP_EOL;
+    } finally {
+        foreach(glob($dir.'/{,.}*',GLOB_BRACE)?:[] as $path) if(is_file($path)||is_link($path))unlink($path);
+        rmdir($dir);
+    }
+}
+verifyMediaClaimRace(new MediaClaimRaceDb('sqlite::memory:',null,null,[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]));
+if(getenv('KOSHOP_TEST_BUYER_READ_MYSQL')==='1'){
+    verifyMediaClaimRace(new MediaClaimRaceDb('mysql:host=127.0.0.1;port=3306;dbname=koshop_bench;charset=utf8mb4','root','root',[
+        PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION,PDO::ATTR_EMULATE_PREPARES=>false
+    ]));
 }
