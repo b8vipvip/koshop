@@ -55,3 +55,31 @@ function koshopSortConversationItems($items) {
     });
     return $items;
 }
+
+/** Limit only the serialized inbox/history preview after search and paging.
+ * Full message detail and server-side search still use the original text.
+ * This prevents a 500-row expanded window from carrying hundreds of full
+ * legacy long messages into the bounded BFF response.
+ */
+function koshopBoundConversationPreviews($items) {
+    foreach ($items as &$item) {
+        $text=$item['lastMessage']??null;
+        if(!is_string($text)||strlen($text)<=2048)continue;
+        $prefix=substr($text,0,2045);
+        // A valid UTF-8 code point needs at most four bytes; never repeatedly
+        // rescan a corrupted legacy string or split a valid code point.
+        for($i=0;$i<4;$i++){
+            if(preg_match('//u',$prefix)===1)break;
+            $prefix=substr($prefix,0,-1);
+        }
+        if(preg_match('//u',$prefix)!==1){
+            $item['lastMessage']='消息预览不可用';
+            $item['lastMessageUnavailable']=true;
+        }else{
+            $item['lastMessage']=$prefix.'…';
+        }
+        $item['lastMessageTruncated']=true;
+    }
+    unset($item);
+    return $items;
+}
