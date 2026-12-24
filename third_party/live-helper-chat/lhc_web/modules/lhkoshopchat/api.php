@@ -16,7 +16,9 @@ if ($authError !== null) {
 }
 
 $action = isset($Params['user_parameters_unordered']['action']) ? $Params['user_parameters_unordered']['action'] : 'conversations';
-$id = isset($Params['user_parameters_unordered']['id']) ? (int)$Params['user_parameters_unordered']['id'] : 0;
+// List/health actions have no chat target. Every chat-bound action must
+// identify the exact positive ID before the ORM is reachable.
+$id = in_array($action,array('health','unread','conversations'),true)?0:koshopMessagePageInteger($Params['user_parameters_unordered']['id']??null);
 
 function koshopBeijingDate($timestamp, $format = 'm-d H:i') {
     $dt = new DateTime('@' . (int)$timestamp);
@@ -39,10 +41,24 @@ if ($action === 'health') {
     out(array('ok' => true, 'service' => 'koshopchat-api'));
 }
 
-function body() {
-    $raw = file_get_contents('php://input');
-    $data = json_decode($raw, true);
-    return is_array($data) ? $data : array();
+if ($id === null) out(array('ok'=>false,'message'=>'会话不存在'),404);
+
+function body($maxBytes=16777216) {
+    // Independent of the BFF's configurable JSON limit (up to 16 MiB).
+    $raw=file_get_contents('php://input',false,null,0,$maxBytes+1);
+    if (!is_string($raw)) out(array('ok'=>false,'message'=>'无法读取请求内容'),400);
+    if (strlen($raw)>$maxBytes) out(array('ok'=>false,'message'=>'请求内容过大'),413);
+    if (trim($raw)==='') return array();
+    $data=json_decode($raw,true,512,JSON_BIGINT_AS_STRING);
+    if (json_last_error()!==JSON_ERROR_NONE||!is_array($data)||ltrim($raw)[0]!=='{')
+        out(array('ok'=>false,'message'=>'请求内容必须为有效的 JSON 对象'),400);
+    // JSON_BIGINT_AS_STRING is for native database IDs, not client request
+    // tokens. Do not let an unquoted uint64 number become a valid token.
+    if (is_string($data['requestId']??null)&&preg_match('/^[0-9]{19,}$/D',$data['requestId'])===1) {
+        $original=json_decode($raw,true);
+        if (!is_string($original['requestId']??null)) out(array('ok'=>false,'message'=>'发送请求 ID 必须为字符串'),400);
+    }
+    return $data;
 }
 
 function koshopSafeProp($obj, $name, $default = '') {
@@ -275,11 +291,10 @@ class KoshopIdempotencyException extends RuntimeException {
 }
 
 function koshopRequireIdempotencyKey($value) {
-    $key = trim((string)$value);
-    if (!preg_match('/^[A-Za-z0-9][A-Za-z0-9._:-]{15,127}$/', $key)) {
+    if (!is_string($value)||!preg_match('/^[A-Za-z0-9][A-Za-z0-9._:-]{15,127}$/D', $value)) {
         throw new KoshopIdempotencyException(400, '发送请求缺少有效的幂等请求 ID，请刷新卖家工作台后重试。');
     }
-    return $key;
+    return $value;
 }
 
 
@@ -313,7 +328,7 @@ function koshopSellerLedgerLookupMessage(PDO $db,$messageId,$chatId) {
     return koshopSellerLedgerOwnsMessage($stmt->fetch(PDO::FETCH_ASSOC),$chatId);
 }
 function koshopGetSellerReplyStatus($chatId, $kind, $requestId, $operatorId = null) {
-    if (!in_array((string)$kind, array('text', 'media', 'card'), true)) {
+    if (!is_string($kind)||!in_array($kind, array('text', 'media', 'card'), true)) {
         throw new KoshopIdempotencyException(400, '发送类型无效。');
     }
     $requestId = koshopRequireIdempotencyKey($requestId);
@@ -338,7 +353,7 @@ function koshopGetSellerReplyStatus($chatId, $kind, $requestId, $operatorId = nu
             // Internal ledger fixtures only; the HTTP route always supplies
             // the mapped operator ID.
             $stmt = $db->prepare(
-                'SELECT i.message_id,i.response_json,m.chat_id AS message_chat_id,m.user_id AS message_user_id FROM lh_koshop_message_idempotency i ' .
+                'SELECT i.request_id AS match_request_id,i.message_id,i.response_json,m.chat_id AS message_chat_id,m.user_id AS message_user_id FROM lh_koshop_message_idempotency i ' .
                 'LEFT JOIN lh_msg m ON m.id=i.message_id WHERE i.chat_id = ? AND i.action = ? AND i.request_id = ? LIMIT 1'
             );
             $stmt->execute(array((int)$chatId, (string)$kind, (string)$requestId));
@@ -355,6 +370,10 @@ function koshopGetSellerReplyStatus($chatId, $kind, $requestId, $operatorId = nu
         throw $e;
     }
     if (!is_array($record)) return array('status' => 'not_found');
+    // Legacy case-insensitive collation can match another attempt. Authorize
+    // first, then reject the non-identical token instead of acknowledging it.
+    if (!is_string($record['match_request_id']??null)||!hash_equals($record['match_request_id'],$requestId))
+        throw new KoshopIdempotencyException(409,'请求 ID 与已保存的发送记录不完全匹配');
     if (!is_string($record['response_json']) || $record['response_json'] === '') {
         return array('status' => 'processing');
     }
@@ -456,6 +475,7 @@ function koshopSellerCommittedCardMatches($response,$intent) {
 }
 
 function koshopExecuteIdempotentSellerReply($chatId, $kind, $requestId, $payloadHash, callable $createResponse, ?callable $authorize = null, $cardIntent = null) {
+    $requestId=koshopRequireIdempotencyKey($requestId);
     $db = ezcDbInstance::get();
     $driver = $db->getAttribute(PDO::ATTR_DRIVER_NAME);
 
@@ -485,7 +505,7 @@ function koshopExecuteIdempotentSellerReply($chatId, $kind, $requestId, $payload
         $inserted = $insert->rowCount() === 1;
 
         $lock = $driver === 'mysql' ? ' FOR UPDATE' : '';
-        $select = $db->prepare('SELECT payload_hash, message_id, response_json FROM lh_koshop_message_idempotency WHERE chat_id = ? AND action = ? AND request_id = ?' . $lock);
+        $select = $db->prepare('SELECT request_id, payload_hash, message_id, response_json FROM lh_koshop_message_idempotency WHERE chat_id = ? AND action = ? AND request_id = ?' . $lock);
         $select->execute(array((int)$chatId, (string)$kind, (string)$requestId));
         $existing = $select->fetch(PDO::FETCH_ASSOC);
         if (!is_array($existing)) {
@@ -495,6 +515,8 @@ function koshopExecuteIdempotentSellerReply($chatId, $kind, $requestId, $payload
         // Revalidate even replays; no cached response or new message can be
         // returned using the stale conversation state from request entry.
         if ($authorize !== null) $authorize($db);
+        if (!is_string($existing['request_id']??null)||!hash_equals($existing['request_id'],$requestId))
+            throw new KoshopIdempotencyException(409,'请求 ID 与已保存的发送记录不完全匹配');
 
         $samePayload=hash_equals((string)$existing['payload_hash'], (string)$payloadHash);
         $matchCardIntent=$kind==='card'&&is_array($cardIntent);
@@ -866,8 +888,8 @@ try {
 
 
     if ($action === 'send-status' && $_SERVER['REQUEST_METHOD'] === 'GET') {
-        $kind = isset($_GET['kind']) ? (string)$_GET['kind'] : '';
-        $requestId = isset($_GET['requestId']) ? (string)$_GET['requestId'] : '';
+        $kind = $_GET['kind'] ?? '';
+        $requestId = $_GET['requestId'] ?? '';
         out(array_merge(array('ok' => true), koshopGetSellerReplyStatus($id, $kind, $requestId, $operatorId)));
     }
 
@@ -1013,11 +1035,10 @@ try {
     if ($action === 'messages' && $_SERVER['REQUEST_METHOD'] === 'POST') {
         $b = body();
         $requestId = koshopRequireIdempotencyKey($b['requestId'] ?? '');
-        $content = trim((string)($b['content'] ?? ''));
-
-        if ($content === '') {
-            throw new Exception('消息内容不能为空');
-        }
+        $contentValue=$b['content']??null;
+        if (!is_string($contentValue)||trim($contentValue)==='')
+            out(array('ok'=>false,'message'=>'消息内容必须为非空文本'),422);
+        $content=trim($contentValue);
 
         $sellerName = koshopOperatorDisplayName($operatorId);
         $sellerAvatar = trim((string)($b['sellerAvatar'] ?? ''));
