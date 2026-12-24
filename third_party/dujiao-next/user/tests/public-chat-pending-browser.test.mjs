@@ -101,6 +101,15 @@ test('actual Chromium tabs coordinate buyer pending allocation and clearing',{ti
        assert.equal(records[0].requestId,next.requestId,'Late acknowledgement cannot delete a newer token')
      }
    }
+   // Legacy localStorage is imported once. After authoritative clearing,
+   // a stale legacy renderer shadow must not resurrect the old token.
+   const legacy=await a.eval("pendingFixture.getPendingPublicChatRequest(localStorage,998,'text',{content:'legacy fixture'},()=>'legacy-browser-token-998')")
+   const imported=await a.eval("pendingFixture.getPendingPublicChatRequestAtomic(localStorage,998,'text',{content:'legacy fixture'},()=>'must-not-replace-legacy',{indexedDB})")
+   assert.deepEqual(imported,legacy)
+   await b.eval(`pendingFixture.clearPendingPublicChatRequestAtomic(localStorage,998,${JSON.stringify(imported)},{indexedDB})`)
+   const next=await b.eval("pendingFixture.getPendingPublicChatRequestAtomic(localStorage,998,'text',{content:'legacy fixture'},()=>'intentional-browser-token-998',{indexedDB})")
+   assert.notEqual(next.requestId,legacy.requestId)
+   assert.equal((await a.eval("pendingFixture.listPendingPublicChatRequestsAtomic(localStorage,998,{indexedDB})"))[0].requestId,next.requestId)
    // Keep a genuine readwrite transaction active in tab A while B waits.
    // Continuous get requests retain the store's exclusive transaction lock.
    await a.eval("(async()=>{const db=await new Promise((resolve,reject)=>{const open=indexedDB.open('koshop_public_chat_pending_v1',1);open.onsuccess=()=>resolve(open.result);open.onerror=reject});window.releaseFixture=false;return new Promise(start=>{const tx=db.transaction('state','readwrite'),store=tx.objectStore('state');tx.oncomplete=()=>db.close();let first=true;function pump(){const req=store.get('999');req.onsuccess=()=>{if(first){first=false;start(true)}if(!window.releaseFixture)pump()}}pump()})})()")
