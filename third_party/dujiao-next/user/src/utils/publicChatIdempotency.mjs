@@ -223,12 +223,16 @@ function pendingStateStorage(records) {
 }
 function importLegacyPending(storage,prefix){
   const records=new Map()
-  for(let i=0;i<storage.length;i++){
+  const count=storage.length
+  if(!Number.isSafeInteger(count)||count<0||typeof storage.key!=='function')
+    throw pendingStorageError('无法读取旧版发送凭证，不能安全开始新的发送。')
+  for(let i=0;i<count;i++){
     const key=storage.key(i)
     if(typeof key!=='string'||!key.startsWith(prefix))continue
     const value=storage.getItem(key)
     if(typeof value==='string')records.set(key,value)
   }
+  if(storage.length!==count)throw pendingStorageError('旧版发送凭证正在变化，请关闭旧页面后重试。')
   return records
 }
 function readPendingState(record,prefix,legacyStorage){
