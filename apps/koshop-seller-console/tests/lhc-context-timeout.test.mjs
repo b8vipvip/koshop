@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import http from 'node:http'
@@ -17,8 +18,9 @@ async function listen(server) {
 test('context distinguishes stalled body from invalid JSON', { timeout: 12000 }, async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'koshop-context-'))
   const sessionFile = path.join(dir, 'sessions.json')
+  const sessionId = randomUUID()
   await writeFile(sessionFile, JSON.stringify({
-    'fixture-session': {
+    [sessionId]: {
       username: 'fixture', dujiaoToken: 'fixture-only',
       createdAt: Math.floor(Date.now() / 1000), updatedAt: Math.floor(Date.now() / 1000),
       expiresAt: Math.floor(Date.now() / 1000) + 3600,
@@ -68,7 +70,7 @@ test('context distinguishes stalled body from invalid JSON', { timeout: 12000 },
     ])
     const url = id => 'http://127.0.0.1:'+bffPort+'/api/koshop-seller/messages/conversations/'+id+'/context'
     const get = id => fetch(url(id), {
-      headers: { cookie: 'koshop_seller_session=fixture-session' },
+      headers: { cookie: 'koshop_seller_session='+sessionId },
       signal: AbortSignal.timeout(5000),
     })
     const denied = await fetch(url(3), { signal: AbortSignal.timeout(5000) })
