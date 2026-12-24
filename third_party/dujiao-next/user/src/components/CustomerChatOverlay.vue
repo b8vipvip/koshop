@@ -332,7 +332,7 @@ const readSession = () => {
   }
 }
 const saveSession = () => {
-  if (accountIdentityPending()||!session.value) return
+  if (accountIdentityPending()||hasRejectedChatScope()||!session.value) return
   try { sessionStorageForIdentity().setItem(sessionStorageKey(), JSON.stringify(session.value)) } catch {}
 }
 const clearSession = () => {
@@ -355,6 +355,33 @@ function resetHistoryRequests(){
 }
 let identityController = new AbortController()
 let previousBodyOverflow = ''
+const chatIdentityMismatchText='当前登录身份与客服会话不匹配，请重新登录后重试。'
+let rejectedChatScope: {identity:string;id:number;hash:string}|null=null
+function hasRejectedChatScope(){
+  return Boolean(rejectedChatScope && rejectedChatScope.identity===identityKey.value
+    && rejectedChatScope.id===session.value?.id && rejectedChatScope.hash===session.value?.hash)
+}
+function rejectCurrentChatIdentity(){
+  const active=session.value
+  if(!active)return
+  rejectedChatScope={identity:identityKey.value,id:active.id,hash:active.hash}
+  // The server has expressly refused this verified account/chat pairing.
+  // Hide local details and abort obsolete reads, but keep durable session
+  // and pending tokens; an inconclusive send cannot be silently retried.
+  invalidateSendOperations()
+  resetHistoryRequests()
+  resetPicker()
+  stopPolling()
+  identityController.abort()
+  identityController=new AbortController()
+  context.value={}
+  messages.value=[]
+  messageCursor=0
+  olderMessageCursor=null
+  messagesLoaded=false
+  hasOlderMessages.value=false
+  status.value=chatIdentityMismatchText
+}
 
 // Capture before any asynchronous preparation. Request-level abort alone
 // cannot protect a send that starts after the account or chat has changed.
@@ -442,6 +469,7 @@ const request = async (action: string, options: RequestInit = {}, expected?: any
   const s = session.value
   const url = new URL(`${apiBase}/${action}`)
   const operation = action.split('?', 1)[0] ?? ''
+  if(hasRejectedChatScope()&&operation!=='context')throw Object.assign(new Error(chatIdentityMismatchText),{status:403,code:'CHAT_IDENTITY_MISMATCH'})
   const timeoutMs = operation === 'upload' ? 90000 : operation === 'send-status' ? 5000 : 15000
   const requestController = new AbortController()
   const abortOnIdentityChange = () => requestController.abort()
@@ -479,6 +507,7 @@ const request = async (action: string, options: RequestInit = {}, expected?: any
     if (timedOut) throw new DOMException('Request timed out','TimeoutError')
 
     const envelope = data && typeof data === 'object' && !Array.isArray(data)
+    if (r.status===403&&envelope&&data.code==='CHAT_IDENTITY_MISMATCH') rejectCurrentChatIdentity()
     if (!r.ok || !envelope || data.ok !== true) {
       const error: any = new Error(envelope && typeof data.message === 'string' && data.message
         ? data.message : (r.ok ? '客服接口返回异常' : '客服连接失败'))
@@ -516,6 +545,7 @@ function pendingStorage() {
 
 async function pendingRequest(kind: 'text' | 'card' | 'media', payload: unknown) {
   if(accountIdentityPending())throw new Error(awaitingAccountIdentity)
+  if(hasRejectedChatScope())throw new Error(chatIdentityMismatchText)
   if (!session.value) throw new Error('客服连接失败，请稍后重试')
   const chatId=session.value.id
   const isCurrent=captureChatOperation(true)
@@ -598,6 +628,7 @@ const tool = (x: string) => {
 }
 
 const upload = async (e: Event, type: string) => {
+  if(hasRejectedChatScope()){status.value=chatIdentityMismatchText;return}
   const el = e.target as HTMLInputElement
   const f = el.files?.[0]
   if (!f || !session.value || sendingUpload.value) return
@@ -665,7 +696,7 @@ const scroll = async () => {
 }
 
 const load = async () => {
-  if (!session.value || messageLoadOwner) return
+  if (hasRejectedChatScope()||!session.value || messageLoadOwner) return
   const owner=Symbol('history-load')
   const sameIdentity=captureChatOperation()
   const sameSession=captureChatOperation(true)
@@ -740,7 +771,7 @@ const isNearBottom = () => {
 }
 
 const loadOlderMessages = async () => {
-  if (!session.value || !hasOlderMessages.value || loadingOlderMessages.value || !messages.value.length) return
+  if (hasRejectedChatScope()||!session.value || !hasOlderMessages.value || loadingOlderMessages.value || !messages.value.length) return
   const beforeId=olderMessageCursor
   if (beforeId===null || !Number.isSafeInteger(beforeId) || beforeId<=0) return
   const owner=Symbol('older-history')
@@ -773,7 +804,7 @@ const stopPolling = () => {
 
 const startPolling = () => {
   stopPolling()
-  if (open.value && !document.hidden) timer.value = window.setInterval(() => void load(), 2500)
+  if (open.value && !document.hidden && session.value && !hasRejectedChatScope()&&!accountIdentityPending()) timer.value = window.setInterval(() => void load(), 2500)
 }
 
 const onVisibilityChange = () => {
@@ -832,7 +863,7 @@ const start = async () => {
 
     if (!isCurrent() || !session.value) return
     await loadContext()
-    if (!isCurrent()) return
+    if (!isCurrent() || hasRejectedChatScope()) return
     await load()
     if (!isCurrent()) return
     await reconcilePendingRequests()
@@ -870,6 +901,7 @@ const close = () => {
 
 const send = async (canRebuildSession: boolean | Event = true) => {
   if(accountIdentityPending()){status.value=awaitingAccountIdentity;return}
+  if(hasRejectedChatScope()){status.value=chatIdentityMismatchText;return}
   const content = draft.value.trim()
   if (!content || isComposing.value || sending.value) return
   if (!refreshUncertainTextNotice() || uncertainTextSessionNotice.value) {
@@ -986,7 +1018,20 @@ async function loadContext(){
   const isCurrent = captureChatOperation(true)
   try {
     const data = await request('context')
-    if (isCurrent()) context.value = data
+    if (!isCurrent()) return
+    const expectedBuyer=currentUserId()
+    const returnedBuyer=data?.buyer?.id
+    // Successful context can also prove a stale local profile disagrees
+    // with the authenticated account. Never continue into message history.
+    if(expectedBuyer&&returnedBuyer!==undefined&&returnedBuyer!==null&&returnedBuyer!==''&&String(returnedBuyer)!==expectedBuyer){
+      rejectCurrentChatIdentity()
+      return
+    }
+    if(hasRejectedChatScope()){
+      if(!expectedBuyer||String(returnedBuyer??'')!==expectedBuyer){status.value=chatIdentityMismatchText;return}
+      rejectedChatScope=null
+    }
+    context.value = data
   } catch {
     if (isCurrent()) context.value = {}
   }
@@ -1000,6 +1045,7 @@ function validateOrderPickerPage(data:any,page:number){
   return data
 }
 async function openPicker(kind:string){
+  if(hasRejectedChatScope()){status.value=chatIdentityMismatchText;return}
   if (!['products','orders'].includes(kind) || kind==='orders'&&!canOpenOrderPicker.value) return
   resetPicker()
   const generation=pickerGeneration
@@ -1042,6 +1088,7 @@ async function loadMoreOrderChoices(){
   }
 }
 async function sendCard(x:any){
+  if(hasRejectedChatScope()){status.value=chatIdentityMismatchText;return}
   if(sendingCard.value || !['products','orders'].includes(picker.value))return
   const pickerOwner=pickerGeneration
   const pickerKind=picker.value
@@ -1091,6 +1138,7 @@ const goShop = () => {
 }
 
 watch(identityKey, () => {
+  rejectedChatScope=null
   invalidateSendOperations()
   resetHistoryRequests()
   identityController.abort()

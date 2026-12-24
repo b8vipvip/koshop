@@ -98,6 +98,12 @@ function koshopPublicOrderUserId($variables, $identity) {
     return $verifiedId;
 }
 
+/** A verified account that cannot bind this conversation is not a guest. */
+function koshopPublicBoundBuyerMismatch($identity,$bound):bool {
+    $verified=koshopPublicCanonicalIdentity($identity['id']??null);
+    return $verified!==null&&$verified!==''&&($bound['id']??'')!==$verified;
+}
+
 /** Inspect both current variables and a legacy KoShop identifier if present. */
 function koshopPublicOrderRowIdentity($row) {
     $raw = $row['chat_variables'] ?? null;

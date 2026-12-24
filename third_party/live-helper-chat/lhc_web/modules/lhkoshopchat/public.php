@@ -162,10 +162,12 @@ if($action==='send-status'){
 if($action==='context'){
     enforcePublicLimit('order_lookup',60,300,$sessionRateKey,20,300);
     $identity=koshopVerifyBuyerIdentity();$bound=koshopPublicBindOrderIdentity(ezcDbInstance::get(),$c,$hash,$identity);
+    if(koshopPublicBoundBuyerMismatch($identity,$bound))pout(array('ok'=>false,'code'=>'CHAT_IDENTITY_MISMATCH','message'=>'当前登录身份与客服会话不匹配，请重新登录后重试。'),403);
     $v=$bound['variables'];$verifiedUserId=$bound['id'];
     $orders=$verifiedUserId!==''?publicOrders($v,$verifiedUserId):array();
     if($verifiedUserId!==''){
         $bound=koshopPublicBindOrderIdentity(ezcDbInstance::get(),$c,$hash,$identity,count($orders));
+        if(koshopPublicBoundBuyerMismatch($identity,$bound))pout(array('ok'=>false,'code'=>'CHAT_IDENTITY_MISMATCH','message'=>'当前登录身份与客服会话不匹配，请重新登录后重试。'),403);
         $v=$bound['variables'];$verifiedUserId=$bound['id'];
         if($verifiedUserId==='')$orders=array();
     }
@@ -196,6 +198,7 @@ if($action==='orders'){
         $page=(int)$rawPage;
     }
     $identity=koshopVerifyBuyerIdentity();$bound=koshopPublicBindOrderIdentity(ezcDbInstance::get(),$c,$hash,$identity);
+    if(koshopPublicBoundBuyerMismatch($identity,$bound))pout(array('ok'=>false,'code'=>'CHAT_IDENTITY_MISMATCH','message'=>'当前登录身份与客服会话不匹配，请重新登录后重试。'),403);
     if($bound['id']==='')pout(array('ok'=>false,'message'=>'登录后才能查看订单'),401);
     if($paged){
         $result=publicOrderPickerPage($bound['variables'],$bound['id'],$page);
@@ -205,6 +208,7 @@ if($action==='orders'){
     // A picker page is not a total-count snapshot and must not overwrite the
     // stored order summary with the length of a single filtered page.
     $current=koshopPublicBindOrderIdentity(ezcDbInstance::get(),$c,$hash,$identity,$paged?null:count($orders));
+    if(koshopPublicBoundBuyerMismatch($identity,$current))pout(array('ok'=>false,'code'=>'CHAT_IDENTITY_MISMATCH','message'=>'当前登录身份与客服会话不匹配，请重新登录后重试。'),403);
     if($current['id']==='')pout(array('ok'=>false,'message'=>'登录后才能查看订单'),401);
     $response=array('ok'=>true,'items'=>$orders);
     if($paged){$response['page']=$page;$response['nextPage']=$result['nextPage'];}
@@ -222,6 +226,7 @@ if($action==='send-card'){
     if(($b['koshopType']??'')==='order_card'){
         enforcePublicLimit('order_lookup',60,300,$sessionRateKey,20,300);
         $identity=koshopVerifyBuyerIdentity();$bound=koshopPublicBindOrderIdentity(ezcDbInstance::get(),$c,$hash,$identity);
+        if(koshopPublicBoundBuyerMismatch($identity,$bound))pout(array('ok'=>false,'code'=>'CHAT_IDENTITY_MISMATCH','message'=>'当前登录身份与客服会话不匹配，请重新登录后重试。'),403);
         $v=$bound['variables'];$verifiedUserId=$bound['id'];
         if($verifiedUserId==='')pout(array('ok'=>false,'message'=>'登录后才能发送订单卡片'),401);
         $replay=koshopPublicReplayCommittedCard(ezcDbInstance::get(),$id,$requestId,$cardIntent,koshopPublicReplyAuthorizer($c,$hash,$verifiedUserId));
