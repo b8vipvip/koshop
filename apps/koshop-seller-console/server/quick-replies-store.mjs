@@ -33,8 +33,8 @@ function normalizeImportedItems(input, { importing = false } = {}) {
   })
 }
 
-export function createQuickRepliesStore(file) {
-  const fileStore = createJsonFileStore(file, { fileMode: 0o600, directoryMode: 0o700 })
+export function createQuickRepliesStore(file, { io } = {}) {
+  const fileStore = createJsonFileStore(file, { fileMode: 0o600, directoryMode: 0o700, io })
   let mutationQueue = Promise.resolve()
   let initializationQueue = Promise.resolve()
 
@@ -65,11 +65,17 @@ export function createQuickRepliesStore(file) {
     return saved === null ? initializeIfMissing() : validateSaved(saved)
   }
 
-  function mutate(operation) {
+  function mutate(operation, authorize) {
     const task = mutationQueue.then(async () => {
+      // A queued operation may outlive the authorized browser session.
+      // Recheck after waiting for previous mutations and after the read.
+      authorize?.()
       const items = await readItems()
+      authorize?.()
       const result = operation(items)
-      await fileStore.write({ items })
+      // Recheck again immediately before the atomic replacement, after
+      // the asynchronous temporary-file write and fsync have completed.
+      await fileStore.write({ items }, { beforeCommit: authorize })
       return result
     })
     mutationQueue = task.catch(() => {})
@@ -84,40 +90,40 @@ export function createQuickRepliesStore(file) {
     return query ? items.filter(item => item.content.toLocaleLowerCase().includes(query)) : items
   }
 
-  function create(content) {
+  function create(content, authorize) {
     const item = { id: randomUUID(), content: normalizeContent(content) }
     return mutate(items => {
       if (items.length >= MAX_ITEMS) throw invalid(`最多允许 ${MAX_ITEMS} 条快捷短语`)
       items.push(item)
       return item
-    })
+    }, authorize)
   }
 
-  function update(id, content) {
+  function update(id, content, authorize) {
     const normalized = normalizeContent(content)
     return mutate(items => {
       const index = items.findIndex(item => item.id === id)
       if (index < 0) throw Object.assign(new Error('快捷短语不存在'), { status: 404 })
       items[index] = { id, content: normalized }
       return items[index]
-    })
+    }, authorize)
   }
 
-  function remove(id) {
+  function remove(id, authorize) {
     return mutate(items => {
       const index = items.findIndex(item => item.id === id)
       if (index < 0) throw Object.assign(new Error('快捷短语不存在'), { status: 404 })
       items.splice(index, 1)
       return true
-    })
+    }, authorize)
   }
 
-  function replace(input) {
+  function replace(input, authorize) {
     const normalized = normalizeImportedItems(input, { importing: true })
     return mutate(items => {
       items.splice(0, items.length, ...normalized)
       return items
-    })
+    }, authorize)
   }
 
   return { list, create, update, remove, replace }
