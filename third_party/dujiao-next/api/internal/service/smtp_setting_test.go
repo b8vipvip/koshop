@@ -119,3 +119,8 @@ func TestPatchSMTPSettingKeepsPasswordWhenEmpty(t *testing.T) {
 func ptrString(value string) *string {
 	return &value
 }
+
+func (m *mockSettingRepo) Mutate(key string,transform func(models.JSON)(models.JSON,error))(*models.Setting,error){
+    next,err:=transform(m.store[key]);if err!=nil{return nil,err}
+    return m.Upsert(key,next)
+}
