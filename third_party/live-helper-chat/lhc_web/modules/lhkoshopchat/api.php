@@ -894,22 +894,36 @@ try {
             : ($needsBroadScan
                 ? min(500, max(500, $page * $size))
                 : min(500, max(100, $page * $size)));
+        $operatorContext = koshopLoadOperatorContext($operatorId);
+        if ($operatorContext === null) out(array('ok'=>false,'message'=>'客服操作员不存在或已停用'),403);
+        // Exact global totals and the global candidate window are safe only
+        // when the operator can see the whole requested scope.
+        $canSeeWholeScope = $operatorContext['all_departments'] !== 0
+            && $operatorContext['allow_open_remote']
+            && ($filter !== 'closed' || $operatorContext['allow_open_closed']);
         $params = $scope + array('sort' => 'last_msg_id DESC', 'limit' => $candidateLimit);
-        $candidateChats = erLhcoreClassModelChat::getList($params);
-        $rawCandidateCount = count($candidateChats);
+        if ($canSeeWholeScope) {
+            $candidateChats = erLhcoreClassModelChat::getList($params);
+            $rawCandidateCount = count($candidateChats);
+        } else {
+            $selectedIds = koshopGetOperatorLiveChatIds($operatorContext,$operatorId,$filter==='closed',$candidateLimit);
+            $rawCandidateCount = count($selectedIds);
+            // Never submit an empty filterin (native ORM could interpret it
+            // as an unrestricted query). Recheck membership after hydration.
+            $candidateChats = array();
+            if ($selectedIds) {
+                $params['filterin'] = array('id'=>$selectedIds);
+                $params['limit'] = $rawCandidateCount;
+                $selected = array_fill_keys($selectedIds,true);
+                $candidateChats = array_values(array_filter(erLhcoreClassModelChat::getList($params),
+                    static fn($chat)=>isset($selected[koshopOperatorNonNegativeId($chat->id??null)])));
+            }
+        }
         $candidateChats = koshopFilterChatsForOperator($candidateChats, $operatorId);
         $items = koshopChatItems($candidateChats);
         $items = koshopSortConversationItems($items);
         $items = koshopFilterConversationItems($items, $tab, $filter, $keyword);
         $availableTotal = count($items);
-        // Exact global totals are safe only when this operator can see every
-        // chat in the requested scope. Restricted users receive only the count
-        // of authorized candidates in the bounded scan, never a global count.
-        $operatorContext = koshopLoadOperatorContext($operatorId);
-        $canSeeWholeScope = $operatorContext !== null
-            && $operatorContext['all_departments'] !== 0
-            && $operatorContext['allow_open_remote']
-            && ($filter !== 'closed' || $operatorContext['allow_open_closed']);
         $total = $canSeeWholeScope
             ? (int)erLhcoreClassModelChat::getCount($scope)
             : count($candidateChats);
