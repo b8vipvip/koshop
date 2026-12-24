@@ -59,8 +59,7 @@ func TestSMTPGreetingAndImplicitTLSHandshakeDeadline(t *testing.T) {
 func TestSMTPCommandDeadlinePersistsAfterGreeting(t *testing.T) {
 	conn,server:=net.Pipe()
 	defer server.Close()
-	go func(){_,_ = server.Write([]byte("220 synthetic SMTP
-"))}()
+	go func(){_,_ = server.Write([]byte("220 synthetic SMTP\r\n"))}()
 	client,err:=openBoundedSMTP(conn,"synthetic.example.invalid",false,time.Now().Add(150*time.Millisecond))
 	if err!=nil{t.Fatal(err)}
 	defer client.Close()
