@@ -66,14 +66,14 @@
               <p class="text-xs font-semibold uppercase tracking-[0.14em] theme-text-muted">{{ t('auth.common.captchaLabel') }}</p>
               <div class="mt-2">
                 <ImageCaptcha
-                  v-if="captchaProvider === 'image'"
+                  v-if="captchaProvider === 'image'" :key="'image-' + accountGeneration"
                   ref="imageCaptchaRef"
                   v-model="captchaPayload"
                   :disabled="submitting"
                   @config-stale="handleCaptchaConfigStale"
                 />
                 <TurnstileCaptcha
-                  v-else-if="captchaProvider === 'turnstile'"
+                  v-else-if="captchaProvider === 'turnstile'" :key="'turnstile-' + accountGeneration"
                   ref="turnstileRef"
                   v-model="turnstileToken"
                   :site-key="turnstileSiteKey"
@@ -106,16 +106,18 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { giftCardAPI, type CaptchaPayload, type GiftCardRedeemResult } from '../../api'
 import { useAppStore } from '../../stores/app'
+import { useUserAuthStore } from '../../stores/userAuth'
 import { pageAlertClass, type PageAlert } from '../../utils/alerts'
 import ImageCaptcha from '../../components/captcha/ImageCaptcha.vue'
 import TurnstileCaptcha from '../../components/captcha/TurnstileCaptcha.vue'
 
 const { t } = useI18n()
 const appStore = useAppStore()
+const userAuthStore = useUserAuthStore()
 
 const redeemForm = reactive({
   code: '',
@@ -128,6 +130,25 @@ const captchaPayload = ref<CaptchaPayload>({})
 const turnstileToken = ref('')
 const imageCaptchaRef = ref<InstanceType<typeof ImageCaptcha> | null>(null)
 const turnstileRef = ref<InstanceType<typeof TurnstileCaptcha> | null>(null)
+
+const accountGeneration = ref(0)
+let disposed = false
+let formGeneration = 0
+watch(() => redeemForm.code, () => { formGeneration++ }, { flush: 'sync' })
+const captureRedeemView = () => {
+  const generation = accountGeneration.value
+  const token = userAuthStore.token
+  return () => !disposed && !!token && token === userAuthStore.token
+    && token === localStorage.getItem('user_token') && generation === accountGeneration.value
+}
+const invalidateRedeemView = () => {
+  accountGeneration.value++
+  redeemForm.code = ''
+  panelAlert.value = null
+  lastRedeem.value = null
+  captchaPayload.value = {}
+  turnstileToken.value = ''
+}
 
 const captchaConfig = computed(() => appStore.config?.captcha || null)
 const captchaProvider = computed(() => String(captchaConfig.value?.provider || 'none'))
@@ -174,6 +195,8 @@ const resetCaptcha = () => {
 }
 
 const resetForm = () => {
+  if (!captureRedeemView()() || submitting.value) return
+  formGeneration++
   redeemForm.code = ''
   panelAlert.value = null
   lastRedeem.value = null
@@ -181,7 +204,14 @@ const resetForm = () => {
 }
 
 const handleCaptchaConfigStale = async () => {
+  const current = captureRedeemView()
+  if (!current()) return
+  const form = formGeneration
+  const previousPayload = JSON.stringify(captchaPayload.value)
+  const previousToken = turnstileToken.value
   await appStore.loadConfig(true)
+  if (!current() || form !== formGeneration || previousPayload !== JSON.stringify(captchaPayload.value)
+    || previousToken !== turnstileToken.value) return
   captchaPayload.value = {}
   turnstileToken.value = ''
 }
@@ -198,6 +228,8 @@ const ensureCaptchaPassed = () => {
 }
 
 const submitRedeem = async () => {
+  const current = captureRedeemView()
+  if (!current() || submitting.value) return
   panelAlert.value = null
   const code = String(redeemForm.code || '').trim().toUpperCase()
   if (!code) {
@@ -215,12 +247,17 @@ const submitRedeem = async () => {
     return
   }
 
+  const form = formGeneration
+  const challenge = getCaptchaPayload()
+  const challengeKey = JSON.stringify(challenge)
+  const sameChallenge = () => JSON.stringify(getCaptchaPayload()) === challengeKey
   submitting.value = true
   try {
     const response = await giftCardAPI.redeem({
       code,
-      captcha_payload: getCaptchaPayload(),
+      captcha_payload: challenge,
     })
+    if (!current()) return
     const payload = response.data.data || ({} as GiftCardRedeemResult)
     lastRedeem.value = payload
     panelAlert.value = {
@@ -230,24 +267,22 @@ const submitRedeem = async () => {
         currency: String(payload.gift_card?.currency || appStore.config?.currency || 'CNY'),
       }),
     }
-    redeemForm.code = ''
-    resetCaptcha()
+    if (form === formGeneration) redeemForm.code = ''
+    if (sameChallenge()) resetCaptcha()
   } catch (err: any) {
+    if (!current()) return
     panelAlert.value = {
       level: 'error',
       message: err?.message || t('personalCenter.giftCard.errors.redeemFailed'),
     }
-    if (captchaProvider.value === 'image') {
-      imageCaptchaRef.value?.refresh()
-    }
-    if (captchaProvider.value === 'turnstile') {
-      turnstileRef.value?.reset()
-      turnstileToken.value = ''
-    }
+    if (sameChallenge()) resetCaptcha()
   } finally {
     submitting.value = false
   }
 }
+
+watch(() => userAuthStore.token, invalidateRedeemView, { flush: 'sync' })
+onUnmounted(() => { disposed = true; invalidateRedeemView() })
 
 onMounted(() => {
   if (!appStore.config) {
