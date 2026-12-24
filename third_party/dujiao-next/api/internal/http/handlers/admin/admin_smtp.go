@@ -29,7 +29,7 @@ func (h *Handler) UpdateSMTPSettings(c *gin.Context) {
 		return
 	}
 
-	setting, err := h.SettingService.PatchSMTPSetting(h.Config.Email, req)
+	setting, err := h.SettingService.PatchSMTPSettingAndApply(h.Config.Email, req, h.EmailService)
 	if err != nil {
 		switch {
 		case errors.Is(err, service.ErrSMTPConfigInvalid):
@@ -38,11 +38,6 @@ func (h *Handler) UpdateSMTPSettings(c *gin.Context) {
 			shared.RespondError(c, response.CodeInternal, "error.settings_save_failed", err)
 		}
 		return
-	}
-
-	configForSend := service.SMTPSettingToConfig(setting)
-	if h.EmailService != nil {
-		h.EmailService.SetConfig(&configForSend)
 	}
 
 	response.Success(c, service.MaskSMTPSettingForAdmin(setting))
