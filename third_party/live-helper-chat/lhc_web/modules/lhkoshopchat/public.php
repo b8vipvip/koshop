@@ -124,19 +124,24 @@ if($action==='send-card'){
     $b=pbody(8192);
     $requestId=koshopPublicRequireIdempotencyKey($b['requestId']??'');
     unset($b['requestId']);
+    $cardIntent=koshopPublicCardIntent($b);
+    if($cardIntent===null)pout(array('ok'=>false,'message'=>'卡片编号或类型无效'),422);
     $verifiedOrderUserId='';
     if(($b['koshopType']??'')==='order_card'){
         enforcePublicLimit('order_lookup',60,300,$sessionRateKey,20,300);
         $identity=koshopVerifyBuyerIdentity();$bound=koshopPublicBindOrderIdentity(ezcDbInstance::get(),$c,$hash,$identity);
         $v=$bound['variables'];$verifiedUserId=$bound['id'];
         if($verifiedUserId==='')pout(array('ok'=>false,'message'=>'登录后才能发送订单卡片'),401);
+        $replay=koshopPublicReplayCommittedCard(ezcDbInstance::get(),$id,$requestId,$cardIntent,koshopPublicReplyAuthorizer($c,$hash,$verifiedUserId));
+        if($replay!==null)pout($replay);
         $orders=publicOrders($v,$verifiedUserId);$normalized=koshopNormalizePublicOrderCard($b,$orders);
         if($normalized===null)pout(array('ok'=>false,'message'=>'订单不属于当前买家或订单信息无效'),403);
         $b=$normalized;
         $verifiedOrderUserId=$verifiedUserId;
     }elseif(($b['koshopType']??'')==='product_card'){
-        $productId=ptext($b['productId']??'',64);
-        if($productId==='')pout(array('ok'=>false,'message'=>'商品编号无效'),422);
+        $productId=$cardIntent['id'];
+        $replay=koshopPublicReplayCommittedCard(ezcDbInstance::get(),$id,$requestId,$cardIntent,koshopPublicReplyAuthorizer($c,$hash));
+        if($replay!==null)pout($replay);
         $verifiedProduct=publicProductById($productId);
         if($verifiedProduct===null)pout(array('ok'=>false,'message'=>'商品不存在、已下架或商品信息无效'),404);
         $b=$verifiedProduct;
@@ -147,7 +152,7 @@ if($action==='send-card'){
     $response=koshopPublicIdempotencyExecute(ezcDbInstance::get(),$id,'card',$requestId,$payloadHash,function()use($c,$id,$b){
         $m=savePublicCard($c,$id,$b);
         return array('ok'=>true,'message'=>messageItem($m,$c));
-    },koshopPublicReplyAuthorizer($c,$hash,$verifiedOrderUserId));
+    },koshopPublicReplyAuthorizer($c,$hash,$verifiedOrderUserId),$cardIntent);
     invalidatePublicBuyerUnreadCache($response);
     pout($response);
 }

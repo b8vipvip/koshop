@@ -153,12 +153,68 @@ function koshopPublicReplyAuthorizer($chat, $sessionHash, $verifiedOrderUserId =
     };
 }
 
+
+/** A card retry is the same selected item, not the latest mutable title/price. */
+function koshopPublicCardIntent($payload) {
+    if (!is_array($payload)) return null;
+    $type=$payload['koshopType']??null;
+    if ($type!=='product_card'&&$type!=='order_card') return null;
+    $value=$payload[$type==='product_card'?'productId':'orderId']??null;
+    if (!is_string($value)&&!is_int($value)) return null;
+    $id=trim((string)$value);
+    if ($id===''||strlen($id)>64||preg_match('/[\x00-\x20\x7f]/',$id)!==0) return null;
+    return array('type'=>$type,'id'=>$id);
+}
+
+function koshopPublicCommittedCardMatches($response,$intent) {
+    $message=$response['message']??null;
+    return is_array($intent)&&is_array($message)&&($message['sender']??null)==='buyer'&&
+        ($message['type']??null)===($intent['type']??null)&&
+        koshopPublicCardIntent($message['card']??null)===$intent;
+}
+
+/**
+ * Recover a previously committed card without depending on the current
+ * authoritative product/order metadata. Use the same ledger -> chat lock
+ * order and authorizer as the normal send transaction; do not create rows.
+ */
+function koshopPublicReplayCommittedCard(PDO $db,$chatId,$requestId,$intent,callable $authorize) {
+    if ($db->inTransaction()) throw new KoshopPublicIdempotencyException(503,'消息发送事务状态异常，请稍后重试。');
+    $requestId=koshopPublicRequireIdempotencyKey($requestId);
+    $db->beginTransaction();
+    try {
+        $lock=$db->getAttribute(PDO::ATTR_DRIVER_NAME)==='mysql'?' FOR UPDATE':'';
+        $stmt=$db->prepare('SELECT message_id,response_json FROM lh_koshop_message_idempotency WHERE chat_id=? AND action=? AND request_id=?'.$lock);
+        $stmt->execute(array((int)$chatId,koshopPublicIdempotencyAction('card'),$requestId));
+        $existing=$stmt->fetch(PDO::FETCH_ASSOC);
+        if (!is_array($existing)) { $db->commit(); return null; }
+        $authorize($db);
+        if (!is_string($existing['response_json'])||$existing['response_json']==='') {
+            throw new KoshopPublicIdempotencyException(409,'相同发送请求仍在处理中，请稍后查询发送结果。');
+        }
+        $cached=koshopPublicLedgerStoredResponse($existing);
+        if ($cached===null||!koshopPublicLedgerLookupMessage($db,$existing['message_id'],$chatId)) {
+            throw new RuntimeException('Stored public message idempotency response is invalid');
+        }
+        if (!koshopPublicCommittedCardMatches($cached,$intent)) {
+            throw new KoshopPublicIdempotencyException(409,'该请求 ID 已用于不同内容，请重新发送当前内容。');
+        }
+        $cached['idempotentReplay']=true;
+        $db->commit();
+        return $cached;
+    } catch (Throwable $e) {
+        if ($db->inTransaction()) $db->rollBack();
+        if (koshopPublicIdempotencyMissingTable($e)) throw new KoshopPublicIdempotencyException(503,'消息发送保护尚未初始化，请先完成客服数据库升级。');
+        throw $e;
+    }
+}
+
 /**
  * Execute inside an existing transaction. The message row, conversation
  * activity, idempotency response and (for media) attached manifest commit
  * together. A replay returns the original response without calling the writer.
  */
-function koshopPublicIdempotencyExecuteInTransaction(PDO $db, $chatId, $kind, $requestId, $payloadHash, callable $createResponse, ?callable $authorize = null) {
+function koshopPublicIdempotencyExecuteInTransaction(PDO $db, $chatId, $kind, $requestId, $payloadHash, callable $createResponse, ?callable $authorize = null, $cardIntent = null) {
     if (!$db->inTransaction()) throw new KoshopPublicIdempotencyException(503, '消息发送事务状态异常，请稍后重试。');
     $action = koshopPublicIdempotencyAction($kind);
     $requestId = koshopPublicRequireIdempotencyKey($requestId);
@@ -181,9 +237,9 @@ function koshopPublicIdempotencyExecuteInTransaction(PDO $db, $chatId, $kind, $r
         $existing = $select->fetch(PDO::FETCH_ASSOC);
         if (!is_array($existing)) throw new RuntimeException('Could not read public message idempotency record');
         if ($authorize !== null) $authorize($db);
-        if (!hash_equals((string)$existing['payload_hash'], (string)$payloadHash)) {
-            throw new KoshopPublicIdempotencyException(409, '该请求 ID 已用于不同内容，请重新发送当前内容。');
-        }
+        $samePayload=hash_equals((string)$existing['payload_hash'], (string)$payloadHash);
+        $matchCardIntent=$kind==='card'&&is_array($cardIntent);
+        if (!$samePayload&&!$matchCardIntent) throw new KoshopPublicIdempotencyException(409, '该请求 ID 已用于不同内容，请重新发送当前内容。');
         if (!$inserted) {
             if (!is_string($existing['response_json']) || $existing['response_json'] === '') {
                 throw new KoshopPublicIdempotencyException(409, '相同发送请求仍在处理中，请稍后查询发送结果。');
@@ -192,11 +248,13 @@ function koshopPublicIdempotencyExecuteInTransaction(PDO $db, $chatId, $kind, $r
             if ($cached === null || !koshopPublicLedgerLookupMessage($db,$existing['message_id'],$chatId)) {
                 throw new RuntimeException('Stored public message idempotency response is invalid');
             }
+            if ($matchCardIntent&&!koshopPublicCommittedCardMatches($cached,$cardIntent)) throw new KoshopPublicIdempotencyException(409,'该请求 ID 已用于不同内容，请重新发送当前内容。');
             $cached['idempotentReplay'] = true;
             return $cached;
         }
 
         $response = $createResponse();
+        if ($matchCardIntent&&!koshopPublicCommittedCardMatches($response,$cardIntent)) throw new RuntimeException('Created card does not match the selected item');
         $messageId = koshopPublicLedgerResponseId($response);
         if ($messageId === null || !koshopPublicLedgerLookupMessage($db,$messageId,$chatId)) {
             throw new RuntimeException('Public message creation did not return a persisted message');
@@ -218,7 +276,7 @@ function koshopPublicIdempotencyExecuteInTransaction(PDO $db, $chatId, $kind, $r
     }
 }
 
-function koshopPublicIdempotencyExecute(PDO $db, $chatId, $kind, $requestId, $payloadHash, callable $createResponse, ?callable $authorize = null) {
+function koshopPublicIdempotencyExecute(PDO $db, $chatId, $kind, $requestId, $payloadHash, callable $createResponse, ?callable $authorize = null, $cardIntent = null) {
     if ($db->inTransaction()) throw new KoshopPublicIdempotencyException(503, '消息发送事务状态异常，请稍后重试。');
     if ($db->getAttribute(PDO::ATTR_DRIVER_NAME) === 'mysql') {
         try {
@@ -230,7 +288,7 @@ function koshopPublicIdempotencyExecute(PDO $db, $chatId, $kind, $requestId, $pa
     }
     $db->beginTransaction();
     try {
-        $response = koshopPublicIdempotencyExecuteInTransaction($db, $chatId, $kind, $requestId, $payloadHash, $createResponse, $authorize);
+        $response = koshopPublicIdempotencyExecuteInTransaction($db, $chatId, $kind, $requestId, $payloadHash, $createResponse, $authorize, $cardIntent);
         $db->commit();
         return $response;
     } catch (Throwable $e) {
