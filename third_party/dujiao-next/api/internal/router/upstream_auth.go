@@ -41,7 +41,7 @@ func UpstreamAPIAuthMiddleware(credRepo repository.ApiCredentialRepository) gin.
 
 		cred, err := credRepo.GetByApiKey(apiKey)
 		if err != nil {
-			logger.Errorw("upstream_auth_db_error", "error", err)
+			logger.Errorw("upstream_auth_db_error", "error_type", "credential_lookup")
 			c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{"ok": false, "error_code": "internal_error", "error_message": "internal error"})
 			return
 		}
@@ -77,16 +77,20 @@ func UpstreamAPIAuthMiddleware(credRepo repository.ApiCredentialRepository) gin.
 			return
 		}
 
-		// 更新最后使用时间（异步，不阻塞请求）
-		now := time.Now()
-		cred.LastUsedAt = &now
-		go func() {
-			if updateErr := credRepo.Update(cred); updateErr != nil {
-				logger.Warnw("upstream_auth_update_last_used_failed", "error", updateErr)
-			}
-		}()
+		// Recheck the exact active credential and owning user before handler
+        // entry; telemetry writes only last_used_at and never stale credentials.
+        current,err:=credRepo.RecordUseIfCurrent(cred,time.Now())
+        if err!=nil{
+            logger.Errorw("upstream_auth_authority_failed","error_type","credential_state")
+            c.AbortWithStatusJSON(http.StatusInternalServerError,gin.H{"ok":false,"error_code":"internal_error","error_message":"internal error"})
+            return
+        }
+        if !current{
+            c.AbortWithStatusJSON(http.StatusForbidden,gin.H{"ok":false,"error_code":"invalid_api_key","error_message":"api key is invalid or disabled"})
+            return
+        }
 
-		// 将凭证信息存入 context
+        // 将凭证信息存入 context
 		c.Set(upstreamUserIDKey, cred.UserID)
 		c.Set(upstreamCredentialIDKey, cred.ID)
 		c.Set("upstream_api_key", cred.ApiKey)
