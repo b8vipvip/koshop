@@ -107,6 +107,7 @@ var (
 	ErrPaymentInvalid                      = errors.New("payment invalid")
 	ErrPaymentNotFound                     = errors.New("payment not found")
 	ErrPaymentCreateFailed                 = errors.New("payment create failed")
+	ErrPaymentInProgress = errors.New("payment attempt unresolved; reconcile before retrying")
 	ErrPaymentUpdateFailed                 = errors.New("payment update failed")
 	ErrPaymentStatusInvalid                = errors.New("payment status invalid")
 	ErrPaymentAmountMismatch               = errors.New("payment amount mismatch")
