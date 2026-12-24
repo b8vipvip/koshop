@@ -63,7 +63,7 @@ func TestUserTOTPSetupAndEnableFlow(t *testing.T) {
 		t.Fatalf("generate code: %v", err)
 	}
 
-	enableRes, err := svc.Enable(user.ID, code)
+	enableRes, err := svc.Enable(user.ID, currentUserChallengeVersion(t, repo, user.ID), code)
 	if err != nil {
 		t.Fatalf("enable: %v", err)
 	}
@@ -83,7 +83,7 @@ func TestUserTOTPEnableBumpsTokenVersion(t *testing.T) {
 
 	setupRes, _ := svc.Setup(user.ID)
 	code, _ := totp.GenerateCode(setupRes.Secret, time.Now())
-	if _, err := svc.Enable(user.ID, code); err != nil {
+	if _, err := svc.Enable(user.ID, currentUserChallengeVersion(t, repo, user.ID), code); err != nil {
 		t.Fatalf("enable: %v", err)
 	}
 
@@ -102,7 +102,7 @@ func TestUserTOTPEnableRejectsBadCode(t *testing.T) {
 	if _, err := svc.Setup(user.ID); err != nil {
 		t.Fatalf("setup: %v", err)
 	}
-	if _, err := svc.Enable(user.ID, "000000"); err != ErrTOTPCodeInvalid {
+	if _, err := svc.Enable(user.ID, currentUserChallengeVersion(t, repo, user.ID), "000000"); err != ErrTOTPCodeInvalid {
 		t.Fatalf("expected ErrTOTPCodeInvalid, got %v", err)
 	}
 }
@@ -117,7 +117,7 @@ func TestUserTOTPEnableExpiredPending(t *testing.T) {
 	if err := db.Model(&models.User{}).Where("id = ?", user.ID).Update("totp_pending_expires_at", past).Error; err != nil {
 		t.Fatalf("force expire: %v", err)
 	}
-	if _, err := svc.Enable(user.ID, "123456"); err != ErrTOTPPendingExpired {
+	if _, err := svc.Enable(user.ID, currentUserChallengeVersion(t, repo, user.ID), "123456"); err != ErrTOTPPendingExpired {
 		t.Fatalf("expected pending expired, got %v", err)
 	}
 }
@@ -127,10 +127,10 @@ func TestUserTOTPEnableRejectedWhenAlreadyEnabled(t *testing.T) {
 	user := createUserTOTPTestUser(t, repo, "dup@example.com")
 	setupRes, _ := svc.Setup(user.ID)
 	code, _ := totp.GenerateCode(setupRes.Secret, time.Now())
-	if _, err := svc.Enable(user.ID, code); err != nil {
+	if _, err := svc.Enable(user.ID, currentUserChallengeVersion(t, repo, user.ID), code); err != nil {
 		t.Fatalf("first enable: %v", err)
 	}
-	if _, err := svc.Enable(user.ID, code); err != ErrTOTPAlreadyEnabled {
+	if _, err := svc.Enable(user.ID, currentUserChallengeVersion(t, repo, user.ID), code); err != ErrTOTPAlreadyEnabled {
 		t.Fatalf("expected already enabled, got %v", err)
 	}
 	// Setup 也应被拒
@@ -144,7 +144,7 @@ func TestUserTOTPVerifyChallengeCode(t *testing.T) {
 	user := createUserTOTPTestUser(t, repo, "dave@example.com")
 	setupRes, _ := svc.Setup(user.ID)
 	code, _ := totp.GenerateCode(setupRes.Secret, time.Now())
-	if _, err := svc.Enable(user.ID, code); err != nil {
+	if _, err := svc.Enable(user.ID, currentUserChallengeVersion(t, repo, user.ID), code); err != nil {
 		t.Fatalf("enable: %v", err)
 	}
 	good, _ := totp.GenerateCode(setupRes.Secret, time.Now())
@@ -172,7 +172,7 @@ func TestUserTOTPRecoveryCodeOneShot(t *testing.T) {
 	user := createUserTOTPTestUser(t, repo, "eve@example.com")
 	setupRes, _ := svc.Setup(user.ID)
 	code, _ := totp.GenerateCode(setupRes.Secret, time.Now())
-	enableRes, err := svc.Enable(user.ID, code)
+	enableRes, err := svc.Enable(user.ID, currentUserChallengeVersion(t, repo, user.ID), code)
 	if err != nil {
 		t.Fatalf("enable: %v", err)
 	}
@@ -198,7 +198,7 @@ func TestUserTOTPRecoveryCodeRejectsBogus(t *testing.T) {
 	user := createUserTOTPTestUser(t, repo, "evil@example.com")
 	setupRes, _ := svc.Setup(user.ID)
 	code, _ := totp.GenerateCode(setupRes.Secret, time.Now())
-	if _, err := svc.Enable(user.ID, code); err != nil {
+	if _, err := svc.Enable(user.ID, currentUserChallengeVersion(t, repo, user.ID), code); err != nil {
 		t.Fatalf("enable: %v", err)
 	}
 	if err := svc.VerifyChallengeRecoveryCode(user.ID, currentUserChallengeVersion(t, repo, user.ID), "0000-0000"); err != ErrTOTPRecoveryInvalid {
@@ -214,7 +214,7 @@ func TestUserTOTPRegenerateRecoveryCodes(t *testing.T) {
 	user := createUserTOTPTestUser(t, repo, "frank@example.com")
 	setupRes, _ := svc.Setup(user.ID)
 	code, _ := totp.GenerateCode(setupRes.Secret, time.Now())
-	first, err := svc.Enable(user.ID, code)
+	first, err := svc.Enable(user.ID, currentUserChallengeVersion(t, repo, user.ID), code)
 	if err != nil {
 		t.Fatalf("enable: %v", err)
 	}
@@ -245,7 +245,7 @@ func TestUserTOTPDisableWithCode(t *testing.T) {
 	user := createUserTOTPTestUser(t, repo, "grace@example.com")
 	setupRes, _ := svc.Setup(user.ID)
 	code, _ := totp.GenerateCode(setupRes.Secret, time.Now())
-	if _, err := svc.Enable(user.ID, code); err != nil {
+	if _, err := svc.Enable(user.ID, currentUserChallengeVersion(t, repo, user.ID), code); err != nil {
 		t.Fatalf("enable: %v", err)
 	}
 	good, _ := totp.GenerateCode(setupRes.Secret, time.Now())
@@ -271,7 +271,7 @@ func TestUserTOTPDisableWithRecoveryCode(t *testing.T) {
 	user := createUserTOTPTestUser(t, repo, "henry@example.com")
 	setupRes, _ := svc.Setup(user.ID)
 	code, _ := totp.GenerateCode(setupRes.Secret, time.Now())
-	enableRes, _ := svc.Enable(user.ID, code)
+	enableRes, _ := svc.Enable(user.ID, currentUserChallengeVersion(t, repo, user.ID), code)
 	if err := svc.Disable(user.ID, enableRes.RecoveryCodes[0], true); err != nil {
 		t.Fatalf("disable with recovery: %v", err)
 	}
@@ -301,7 +301,7 @@ func TestUserTOTPAdminResetClearsAndBumpsTokenVersion(t *testing.T) {
 	user := createUserTOTPTestUser(t, repo, "reset@example.com")
 	setupRes, _ := svc.Setup(user.ID)
 	code, _ := totp.GenerateCode(setupRes.Secret, time.Now())
-	if _, err := svc.Enable(user.ID, code); err != nil {
+	if _, err := svc.Enable(user.ID, currentUserChallengeVersion(t, repo, user.ID), code); err != nil {
 		t.Fatalf("enable: %v", err)
 	}
 	enabledSnap, _ := repo.GetByID(user.ID)

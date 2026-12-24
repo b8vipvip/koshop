@@ -385,18 +385,13 @@ func (s *UserAuthService) ParseUserChallengeToken(tokenString string) (*UserChal
 }
 
 // CompleteLoginAfter2FA 用户 2FA 验证通过后完成登录：发正式 JWT、更新 last_login
-func (s *UserAuthService) CompleteLoginAfter2FA(userID uint, rememberMe bool) (*UserLoginResult, error) {
-	// Authenticated enable-2FA flow rotates the access token after enrollment.
-	return s.completeLoginAfter2FA(userID, rememberMe, nil)
-}
-
 // CompleteChallengeLogin refuses to upgrade a retired first-factor snapshot to
 // a newer token version, including when revocation raced with verification.
 func (s *UserAuthService) CompleteChallengeLogin(userID uint, tokenVersion uint64, rememberMe bool) (*UserLoginResult, error) {
-	return s.completeLoginAfter2FA(userID, rememberMe, &tokenVersion)
+	return s.completeLoginAfter2FA(userID, rememberMe, tokenVersion)
 }
 
-func (s *UserAuthService) completeLoginAfter2FA(userID uint, rememberMe bool, expectedVersion *uint64) (*UserLoginResult, error) {
+func (s *UserAuthService) completeLoginAfter2FA(userID uint, rememberMe bool, expectedVersion uint64) (*UserLoginResult, error) {
 	user, err := s.userRepo.GetByID(userID)
 	if err != nil {
 		return nil, err
@@ -404,7 +399,7 @@ func (s *UserAuthService) completeLoginAfter2FA(userID uint, rememberMe bool, ex
 	if user == nil {
 		return nil, ErrNotFound
 	}
-	if strings.ToLower(user.Status) != constants.UserStatusActive || user.TOTPEnabledAt == nil || (expectedVersion != nil && user.TokenVersion != *expectedVersion) {
+	if strings.ToLower(user.Status) != constants.UserStatusActive || user.TOTPEnabledAt == nil || user.TokenVersion != expectedVersion {
 		return nil, ErrInvalidCredentials
 	}
 	expireHours := resolveUserJWTExpireHours(s.cfg.UserJWT)
