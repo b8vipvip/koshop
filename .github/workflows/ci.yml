@@ -338,6 +338,19 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: koshop_ci_ephemeral
+          POSTGRES_USER: koshop_ci
+          POSTGRES_PASSWORD: koshop_ci_synthetic_only
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U koshop_ci -d koshop_ci_ephemeral"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
       redis:
         image: redis:7-alpine
         ports:
@@ -370,6 +383,12 @@ jobs:
         env:
           KOSHOP_TEST_REDIS_ADDR: 127.0.0.1:${{ job.services.redis.ports[6379] }}
         run: go test -count=1 -v -run '^Test(UserJWTMiddlewareRejectsObsoleteActiveCacheAfterDisable|AdminJWTMiddlewareDoesNotRestoreObsoleteSuperPermission)$' ./internal/router
+
+      - name: Verify serializable database invariants against isolated PostgreSQL
+        working-directory: third_party/dujiao-next/api
+        env:
+          KOSHOP_TEST_POSTGRES_DSN: postgres://koshop_ci:koshop_ci_synthetic_only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/koshop_ci_ephemeral?sslmode=disable
+        run: go test -count=1 -v -run '^TestCI(PostgresReserveSendSingleWinner|PostgresMemberRankSingleWinner|PostgresAdminDeleteKeepsAccount)$' ./internal/repository
 
       - name: Run API tests
         working-directory: third_party/dujiao-next/api
