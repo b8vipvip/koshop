@@ -74,6 +74,40 @@ export function normalizePagination(raw={},fallback={}){
   }
 }
 
+// Native Go PageResponse has data: [] and pagination beside it. Preserve
+// that outer metadata; only use nested legacy metadata when it is absent.
+export function normalizeVerifiedSellerPage(raw,itemCount){
+  const data=unwrap(raw)
+  const object=x=>Boolean(x&&typeof x==='object'&&!Array.isArray(x))
+  const own=(x,key)=>object(x)&&Object.hasOwn(x,key)
+  const p=own(raw,'pagination')?raw.pagination:own(raw,'meta')?raw.meta
+    :own(data,'pagination')?data.pagination:own(data,'meta')?data.meta
+    :own(raw,'total')||own(raw,'total_count')||own(raw,'totalCount')?raw:data
+  const invalid=()=>Object.assign(Error('Dujiao Admin 分页响应格式异常，请稍后重试'),{status:502})
+  if(!object(p))throw invalid()
+  const get=(...keys)=>{for(const key of keys)if(Object.hasOwn(p,key))return p[key]}
+  const integer=(value,min)=>{
+    if(typeof value!=='number'&&!(typeof value==='string'&&/^\d+$/.test(value)))throw invalid()
+    const n=Number(value)
+    if(!Number.isSafeInteger(n)||n<min)throw invalid()
+    return n
+  }
+  const page=integer(get('page','current_page','currentPage'),1)
+  const pageSize=integer(get('page_size','pageSize','per_page','perPage'),1)
+  const total=integer(get('total','total_count','totalCount'),0)
+  if(!Number.isSafeInteger(itemCount)||itemCount<0||itemCount>pageSize||
+    itemCount>0&&BigInt(page-1)*BigInt(pageSize)+BigInt(itemCount)>BigInt(total))throw invalid()
+  return {page,pageSize,total}
+}
+
+export function verifiedSellerDetail(raw,requested){
+  const data=unwrap(raw)
+  const id=data&&typeof data==='object'&&!Array.isArray(data)?(Object.hasOwn(data,'id')?data.id:data.ID):null
+  const actual=typeof id==='string'&&id.trim()===id&&id? id:Number.isSafeInteger(id)&&id>0?String(id):''
+  if(!actual||actual!==requested)throw Object.assign(Error('Dujiao Admin 详情响应与当前记录不匹配'),{status:502})
+  return data
+}
+
 export function unwrap(raw){
   return raw?.data?.data??raw?.data??raw
 }
