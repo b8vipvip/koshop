@@ -19,7 +19,7 @@ function storage() {
 
 // Execute the actual component script with isolated Vue refs, synthetic auth,
 // simulated deferred media prep and a fake fetch. No external account or API.
-function fixture({ firstSession = true, compress = async f => f, reply, pendingRows = [] } = {}) {
+function fixture({ firstSession = true, secondSession = true, compress = async f => f, reply, pendingRows = [] } = {}) {
   const source = readFileSync(new URL('../src/components/CustomerChatOverlay.vue', import.meta.url), 'utf8')
   const script = source.split('<script setup lang="ts">')[1].split('</script>')[0]
     .replace(/^import .*$/gm, '')
@@ -29,7 +29,7 @@ function fixture({ firstSession = true, compress = async f => f, reply, pendingR
   const sessionStorage = storage()
   const publicChatSessionKey = id => id ? 'koshop_public_chat:user:' + id : 'koshop_public_chat:guest'
   if (firstSession) localStorage.setItem(publicChatSessionKey(101), JSON.stringify({ id: 1, hash: 'fixture-a' }))
-  localStorage.setItem(publicChatSessionKey(202), JSON.stringify({ id: 2, hash: 'fixture-b' }))
+  if (secondSession) localStorage.setItem(publicChatSessionKey(202), JSON.stringify({ id: 2, hash: 'fixture-b' }))
   localStorage.setItem('koshop_browser_id', 'fixture-browser')
   const calls = []
   const allocated = []
@@ -68,7 +68,7 @@ function fixture({ firstSession = true, compress = async f => f, reply, pendingR
     },
   }
   const component = new Function(...Object.keys(deps), stripTypeScriptTypes(script) +
-    '\nreturn { session, draft, isComposing, sendingUpload, sending, messages, status, upload, send, reconcilePendingRequests, more, emoji, close }')(...Object.values(deps))
+    '\nreturn { session, draft, isComposing, sendingUpload, sending, messages, status, upload, send, reconcilePendingRequests, more, emoji, close, start }')(...Object.values(deps))
   function switchAccount() {
     auth.user = { id: 202 }
     auth.token = 'fixture-token-b'
@@ -170,4 +170,52 @@ test('closing the overlay during media preparation prevents a delayed upload', a
   await running
   assert.deepEqual(f.allocated, [])
   assert.deepEqual(f.calls, [])
+})
+
+
+test('concurrent startup and a text send share a single session creation POST', async () => {
+  const pending = deferred()
+  const f = fixture({ firstSession: false, reply: call =>
+    call.action === 'start' ? pending.promise : { ok: true, items: [], message: { id: 950 } } })
+  const opening = f.start()
+  f.draft.value = 'fixture text while opening'
+  const sending = f.send()
+  assert.equal(f.calls.filter(x => x.action === 'start').length, 1,
+    'Panel initialization and send must not create two server-side chats.')
+  pending.resolve({ ok: true, session: { id: 1, hash: 'fixture-a' } })
+  await Promise.all([opening, sending])
+  assert.equal(f.session.value.id, 1)
+  assert.deepEqual(f.allocated.map(x => [x.chatId, x.kind]), [[1, 'text']])
+  assert.equal(f.calls.filter(x => x.action === 'send').length, 1)
+})
+
+test('failed session creation is released so the same account can retry', async () => {
+  let attempts = 0
+  const f = fixture({ firstSession: false, reply: call => {
+    if (call.action !== 'start') return { ok: true, items: [] }
+    if (++attempts === 1) throw new Error('synthetic connection failure')
+    return { ok: true, session: { id: 1, hash: 'fixture-a' } }
+  } })
+  await f.start()
+  assert.equal(f.session.value, null)
+  await f.start()
+  assert.equal(f.session.value.id, 1)
+  assert.equal(attempts, 2)
+})
+
+test('old account session flight cannot release the next account flight', async () => {
+  const old = deferred(), current = deferred()
+  let starts = 0
+  const f = fixture({ firstSession: false, secondSession: false, reply: call =>
+    call.action === 'start' ? (++starts === 1 ? old.promise : current.promise) : { ok: true, items: [] } })
+  const before = f.start()
+  f.switchAccount()
+  const after = f.start()
+  old.resolve({ ok: true, session: { id: 1, hash: 'fixture-a' } })
+  await before
+  const other = f.start()
+  assert.equal(starts, 2, 'Old completion must not unlock creation for the new account.')
+  current.resolve({ ok: true, session: { id: 2, hash: 'fixture-b' } })
+  await Promise.all([after, other])
+  assert.equal(f.session.value.id, 2)
 })
