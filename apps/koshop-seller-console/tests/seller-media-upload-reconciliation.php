@@ -90,6 +90,30 @@ try {
     mediaReconcileCheck(count(glob($dir . '/.koshop-media-*.guard') ?: array()) === 0,
         'Short guard writes must remove their incomplete guard');
 
+    // A failed physical guard sync (file or Linux parent-directory entry)
+    // must stop registration before the independently committed manifest.
+    foreach (array('KoshopGuardFileSyncFailure' => false, 'KoshopGuardDirectorySyncFailure' => true) as $namespace => $directoryOnly) {
+        if ($directoryOnly && PHP_OS_FAMILY === 'Windows') continue;
+        $syncBody = $directoryOnly
+            ? 'if ((\fstat($handle)["mode"] & 0170000) === 0040000) return false; return \fsync($handle);'
+            : 'return false;';
+        eval('namespace ' . $namespace . '; use \PDO; use \RuntimeException; use \Throwable; '
+            . 'function fsync($handle) {' . $syncBody . '} '
+            . substr($mediaSource, strlen('<?php')));
+        $failed = false;
+        try {
+            $register = $namespace . '\\koshopRegisterMediaUpload';
+            $register($db, 44, 'guard-sync-failure', str_repeat('f', 40) . '.jpg', null, 1000, $dir);
+        } catch (RuntimeException $e) {
+            $failed = strpos($e->getMessage(), 'persist media upload storage guard') !== false;
+        }
+        mediaReconcileCheck($failed, 'Failed guard sync must stop before creating a durable manifest: ' . $namespace);
+        mediaReconcileCheck((int)$db->query('SELECT COUNT(*) FROM lh_koshop_media_uploads')->fetchColumn() === 0,
+            'Failed guard sync must leave no committed manifest');
+        mediaReconcileCheck(count(glob($dir . '/.koshop-media-*.guard') ?: array()) === 0,
+            'Failed guard sync must remove the unregistered guard');
+    }
+
     $file = str_repeat('a', 40) . '.mp4';
     $thumb = str_repeat('b', 40) . '.jpg';
     file_put_contents($dir . '/' . $file, 'video');
