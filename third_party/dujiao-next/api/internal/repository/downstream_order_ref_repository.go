@@ -65,14 +65,11 @@ func (r *GormDownstreamOrderRefRepository) GetByCredentialAndDownstreamNo(creden
 	if credentialID == 0 || downstreamOrderNo == "" {
 		return nil, nil
 	}
-	var ref models.DownstreamOrderRef
-	if err := r.db.Where("api_credential_id = ? AND downstream_order_no = ?", credentialID, downstreamOrderNo).First(&ref).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	return &ref, nil
+    var refs []models.DownstreamOrderRef
+    if err:=r.db.Where("api_credential_id = ? AND TRIM(downstream_order_no) = ?",credentialID,downstreamOrderNo).Limit(2).Find(&refs).Error;err!=nil{return nil,err}
+    if len(refs)==0{return nil,nil}
+    if len(refs)!=1{return nil,errors.New("ambiguous downstream order references")}
+    return &refs[0],nil
 }
 
 // Create 创建下游订单引用
