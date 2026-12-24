@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/dujiao-next/internal/authz"
-	"github.com/dujiao-next/internal/cache"
 	"github.com/dujiao-next/internal/config"
 	"github.com/dujiao-next/internal/constants"
 	"github.com/dujiao-next/internal/http/response"
@@ -197,21 +196,10 @@ func JWTAuthMiddleware(secretKey string, adminRepo repository.AdminRepository) g
 			return
 		}
 
-		if cached, hit, cacheErr := cache.GetAdminAuthState(c.Request.Context(), claims.AdminID); cacheErr == nil && hit && cached != nil {
-			if claims.TokenVersion != cached.TokenVersion || !isIssuedAfterInvalidBeforeUnix(claims.IssuedAt, cached.TokenInvalidBefore) {
-				msg := i18n.T(i18n.ResolveLocale(c), "error.token_revoked")
-				response.Unauthorized(c, msg)
-				c.Abort()
-				return
-			}
-			c.Set("admin_id", claims.AdminID)
-			c.Set("username", claims.Username)
-			c.Set(adminIsSuperContextKey, cached.IsSuper)
-			c.Next()
-			return
-		}
-
-		admin, err := adminRepo.GetByID(claims.AdminID)
+		// A cache snapshot is not a revocation authority: a stale read can
+		// overwrite a role change or reappear after invalidation. Read only
+		// the authorization fields from the current database row.
+		admin, err := adminRepo.GetAuthByID(claims.AdminID)
 		if err != nil || admin == nil {
 			msg := i18n.T(i18n.ResolveLocale(c), "error.token_invalid")
 			response.Unauthorized(c, msg)
@@ -224,10 +212,9 @@ func JWTAuthMiddleware(secretKey string, adminRepo repository.AdminRepository) g
 			c.Abort()
 			return
 		}
-		_ = cache.SetAdminAuthState(c.Request.Context(), cache.BuildAdminAuthState(admin))
 
 		c.Set("admin_id", claims.AdminID)
-		c.Set("username", claims.Username)
+		c.Set("username", admin.Username)
 		c.Set(adminIsSuperContextKey, admin.IsSuper)
 		c.Next()
 	}
@@ -364,26 +351,9 @@ func UserJWTAuthMiddleware(secretKey string, userRepo repository.UserRepository)
 			return
 		}
 
-		if cached, hit, cacheErr := cache.GetUserAuthState(c.Request.Context(), claims.UserID); cacheErr == nil && hit && cached != nil {
-			if !isActiveUserStatus(cached.Status) {
-				msg := i18n.T(i18n.ResolveLocale(c), "error.user_disabled")
-				response.Unauthorized(c, msg)
-				c.Abort()
-				return
-			}
-			if claims.TokenVersion != cached.TokenVersion || !isIssuedAfterInvalidBeforeUnix(claims.IssuedAt, cached.TokenInvalidBefore) {
-				msg := i18n.T(i18n.ResolveLocale(c), "error.token_revoked")
-				response.Unauthorized(c, msg)
-				c.Abort()
-				return
-			}
-			c.Set("user_id", claims.UserID)
-			c.Set("user_email", claims.Email)
-			c.Next()
-			return
-		}
-
-		user, err := userRepo.GetByID(claims.UserID)
+		// Status and token revocation must reflect the current account row,
+		// even when an invalidation failed or a cache fill arrived late.
+		user, err := userRepo.GetAuthByID(claims.UserID)
 		if err != nil || user == nil {
 			msg := i18n.T(i18n.ResolveLocale(c), "error.token_invalid")
 			response.Unauthorized(c, msg)
@@ -402,10 +372,9 @@ func UserJWTAuthMiddleware(secretKey string, userRepo repository.UserRepository)
 			c.Abort()
 			return
 		}
-		_ = cache.SetUserAuthState(c.Request.Context(), cache.BuildUserAuthState(user))
 
 		c.Set("user_id", claims.UserID)
-		c.Set("user_email", claims.Email)
+		c.Set("user_email", user.Email)
 		c.Next()
 	}
 }
@@ -418,16 +387,6 @@ func isIssuedAfterInvalidBefore(issuedAt *jwt.NumericDate, invalidBefore *time.T
 		return false
 	}
 	return issuedAt.Time.Unix() >= invalidBefore.Unix()
-}
-
-func isIssuedAfterInvalidBeforeUnix(issuedAt *jwt.NumericDate, invalidBeforeUnix int64) bool {
-	if invalidBeforeUnix <= 0 {
-		return true
-	}
-	if issuedAt == nil {
-		return false
-	}
-	return issuedAt.Time.Unix() >= invalidBeforeUnix
 }
 
 func newHS256JWTParser() *jwt.Parser {

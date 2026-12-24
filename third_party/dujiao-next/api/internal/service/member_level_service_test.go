@@ -149,6 +149,10 @@ func (r *concurrentUserRepository) GetByID(id uint) (*models.User, error) {
 	return r.base.GetByID(id)
 }
 
+func (r *concurrentUserRepository) GetAuthByID(id uint) (*models.User, error) {
+	return r.base.GetAuthByID(id)
+}
+
 func (r *concurrentUserRepository) ListByIDs(ids []uint) ([]models.User, error) {
 	return r.base.ListByIDs(ids)
 }

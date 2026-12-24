@@ -16,6 +16,7 @@ import (
 type UserRepository interface {
 	GetByEmail(email string) (*models.User, error)
 	GetByID(id uint) (*models.User, error)
+	GetAuthByID(id uint) (*models.User, error)
 	ListByIDs(ids []uint) ([]models.User, error)
 	Create(user *models.User) error
 	Update(user *models.User) error
@@ -65,6 +66,20 @@ func (r *GormUserRepository) GetByID(id uint) (*models.User, error) {
 		return nil, err
 	}
 	return &user, nil
+}
+
+// GetAuthByID reads only authorization fields from the authoritative row.
+// This partial model must not be used for profile updates.
+func (r *GormUserRepository) GetAuthByID(id uint) (*models.User, error) {
+	var row models.User
+	err := r.db.Select("id", "email", "status", "token_version", "token_invalid_before").First(&row, id).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &row, nil
 }
 
 // ListByIDs 批量获取用户
