@@ -81,10 +81,13 @@ function createClient(injectAuth: boolean) {
             headers['X-Lang'] = locale
         }
 
-        if (injectAuth) {
-            const token = localStorage.getItem('user_token')
-            if (token) {
-                headers['Authorization'] = `Bearer ${token}`
+        const authToken = injectAuth ? localStorage.getItem('user_token') : null
+        if (authToken) {
+            headers['Authorization'] = `Bearer ${authToken}`
+        }
+        const assertCurrentAuthScope = () => {
+            if (injectAuth && localStorage.getItem('user_token') !== authToken) {
+                throw Object.assign(new Error(t('common.api.unauthorized')), { code: 'STALE_AUTH_SCOPE' })
             }
         }
 
@@ -116,6 +119,16 @@ function createClient(injectAuth: boolean) {
             clearTimeout(timer)
         }
 
+        // A late response belongs only to the token that dispatched it.
+        // Reject before interpreting denial or handing private data to views,
+        // and recheck after the asynchronous response-body read.
+        try {
+            assertCurrentAuthScope()
+        } catch (error) {
+            void response.body?.cancel().catch(() => {})
+            throw error
+        }
+
         // Blob response
         if (opts.blob) {
             if (!response.ok) {
@@ -124,6 +137,7 @@ function createClient(injectAuth: boolean) {
                 return Promise.reject(new Error(message))
             }
             const blob = await response.blob()
+            assertCurrentAuthScope()
             return { data: blob }
         }
 
@@ -132,6 +146,7 @@ function createClient(injectAuth: boolean) {
         try {
             data = await response.json()
         } catch {
+            assertCurrentAuthScope()
             if (!response.ok) {
                 const status = response.status
                 const message = getHttpErrorMessage(status)
@@ -148,6 +163,8 @@ function createClient(injectAuth: boolean) {
             console.error('API Error: No response data')
             return Promise.reject(new Error(t('common.api.responseMissing')))
         }
+
+        assertCurrentAuthScope()
 
         // HTTP error with JSON body
         if (!response.ok) {
