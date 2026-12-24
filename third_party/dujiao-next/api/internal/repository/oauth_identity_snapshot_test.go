@@ -30,7 +30,7 @@ func TestOAuthRefreshAndUnbindCannotRestoreOrRemoveMovedIdentity(t *testing.T){
 	if ok,err:=repo.MoveIfCurrent(id,&next,previous,target);err!=nil||!ok{t.Fatalf("move failed: %v",err)}
 	refresh:=stale;refresh.Username="stale";refresh.UpdatedAt=time.Now()
 	if ok,err:=repo.UpdateProfileIfCurrent(&stale,&refresh);err!=nil||ok{t.Fatal("stale metadata restored former ownership")}
-	if ok,err:=repo.DeleteIfCurrent(&stale);err!=nil||ok{t.Fatal("stale unbind removed current identity")}
+	if ok,err:=repo.DeleteIfCurrent(&stale,previous);err!=nil||ok{t.Fatal("stale unbind removed current identity")}
 	current,err:=repo.GetByProviderUserID("telegram","123456")
 	if err!=nil||current==nil||current.UserID!=target.ID||current.Username!="old"{t.Fatal("new owner lost identity")}
 	var retired models.User
@@ -49,4 +49,17 @@ func TestOAuthMoveRejectsFormerOwnerThatBoundRealEmail(t *testing.T){
 	if ok,err:=repo.MoveIfCurrent(id,&next,previous,target);err!=nil||ok{t.Fatal("stale placeholder transfer accepted")}
 	current,err:=repo.GetByProviderUserID("telegram","987")
 	if err!=nil||current==nil||current.UserID!=previous.ID{t.Fatal("failed transfer did not roll back ownership")}
+}
+
+func TestOAuthUnbindRetiresCredentialVersionAndRemovesOnlyCurrentBinding(t *testing.T) {
+	repo,db:=setupOAuthSnapshotTest(t)
+	user:=&models.User{Email:"unbind@example.invalid",PasswordHash:"synthetic",Status:constants.UserStatusActive}
+	if err:=db.Create(user).Error;err!=nil{t.Fatal(err)}
+	identity:=&models.UserOAuthIdentity{UserID:user.ID,Provider:"telegram",ProviderUserID:"synthetic-unbind"}
+	if err:=repo.Create(identity);err!=nil{t.Fatal(err)}
+	if ok,err:=repo.DeleteIfCurrent(identity,user);err!=nil||!ok{t.Fatal("current unbind failed")}
+	current,err:=repo.GetByProviderUserID(identity.Provider,identity.ProviderUserID)
+	if err!=nil||current!=nil{t.Fatal("identity not removed")}
+	var currentUser models.User
+	if err:=db.First(&currentUser,user.ID).Error;err!=nil||currentUser.TokenVersion!=user.TokenVersion+1{t.Fatal("unbind did not retire previous credentials")}
 }
