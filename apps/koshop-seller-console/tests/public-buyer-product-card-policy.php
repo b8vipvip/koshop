@@ -88,3 +88,15 @@ $orders=publicOrders(['koshop_user_id'=>'42'],'42');
 publicProductCheck(count($orders)===1 && $orders[0]['id']===10,'Only exact current buyer owner may be returned');
 publicProductCheck(strpos($publicSource,'koshopPublicDujiaoResponseData($code,$raw)')!==false,'Actual product/order upstream path must validate response envelope');
 echo "PASS public Dujiao product/order response contract, failure vs empty list and exact ownership." . PHP_EOL;
+
+$GLOBALS['fixtureOrderList']=[
+    ['id'=>20,'user_id'=>null,'user'=>['id'=>42]],
+    ['id'=>21,'user_id'=>'','user'=>['id'=>42]],
+    ['id'=>22,'user'=>['id'=>42]],
+    ['id'=>23,'user_id'=>42,'user'=>['id'=>43]],
+    ['id'=>24,'user_id'=>43,'user'=>['id'=>42]],
+    ['id'=>25,'user'=>['id'=>null]],
+];
+$orders=publicOrders(['koshop_user_id'=>'42'],'42');
+publicProductCheck(array_column($orders,'id')===[22,23],'Present null user_id must not fall back to a nested owner; only missing direct field may use valid nested owner.');
+echo "PASS explicit null order ownership cannot be replaced by nested identity." . PHP_EOL;

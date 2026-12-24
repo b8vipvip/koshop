@@ -18,3 +18,11 @@ function koshopPublicDujiaoListData($data) {
     foreach($items as $item) if(!is_array($item)||array_is_list($item))return null;
     return $items;
 }
+
+/** Only absent owner fields may fall back to a legacy nested identity. */
+function koshopPublicDujiaoOrderOwner($order) {
+    if (!is_array($order)) return null;
+    if (array_key_exists('user_id',$order)) return $order['user_id'];
+    $user=$order['user']??null;
+    return is_array($user)&&array_key_exists('id',$user)?$user['id']:null;
+}
