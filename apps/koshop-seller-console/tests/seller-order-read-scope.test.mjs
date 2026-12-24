@@ -18,7 +18,7 @@ const orders=[{id:9,user_id:42,order_no:'ORDER-9',items:[{title:'fixture'}],tota
 
 async function run(before,after,{revokeAt=0,action='orders',failAt=0}={}){
   let calls=0,lookups=0,current=true
-  const req={},session={}
+  const req={method:'GET'},session={}
   const get=async()=>{
     calls++
     if(calls===failAt)throw Object.assign(Error('conversation permission changed'),{status:404})
