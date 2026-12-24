@@ -493,6 +493,7 @@ import { orderStatusLabel } from '../utils/status'
 import { fulfillmentTypeLabel } from '../utils/fulfillment'
 import { debounceAsync } from '../utils/debounce'
 import { copyText } from '../utils/clipboard'
+import { safePaymentNavigationURL } from '../utils/paymentNavigation.mjs'
 import { amountToCents, basisPointsToPercent, calculateFeeCents, centsToAmount, rateToBasisPoints } from '../utils/money'
 import { buildSkuDisplayTextFromSnapshot } from '../utils/sku'
 import PaymentAmountBreakdown from '../components/payment/PaymentAmountBreakdown.vue'
@@ -1210,12 +1211,14 @@ const handleCopyPayLink = async () => {
   }
 }
 
-const openPayLinkInCompatibleWindow = () => {
-  if (!capturePaymentView()() || !hasCurrentPaymentOrder() || !payLink.value) return
-  if (isTelegramMiniApp.value) {
-    telegramMiniAppStore.openLink(payLink.value)
+const openPayLinkInCompatibleWindow = (automatic = false) => {
+  if (!capturePaymentView()() || !hasCurrentPaymentOrder()) return
+  const target = safePaymentNavigationURL(payLink.value, automatic)
+  if (!target) return
+  if (isTelegramMiniApp.value && /^https?:/i.test(target)) {
+    telegramMiniAppStore.openLink(target)
   } else {
-    window.open(payLink.value, '_blank', 'noopener')
+    window.open(target, '_blank', 'noopener,noreferrer')
   }
   openedPayWindow.value = true
 }
@@ -1248,7 +1251,7 @@ const loadLatestPayment = async () => {
       void captureCurrentPayment({ silent: true })
       startCountdown()
       const mode = String(data.interaction_mode || '').toLowerCase()
-      if (mode === 'redirect' && data.pay_url) openPayLinkInCompatibleWindow()
+      if (mode === 'redirect' && data.pay_url) openPayLinkInCompatibleWindow(true)
     }
   } catch {
     // No historic payment is normal; ignore stale or failed reads.
@@ -1495,7 +1498,7 @@ const performPayment = async () => {
     window.scrollTo({ top: 0, behavior: 'smooth' })
     const mode = String(paymentResult.value?.interaction_mode || '').toLowerCase()
     if (mode === 'redirect' && payLink.value) {
-      openPayLinkInCompatibleWindow()
+      openPayLinkInCompatibleWindow(true)
     }
   } catch (err: any) {
     if (current()) error.value = err.message || t('payment.createFailed')
