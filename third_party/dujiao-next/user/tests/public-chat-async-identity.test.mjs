@@ -7,6 +7,13 @@ const {mergePublicChatMessages,validatePublicChatPage}=publicMessagesModule
 import { safePublicChatMediaURL } from '../src/utils/publicChatMediaURL.mjs'
 import { listPublicChatRetryWarnings, recordPublicChatRetryWarning, clearObservedPublicChatRetryWarnings, publicChatRetryWarningPrefix } from '../src/utils/publicChatRetryWarning.mjs'
 
+async function waitForDispatch(view,action) {
+  for(let i=0;i<20;i++){
+    if(view.calls.some(call=>call.action===action))return
+    await Promise.resolve()
+  }
+  assert.fail('Expected dispatched '+action)
+}
 function deferred() {
   let resolve
   const promise = new Promise(done => { resolve = done })
@@ -57,12 +64,14 @@ function fixture({ firstSession = true, secondSession = true, compress = async f
     publicChatSessionKey,
     safePublicChatMediaURL,
     listPublicChatRetryWarnings, recordPublicChatRetryWarning, clearObservedPublicChatRetryWarnings, publicChatRetryWarningPrefix,
-    getPendingPublicChatRequest: (_s, chatId, kind, payload) => {
+    getPendingPublicChatRequestAtomic: async (_s, chatId, kind, payload, _createId, options) => {
+      if(options.signal.aborted||!options.isCurrent())throw Object.assign(Error('stale allocation'),{name:'AbortError'})
       allocated.push({ chatId, kind, payload })
       return { key: 'fixture-' + chatId + '-' + kind, requestId: 'fixture-request-' + allocated.length }
     },
     listPendingPublicChatRequests: (_s, chatId) => chatId === 1 ? pendingRows : [],
-    clearPendingPublicChatRequest: (_s, record) => cleared.push(record),
+    clearPendingPublicChatRequestAtomic: async (_s, _id, record) => cleared.push(record),
+    listPendingPublicChatRequestsAtomic: async (_s, chatId) => chatId === 1 ? pendingRows : [],
     mergePublicChatMessages,validatePublicChatPage,
     latestPublicChatMessageId: messages => Math.max(0, ...messages.map(m => Number(m.id))),
     localStorage,
@@ -150,6 +159,7 @@ test('a delayed reconciliation must not query old pending IDs using the new sess
     reply: call => call.requestId === 'old-one' ? first.promise : { ok: true, status: 'not_found' },
   })
   const running = f.reconcilePendingRequests()
+  await waitForDispatch(f,'send-status')
   assert.equal(f.calls[0].chat, '1')
   f.switchAccount()
   first.resolve({ ok: true, status: 'committed', message: { id: 9, content: 'synthetic previous' } })
@@ -342,6 +352,7 @@ test('polling replacement while send is in flight never reconciles the old ID in
   const f=fixture({reply:call=>call.action==='send'?delayed.promise:{ok:true,status:'not_found'}})
   f.draft.value='synthetic draft'
   const running=f.send()
+  await waitForDispatch(f,'send')
   assert.equal(f.calls[0].chat,'1')
   f.session.value={id:3,hash:'replacement'}
   delayed.resolve({fixtureHttpStatus:403,ok:false,message:'会话无效'})
@@ -467,6 +478,7 @@ test('hanging buyer text response is bounded and never clears the draft or pendi
   const view=fixture({reply:call=>call.action==='send'?hangUntilAborted(call.signal):{ok:true,status:'not_found'}})
   view.draft.value='synthetic'
   const sending=view.send()
+  await waitForDispatch(view,'send')
   view.fireTimeout(15000)
   await sending
   assert.equal(view.sending.value,false)
@@ -508,6 +520,7 @@ test('identity changes abort the request-local controller without a timeout or n
   const view=fixture({reply:call=>hangUntilAborted(call.signal)})
   view.draft.value='old'
   const sending=view.send()
+  await waitForDispatch(view,'send')
   view.switchAccount(202)
   view.draft.value='new'
   await sending
@@ -598,6 +611,7 @@ test('old card completion preserves newer picker while merging the committed sam
   const f=fixture({reply:call=>call.action==='send-card'?send.promise:call.action==='products'?{ok:true,items:[{id:7,title:'fixture',price:'1.00'}]}:{ok:true,items:[{id:21,orderNo:'KS-21',amount:'1.00'}],page:1,nextPage:null}})
   await f.openPicker('products')
   const running=f.sendCard(f.choices.value[0])
+  await waitForDispatch(f,'send-card')
   await f.openPicker('orders')
   send.resolve({ok:true,message:{id:900,sender:'buyer',type:'product_card',content:'fixture',card:{koshopType:'product_card',productId:7}}})
   await running
