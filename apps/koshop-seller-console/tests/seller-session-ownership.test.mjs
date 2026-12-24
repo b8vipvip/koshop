@@ -6,7 +6,7 @@ import test from 'node:test'
 // authentication records are accessed.
 function fixture(initial) {
   const source=readFileSync(new URL('../server/server.mjs',import.meta.url),'utf8')
-  const functions=source.slice(source.indexOf('async function saveSessions'),source.indexOf('const secure=req'))
+  const functions=source.slice(source.indexOf('const pendingSessionRevocations='),source.indexOf('const secure=req'))
   let value=structuredClone(initial)
   const sessionStore={read:async()=>structuredClone(value),write:async next=>{value=structuredClone(next)}}
   const build=new Function('sessionStore','sessionTtl','cookieName','initial', 'let sessions=initial;\n'+functions+'\nreturn {loadSessions,currentSession,snapshot:()=>sessions}')
