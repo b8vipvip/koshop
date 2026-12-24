@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import { stripTypeScriptTypes } from 'node:module'
 import test from 'node:test'
 import { ref, reactive, computed, watch } from 'vue'
+import { rememberTelegramOidcIntent } from '../src/utils/telegramOidcIntent.mjs'
 
 function deferred() {
   let resolve
@@ -13,7 +14,7 @@ function fixture(overrides = {}) {
   const s = readFileSync(new URL('../src/views/personal/SecurityPanel.vue', import.meta.url), 'utf8')
   const code = s.slice(s.indexOf('const securityForm ='), s.indexOf('const formatDate'))
   const calls = { logouts: [], session: [], binds: [], scripts: [] }
-  const auth = reactive({ token: 'fixture-a', logout: path => calls.logouts.push(path) })
+  const auth = reactive({ token: 'fixture-a', user: {id:1}, logout: path => calls.logouts.push(path) })
   const userProfileStore = {
     profile: {}, telegramBinding: { bound: false }, securityError: '',
     sendChangeEmailCode: async () => true, changeEmail: async () => true, changePassword: async () => true,
@@ -30,7 +31,7 @@ function fixture(overrides = {}) {
     buildTelegramMiniAppEntryLink: () => '', openTelegramCompatibleLink() {}, t:key=>key,
     window, document, localStorage:{ getItem:()=>auth.token },
     userProfileAPI:{ telegramOidcBindStart: async () => ({ data:{ data:{ auth_url:'https://fixture.invalid' } } }), ...overrides.api },
-    sessionStorage:{ setItem:(...a)=>calls.session.push(a) } }
+    sessionStorage:{ setItem:(...a)=>calls.session.push(a), removeItem(){} }, rememberTelegramOidcIntent }
   const f = new Function(...Object.keys(args), stripTypeScriptTypes(code) + '\nreturn {securityForm,passwordForm,securityAlert,oldCodeCooldown,newCodeCooldown,handleSendNewCode,handleChangeEmail,handleChangePassword,startTelegramOidcBind,renderTelegramWidget,telegramSectionRef,invalidate:typeof invalidateSecurityView==="function"?invalidateSecurityView:()=>{},mount:()=>{if(typeof viewMounted !=="undefined")viewMounted=true;else window[telegramCallbackName]=handleTelegramBind}}')(...Object.values(args))
   f.telegramSectionRef.value = { telegramWidgetRef:widget }
   f.mount()
@@ -90,4 +91,14 @@ test('current password change still requests logout',async()=>{
   Object.assign(f.passwordForm,{oldPassword:'synthetic-old',newPassword:'synthetic-new',confirmPassword:'synthetic-new'})
   await f.handleChangePassword()
   assert.deepEqual(f.calls.logouts,['/auth/login?reason=password_changed'])
+})
+
+test('current bind start records state and specific buyer before navigation',async()=>{
+ const state='C'.repeat(43)
+ const f=fixture({api:{telegramOidcBindStart:async()=>({data:{data:{auth_url:'https://oauth.telegram.org/auth?state='+state}}})}})
+ await f.startTelegramOidcBind()
+ assert.equal(f.window.location.href,'https://oauth.telegram.org/auth?state='+state)
+ assert.equal(f.calls.session.length,1)
+ const record=JSON.parse(f.calls.session[0][1])
+ assert.equal(record.kind,'bind');assert.equal(record.account,'1');assert.equal(record.state,state)
 })

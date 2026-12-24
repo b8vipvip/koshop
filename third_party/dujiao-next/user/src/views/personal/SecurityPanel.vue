@@ -86,6 +86,7 @@ import { useAppStore } from '../../stores/app'
 import { useTelegramMiniAppStore } from '../../stores/telegramMiniApp'
 import { useUserProfileStore } from '../../stores/userProfile'
 import { useUserAuthStore } from '../../stores/userAuth'
+import { rememberTelegramOidcIntent } from '../../utils/telegramOidcIntent.mjs'
 import { buildTelegramMiniAppEntryLink, openTelegramCompatibleLink } from '../../utils/telegramMiniApp'
 import TelegramBindingSection from '../../components/security/TelegramBindingSection.vue'
 import EmailChangeForm from '../../components/security/EmailChangeForm.vue'
@@ -486,13 +487,18 @@ const handleTelegramMiniAppBind = async () => {
 
 const startTelegramOidcBind = async () => {
   const current = captureSecurityView()
+  const account = String(userAuthStore.user?.id || '')
   if (!current() || oidcStarting.value) return
+  if (!account) {
+    securityAlert.value = { level: 'error', message: t('personalCenter.security.telegramOidcBindFailed') }
+    return
+  }
   oidcStarting.value = true
   securityAlert.value = null
   try {
     const res = await userProfileAPI.telegramOidcBindStart()
-    if (!current()) return
-    const url = String(res?.data?.data?.auth_url || '')
+    if (!current() || String(userAuthStore.user?.id || '') !== account) return
+    const url = rememberTelegramOidcIntent(sessionStorage, res?.data?.data?.auth_url, 'bind', account, '')
     if (!url) {
       securityAlert.value = {
         level: 'error',
@@ -500,7 +506,6 @@ const startTelegramOidcBind = async () => {
       }
       return
     }
-    sessionStorage.setItem('tg_oidc_intent', 'bind')
     window.location.href = url
   } catch (err: any) {
     if (current()) securityAlert.value = {
