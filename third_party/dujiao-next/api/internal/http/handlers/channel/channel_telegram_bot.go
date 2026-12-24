@@ -29,15 +29,9 @@ func (h *Handler) GetBotConfig(c *gin.Context) {
 		}
 	}
 
-	runtimeStatus, err := h.SettingService.GetTelegramBotRuntimeStatus()
-	if err != nil {
-		logger.Warnw("channel_get_runtime_status_failed", "error", err)
-		runtimeStatus = &service.TelegramBotRuntimeStatusSetting{}
-	}
-
 	respondChannelSuccess(c, gin.H{
 		"config":         service.SerializeTelegramBotConfigForChannel(*config, botToken),
-		"config_version": runtimeStatus.ConfigVersion,
+		"config_version": config.ConfigVersion,
 	})
 }
 
@@ -59,14 +53,7 @@ func (h *Handler) ReportHeartbeat(c *gin.Context) {
 		return
 	}
 
-	// 获取当前运行时状态以保留 config_version 等字段
-	current, err := h.SettingService.GetTelegramBotRuntimeStatus()
-	if err != nil {
-		logger.Warnw("channel_heartbeat_get_status_failed", "error", err)
-		current = &service.TelegramBotRuntimeStatusSetting{}
-	}
-
-	now := time.Now().UTC().Format(time.RFC3339)
+	now := time.Now().UTC().Format(time.RFC3339Nano)
 	updated := service.TelegramBotRuntimeStatusSetting{
 		Connected:        true,
 		LastSeenAt:       now,
@@ -76,15 +63,14 @@ func (h *Handler) ReportHeartbeat(c *gin.Context) {
 		LicenseStatus:    req.LicenseStatus,
 		LicenseExpiresAt: req.LicenseExpiresAt,
 		Warnings:         append([]string(nil), req.Warnings...),
-		ConfigVersion:    current.ConfigVersion,
-		LastConfigSyncAt: current.LastConfigSyncAt,
 	}
 
-	if err := h.SettingService.UpdateTelegramBotRuntimeStatus(updated); err != nil {
+	version,err:=h.SettingService.RecordTelegramBotHeartbeat(updated)
+	if err != nil {
 		logger.Errorw("channel_heartbeat_update_failed", "error", err)
 		respondChannelError(c, 500, 500, "internal_error", "error.internal_error", err)
 		return
 	}
 
-	respondChannelSuccess(c, gin.H{"config_version": updated.ConfigVersion})
+	respondChannelSuccess(c, gin.H{"config_version": version})
 }
