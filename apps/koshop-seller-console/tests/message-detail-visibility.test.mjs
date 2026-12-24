@@ -5,7 +5,7 @@ import test from 'node:test'
 import { computed, createRenderer, h, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { clearIdempotencyKey, getOrCreateIdempotencyKey, isUncertainMessageRequest, uncertainMessageRequestText } from '../src/utils/message-request-outcome.mjs'
 import { isCommittedSellerMessage } from '../src/utils/seller-send-ack.mjs'
-import { validateSellerMessagePage } from '../src/utils/conversation-loader.mjs'
+import { validateSellerMessagePage, isSellerConversationReadDenied } from '../src/utils/conversation-loader.mjs'
 
 test('hiding the seller chat pauses polling, not an explicit send; route exit and unmount still abort it', async () => {
   const file = fs.readFileSync(new URL('../src/pages/MessageDetailPage.vue', import.meta.url), 'utf8')
@@ -102,22 +102,71 @@ test('hiding the seller chat pauses polling, not an explicit send; route exit an
   assert.deepEqual(outcomes, [true, false, false])
 })
 
-test('explicit seller read sends the displayed message ID and ignores late responses', async () => {
+function readFixture() {
   const file=fs.readFileSync(new URL('../src/pages/MessageDetailPage.vue',import.meta.url),'utf8')
   const source=stripTypeScriptTypes(file.slice(file.indexOf('async function read('),file.indexOf('async function load(')))
-  const calls=[]
+  const calls=[], denials=[]
   const route={value:{chatId:'fixture'}}
   const fetch=(url,init)=>new Promise(resolve=>calls.push({url,init,resolve}))
-  const read=new Function('readOnly','route','fetch','beginOperation', 'let lastRead;const readInFlight=new Map();'+source+';return read')(
-    {value:false},route,fetch,()=>({controller:new AbortController(),finish(){}}))
+  const api=new Function('readOnly','route','fetch','beginOperation','isSellerConversationReadDenied','closeDeniedRead',
+    'let lastRead,readViewGeneration=0;const readInFlight=new Map();'+source+
+    ';return {read,lastRead:()=>lastRead,changeView(){readViewGeneration++;readInFlight.clear();lastRead=undefined}}')(
+    {value:false},route,fetch,()=>({controller:new AbortController(),finish(){}}),
+    isSellerConversationReadDenied,()=>denials.push('closed'))
+  return {...api,calls,denials,route}
+}
+const readAck=(data={ok:true})=>({ok:true,json:async()=>data})
+
+test('explicit seller read sends the displayed message ID and ignores late responses', async () => {
+  const {read,calls}=readFixture()
   const first=read('fixture',10), second=read('fixture',20)
   await read('fixture',20)
   assert.deepEqual(calls.map(x=>JSON.parse(x.init.body)),[{messageId:10},{messageId:20}])
-  calls[1].resolve({ok:true});await second
-  calls[0].resolve({ok:true});await first
+  calls[1].resolve(readAck());await second
+  calls[0].resolve(readAck());await first
   await read('fixture',10)
   await read('fixture',20)
   assert.equal(calls.length,2,'Late response cannot regress acknowledged cursor')
+})
+
+test('HTTP 200 with rejected or malformed read acknowledgement does not advance the cursor',async()=>{
+  const f=readFixture()
+  for(const reply of [readAck({ok:false}),readAck({}),readAck(null),readAck([]),{ok:true,json:async()=>{throw SyntaxError('invalid JSON')}}]){
+    const read=f.read('fixture',10)
+    f.calls.at(-1).resolve(reply)
+    await read
+    assert.equal(f.lastRead(),undefined)
+  }
+  const retry=f.read('fixture',10)
+  f.calls.at(-1).resolve(readAck());await retry
+  assert.equal(f.lastRead(),10)
+  assert.equal(f.calls.length,6)
+})
+
+test('current explicit read denial detaches the conversation, stale denial does not',async()=>{
+ const f=readFixture()
+ const old=f.read('fixture',10)
+ f.changeView() // including a re-open of the same chat ID
+ f.calls[0].resolve({ok:false,status:403});await old
+ assert.deepEqual(f.denials,[])
+ const fresh=f.read('fixture',10)
+ f.calls[1].resolve({ok:false,status:403});await fresh
+ assert.deepEqual(f.denials,['closed'])
+})
+
+test('obsolete read body cannot acknowledge a reopened view of the same chat ID',async()=>{
+ const f=readFixture()
+ let resolveBody,enterBody
+ const entered=new Promise(resolve=>{enterBody=resolve})
+ const old=f.read('fixture',20)
+ f.calls[0].resolve({ok:true,json:()=>{enterBody();return new Promise(resolve=>{resolveBody=resolve})}})
+ await entered
+ f.changeView()
+ resolveBody({ok:true});await old
+ assert.equal(f.lastRead(),undefined)
+ const fresh=f.read('fixture',20)
+ f.calls[1].resolve(readAck());await fresh
+ assert.equal(f.lastRead(),20)
 })
 
 test('newly loaded tail is read only after visible presentation, not when browsing history or covered by panels', async () => {

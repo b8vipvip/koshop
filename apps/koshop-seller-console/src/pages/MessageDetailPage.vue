@@ -364,7 +364,11 @@ async function read(id: string, messageId: any) {
   if (readOnly.value || !id || !Number.isSafeInteger(targetId) || targetId <= 0 || targetId <= (Number(lastRead) || 0)) return
   if (readInFlight.has(targetId)) return
   const operation = beginOperation(5000)
+  const generation = readViewGeneration
   readInFlight.set(targetId, operation.controller)
+  const isOwner = () => generation === readViewGeneration
+    && String(route.value.chatId || '') === id && !readOnly.value
+    && readInFlight.get(targetId) === operation.controller && !operation.controller.signal.aborted
   try {
     const response = await fetch(`/api/koshop-seller/messages/conversations/${id}/read`, {
       method: 'POST',
@@ -372,7 +376,17 @@ async function read(id: string, messageId: any) {
       body: JSON.stringify({ messageId: targetId }),
       signal: operation.controller.signal,
     })
-    if (response.ok && !operation.controller.signal.aborted && String(route.value.chatId || '') === id) lastRead = Math.max(Number(lastRead) || 0, targetId)
+    if (!isOwner()) return
+    if (!response.ok) {
+      if (isSellerConversationReadDenied(response.status)) closeDeniedRead()
+      return
+    }
+    // A successful HTTP status alone is not a confirmed read commit. Keep
+    // the previous cursor on malformed/business-failure acknowledgements.
+    const data = await response.json()
+    if (isOwner() && data && typeof data === 'object' && !Array.isArray(data) && data.ok === true) {
+      lastRead = Math.max(Number(lastRead) || 0, targetId)
+    }
   } catch {} finally {
     if (readInFlight.get(targetId) === operation.controller) readInFlight.delete(targetId)
     operation.finish()
