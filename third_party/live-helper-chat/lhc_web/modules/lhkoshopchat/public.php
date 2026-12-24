@@ -1,5 +1,5 @@
 <?php
-header('Content-Type: application/json; charset=utf-8'); header('Cache-Control: no-store'); require_once __DIR__ . '/identity.php'; require_once __DIR__ . '/rate-limit.php'; require_once __DIR__ . '/order-card.php'; require_once __DIR__ . '/media-upload-reconciliation.php'; require_once __DIR__ . '/public-media-upload.php'; require_once __DIR__ . '/public-request-guard.php'; require_once __DIR__ . '/public-product-policy.php'; require_once __DIR__ . '/public-dujiao-policy.php'; require_once __DIR__ . '/public-idempotency.php'; require_once __DIR__ . '/unread-cache.php'; require_once __DIR__ . '/chat-content-url.php';
+header('Content-Type: application/json; charset=utf-8'); header('Cache-Control: no-store'); require_once __DIR__ . '/identity.php'; require_once __DIR__ . '/rate-limit.php'; require_once __DIR__ . '/order-card.php'; require_once __DIR__ . '/media-upload-reconciliation.php'; require_once __DIR__ . '/public-media-upload.php'; require_once __DIR__ . '/public-request-guard.php'; require_once __DIR__ . '/public-product-policy.php'; require_once __DIR__ . '/public-dujiao-policy.php'; require_once __DIR__ . '/public-idempotency.php'; require_once __DIR__ . '/unread-cache.php'; require_once __DIR__ . '/chat-content-url.php'; require_once __DIR__ . '/message-page-request.php';
 $origin=$_SERVER['HTTP_ORIGIN']??''; if(in_array($origin,array('https://shop.cn12.vip','https://www.shop.cn12.vip'),true)||preg_match('#^https?://localhost(?::\d+)?$#',$origin)){header('Access-Control-Allow-Origin: '.$origin);header('Vary: Origin');} header('Access-Control-Allow-Methods: GET, POST, OPTIONS');header('Access-Control-Allow-Headers: Content-Type, Authorization, X-Koshop-Chat-Session');if(($_SERVER['REQUEST_METHOD']??'')==='OPTIONS'){http_response_code(204);exit;}
 function pout($v,$code=200){http_response_code($code);echo json_encode($v,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES);exit;}
 function pbody($maxBytes=16384){
@@ -322,25 +322,15 @@ if($action==='send'){
 if($action==='messages'){
     enforcePublicLimit('messages',300,60,$sessionRateKey,60,60);
     if(($_SERVER['REQUEST_METHOD']??'GET')!=='GET')pout(array('ok'=>false,'message'=>'消息历史接口仅支持 GET'),405);
-    $limit=min(100,max(1,(int)($_GET['limit']??50)));
-    $hasBefore=array_key_exists('before_id',$_GET)&&(string)$_GET['before_id']!=='';
-    $hasAfter=array_key_exists('after_id',$_GET)&&(string)$_GET['after_id']!=='';
-    if($hasBefore&&$hasAfter)pout(array('ok'=>false,'message'=>'before_id 与 after_id 不能同时使用'),400);
-    $mode='latest';
+    $page=koshopParseMessagePageRequest($_GET);
+    if(!$page['ok'])pout(array('ok'=>false,'message'=>$page['message']),400);
+    $limit=$page['limit'];$mode=$page['mode'];
     $params=array('filter'=>array('chat_id'=>$id),'limit'=>$limit+1);
-    if($hasAfter){
-        $afterId=(int)$_GET['after_id'];
-        if($afterId<0)pout(array('ok'=>false,'message'=>'after_id 无效'),400);
-        $mode='newer';
-        $params['filtergt']=array('id'=>$afterId);
+    if($mode==='newer'){
+        $params['filtergt']=array('id'=>$page['afterId']);
         $params['sort']='id ASC';
     }else{
-        if($hasBefore){
-            $beforeId=(int)$_GET['before_id'];
-            if($beforeId<=0)pout(array('ok'=>false,'message'=>'before_id 无效'),400);
-            $mode='older';
-            $params['filterlt']=array('id'=>$beforeId);
-        }
+        if($mode==='older')$params['filterlt']=array('id'=>$page['beforeId']);
         $params['sort']='id DESC';
     }
     $rows=erLhcoreClassModelmsg::getList($params);
