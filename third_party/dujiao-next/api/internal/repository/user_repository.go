@@ -12,6 +12,17 @@ import (
 	"gorm.io/gorm"
 )
 
+// AdminUserPatch describes the operator's explicit edits, not a full user row.
+type AdminUserPatch struct {
+	Email *string
+	DisplayName *string
+	PasswordHash *string
+	Locale *string
+	Status *string
+	AdminNote *string
+	EmailVerified *bool
+}
+
 // UserRepository 用户数据访问接口
 type UserRepository interface {
 	GetByEmail(email string) (*models.User, error)
@@ -20,6 +31,7 @@ type UserRepository interface {
 	ListByIDs(ids []uint) ([]models.User, error)
 	Create(user *models.User) error
 	Update(user *models.User) error
+	UpdateAdminUserIfCurrent(id uint, version uint64, email, status string, patch AdminUserPatch, at time.Time) (bool, error)
 	RecordLoginIfCurrent(id uint, tokenVersion uint64, totpEnabled bool, at time.Time) (bool, error)
 	UpdatePasswordIfCurrent(id uint, tokenVersion uint64, email, passwordHash string, at time.Time) (bool, error)
 	UpdateProfileIfCurrent(id uint, tokenVersion uint64, nickname, locale *string, at time.Time) (bool, error)
@@ -379,5 +391,39 @@ func (r *GormUserRepository) NormalizeVirtualEmailIfCurrent(id uint, tokenVersio
 	}
 	result := r.db.Model(&models.User{}).Where("id = ? AND token_version = ? AND email = ?", id, tokenVersion, email).
 		Updates(map[string]interface{}{"email_verified_at": nil, "updated_at": at})
+	return result.RowsAffected == 1, result.Error
+}
+
+// UpdateAdminUserIfCurrent preserves unrelated financial, profile and security
+// state and never restores a retired credential, email or account status.
+func (r *GormUserRepository) UpdateAdminUserIfCurrent(id uint, version uint64, email, status string, patch AdminUserPatch, at time.Time) (bool, error) {
+	if id == 0 || email == "" || at.IsZero() { return false, errors.New("invalid admin user snapshot") }
+	fields := map[string]interface{}{}
+	revoke := false
+	if patch.Email != nil { fields["email"] = *patch.Email }
+	if patch.DisplayName != nil { fields["display_name"] = *patch.DisplayName }
+	if patch.Locale != nil { fields["locale"] = *patch.Locale }
+	if patch.AdminNote != nil { fields["admin_note"] = *patch.AdminNote }
+	if patch.EmailVerified != nil {
+		if *patch.EmailVerified { fields["email_verified_at"] = at } else { fields["email_verified_at"] = nil }
+	}
+	if patch.PasswordHash != nil {
+		if *patch.PasswordHash == "" { return false, errors.New("invalid password hash") }
+		fields["password_hash"] = *patch.PasswordHash
+		fields["password_setup_required"] = false
+		revoke = true
+	}
+	if patch.Status != nil {
+		if *patch.Status != constants.UserStatusActive && *patch.Status != constants.UserStatusDisabled { return false, errors.New("invalid user status") }
+		fields["status"] = *patch.Status
+		if *patch.Status == constants.UserStatusDisabled { revoke = true }
+	}
+	if len(fields) == 0 { return false, errors.New("empty user patch") }
+	if revoke {
+		fields["token_version"] = gorm.Expr("token_version + 1")
+		fields["token_invalid_before"] = gorm.Expr("CASE WHEN token_invalid_before IS NULL OR token_invalid_before < ? THEN ? ELSE token_invalid_before END", at, at)
+	}
+	fields["updated_at"] = at
+	result := r.db.Model(&models.User{}).Where("id = ? AND token_version = ? AND email = ? AND status = ?", id, version, email, status).Updates(fields)
 	return result.RowsAffected == 1, result.Error
 }
