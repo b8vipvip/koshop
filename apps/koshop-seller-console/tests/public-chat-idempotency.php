@@ -4,13 +4,14 @@ require_once dirname(__DIR__, 3) . '/third_party/live-helper-chat/lhc_web/module
 function publicIdempotencyCheck(bool $condition, string $message): void {
     if (!$condition) throw new RuntimeException($message);
 }
-function publicIdempotencyFixture(PDO $db): void {
+function publicIdempotencyFixture(PDO $db, bool $caseInsensitive=false): void {
+    $collation=$caseInsensitive?' COLLATE NOCASE':'';
     $db->exec("CREATE TABLE lh_msg (id INTEGER PRIMARY KEY,chat_id INTEGER NOT NULL,user_id INTEGER NOT NULL,msg TEXT NOT NULL)");
     $db->exec("CREATE TABLE lh_koshop_message_idempotency (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         chat_id INTEGER NOT NULL,
         action VARCHAR(16) NOT NULL,
-        request_id VARCHAR(128) NOT NULL,
+        request_id VARCHAR(128)$collation NOT NULL,
         payload_hash CHAR(64) NOT NULL,
         message_id INTEGER NOT NULL DEFAULT 0,
         response_json TEXT NULL,
@@ -285,3 +286,41 @@ try{koshopPublicReplayCommittedCard($cardDb,7,$key,$productIntent,$authorize);th
 catch(KoshopPublicIdempotencyException $e){publicIdempotencyCheck($e->httpStatus===403,'Card replay requires the current locked session');}
 publicIdempotencyCheck($writes===3&&(int)$cardDb->query('SELECT COUNT(*) FROM lh_msg')->fetchColumn()===3,'Only original and intentional separate cards exist');
 echo "PASS card intent replay across mutable metadata, legacy ledger, exact selection and current buyer authorization.\n";
+
+foreach ([1234567890123456,true,[],null,' request-id-00000001',"request-id-00000001\n"] as $invalid) {
+    try{koshopPublicRequireIdempotencyKey($invalid);throw new RuntimeException('A malformed request ID was normalized');}
+    catch(KoshopPublicIdempotencyException $e){publicIdempotencyCheck($e->httpStatus===400,'Malformed ID returns 400');}
+}
+// Model the old native MySQL unicode_ci ASCII matching with SQLite NOCASE.
+// A case variant is not the same attempt, even with identical payload.
+$caseDb=new PDO('sqlite::memory:',null,null,[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]);
+publicIdempotencyFixture($caseDb,true);
+$caseDb->exec("CREATE TABLE lh_chat(id INTEGER PRIMARY KEY,hash TEXT NOT NULL)");
+$caseDb->exec("INSERT INTO lh_chat VALUES (7,'fixture-hash')");
+$caseWrites=0;
+$caseCreate=function()use($caseDb,&$caseWrites){
+    $caseWrites++;
+    $caseDb->exec("INSERT INTO lh_msg VALUES(900,7,0,'case fixture')");
+    return ['ok'=>true,'message'=>['id'=>900,'content'=>'case fixture']];
+};
+$key='Case-sensitive-request-01';$alias=strtolower($key);
+koshopPublicIdempotencyExecute($caseDb,7,'text',$key,$hash,$caseCreate);
+foreach([null,'fixture-hash'] as $sessionHash){
+    try{koshopPublicIdempotencyStatus($caseDb,7,'text',$alias,$sessionHash);throw new RuntimeException('Another key was reported committed');}
+    catch(KoshopPublicIdempotencyException $e){publicIdempotencyCheck($e->httpStatus===409,'A case-insensitive key collision must fail closed');}
+}
+try{koshopPublicIdempotencyStatus($caseDb,7,'text',$alias,'wrong-hash');throw new RuntimeException('Wrong session learned request state');}
+catch(KoshopPublicIdempotencyException $e){publicIdempotencyCheck($e->httpStatus===403,'Hash authorization precedes collision disclosure');}
+try{koshopPublicIdempotencyExecute($caseDb,7,'text',$alias,$hash,$caseCreate);throw new RuntimeException('Case alias replayed another result');}
+catch(KoshopPublicIdempotencyException $e){publicIdempotencyCheck($e->httpStatus===409,'Case alias cannot acknowledge or dispatch');}
+publicIdempotencyCheck($caseWrites===1&&koshopPublicIdempotencyStatus($caseDb,7,'text',$key,'fixture-hash')['status']==='committed','Exact original request remains committed and replayable');
+$replay=koshopPublicIdempotencyExecute($caseDb,7,'text',$key,$hash,$caseCreate);
+publicIdempotencyCheck(!empty($replay['idempotentReplay'])&&$caseWrites===1,'Exact replay remains idempotent');
+// On a case-sensitive schema both distinct IDs may intentionally send identical content.
+$binaryDb=new PDO('sqlite::memory:',null,null,[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]);
+publicIdempotencyFixture($binaryDb);
+$binaryCreate=function()use($binaryDb){$id=(int)$binaryDb->query('SELECT COALESCE(MAX(id),900)+1 FROM lh_msg')->fetchColumn();$binaryDb->exec("INSERT INTO lh_msg VALUES($id,7,0,'case fixture')");return ['ok'=>true,'message'=>['id'=>$id,'content'=>'case fixture']];};
+$firstCase=koshopPublicIdempotencyExecute($binaryDb,7,'text',$key,$hash,$binaryCreate);
+$secondCase=koshopPublicIdempotencyExecute($binaryDb,7,'text',$alias,$hash,$binaryCreate);
+publicIdempotencyCheck($firstCase['message']['id']!==$secondCase['message']['id'],'Case-sensitive schema distinguishes intentionally different keys');
+echo "PASS exact buyer request ID and legacy collation collision protection.\n";
