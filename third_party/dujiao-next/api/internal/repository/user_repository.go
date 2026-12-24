@@ -22,6 +22,9 @@ type UserRepository interface {
 	Update(user *models.User) error
 	RecordLoginIfCurrent(id uint, tokenVersion uint64, totpEnabled bool, at time.Time) (bool, error)
 	UpdatePasswordIfCurrent(id uint, tokenVersion uint64, email, passwordHash string, at time.Time) (bool, error)
+	UpdateProfileIfCurrent(id uint, tokenVersion uint64, nickname, locale *string, at time.Time) (bool, error)
+	ChangeEmailIfCurrent(id uint, tokenVersion uint64, oldEmail, newEmail string, at time.Time) (bool, error)
+	NormalizeVirtualEmailIfCurrent(id uint, tokenVersion uint64, email string, at time.Time) (bool, error)
 	IncrementTotalRecharged(userID uint, amount decimal.Decimal) error
 	IncrementTotalSpent(userID uint, amount decimal.Decimal) error
 	UpdateMemberLevelIfCurrent(userID, currentLevelID, nextLevelID uint) (int64, error)
@@ -344,5 +347,37 @@ func (r *GormUserRepository) UpdatePasswordIfCurrent(id uint, tokenVersion uint6
 			"token_invalid_before": gorm.Expr("CASE WHEN token_invalid_before IS NULL OR token_invalid_before < ? THEN ? ELSE token_invalid_before END", at, at),
 			"updated_at": at,
 		})
+	return result.RowsAffected == 1, result.Error
+}
+
+// UpdateProfileIfCurrent writes only the supplied profile fields.
+func (r *GormUserRepository) UpdateProfileIfCurrent(id uint, tokenVersion uint64, nickname, locale *string, at time.Time) (bool, error) {
+	if id == 0 || at.IsZero() || (nickname == nil && locale == nil) {
+		return false, errors.New("invalid profile snapshot")
+	}
+	fields := map[string]interface{}{"updated_at": at}
+	if nickname != nil { fields["display_name"] = *nickname }
+	if locale != nil { fields["locale"] = *locale }
+	result := r.db.Model(&models.User{}).Where("id = ? AND token_version = ? AND LOWER(status) = ?", id, tokenVersion, constants.UserStatusActive).Updates(fields)
+	return result.RowsAffected == 1, result.Error
+}
+
+// ChangeEmailIfCurrent binds the verified old address and credential generation.
+func (r *GormUserRepository) ChangeEmailIfCurrent(id uint, tokenVersion uint64, oldEmail, newEmail string, at time.Time) (bool, error) {
+	if id == 0 || oldEmail == "" || newEmail == "" || at.IsZero() {
+		return false, errors.New("invalid email update snapshot")
+	}
+	result := r.db.Model(&models.User{}).Where("id = ? AND token_version = ? AND email = ? AND LOWER(status) = ?", id, tokenVersion, oldEmail, constants.UserStatusActive).
+		Updates(map[string]interface{}{"email": newEmail, "email_verified_at": at, "updated_at": at})
+	return result.RowsAffected == 1, result.Error
+}
+
+// NormalizeVirtualEmailIfCurrent never overwrites a newer real email or credentials.
+func (r *GormUserRepository) NormalizeVirtualEmailIfCurrent(id uint, tokenVersion uint64, email string, at time.Time) (bool, error) {
+	if id == 0 || email == "" || at.IsZero() {
+		return false, errors.New("invalid virtual email snapshot")
+	}
+	result := r.db.Model(&models.User{}).Where("id = ? AND token_version = ? AND email = ?", id, tokenVersion, email).
+		Updates(map[string]interface{}{"email_verified_at": nil, "password_setup_required": true, "updated_at": at})
 	return result.RowsAffected == 1, result.Error
 }
