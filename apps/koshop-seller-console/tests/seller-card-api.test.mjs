@@ -48,3 +48,10 @@ test('legacy normalization would create an unpublished or zero-priced placeholde
     assert.equal(buildVerifiedSellerCatalogCard({productId:'9'},raw),null)
   }
 })
+
+test('BFF passes only server-derived registered or exact guest order proof to the locked seller card path',()=>{
+  const server=readFileSync(new URL('../server/server.mjs',import.meta.url),'utf8')
+  assert.ok(server.includes("if(uid){card.koshopOrderAuthorization={kind:'registered',userId:uid}}"))
+  assert.ok(server.includes("guests.find(value=>value===card.orderId||value===card.orderNo)"))
+  assert.ok(server.includes("card.koshopOrderAuthorization={kind:'guest',proof}"))
+})
