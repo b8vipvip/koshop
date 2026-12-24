@@ -17,7 +17,7 @@ Do not create a release tag until every production gate below has evidence attac
 - [ ] PHP-FPM and CLI use the intended same LHC database; PHP-FPM and media reconciliation CLI resolve the upload directory to the same real path and mount.
 - [ ] Real shop text, card, image and video sends pass; a committed send with a lost HTTP response retries using the same request ID and produces exactly one message.
 - [ ] Media reconciliation has been manually exercised with a controlled stale fixture; attached and recent media remain intact. The timer stays disabled until manual verification passes.
-- [ ] 8- and 16-session seller polling has been measured through the real BFF/PHP-FPM/LHC ORM path. Record end-to-end P50/P95/P99, errors/timeouts, SQL count, cache refreshes and lock waits.
+- [ ] 8- and 16-session seller polling has been measured through the real BFF/PHP-FPM/LHC ORM path. Record end-to-end P50/P95/P99, errors/timeouts, SQL count, cache refreshes and lock waits. Use the [bounded seller HTTP acceptance harness](deploy/SELLER_HTTP_ACCEPTANCE.md) in the explicitly authorized test environment; record server-side metrics separately.
 - [ ] Upload proxy size limits and timeouts have been verified on the production route.
 - [ ] Upgrade and rollback have been rehearsed from a production-like backup, including code, database and uploaded media.
 
