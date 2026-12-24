@@ -62,6 +62,8 @@ foreach (array('upload' => $upload, 'card' => $cards, 'text' => $textSend) as $k
         $kind . ' send must require a stable client idempotency key.');
     sellerReplyCheck(strpos($branch, 'koshopExecuteIdempotentSellerReply') !== false,
         $kind . ' send must persist its message and replay response transactionally.');
+    sellerReplyCheck(strpos($branch, 'koshopSellerReplyAuthorizer($c, $operatorId)') !== false,
+        $kind . ' send must recheck current ownership within the transaction, including replay.');
     sellerReplyCheck(strpos($branch, 'koshopPersistSellerReply($c, $m,') !== false && strpos($branch, ', true)') !== false,
         $kind . ' send must roll back the message if activity or read-cursor persistence fails.');
 }
