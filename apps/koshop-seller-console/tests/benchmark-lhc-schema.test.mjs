@@ -134,11 +134,13 @@ test('seller send idempotency wraps the real LHC ORM on the same ezcDbInstance P
   // ezcDbInstance::get(), which is also the connection opened by the ledger.
   assert.match(chat, /new ezcPersistentSession\(\s*ezcDbInstance::get\(\)/)
   assert.match(trait, /self::getSession\(\)->saveOrUpdate\(\$this/)
-  assert.match(api, /\$db = ezcDbInstance::get\(\);[\s\S]*?\$db->beginTransaction\(\);/)
+  const sellerTxn=api.slice(api.indexOf('function koshopExecuteIdempotentSellerReply('),api.indexOf('function koshopUnreadCounts('))
+  assert.match(sellerTxn, /\$db = ezcDbInstance::get\(\);[\s\S]*?\$db->beginTransaction\(\) !== true \|\| !\$db->inTransaction\(\)/)
+  assert.ok(sellerTxn.indexOf('if ($db->inTransaction())')<sellerTxn.indexOf('DELETE FROM lh_koshop_message_idempotency'),'Reject caller transaction before cleanup')
   assert.equal(sendCalls.length, 3, 'text, media and card sends must all use the idempotency transaction')
   assert.match(api, /\$m->saveThis\(\);\s*koshopPersistSellerReply\(\$c, \$m, '(?:media|card|text)', true\);/)
-  assert.match(api, /\$db->commit\(\);/)
-  assert.match(api, /if \(\$db->inTransaction\(\)\) \$db->rollBack\(\);/)
+  assert.equal((sellerTxn.match(/\$db->commit\(\) !== true/g)||[]).length,2,'New send and cached replay must each require confirmed commit')
+  assert.match(sellerTxn, /\$db->inTransaction\(\) && \$db->rollBack\(\) !== true/)
 })
 
 
