@@ -72,3 +72,66 @@ try {
     foreach (glob($dir . '/.*') ?: array() as $path) if (is_file($path)) unlink($path);
     rmdir($dir);
 }
+
+
+class BuyerMediaTxnFaultPDO extends PDO {
+    public string $fault='';
+    public function beginTransaction(): bool {
+        if($this->fault==='begin-false')return false;
+        return parent::beginTransaction();
+    }
+    public function commit(): bool {
+        if($this->fault==='commit-false')return false;
+        if($this->fault==='committed-false'){parent::commit();return false;}
+        return parent::commit();
+    }
+    public function rollBack(): bool {
+        if($this->fault==='rollback-throw')throw new RuntimeException('fixture rollback failed');
+        if($this->fault==='rollback-false')return false;
+        return parent::rollBack();
+    }
+    public function fixtureRollback(): bool{return parent::rollBack();}
+}
+
+foreach(['begin-false','commit-false','committed-false','rollback-throw','rollback-false'] as $fault){
+    $tx=new BuyerMediaTxnFaultPDO('sqlite::memory:',null,null,[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]);
+    $tx->exec('CREATE TABLE lh_koshop_media_uploads(id INTEGER PRIMARY KEY AUTOINCREMENT,upload_id TEXT NOT NULL UNIQUE,chat_id INTEGER NOT NULL,request_id TEXT NOT NULL,file_name TEXT NOT NULL,thumbnail_name TEXT,state INTEGER NOT NULL DEFAULT 0,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL)');
+    $tx->exec('CREATE TABLE buyer_messages(id INTEGER PRIMARY KEY AUTOINCREMENT,body TEXT NOT NULL)');
+    $dir=sys_get_temp_dir().'/koshop-buyer-txn-fault-'.bin2hex(random_bytes(8));mkdir($dir,0750,true);
+    try{
+        $name=str_repeat('e',40).'.jpg';
+        $uploadId=koshopRegisterMediaUpload($tx,7,'buyer-fault-fixture',$name,null,time(),$dir);
+        file_put_contents($dir.'/'.$name,'synthetic media');
+        $guard=$dir.'/'.koshopMediaUploadGuardName($uploadId);$writes=0;
+        $tx->fault=$fault;
+        try{
+            koshopPersistPublicMediaUpload($tx,$dir,$uploadId,function()use($tx,&$writes,$fault){
+                $writes++;$tx->exec("INSERT INTO buyer_messages(body) VALUES('fixture')");
+                if(str_starts_with($fault,'rollback'))throw new RuntimeException('original media persistence error');
+                return 1;
+            });
+            throw new RuntimeException('False media transaction result accepted as success');
+        }catch(RuntimeException $e){
+            if(str_starts_with($fault,'rollback'))publicMediaCheck($e->getMessage()==='original media persistence error','Original media failure must survive rollback error');
+            else publicMediaCheck(strpos($e->getMessage(),'transaction did not start')!==false||strpos($e->getMessage(),'commit could not be confirmed')!==false,'Unconfirmed transaction cannot report success');
+        }
+        if($fault==='begin-false')publicMediaCheck($writes===0,'Failed media begin never calls message persistence');
+        if(str_starts_with($fault,'rollback')){
+            publicMediaCheck($tx->inTransaction()&&is_file($dir.'/'.$name)&&is_file($guard),'Unknown rollback preserves guarded manifest/files');
+            $tx->fixtureRollback();$tx->fault='';
+            publicMediaCheck(koshopRecoverFailedMediaUpload($tx,$dir,$uploadId),'Verified later rollback can recover the orphan');
+        }
+        if($fault==='committed-false'){
+            publicMediaCheck(koshopMediaUploadState($tx,$uploadId)===1&&is_file($dir.'/'.$name),'Verified committed media must never be deleted after lost acknowledgment');
+            publicMediaCheck((int)$tx->query('SELECT COUNT(*) FROM buyer_messages')->fetchColumn()===1,'Real commit retains message');
+        }else{
+            publicMediaCheck(koshopMediaUploadState($tx,$uploadId)===null&&!is_file($dir.'/'.$name)&&!file_exists($guard),'Verified failed transaction safely recovers orphan');
+            publicMediaCheck((int)$tx->query('SELECT COUNT(*) FROM buyer_messages')->fetchColumn()===0,'Failed transaction leaves no message');
+        }
+    }finally{
+        if($tx->inTransaction())$tx->fixtureRollback();
+        foreach(glob($dir.'/{,.}*',GLOB_BRACE)?:[] as $path)if(is_file($path))unlink($path);
+        rmdir($dir);
+    }
+}
+echo "PASS buyer media false transaction results and deferred rollback recovery.\n";
