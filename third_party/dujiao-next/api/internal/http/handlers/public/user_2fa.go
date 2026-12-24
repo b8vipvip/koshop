@@ -1,7 +1,6 @@
 package public
 
 import (
-	"context"
 	"errors"
 
 	"github.com/dujiao-next/internal/cache"
@@ -182,28 +181,30 @@ func (h *Handler) VerifyUser2FA(c *gin.Context) {
 		return
 	}
 	claims, err := h.UserAuthService.ParseUserChallengeToken(req.ChallengeToken)
-	if err != nil {
+	if err != nil || claims == nil || claims.UserID == 0 || claims.JTI == "" {
 		h.recordUserLogin(c, "", 0, constants.LoginLogStatusFailed, constants.LoginLogFailReasonChallengeInvalid, constants.LoginLogSourceWeb)
 		shared.RespondError(c, response.CodeUnauthorized, "error.totp_challenge_invalid", nil)
 		return
 	}
-	ctx := context.Background()
-	rdb := cache.Client()
-	if rdb != nil {
-		if v, _ := rdb.Exists(ctx, service.UserChallengeRevokedKey(claims.JTI)).Result(); v == 1 {
-			h.recordUserLogin(c, "", claims.UserID, constants.LoginLogStatusFailed, constants.LoginLogFailReasonChallengeInvalid, constants.LoginLogSourceWeb)
-			shared.RespondError(c, response.CodeUnauthorized, "error.totp_challenge_invalid", nil)
-			return
-		}
+	ctx := c.Request.Context()
+	attempt, err := cache.BeginChallengeAttempt(ctx, service.UserChallengeFailKey(claims.JTI),
+		service.UserChallengeRevokedKey(claims.JTI), service.UserChallengeMaxFailures, service.UserChallengeTTL)
+	if err != nil {
+		h.recordUserLogin(c, "", claims.UserID, constants.LoginLogStatusFailed, constants.LoginLogFailReasonChallengeInvalid, constants.LoginLogSourceWeb)
+		shared.RespondError(c, response.CodeUnauthorized, "error.totp_challenge_invalid", nil)
+		return
 	}
-
 	verifyErr := h.verifyUserChallengeAttempt(claims.UserID, req.Code, req.RecoveryCode)
+	failCnt, finishErr := attempt.Finish(ctx, verifyErr == nil)
+	if finishErr != nil {
+		shared.RespondError(c, response.CodeUnauthorized, "error.totp_challenge_invalid", nil)
+		return
+	}
 	email := ""
 	if u, _ := h.UserRepo.GetByID(claims.UserID); u != nil {
 		email = u.Email
 	}
 	if verifyErr != nil {
-		failCnt := h.bumpUserChallengeFails(ctx, claims.JTI)
 		var failReason string
 		switch {
 		case errors.Is(verifyErr, service.ErrTOTPRecoveryInvalid):
@@ -215,7 +216,6 @@ func (h *Handler) VerifyUser2FA(c *gin.Context) {
 		}
 		h.recordUserLogin(c, email, claims.UserID, constants.LoginLogStatusFailed, failReason, constants.LoginLogSourceWeb)
 		if failCnt >= service.UserChallengeMaxFailures {
-			h.revokeUserChallenge(ctx, claims.JTI)
 			shared.RespondError(c, response.CodeUnauthorized, "error.totp_too_many_attempts", nil)
 			return
 		}
@@ -229,7 +229,6 @@ func (h *Handler) VerifyUser2FA(c *gin.Context) {
 		}
 		return
 	}
-	h.revokeUserChallenge(ctx, claims.JTI)
 	loginRes, err := h.UserAuthService.CompleteLoginAfter2FA(claims.UserID, claims.RememberMe)
 	if err != nil {
 		shared.RespondError(c, response.CodeInternal, "error.login_failed", err)
@@ -249,24 +248,4 @@ func (h *Handler) verifyUserChallengeAttempt(userID uint, code, recoveryCode str
 		return h.UserTOTPService.VerifyChallengeRecoveryCode(userID, recoveryCode)
 	}
 	return h.UserTOTPService.VerifyChallengeCode(userID, code)
-}
-
-func (h *Handler) bumpUserChallengeFails(ctx context.Context, jti string) int64 {
-	rdb := cache.Client()
-	if rdb == nil {
-		return 0
-	}
-	cnt, err := rdb.Incr(ctx, service.UserChallengeFailKey(jti)).Result()
-	if err == nil && cnt == 1 {
-		_ = rdb.Expire(ctx, service.UserChallengeFailKey(jti), service.UserChallengeTTL).Err()
-	}
-	return cnt
-}
-
-func (h *Handler) revokeUserChallenge(ctx context.Context, jti string) {
-	rdb := cache.Client()
-	if rdb == nil {
-		return
-	}
-	_ = rdb.Set(ctx, service.UserChallengeRevokedKey(jti), "1", service.UserChallengeTTL).Err()
 }
