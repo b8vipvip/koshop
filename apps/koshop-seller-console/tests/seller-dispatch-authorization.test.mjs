@@ -17,9 +17,9 @@ function fixture(){
   create:async()=>{mutations++;return {id:1}},update:async()=>{mutations++;return {id:1}},
   replace:async()=>{mutations++;return []},remove:async()=>{mutations++}
  }
- const run=new Function('isCurrentSellerSession','lhc','json','fetchWithTimeout','fetch','readTextWithTimeout','upstreamResponseMaxBytes','lhcRequestTimeoutMs','mapUpstreamHttpStatus','safeUpstreamErrorMessage','body','quickReplies','fail',
+ const run=new Function('isCurrentSellerSession','lhc','json','fetchWithTimeout','fetch','readTextWithTimeout','upstreamResponseMaxBytes','lhcRequestTimeoutMs','mapUpstreamHttpStatus','safeUpstreamErrorMessage','body','quickReplies','fail','quickRepliesImportMaxBytes',
   source.slice(from,end)+';return {lrequest,quickRepliesApi}')(
-  found=>current&&found===session,{base:'https://fixture.invalid'},json,async()=>{fetchCalls++;return {ok:true,status:200,headers:new Headers()}},null,readTextWithTimeout,1024,1000,x=>x,()=>'',body,quickReplies,(_r,e)=>({status:e.status||502})
+  found=>current&&found===session,{base:'https://fixture.invalid'},json,async()=>{fetchCalls++;return {ok:true,status:200,headers:new Headers()}},null,readTextWithTimeout,1024,1000,x=>x,()=>'',body,quickReplies,(_r,e)=>({status:e.status||502}),7*1024*1024
  )
  return {...run,req,revoke:()=>{current=false},read:()=>respondRead?.('{"ok":true,"items":[{"id":1}]}'),body:()=>respondBody?.({content:'fixture',items:['fixture']}),list:()=>respondList?.([{id:1,content:'fixture'}]),fetchCalls:()=>fetchCalls,mutations:()=>mutations}
 }

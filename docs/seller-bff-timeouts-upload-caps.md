@@ -9,7 +9,8 @@ The seller BFF now applies bounded request-body parsing and explicit timeouts to
 | `LHC_REQUEST_TIMEOUT_MS` | `15000` | Timeout for normal LHC requests, including conversations and messages. |
 | `LHC_UPLOAD_TIMEOUT_MS` | `65000` | Separate longer timeout for media uploads. It cannot be lower than the normal LHC timeout. |
 | `LHC_UPLOAD_MAX_BYTES` | `56623104` (54 MiB) | Maximum multipart upload request body buffered by the BFF. Hard cap: 256 MiB. |
-| `BFF_JSON_MAX_BYTES` | `1048576` (1 MiB) | Maximum JSON request body. Hard cap: 16 MiB. |
+| `BFF_JSON_MAX_BYTES` | `1048576` (1 MiB) | Maximum general JSON request body (except the bounded quick-reply library import). Hard cap: 16 MiB. |
+| `BFF_QUICK_REPLIES_IMPORT_MAX_BYTES` | `7340032` (7 MiB) | Quick-replies import only. Hard cap: 7 MiB, sufficient for a complete version 1 export at 500 items, 2,000 UTF-16 content units and 128-unit IDs including JSON escapes. Can be set lower to limit imports. |
 | `SELLER_UPSTREAM_RESPONSE_MAX_BYTES` | `33554432` (32 MiB) | Maximum actual upstream response body for Dujiao and LHC, including chunked/decompressed bytes. Hard cap: 128 MiB. |
 
 Invalid values fall back to safe defaults; out-of-range numeric settings are bounded. LHC timeout failures return HTTP 504; upload bodies above the configured cap return HTTP 413. Multipart uploads must use `multipart/form-data` and POST.

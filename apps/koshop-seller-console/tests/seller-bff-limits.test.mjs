@@ -4,7 +4,8 @@ import test from 'node:test'
 
 test('seller BFF uses bounded JSON and upload readers plus upstream timeouts', () => {
   const server = readFileSync(new URL('../server/server.mjs', import.meta.url), 'utf8')
-  assert.ok(server.includes('readJsonLimited(q,jsonBodyMaxBytes'))
+  assert.ok(server.includes('body=async(q,limit=jsonBodyMaxBytes)=>readJsonLimited(q,limit'))
+  assert.ok(server.includes('body(req,quickRepliesImportMaxBytes)'))
   assert.ok(server.includes('readBodyLimited(req,lhcUploadMaxBytes'))
   assert.ok(server.includes('fetchWithTimeout(fetch,x'))
   assert.ok(server.includes('lhcUploadTimeoutMs'))

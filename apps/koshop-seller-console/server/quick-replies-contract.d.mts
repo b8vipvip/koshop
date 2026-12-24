@@ -1,0 +1,4 @@
+export const QUICK_REPLIES_MAX_ITEMS: number
+export const QUICK_REPLIES_MAX_CONTENT_LENGTH: number
+export const QUICK_REPLIES_MAX_ID_LENGTH: number
+export const QUICK_REPLIES_IMPORT_MAX_BYTES: number

@@ -1,9 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { createJsonFileStore } from './json-file-store.mjs'
+import { QUICK_REPLIES_MAX_ITEMS as MAX_ITEMS, QUICK_REPLIES_MAX_CONTENT_LENGTH as MAX_CONTENT_LENGTH, QUICK_REPLIES_MAX_ID_LENGTH } from './quick-replies-contract.mjs'
 
 const DEFAULT_REPLIES = ['您好，请问有什么可以帮您？']
-const MAX_ITEMS = 500
-const MAX_CONTENT_LENGTH = 2000
 
 function invalid(message) {
   return Object.assign(new Error(message), { status: 422 })
@@ -27,7 +26,7 @@ function normalizeImportedItems(input, { importing = false } = {}) {
     const id = typeof value?.id === 'string' && value.id.trim() ? value.id.trim() : randomUUID()
     // Dot segments are normalized away by URLs even when percent encoded.
     // Preserve readable old stores; do not introduce new unaddressable IDs.
-    if ((importing && (id === '.' || id === '..')) || id.length > 128 || ids.has(id)) throw invalid('快捷短语 ID 无效或重复')
+    if ((importing && (id === '.' || id === '..')) || id.length > QUICK_REPLIES_MAX_ID_LENGTH || ids.has(id)) throw invalid('快捷短语 ID 无效或重复')
     if (importing) {
       // JSON can legally contain a lone UTF-16 surrogate, but the browser's
       // encodeURIComponent cannot address such an ID. Retain readable legacy
