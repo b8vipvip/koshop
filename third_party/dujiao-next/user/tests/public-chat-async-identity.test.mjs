@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { stripTypeScriptTypes } from 'node:module'
 import test from 'node:test'
+import * as publicMessagesModule from '../src/utils/publicChatMessages.mjs'
+const {mergePublicChatMessages,validatePublicChatPage}=publicMessagesModule
 import { safePublicChatMediaURL } from '../src/utils/publicChatMediaURL.mjs'
 import { listPublicChatRetryWarnings, recordPublicChatRetryWarning, clearObservedPublicChatRetryWarnings, publicChatRetryWarningPrefix } from '../src/utils/publicChatRetryWarning.mjs'
 
@@ -61,7 +63,7 @@ function fixture({ firstSession = true, secondSession = true, compress = async f
     },
     listPendingPublicChatRequests: (_s, chatId) => chatId === 1 ? pendingRows : [],
     clearPendingPublicChatRequest: (_s, record) => cleared.push(record),
-    mergePublicChatMessages: (a, b) => [...a, ...b],
+    mergePublicChatMessages,validatePublicChatPage,
     latestPublicChatMessageId: messages => Math.max(0, ...messages.map(m => Number(m.id))),
     localStorage,
     sessionStorage,
@@ -71,13 +73,13 @@ function fixture({ firstSession = true, secondSession = true, compress = async f
     location: { search: '' },
     document: { hidden: false, body: { style: {} } },
     fetch: async (url, options) => {
-      const call = { action: url.pathname.split('/').at(-1), chat: url.searchParams.get('id'), requestId: url.searchParams.get('requestId'), body: options.body, signal: options.signal, queryHash:url.searchParams.get('hash'),sessionHeader:new Headers(options.headers).get('X-Koshop-Chat-Session'),accountAuth:new Headers(options.headers).get('Authorization'),redirect:options.redirect }
+      const call = { action: url.pathname.split('/').at(-1), chat: url.searchParams.get('id'), requestId: url.searchParams.get('requestId'), body: options.body, signal: options.signal, queryHash:url.searchParams.get('hash'),afterId:url.searchParams.get('after_id'),beforeId:url.searchParams.get('before_id'),limit:url.searchParams.get('limit'),sessionHeader:new Headers(options.headers).get('X-Koshop-Chat-Session'),accountAuth:new Headers(options.headers).get('Authorization'),redirect:options.redirect }
       calls.push(call)
       const sent=typeof call.body==='string'?JSON.parse(call.body):null
       const media=call.action==='upload'?call.body?.get('file'):null
       const type=call.action==='upload'?call.body.get('type'):call.action==='send-card'?sent?.koshopType:'text'
       const message={id:900,sender:'buyer',type,content:call.action==='send'?sent?.content:'synthetic',...(media?{url:'/fixture.png',fileName:media.name,size:media.size}:{}),...(call.action==='send-card'?{card:sent}:{})}
-      const data = reply ? await reply(call) : { ok: true, message }
+      const data = reply ? await reply(call) : call.action==='messages'?historyPage([]):{ ok: true, message }
       const status = data?.fixtureHttpStatus ?? 200
       return { ok: status >= 200 && status < 300, status, json: async () => {
         if (data?.fixtureMalformedJson) throw new SyntaxError('synthetic invalid JSON')
@@ -87,7 +89,7 @@ function fixture({ firstSession = true, secondSession = true, compress = async f
     },
   }
   const component = new Function(...Object.keys(deps), stripTypeScriptTypes(script) +
-    '\nreturn { session, draft, isComposing, sendingUpload, sending, messages, status, upload, send, sendCard, picker, choices, openPicker, reconcilePendingRequests, more, emoji, close, start, uncertainTextSessionNotice, confirmUncertainTextRetry }')(...Object.values(deps))
+    '\nreturn { session, draft, isComposing, sendingUpload, sending, messages, status, upload, send, sendCard, picker, choices, openPicker, load, loadOlderMessages, hasOlderMessages, getCursor:()=>messageCursor, reconcilePendingRequests, more, emoji, close, start, uncertainTextSessionNotice, confirmUncertainTextRetry }')(...Object.values(deps))
   function switchAccount(id = 202) {
     auth.user = { id }
     auth.token = 'fixture-token-b'
@@ -637,4 +639,82 @@ test('closing overlay discards old picker and delayed response',async()=>{
   await running
   assert.equal(f.picker.value,'')
   assert.deepEqual(f.choices.value,[])
+})
+
+function historyPage(ids,hasOlder=false,hasMore=false){
+ const items=ids.map(id=>({id,sender:'seller',type:'text',content:'fixture-'+id}))
+ return {ok:true,items,pagination:{hasOlder,hasMore,nextBeforeId:items[0]?.id??null,nextAfterId:items.at(-1)?.id??0}}
+}
+
+test('local buyer send acknowledgement must not jump the unread polling cursor over seller messages',async()=>{
+ const f=fixture({reply:call=>call.action==='messages'
+   ? call.afterId===null?historyPage([10]):historyPage([11,12,13])
+   : {ok:true,message:{id:13,sender:'buyer',type:'text',content:'fixture buyer'}}})
+ await f.load()
+ assert.equal(f.getCursor(),10)
+ f.draft.value='fixture buyer'
+ await f.send()
+ assert.equal(f.getCursor(),10)
+ await f.load()
+ assert.equal(f.calls.filter(x=>x.action==='messages').at(-1).afterId,'10')
+ assert.deepEqual(f.messages.value.map(x=>x.id),[10,11,12,13])
+ assert.equal(f.getCursor(),13)
+})
+
+test('malformed initial page does not become empty successful history or change initial request',async()=>{
+ let polls=0
+ const f=fixture({reply:call=>call.action==='messages'?(++polls===1?{ok:true,items:null,pagination:{}}:historyPage([42])):{ok:true}})
+ await f.load()
+ assert.match(f.status.value,/失败/)
+ assert.equal(f.getCursor(),0)
+ await f.load()
+ assert.equal(f.calls.filter(x=>x.action==='messages').at(-1).afterId,null)
+ assert.equal(f.getCursor(),42)
+})
+
+test('malformed older pagination preserves current history and older availability',async()=>{
+ const initial=Array.from({length:50},(_,i)=>100+i)
+ const f=fixture({reply:call=>call.beforeId===null?historyPage(initial,true):historyPage([99],true)})
+ await f.load()
+ assert.equal(f.hasOlderMessages.value,true)
+ await f.loadOlderMessages()
+ assert.equal(f.hasOlderMessages.value,true)
+ assert.deepEqual(f.messages.value.map(x=>x.id),initial)
+ assert.match(f.status.value,/分页返回异常/)
+})
+
+
+test('catch-up pages advance only their own boundary when a higher local acknowledgement is visible',async()=>{
+ const f=fixture({reply:call=>{
+  if(call.action!=='messages')return {ok:true,message:{id:220,sender:'buyer',type:'text',content:'fixture buyer'}}
+  if(call.afterId===null)return historyPage([10])
+  const after=Number(call.afterId),last=Math.min(after+100,220)
+  return historyPage(Array.from({length:last-after},(_,i)=>after+i+1),false,last<220)
+ }})
+ await f.load();f.draft.value='fixture buyer';await f.send()
+ await f.load();await new Promise(setImmediate)
+ assert.deepEqual(f.calls.filter(x=>x.action==='messages').map(x=>x.afterId),[null,'10','110','210'])
+ assert.equal(f.getCursor(),220)
+ assert.equal(f.messages.value.length,211)
+})
+
+test('new account can load history before an earlier account response settles',async()=>{
+ const old=deferred()
+ const f=fixture({reply:call=>call.chat==='1'?old.promise:historyPage([42])})
+ const pending=f.load()
+ f.switchAccount()
+ await f.load()
+ assert.equal(f.getCursor(),42)
+ old.resolve(historyPage([10]));await pending
+ assert.deepEqual(f.messages.value.map(x=>x.id),[42])
+ assert.equal(f.getCursor(),42)
+})
+
+test('initial history snapshot cannot erase a concurrent committed local acknowledgement',async()=>{
+ const first=deferred()
+ const f=fixture({reply:call=>call.action==='messages'?first.promise:{ok:true,message:{id:13,sender:'buyer',type:'text',content:'fixture buyer'}}})
+ const pending=f.load();f.draft.value='fixture buyer';await f.send()
+ first.resolve(historyPage([10]));await pending
+ assert.deepEqual(f.messages.value.map(x=>x.id),[10,13])
+ assert.equal(f.getCursor(),10)
 })
