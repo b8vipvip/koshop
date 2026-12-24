@@ -71,6 +71,7 @@ type UserJWTClaims struct {
 // 注：Typ 字段同时占用与 UserJWTClaims 兼容的 typ 键，写入 "2fa_challenge"，
 // 防止挑战 token 在被错误地解析为 UserJWTClaims 时通过中间件的 typ 校验。
 type UserChallengeClaims struct {
+	TokenVersion *uint64 `json:"token_version"`
 	UserID     uint   `json:"user_id"`
 	JTI        string `json:"jti"`
 	Purpose    string `json:"purpose"`
@@ -304,7 +305,7 @@ func (s *UserAuthService) LoginStep1(email, password string, rememberMe bool) (*
 	}
 
 	if user.TOTPEnabledAt != nil {
-		challenge, jti, expiresAt, err := s.IssueUserChallengeToken(user.ID, rememberMe)
+		challenge, jti, expiresAt, err := s.IssueUserChallengeToken(user.ID, user.TokenVersion, rememberMe)
 		if err != nil {
 			return nil, err
 		}
@@ -339,10 +340,11 @@ func (s *UserAuthService) LoginStep1(email, password string, rememberMe bool) (*
 }
 
 // IssueUserChallengeToken 签发用户 2FA 挑战 token
-func (s *UserAuthService) IssueUserChallengeToken(userID uint, rememberMe bool) (token, jti string, expiresAt time.Time, err error) {
+func (s *UserAuthService) IssueUserChallengeToken(userID uint, tokenVersion uint64, rememberMe bool) (token, jti string, expiresAt time.Time, err error) {
 	jti = uuid.NewString()
 	expiresAt = time.Now().Add(UserChallengeTTL)
 	claims := UserChallengeClaims{
+		TokenVersion: &tokenVersion,
 		UserID:     userID,
 		JTI:        jti,
 		Purpose:    UserChallengePurpose2FA,
@@ -376,7 +378,7 @@ func (s *UserAuthService) ParseUserChallengeToken(tokenString string) (*UserChal
 	if !ok || !tok.Valid {
 		return nil, errors.New("invalid challenge token")
 	}
-	if claims.Purpose != UserChallengePurpose2FA || claims.Typ != TokenTyp2FAChallenge {
+	if claims.Purpose != UserChallengePurpose2FA || claims.Typ != TokenTyp2FAChallenge || claims.UserID == 0 || claims.TokenVersion == nil || claims.JTI == "" || claims.ExpiresAt == nil {
 		return nil, errors.New("invalid challenge purpose")
 	}
 	return claims, nil
@@ -384,6 +386,17 @@ func (s *UserAuthService) ParseUserChallengeToken(tokenString string) (*UserChal
 
 // CompleteLoginAfter2FA 用户 2FA 验证通过后完成登录：发正式 JWT、更新 last_login
 func (s *UserAuthService) CompleteLoginAfter2FA(userID uint, rememberMe bool) (*UserLoginResult, error) {
+	// Authenticated enable-2FA flow rotates the access token after enrollment.
+	return s.completeLoginAfter2FA(userID, rememberMe, nil)
+}
+
+// CompleteChallengeLogin refuses to upgrade a retired first-factor snapshot to
+// a newer token version, including when revocation raced with verification.
+func (s *UserAuthService) CompleteChallengeLogin(userID uint, tokenVersion uint64, rememberMe bool) (*UserLoginResult, error) {
+	return s.completeLoginAfter2FA(userID, rememberMe, &tokenVersion)
+}
+
+func (s *UserAuthService) completeLoginAfter2FA(userID uint, rememberMe bool, expectedVersion *uint64) (*UserLoginResult, error) {
 	user, err := s.userRepo.GetByID(userID)
 	if err != nil {
 		return nil, err
@@ -391,7 +404,7 @@ func (s *UserAuthService) CompleteLoginAfter2FA(userID uint, rememberMe bool) (*
 	if user == nil {
 		return nil, ErrNotFound
 	}
-	if strings.ToLower(user.Status) != constants.UserStatusActive || user.TOTPEnabledAt == nil {
+	if strings.ToLower(user.Status) != constants.UserStatusActive || user.TOTPEnabledAt == nil || (expectedVersion != nil && user.TokenVersion != *expectedVersion) {
 		return nil, ErrInvalidCredentials
 	}
 	expireHours := resolveUserJWTExpireHours(s.cfg.UserJWT)

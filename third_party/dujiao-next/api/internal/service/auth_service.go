@@ -76,6 +76,7 @@ type JWTClaims struct {
 // 注：Typ 字段同时占用与 JWTClaims 兼容的 typ 键，写入 "2fa_challenge"，
 // 防止挑战 token 在被错误地解析为 JWTClaims 时通过中间件的 typ 校验。
 type ChallengeClaims struct {
+	TokenVersion *uint64 `json:"token_version"`
 	AdminID uint   `json:"admin_id"`
 	JTI     string `json:"jti"`
 	Purpose string `json:"purpose"`
@@ -159,7 +160,7 @@ func (s *AuthService) Login(username, password string) (*LoginResult, error) {
 
 	// 已启用 2FA → 仅签发挑战 token
 	if admin.TOTPEnabledAt != nil {
-		challenge, jti, expiresAt, err := s.IssueChallengeToken(admin.ID)
+		challenge, jti, expiresAt, err := s.IssueChallengeToken(admin.ID, admin.TokenVersion)
 		if err != nil {
 			return nil, err
 		}
@@ -190,10 +191,11 @@ func (s *AuthService) Login(username, password string) (*LoginResult, error) {
 }
 
 // IssueChallengeToken 签发 2FA 挑战 token
-func (s *AuthService) IssueChallengeToken(adminID uint) (token, jti string, expiresAt time.Time, err error) {
+func (s *AuthService) IssueChallengeToken(adminID uint, tokenVersion uint64) (token, jti string, expiresAt time.Time, err error) {
 	jti = uuid.NewString()
 	expiresAt = time.Now().Add(ChallengeTokenTTL)
 	claims := ChallengeClaims{
+		TokenVersion: &tokenVersion,
 		AdminID: adminID,
 		JTI:     jti,
 		Purpose: ChallengePurpose2FA,
@@ -226,14 +228,14 @@ func (s *AuthService) ParseChallengeToken(tokenString string) (*ChallengeClaims,
 	if !ok || !tok.Valid {
 		return nil, errors.New("invalid challenge token")
 	}
-	if claims.Purpose != ChallengePurpose2FA || claims.Typ != TokenTyp2FAChallenge {
+	if claims.Purpose != ChallengePurpose2FA || claims.Typ != TokenTyp2FAChallenge || claims.AdminID == 0 || claims.TokenVersion == nil || claims.JTI == "" || claims.ExpiresAt == nil {
 		return nil, errors.New("invalid challenge purpose")
 	}
 	return claims, nil
 }
 
 // CompleteLoginAfter2FA 在 2FA 验证通过后完成登录：发正式 JWT、更新 last_login
-func (s *AuthService) CompleteLoginAfter2FA(adminID uint) (*LoginResult, error) {
+func (s *AuthService) CompleteLoginAfter2FA(adminID uint, tokenVersion uint64) (*LoginResult, error) {
 	admin, err := s.adminRepo.GetByID(adminID)
 	if err != nil {
 		return nil, err
@@ -241,7 +243,7 @@ func (s *AuthService) CompleteLoginAfter2FA(adminID uint) (*LoginResult, error) 
 	if admin == nil {
 		return nil, ErrNotFound
 	}
-	if admin.TOTPEnabledAt == nil {
+	if admin.TOTPEnabledAt == nil || admin.TokenVersion != tokenVersion {
 		return nil, ErrInvalidCredentials
 	}
 	token, expiresAt, err := s.GenerateJWT(admin)

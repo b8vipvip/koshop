@@ -186,7 +186,7 @@ func (h *Handler) Verify2FA(c *gin.Context) {
 		return
 	}
 	claims, err := h.AuthService.ParseChallengeToken(req.ChallengeToken)
-	if err != nil || claims == nil || claims.AdminID == 0 || claims.JTI == "" {
+	if err != nil || claims == nil || claims.AdminID == 0 || claims.JTI == "" || claims.TokenVersion == nil {
 		shared.RespondError(c, response.CodeUnauthorized, "error.totp_challenge_invalid", nil)
 		return
 	}
@@ -197,7 +197,7 @@ func (h *Handler) Verify2FA(c *gin.Context) {
 		shared.RespondError(c, response.CodeUnauthorized, "error.totp_challenge_invalid", nil)
 		return
 	}
-	verifyErr := h.verifyChallengeAttempt(claims.AdminID, req.Code, req.RecoveryCode)
+	verifyErr := h.verifyChallengeAttempt(claims.AdminID, *claims.TokenVersion, req.Code, req.RecoveryCode)
 	failCnt, finishErr := attempt.Finish(ctx, verifyErr == nil)
 	if finishErr != nil {
 		shared.RespondError(c, response.CodeUnauthorized, "error.totp_challenge_invalid", nil)
@@ -229,8 +229,12 @@ func (h *Handler) Verify2FA(c *gin.Context) {
 		}
 		return
 	}
-	loginRes, err := h.AuthService.CompleteLoginAfter2FA(claims.AdminID)
+	loginRes, err := h.AuthService.CompleteLoginAfter2FA(claims.AdminID, *claims.TokenVersion)
 	if err != nil {
+		if errors.Is(err, service.ErrInvalidCredentials) || errors.Is(err, service.ErrNotFound) {
+			shared.RespondError(c, response.CodeUnauthorized, "error.totp_challenge_invalid", nil)
+			return
+		}
 		shared.RespondError(c, response.CodeInternal, "error.login_failed", err)
 		return
 	}
@@ -247,11 +251,11 @@ func (h *Handler) Verify2FA(c *gin.Context) {
 	})
 }
 
-func (h *Handler) verifyChallengeAttempt(adminID uint, code, recoveryCode string) error {
+func (h *Handler) verifyChallengeAttempt(adminID uint, tokenVersion uint64, code, recoveryCode string) error {
 	if recoveryCode != "" {
-		return h.TOTPService.VerifyChallengeRecoveryCode(adminID, recoveryCode)
+		return h.TOTPService.VerifyChallengeRecoveryCode(adminID, tokenVersion, recoveryCode)
 	}
-	return h.TOTPService.VerifyChallengeCode(adminID, code)
+	return h.TOTPService.VerifyChallengeCode(adminID, tokenVersion, code)
 }
 
 // ResetTargetAdmin2FA 超管重置某管理员 2FA
