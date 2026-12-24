@@ -3,16 +3,16 @@ import { readFileSync } from 'node:fs'
 import { stripTypeScriptTypes } from 'node:module'
 import test from 'node:test'
 
-function authFixture(){
+function authFixture(storage){
   const raw=readFileSync(new URL('../src/auth.ts',import.meta.url),'utf8')
   const code=stripTypeScriptTypes(raw.replace(/^import.*$/gm,'').replace(/export /g,''))
-  const calls=[],navigation=[]
-  const window={fetch:(url,init)=>new Promise((resolve,reject)=>calls.push({url,init,resolve,reject}))}
+  const calls=[],navigation=[],listeners={}
+  const window={fetch:(url,init)=>new Promise((resolve,reject)=>calls.push({url,init,resolve,reject})),localStorage:storage,addEventListener:(type,fn)=>{listeners[type]=fn}}
   const location={pathname:'/'}
   const auth=new Function('ref','navigate','window','location',code+
     ';return {currentUser,authReady,authMessage,logoutPending:typeof logoutPending==="undefined"?{value:false}:logoutPending,logoutError:typeof logoutError==="undefined"?{value:""}:logoutError,checkAuth,logout,accept:typeof acceptLogin==="function"?acceptLogin:user=>{currentUser.value=user}}')(
     value=>({value}),path=>{navigation.push(path);location.pathname=path},window,location)
-  return {...auth,window,location,calls,navigation}
+  return {...auth,window,location,calls,navigation,storageEvent:key=>listeners.storage?.({key})}
 }
 const response=(status,user,ok=status===200)=>({status,ok:status===200,json:async()=>({ok,user})})
 
@@ -122,4 +122,87 @@ test('single failed HTTP logout never navigates away as if session were revoked'
   await pending
   assert.equal(f.currentUser.value?.username,'fixture')
   assert.deepEqual(f.navigation,[])
+})
+
+function sharedStorage(){
+ const values=new Map()
+ return {getItem:key=>values.get(key)??null,setItem:(key,value)=>values.set(key,String(value)),values}
+}
+test('cross-tab account change hides old account and blocks stale dispatch before storage event',async()=>{
+ const storage=sharedStorage(),a=authFixture(storage);a.accept({username:'first'})
+ const b=authFixture(storage),initial=b.checkAuth()
+ b.calls[0].resolve(response(200,{username:'first'}));await initial
+ const old=b.window.fetch('/api/koshop-seller/messages')
+ a.accept({username:'second'})
+ // Browser storage events can arrive later than a user click.
+ const stale=b.window.fetch('/api/koshop-seller/messages',{method:'POST'})
+ stale.catch(()=>{})
+ assert.equal(b.calls.length,3,'only the new /auth/me is dispatched')
+ assert.equal(b.calls[2].url,'/api/koshop-seller/auth/me')
+ await assert.rejects(stale,/登录状态已变更/)
+ assert.equal(b.currentUser.value,null)
+ assert.equal(b.authReady.value,false)
+ b.calls[1].resolve(response(401,null));await old
+ assert.deepEqual(b.navigation,[])
+ b.calls[2].resolve(response(200,{username:'second'}))
+ await new Promise(resolve=>setImmediate(resolve))
+ assert.equal(b.currentUser.value.username,'second')
+ assert.equal(b.authReady.value,true)
+ const current=b.window.fetch('/api/koshop-seller/messages')
+ b.calls[3].resolve(response(200,null));await current
+ assert.equal(storage.values.size,1)
+ assert.ok(![...storage.values.values()][0].includes('first'))
+ assert.ok(![...storage.values.values()][0].includes('second'))
+})
+test('cross-tab logout event revalidates the shared cookie without revealing old data',async()=>{
+ const storage=sharedStorage(),a=authFixture(storage);a.accept({username:'first'})
+ const b=authFixture(storage),initial=b.checkAuth()
+ b.calls[0].resolve(response(200,{username:'first'}));await initial
+ const logout=a.logout();a.calls[0].resolve(response(200,null));await logout
+ b.storageEvent('koshop:seller-auth-change:v1')
+ assert.equal(b.currentUser.value,null)
+ assert.equal(b.authReady.value,false)
+ assert.equal(b.calls[1].url,'/api/koshop-seller/auth/me')
+ await assert.rejects(b.window.fetch('/api/koshop-seller/messages'),/登录状态已变更/)
+ assert.equal(b.calls.length,2)
+ b.calls[1].resolve(response(401,null));await new Promise(resolve=>setImmediate(resolve))
+ assert.equal(b.authReady.value,true)
+ assert.deepEqual(b.navigation,['/login'])
+})
+test('storage unavailable does not make ordinary same-tab login fail',async()=>{
+ const f=authFixture({getItem(){throw Error('blocked')},setItem(){throw Error('blocked')}})
+ f.accept({username:'fixture'})
+ const check=f.checkAuth();f.calls[0].resolve(response(200,{username:'fixture'}))
+ assert.equal(await check,true)
+ assert.equal(f.currentUser.value.username,'fixture')
+})
+
+test('logout from a stale tab revalidates before touching the newly shared cookie',async()=>{
+ const storage=sharedStorage(),a=authFixture(storage);a.accept({username:'first'})
+ const b=authFixture(storage),initial=b.checkAuth()
+ b.calls[0].resolve(response(200,{username:'first'}));await initial
+ a.accept({username:'other'})
+ assert.equal(await b.logout(),false)
+ assert.equal(b.calls.length,2)
+ assert.equal(b.calls[1].url,'/api/koshop-seller/auth/me')
+ assert.equal(b.currentUser.value,null)
+ b.calls[1].resolve(response(200,{username:'other'}))
+ await new Promise(resolve=>setImmediate(resolve))
+ assert.equal(b.currentUser.value.username,'other')
+})
+
+test('late logout response does not publish an obsolete account change before the storage event',async()=>{
+ const storage=sharedStorage(),a=authFixture(storage);a.accept({username:'first'})
+ const b=authFixture(storage),initial=b.checkAuth()
+ b.calls[0].resolve(response(200,{username:'first'}));await initial
+ const pending=b.logout()
+ a.accept({username:'other'})
+ const marker=storage.getItem('koshop:seller-auth-change:v1')
+ b.calls[1].resolve(response(200,null))
+ assert.equal(await pending,false)
+ assert.equal(storage.getItem('koshop:seller-auth-change:v1'),marker)
+ assert.deepEqual(b.navigation,[])
+ assert.equal(b.calls[2].url,'/api/koshop-seller/auth/me')
+ b.calls[2].resolve(response(200,{username:'other'}));await new Promise(resolve=>setImmediate(resolve))
+ assert.equal(b.currentUser.value.username,'other')
 })
