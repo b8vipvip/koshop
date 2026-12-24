@@ -56,3 +56,13 @@ function koshopPublicSessionCredential($query, $server) {
     }
     return $hasQuery && $valid($queryValue) ? $queryValue : null;
 }
+
+
+/** Return only a canonical positive chat ID representable by the LHC ORM. */
+function koshopPublicCanonicalChatId($value) {
+    if (is_int($value)) return $value>0 ? $value : null;
+    if (!is_string($value)||preg_match('/^[1-9][0-9]*$/D',$value)!==1) return null;
+    $max=(string)PHP_INT_MAX;
+    if (strlen($value)>strlen($max)||(strlen($value)===strlen($max)&&strcmp($value,$max)>0)) return null;
+    return (int)$value;
+}
