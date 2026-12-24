@@ -130,7 +130,7 @@ function publicOrderById($v,$verifiedUserId,$requestedId){
     $summary=koshopPublicDujiaoOrderSummary($raw,$uid);
     return $summary!==null&&$summary['id']===$id&&trim($summary['orderNo'])!==''&&trim($summary['productTitle'])!==''&&trim($summary['statusText'])!==''&&$summary['amount']!==null?$summary:null;
 }
-function savePublicCard($c,$id,$payload){$allowed=array('product_card','order_card');if(!in_array($payload['koshopType']??'',$allowed,true))pout(array('ok'=>false,'message'=>'卡片类型无效'),422);$m=new erLhcoreClassModelmsg();$m->chat_id=$id;$m->user_id=0;$m->time=time();$m->msg=json_encode($payload,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES);$m->saveThis();$c->last_msg_id=$m->id;$c->time=$m->time;$c->user_status=0;$c->updateThis(array('update'=>array('last_msg_id','time','user_status')));return $m;}
+function savePublicCard($c,$id,$payload){$allowed=array('product_card','order_card');if(!in_array($payload['koshopType']??'',$allowed,true))pout(array('ok'=>false,'message'=>'卡片类型无效'),422);$m=new erLhcoreClassModelmsg();$m->chat_id=$id;$m->user_id=0;$m->time=time();$m->msg=json_encode($payload,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES|JSON_THROW_ON_ERROR);$m->saveThis();koshopPublicPersistBuyerMessageState(ezcDbInstance::get(),$c,$m->id,$m->time);return $m;}
 
 function koshopPublicAction($Params) {
     return koshopPublicResolveAction($Params, $_SERVER['REQUEST_URI'] ?? '');
@@ -307,12 +307,9 @@ if($action==='upload'){
                 $message->chat_id=$id;
                 $message->user_id=0;
                 $message->time=$now;
-                $message->msg=json_encode($payload,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES);
+                $message->msg=json_encode($payload,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES|JSON_THROW_ON_ERROR);
                 $message->saveThis();
-                $c->last_msg_id=$message->id;
-                $c->time=$now;
-                $c->user_status=0;
-                $c->updateThis(array('update'=>array('last_msg_id','time','user_status')));
+                koshopPublicPersistBuyerMessageState(ezcDbInstance::get(),$c,$message->id,$now);
                 return array('ok'=>true,'message'=>messageItem($message,$c));
             },koshopPublicReplyAuthorizer($c,$hash));
             if(!empty($response['idempotentReplay']))throw new KoshopPublicIdempotencyReplay($response);
@@ -337,9 +334,7 @@ if($action==='send'){
     $payloadHash=koshopPublicIdempotencyPayloadHash('text',array('content'=>$content));
     $response=koshopPublicIdempotencyExecute(ezcDbInstance::get(),$id,'text',$requestId,$payloadHash,function()use($c,$id,$content){
         $now=time();$m=new erLhcoreClassModelmsg();$m->chat_id=$id;$m->user_id=0;$m->time=$now;$m->msg=$content;$m->meta_msg='{"koshopMessageKind":"text"}';$m->saveThis();
-        $c->last_msg_id=$m->id;$c->time=$now;$c->user_status=0;$c->status=1;
-        foreach(array('has_unread_messages','has_unread_op_messages','last_user_msg_time','pnd_time') as $p)setprop($c,$p,$p==='last_user_msg_time'||$p==='pnd_time'?$now:1);
-        $c->updateThis(array('update'=>array('last_msg_id','time','user_status','status','has_unread_messages','has_unread_op_messages','last_user_msg_time','pnd_time')));
+        koshopPublicPersistBuyerMessageState(ezcDbInstance::get(),$c,$m->id,$now);
         return array('ok'=>true,'message'=>messageItem($m,$c));
     },koshopPublicReplyAuthorizer($c,$hash));
     invalidatePublicBuyerUnreadCache($response);

@@ -39,8 +39,12 @@ publicIdempotencyRouteCheck(substr_count($public,'koshopPublicReplyAuthorizer($c
     && strpos($public,'koshopPublicReplyAuthorizer($c,$hash,$verifiedOrderUserId)')!==false
     && strpos($public,'koshopPublicReplyAuthorizer($c,$hash,$verifiedUserId)')!==false,
     'Every text, card and media send/replay must authorize the current session under the transaction lock.');
-publicIdempotencyRouteCheck(substr_count($public,"'update'=>array('last_msg_id','time','user_status'")===3,
-    'Every buyer message state write must limit ORM updates to its activity columns.');
+$projectionSource=file_get_contents($root.'public-idempotency.php');
+publicIdempotencyRouteCheck(substr_count($public,'koshopPublicPersistBuyerMessageState(ezcDbInstance::get(),$c,')===3
+    &&strpos($projectionSource,'$chat->updateThis(array(\'update\'=>$columns))')!==false
+    &&strpos($projectionSource,"'last_msg_id'=>(int)".'$messageId')!==false
+    &&strpos($projectionSource,'Could not persist or verify buyer message projection')!==false,
+    'Every buyer message kind shares the same narrow and verified activity update.');
 echo "PASS public text, card, media idempotency routes and send-status reconciliation.\\n";
 
 $productReplay=strpos($public,'koshopPublicReplayCommittedCard(ezcDbInstance::get(),$id,$requestId,$cardIntent,koshopPublicReplyAuthorizer($c,$hash))');
