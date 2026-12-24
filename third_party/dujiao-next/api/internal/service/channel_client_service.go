@@ -1,6 +1,7 @@
 package service
 
 import (
+	"time"
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
@@ -209,10 +210,10 @@ func (s *ChannelClientService) ResetChannelClientSecret(id uint) (*ChannelClient
 		return nil, fmt.Errorf("encrypt channel secret: %w", err)
 	}
 
-	client.ChannelSecret = encryptedSecret
-	if err := s.repo.Update(client); err != nil {
-		return nil, err
-	}
+	changed,err:=s.repo.UpdateIfCurrent(client,repository.ChannelClientPatch{ChannelSecret:&encryptedSecret})
+	if err!=nil{return nil,err}
+	if !changed{return nil,ErrChannelClientConflict}
+	client.ChannelSecret=encryptedSecret
 
 	resp := &ChannelClientResponse{
 		ID:            client.ID,
@@ -243,7 +244,10 @@ func (s *ChannelClientService) DeleteChannelClient(id uint) error {
 	if client == nil {
 		return ErrChannelClientNotFound
 	}
-	return s.repo.Delete(client)
+	changed,err:=s.repo.DeleteIfCurrent(client)
+    if err!=nil{return err}
+    if !changed{return ErrChannelClientConflict}
+    return nil
 }
 
 // UpdateChannelClientStatus 更新渠道客户端状态
@@ -255,8 +259,11 @@ func (s *ChannelClientService) UpdateChannelClientStatus(id uint, status int) er
 	if client == nil {
 		return ErrChannelClientNotFound
 	}
-	client.Status = status
-	return s.repo.Update(client)
+	if status!=0&&status!=1{return ErrChannelClientConflict}
+    changed,err:=s.repo.UpdateIfCurrent(client,repository.ChannelClientPatch{Status:&status})
+    if err!=nil{return err}
+    if !changed{return ErrChannelClientConflict}
+    return nil
 }
 
 // UpdateChannelClient 更新渠道客户端信息（名称、描述、bot_token）
@@ -269,8 +276,11 @@ func (s *ChannelClientService) UpdateChannelClient(id uint, name, description st
 		return nil, ErrChannelClientNotFound
 	}
 
+    before:=*client
+    patch:=repository.ChannelClientPatch{Description:&description,CallbackURL:callbackURL}
 	if name != "" {
 		client.Name = name
+        patch.Name=&name
 	}
 	client.Description = description
 	if callbackURL != nil {
@@ -288,11 +298,12 @@ func (s *ChannelClientService) UpdateChannelClient(id uint, name, description st
 		} else {
 			client.BotToken = ""
 		}
+        patch.BotToken=&client.BotToken
 	}
 
-	if err := s.repo.Update(client); err != nil {
-		return nil, err
-	}
+	changed,err:=s.repo.UpdateIfCurrent(&before,patch)
+    if err!=nil{return nil,err}
+    if !changed{return nil,ErrChannelClientConflict}
 
 	plainSecret, err := crypto.Decrypt(s.encKey, client.ChannelSecret)
 	if err != nil {
@@ -366,5 +377,11 @@ func (s *ChannelClientService) VerifyChannelSignature(key, signature string, tim
 		return nil, ErrChannelSignatureInvalid
 	}
 
+    // The verified key/ciphertext/status must still be authoritative at the
+    // request boundary. Synchronous narrow telemetry also replaces the old
+    // asynchronous full-row Save that could restore a retired credential.
+    current,err:=s.repo.RecordUseIfCurrent(client,time.Now())
+    if err!=nil{return nil,err}
+    if !current{return nil,ErrChannelSignatureInvalid}
 	return client, nil
 }

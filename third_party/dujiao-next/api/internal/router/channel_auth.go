@@ -3,7 +3,6 @@ package router
 import (
 	"io"
 	"net/http"
-	"time"
 
 	"github.com/dujiao-next/internal/http/response"
 	"github.com/dujiao-next/internal/i18n"
@@ -82,15 +81,6 @@ func ChannelAPIAuthMiddleware(container *provider.Container) gin.HandlerFunc {
 			c.Abort()
 			return
 		}
-
-		// 异步更新 last_used_at
-		now := time.Now()
-		go func() {
-			client.LastUsedAt = &now
-			if updateErr := container.ChannelClientRepo.Update(client); updateErr != nil {
-				logger.Warnw("channel_auth_update_last_used_failed", "error", updateErr)
-			}
-		}()
 
 		// 设置 context keys
 		c.Set(channelClientIDKey, client.ID)
