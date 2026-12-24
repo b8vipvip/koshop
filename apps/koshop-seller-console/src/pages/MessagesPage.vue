@@ -33,7 +33,7 @@ import { onBeforeUnmount, onMounted, ref, computed } from 'vue'
 import { route, navigate } from '../router'
 import { Search } from 'lucide-vue-next'
 import ConversationList from '../components/ConversationList.vue'
-import { mergeConversationItems, canLoadMoreConversations, isConversationScanLimited } from '../utils/conversation-list.mjs'
+import { conversationRefreshPlan, canLoadMoreConversations, isConversationScanLimited } from '../utils/conversation-list.mjs'
 
 const tabs = [
   { key: 'reception', label: '接待' },
@@ -65,6 +65,7 @@ const flagControllers = new Set<AbortController>()
 let activeKey = ''
 let activeIsPoll = false
 let searchVersion = 0
+let lastExpandedAt = -Infinity
 
 const canLoadMore = computed(() => canLoadMoreConversations({
   availableTotal: availableTotal.value,
@@ -79,38 +80,47 @@ const scanLimited = computed(() => isConversationScanLimited({
   candidateLimit: candidateLimit.value,
 }))
 
-async function load(poll = false) {
+async function load(background = false, requestedLimit = displayLimit.value) {
+  if (background && (searchTimer !== undefined || (active && !activeIsPoll))) return
+  const now = performance.now()
+  const plan = conversationRefreshPlan({
+    background, displayLimit: requestedLimit, tab: tab.value, filter: filter.value,
+    keyword: keyword.value, now, lastExpandedAt,
+  })
+  if (!plan) return
   const query = new URLSearchParams({
     page: '1',
-    pageSize: String(poll ? 100 : displayLimit.value),
+    pageSize: String(plan.pageSize),
     tab: tab.value,
     filter: filter.value,
   })
   if (keyword.value.trim()) query.set('keyword', keyword.value.trim())
-  if (poll) query.set('poll', '1')
+  if (plan.poll) query.set('poll', '1')
   const requestKey = query.toString()
-  if (poll && active && !activeIsPoll) return
   if (active && activeKey === requestKey) return
 
   active?.abort()
   const controller = new AbortController()
   active = controller
   activeKey = requestKey
-  activeIsPoll = poll
-  if (!poll) loading.value = true
+  activeIsPoll = background
+  if (plan.expanded) lastExpandedAt = now
+  if (!background) loading.value = true
   try {
     const response = await fetch('/api/koshop-seller/messages/conversations?' + requestKey, { signal: controller.signal })
     const data = await response.json().catch(() => ({}))
     if (controller.signal.aborted || active !== controller) return
-    if (!response.ok || !data.ok) throw new Error(data.message || '会话加载失败')
-    if (poll) {
-      items.value = mergeConversationItems(items.value, data.items || [])
-    } else {
-      items.value = data.items || []
-      availableTotal.value = Number(data.pagination?.availableTotal || 0)
-      candidateLimit.value = Number(data.pagination?.candidateLimit || displayLimit.value)
-      truncated.value = Boolean(data.pagination?.truncated)
+    if (!response.ok || !data.ok) {
+      if (response.status === 401 || response.status === 403) resetPagination()
+      throw new Error(data.message || '会话加载失败')
     }
+    // Each successful response represents the entire selected bounded window.
+    // Never keep rows absent from the worker's current authorized snapshot.
+    items.value = data.items || []
+    displayLimit.value = plan.pageSize
+    availableTotal.value = Number(data.pagination?.availableTotal || 0)
+    candidateLimit.value = Number(data.pagination?.candidateLimit || plan.pageSize)
+    truncated.value = Boolean(data.pagination?.truncated)
     tip.value = ''
   } catch (error: any) {
     if (error?.name !== 'AbortError' && active === controller) tip.value = error.message || '会话加载失败'
@@ -142,6 +152,7 @@ function scheduleSearch() {
   loading.value = false
   resetPagination()
   searchTimer = window.setTimeout(() => {
+    searchTimer = undefined
     if (version === searchVersion) void load(false)
   }, 180)
 }
@@ -158,6 +169,7 @@ function select(type: 'tab' | 'filter', value: string) {
   if (type === 'tab') tab.value = value
   else filter.value = value
   if (searchTimer !== undefined) clearTimeout(searchTimer)
+  searchTimer = undefined
   searchVersion++
   active?.abort()
   active = undefined
@@ -170,8 +182,7 @@ function select(type: 'tab' | 'filter', value: string) {
 
 async function loadMore() {
   if (!canLoadMore.value || loading.value) return
-  displayLimit.value = Math.min(500, displayLimit.value + 100)
-  await load(false)
+  await load(false, Math.min(500, displayLimit.value + 100))
 }
 
 async function toggleFlag(chat: any, kind: 'star' | 'pin') {
