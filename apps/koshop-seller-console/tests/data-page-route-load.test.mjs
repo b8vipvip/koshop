@@ -15,9 +15,10 @@ function fixture() {
     url, signal: options.signal, reject,
     reply: id => resolve({ ok: true, json: async () => ({ ok: true, data: { id } }) }),
     replyList: (items, pagination, summary = {}) => resolve({ ok: true, json: async () => ({ ok: true, items, pagination, summary }) }),
+    replyBody: body => resolve({ok:true,json:async()=>body}),
   }))
   const state = new Function('ref', 'computed', 'defineProps', 'fetch', 'route', 'watch', 'onMounted', 'onBeforeUnmount',
-    outputText + '\nreturn {load,detail,error,loading,pagination,totalPages,changePage,applyFilters,summaryMoney,keyword,status};')(
+    outputText + '\nreturn {load,detail,items,summary,error,loading,pagination,totalPages,changePage,applyFilters,summaryMoney,keyword,status};')(
     value => ({ value }), fn => ({ get value() { return fn() } }),
     () => ({ kind: 'products', title: '商品' }), fetch, route, () => {}, () => {}, fn => { unmount = fn },
   )
@@ -89,4 +90,47 @@ test('finance metrics distinguish unavailable totals from a real zero', () => {
   assert.equal(f.summaryMoney(null), '—')
   assert.equal(f.summaryMoney(undefined), '—')
   assert.equal(f.summaryMoney('0.00'), '¥0.00')
+})
+
+test('detail response cannot display data belonging to a different record or false success',async()=>{
+ for(const body of [{ok:true,data:{id:'b'}},{ok:'true',data:{id:'a'}},{ok:true,data:[]},{ok:true,data:null}]){
+  const f=fixture(),done=f.load()
+  f.pending[0].replyBody(body)
+  await done
+  assert.equal(f.detail.value,undefined)
+  assert.ok(f.error.value)
+ }
+})
+test('malformed data page results do not replace valid items or pagination',async()=>{
+ const f=fixture();f.route.value.path='/products'
+ const first=f.load()
+ f.pending[0].replyList([{id:1}],{page:1,pageSize:20,total:45})
+ await first
+ for(const body of [
+  {ok:true,items:[],pagination:null},
+  {ok:true,items:{},pagination:{page:1,pageSize:20,total:45}},
+  {ok:true,items:[{id:2},{id:2}],pagination:{page:1,pageSize:20,total:45}},
+  {ok:true,items:[{id:2}],pagination:{page:1,pageSize:20,total:false}},
+  {ok:true,items:[{id:2}],pagination:{page:1,pageSize:20,total:0}},
+  {ok:true,items:[{id:2}],pagination:{page:1,pageSize:20,total:45},summary:[]}
+ ]){
+  const refresh=f.load();f.pending.at(-1).replyBody(body);await refresh
+  assert.deepEqual(f.items.value,[{id:1}])
+  assert.deepEqual(f.pagination.value,{page:1,pageSize:20,total:45})
+  assert.ok(f.error.value)
+ }
+ for(const invalid of [false,[],{},' '])assert.equal(f.summaryMoney(invalid),'—')
+})
+test('seller can return to an available page after concurrent removal shrinks total pages',async()=>{
+ const f=fixture();f.route.value.path='/products';f.pagination.value.page=5
+ const start=f.load()
+ f.pending[0].replyList([],{page:5,pageSize:20,total:5})
+ await start
+ assert.equal(f.totalPages.value,1)
+ assert.match(raw,/pagination\.total > pagination\.pageSize \|\| pagination\.page > 1/)
+ const back=f.changePage(-1)
+ assert.match(f.pending[1].url,/page=1/)
+ f.pending[1].replyList([{id:1}],{page:1,pageSize:20,total:5})
+ await back
+ assert.equal(f.pagination.value.page,1)
 })
