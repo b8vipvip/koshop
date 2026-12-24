@@ -190,16 +190,29 @@ func formatChannelFieldError(locale string, fe validator.FieldError) string {
 	return field + ": " + tag
 }
 
-func channelUserIDValue(primary, legacy string) string {
-	if value := strings.TrimSpace(primary); value != "" {
-		return value
-	}
-	return strings.TrimSpace(legacy)
+// The current and legacy names describe one identity, never two choices.
+// A contradictory alias must fail closed rather than selecting one account.
+func channelUserIDValue(primary,legacy string)string{
+    primary,legacy=strings.TrimSpace(primary),strings.TrimSpace(legacy)
+    if primary!=""&&legacy!=""&&primary!=legacy{return ""}
+    if primary!=""{return primary}
+    return legacy
 }
 
-func channelUserIDFromQuery(c *gin.Context) string {
-	if c == nil {
-		return ""
-	}
-	return channelUserIDValue(c.Query("channel_user_id"), c.Query("telegram_user_id"))
+func channelUserIDQuery(c *gin.Context)(string,bool){
+    if c==nil{return "",true}
+    var identity string
+    for _,key:=range []string{"channel_user_id","telegram_user_id"}{
+        for _,raw:=range c.QueryArray(key){
+            value:=strings.TrimSpace(raw)
+            if value==""{continue}
+            if identity!=""&&identity!=value{return "",false}
+            identity=value
+        }
+    }
+    return identity,true
+}
+func channelUserIDFromQuery(c *gin.Context)string{
+    identity,_:=channelUserIDQuery(c)
+    return identity
 }
