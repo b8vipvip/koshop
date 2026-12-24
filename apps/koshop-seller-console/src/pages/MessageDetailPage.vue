@@ -377,6 +377,7 @@ async function loadOlder() {
     messages.value = mergeMessages(data.items || [], messages.value)
     hasOlder.value = Boolean(data.pagination?.hasOlder)
     await nextTick()
+    if (controller.signal.aborted || route.value.chatId !== id || olderController !== controller) return
     const heightDelta = document.documentElement.scrollHeight - previousHeight
     scrollTo(0, previousTop + heightDelta)
     error.value = ''
