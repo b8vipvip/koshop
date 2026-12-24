@@ -132,3 +132,39 @@ test('invalid serialized root never replaces a readable snapshot or poisons queu
     assert.deepEqual(await f.store.read(null),{revision:2})
   }finally{await fs.rm(f.root,{recursive:true,force:true})}
 })
+
+test('optional JSON-store byte budget rejects oversized read and write without replacing the file',async()=>{
+ const f=await fixture()
+ try{
+  const store=createJsonFileStore(f.file,{maxBytes:128})
+  await store.write({valid:'before'})
+  await assert.rejects(async()=>store.write({padding:'x'.repeat(129)}),/size|large/i)
+  assert.deepEqual(await store.read(null),{valid:'before'})
+  const oversized=JSON.stringify({padding:'x'.repeat(129)})
+  await fs.writeFile(f.file,oversized)
+  await assert.rejects(store.read(null),/size|large/i)
+  assert.equal(await fs.readFile(f.file,'utf8'),oversized)
+  assert.deepEqual(await f.store.read(null),{padding:'x'.repeat(129)},'Uncapped existing stores retain their contract')
+ }finally{await fs.rm(f.root,{recursive:true,force:true})}
+})
+
+test('bounded file reads enforce actual bytes even if the opened file grows after its size check',async()=>{
+ const f=await fixture()
+ let bytesRead=0
+ try{
+  await f.store.write({padding:'x'.repeat(4096)})
+  const io={...fs,open:async(path,flags,...rest)=>{
+   const handle=await fs.open(path,flags,...rest)
+   if(path!==f.file)return handle
+   return {
+    stat:async()=>({size:8,isFile:()=>true}),
+    read:async(...args)=>{const result=await handle.read(...args);bytesRead+=result.bytesRead;return result},
+    close:()=>handle.close(),
+   }
+  }}
+  const store=createJsonFileStore(f.file,{io,maxBytes:128})
+  await assert.rejects(store.read(null),/size|large/i)
+  assert.equal(bytesRead,129)
+  assert.ok((await fs.stat(f.file)).size>128)
+ }finally{await fs.rm(f.root,{recursive:true,force:true})}
+})

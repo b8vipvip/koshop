@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { createJsonFileStore } from './json-file-store.mjs'
-import { QUICK_REPLIES_MAX_ITEMS as MAX_ITEMS, QUICK_REPLIES_MAX_CONTENT_LENGTH as MAX_CONTENT_LENGTH, QUICK_REPLIES_MAX_ID_LENGTH } from './quick-replies-contract.mjs'
+import { QUICK_REPLIES_MAX_ITEMS as MAX_ITEMS, QUICK_REPLIES_MAX_CONTENT_LENGTH as MAX_CONTENT_LENGTH, QUICK_REPLIES_MAX_ID_LENGTH, QUICK_REPLIES_IMPORT_MAX_BYTES } from './quick-replies-contract.mjs'
 
 const DEFAULT_REPLIES = ['您好，请问有什么可以帮您？']
 
@@ -57,7 +57,7 @@ function validateExpectedRevision(expected) {
 }
 
 export function createQuickRepliesStore(file, { io } = {}) {
-  const fileStore = createJsonFileStore(file, { fileMode: 0o600, directoryMode: 0o700, io })
+  const fileStore = createJsonFileStore(file, { fileMode: 0o600, directoryMode: 0o700, io, maxBytes:QUICK_REPLIES_IMPORT_MAX_BYTES })
   let mutationQueue = Promise.resolve()
   let initializationQueue = Promise.resolve()
 

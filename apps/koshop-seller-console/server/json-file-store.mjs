@@ -1,14 +1,38 @@
-import { promises as fs } from 'node:fs'
+import { constants, promises as fs } from 'node:fs'
 import { dirname, resolve, relative, sep } from 'node:path'
 import { randomUUID } from 'node:crypto'
 
-export function createJsonFileStore(file, { fileMode = 0o600, directoryMode = 0o700, io = fs } = {}) {
+export function createJsonFileStore(file, { fileMode = 0o600, directoryMode = 0o700, io = fs, maxBytes } = {}) {
+  if(maxBytes!==undefined&&(!Number.isSafeInteger(maxBytes)||maxBytes<1||maxBytes>=Number.MAX_SAFE_INTEGER))
+    throw new RangeError('JSON store size limit must be a positive safe integer')
   let writeQueue = Promise.resolve()
+
+  async function readBounded(){
+    // Inspect the opened file and enforce actual bytes as well: a file can
+    // grow after stat, so a pre-check alone is not a memory bound.
+    const handle=await io.open(file,constants.O_RDONLY|(constants.O_NONBLOCK??0))
+    try{
+      const stat=await handle.stat()
+      if(!stat.isFile())throw new TypeError('JSON store must be a regular file')
+      if(stat.size>maxBytes)throw new RangeError('JSON store file exceeds configured size limit')
+      const buffer=Buffer.allocUnsafe(Math.min(64*1024,maxBytes+1))
+      const chunks=[]
+      let total=0
+      while(true){
+        const {bytesRead}=await handle.read(buffer,0,Math.min(buffer.length,maxBytes-total+1),null)
+        if(!bytesRead)break
+        total+=bytesRead
+        if(total>maxBytes)throw new RangeError('JSON store file exceeds configured size limit')
+        chunks.push(Buffer.from(buffer.subarray(0,bytesRead)))
+      }
+      return new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(Buffer.concat(chunks,total))
+    }finally{await handle.close()}
+  }
 
   async function read(fallback) {
     let raw
     try {
-      raw = await io.readFile(file, 'utf8')
+      raw = maxBytes===undefined?await io.readFile(file, 'utf8'):await readBounded()
     } catch (error) {
       if (error?.code === 'ENOENT') return fallback
       throw error
@@ -27,6 +51,8 @@ export function createJsonFileStore(file, { fileMode = 0o600, directoryMode = 0o
     // A successful write must produce the same top-level object contract as read().
     // Validate the serialized output, not merely the input: toJSON can change it.
     if (!snapshot.startsWith('{')) throw new TypeError('JSON store must contain an object')
+    if(maxBytes!==undefined&&Buffer.byteLength(snapshot,'utf8')>maxBytes)
+      throw new RangeError('JSON store snapshot exceeds configured size limit')
 
     const task = writeQueue.then(async () => {
       const directory = resolve(dirname(file))
