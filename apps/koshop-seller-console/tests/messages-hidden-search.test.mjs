@@ -16,7 +16,7 @@ test('hiding the inbox cancels the pending keyword, and returning fetches the cu
     removeEventListener(name) { listeners.delete(name) },
   }
   const window = {
-    setTimeout(callback, delay) { assert.equal(delay, 180); timeouts.set(++id, callback); return id },
+    setTimeout(callback, delay) { assert.ok(delay===180||delay===15000); timeouts.set(++id, callback); return id },
     setInterval(callback, delay) { assert.equal(delay, 2500); intervals.set(++id, callback); return id },
   }
   const fetch = async url => {

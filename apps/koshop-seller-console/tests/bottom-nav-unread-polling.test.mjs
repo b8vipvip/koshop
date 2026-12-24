@@ -8,6 +8,7 @@ function setup(initiallyHidden = false) {
     .split('<script setup lang="ts">')[1].split('</script>')[0]
     .replace(/import\s+[^;]+;/g, '')
   const timers = new Map()
+  const deadlines = new Map()
   const requests = []
   const listeners = new Map()
   let timerId = 0
@@ -25,18 +26,19 @@ function setup(initiallyHidden = false) {
       timers.set(++timerId, callback)
       return timerId
     },
+    setTimeout(callback,delay){deadlines.set(++timerId,{callback,delay});return timerId},
   }
   const fetch = (url, options) => new Promise((resolve, reject) => {
     assert.equal(url, '/api/koshop-seller/messages/unread-count')
     requests.push({ resolve, reject, signal: options?.signal })
   })
   const unread = new Function('onBeforeUnmount', 'onMounted', 'ref', 'document', 'window',
-    'fetch', 'clearInterval', 'House', 'MessageCircle', 'ClipboardList', 'Package', 'Wallet',
+    'fetch', 'clearInterval', 'clearTimeout', 'House', 'MessageCircle', 'ClipboardList', 'Package', 'Wallet',
     'Settings', stripTypeScriptTypes(source) + ';return unread')(
     callback => { unmount = callback }, callback => { mount = callback }, value => ({ value }),
-    document, window, fetch, id => timers.delete(id))
+    document, window, fetch, id => timers.delete(id), id => deadlines.delete(id))
   return {
-    unread, timers, requests, mount, unmount,
+    unread, timers, deadlines, requests, mount, unmount,
     visibility(hidden) { document.hidden = hidden; listeners.get('visibilitychange')?.() },
     tick() { for (const callback of timers.values()) callback() },
   }
@@ -136,4 +138,39 @@ test('an explicit authorization denial clears the scoped badge without treating 
   await settle()
   assert.equal(view.unread.value,0)
   view.unmount()
+})
+
+test('stalled unread fetch or body releases the single-flight slot at a bounded deadline',async()=>{
+ for(const stage of ['fetch','body']){
+  const view=setup();view.mount()
+  finish(view.requests[0],5);await settle()
+  view.tick();const old=view.requests[1]
+  let finishBody
+  if(stage==='body')old.resolve({ok:true,status:200,json:()=>new Promise(resolve=>{finishBody=resolve})})
+  await settle()
+  assert.equal(view.deadlines.size,1,'Every in-flight badge request needs an absolute deadline')
+  const {callback,delay}=[...view.deadlines.values()][0]
+  assert.ok(delay>=5000&&delay<=15000,'Bounded badge deadline must allow normal polling')
+  callback();await settle()
+  assert.equal(old.signal.aborted,true)
+  assert.equal(view.unread.value,5)
+  assert.equal(view.deadlines.size,0)
+  view.tick();assert.equal(view.requests.length,3)
+  finish(view.requests[2],2);await settle()
+  if(stage==='fetch')finish(old,99);else finishBody({ok:true,count:99})
+  await settle();assert.equal(view.unread.value,2)
+  view.unmount();assert.equal(view.deadlines.size,0)
+ }
+})
+test('temporary unread response does not wait on irrelevant or stalled error body',async()=>{
+ const view=setup();view.mount();finish(view.requests[0],5);await settle()
+ view.tick()
+ let readErrorBody=false
+ view.requests[1].resolve({ok:false,status:503,json:()=>{readErrorBody=true;return new Promise(()=>{})}})
+ await settle()
+ assert.equal(readErrorBody,false)
+ assert.equal(view.unread.value,5)
+ view.tick();assert.equal(view.requests.length,3)
+ finish(view.requests[2],1);await settle()
+ assert.equal(view.unread.value,1);view.unmount()
 })

@@ -15,23 +15,41 @@ async function load() {
   if (document.hidden || request) return;
   const current = new AbortController();
   request = current;
+  const isCurrent = () => !current.signal.aborted && request === current && !document.hidden;
+  let onAbort: () => void;
+  const interrupted = new Promise<never>((_, reject) => {
+    onAbort = () => reject(new DOMException('Unread request cancelled', 'AbortError'));
+    current.signal.addEventListener('abort', onAbort, { once: true });
+  });
+  // The 5-second cadence stays unchanged. A stalled request or response
+  // body must release the single-flight slot instead of hiding future counts.
+  const deadline = window.setTimeout(() => current.abort(), 10000);
   try {
-    const response = await fetch('/api/koshop-seller/messages/unread-count', { signal: current.signal });
-    // Authorization failure remains authoritative even if its body is invalid.
-    if (!current.signal.aborted && request === current && !document.hidden && (response.status === 401 || response.status === 403)) {
+    const work = (async () => {
+      const response = await fetch('/api/koshop-seller/messages/unread-count', { signal: current.signal });
+      if (!isCurrent() || !response.ok) {
+        // Do not parse irrelevant error bodies. The response status alone
+        // distinguishes a confirmed denial from temporary unavailability.
+        void response.body?.cancel().catch(() => {});
+        return { response, result: null };
+      }
+      return { response, result: await response.json() };
+    })();
+    const { response, result } = await Promise.race([work, interrupted]);
+    if (!isCurrent()) return;
+    if (response.status === 401 || response.status === 403) {
       unread.value = null;
-      void response.body?.cancel().catch(() => {});
       return;
     }
-    const result = await response.json();
-    if (current.signal.aborted || request !== current || document.hidden) return;
     const count = result?.count;
     if (response.ok && result?.ok === true && typeof count === 'number' && Number.isSafeInteger(count) && count >= 0) {
       unread.value = count;
     }
   } catch {
-    // Keep the last good count on failure.
+    // Keep the last good count on temporary failure or timeout.
   } finally {
+    clearTimeout(deadline);
+    current.signal.removeEventListener('abort', onAbort!);
     if (request === current) request = undefined;
   }
 }

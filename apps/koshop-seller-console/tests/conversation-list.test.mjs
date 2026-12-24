@@ -65,7 +65,8 @@ test('inbox replaces authorized snapshot and commits requested expansion only af
   assert.ok(!page.includes('mergeConversationItems(items.value'))
   assert.ok(page.indexOf('if (!response.ok || !data.ok)')<page.indexOf('displayLimit.value = plan.pageSize'))
   assert.ok(page.includes('items.value = data.items || []'))
-  assert.ok(page.includes('if (response.status === 401 || response.status === 403) resetPagination()'))
+  assert.ok(page.includes('[401,403,404].includes(response.status)'))
+  assert.ok(page.includes('if (denied) resetPagination()'))
   assert.ok(page.includes('await load(false, Math.min(500, displayLimit.value + 100))'))
 })
 
@@ -86,7 +87,7 @@ test('actual inbox script keeps expansion retryable and replaces revoked or abse
     'fetch','performance','window','document',outputText)
   const state=instantiate(value=>({value}),getter=>({get value(){return getter()}}),()=>{},()=>{},
     conversationRefreshPlan,canLoadMoreConversations,isConversationScanLimited,
-    fixtureFetch,{now:()=>now},{},{hidden:false})
+    fixtureFetch,{now:()=>now},{setTimeout:()=>1},{hidden:false})
   const success=(ids,limit,truncated=true)=>({status:200,body:{ok:true,items:ids.map(id=>({id})),pagination:{availableTotal:limit,candidateLimit:limit,truncated}}})
   response=success([1,2],100);await state.load()
   assert.deepEqual(state.items.value.map(x=>x.id),[1,2])

@@ -10,7 +10,8 @@ function fixture() {
   const { outputText } = ts.transpileModule(source, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   })
-  const requests = []
+  const requests = [], deadlines=new Map()
+  let sequence=0
   let mount, unmount, poll
   const document = { hidden: false, addEventListener() {}, removeEventListener() {} }
   const vue = {
@@ -26,14 +27,14 @@ function fixture() {
     return {}
   }
   const fetch = (url, { signal }) => new Promise((resolve, reject) => {
-    requests.push({ url, signal, reject, reply: id => resolve({ ok: true, json: async () => ({ ok: true, items: [{ id }] }) }) })
+    requests.push({ url, signal, reject, resolve, reply: id => resolve({ ok: true, json: async () => ({ ok: true, items: [{ id }] }) }) })
   })
-  const state = new Function('require', 'exports', 'fetch', 'document', 'window', 'clearInterval',
-    outputText + '\nreturn { select, items, error: tip, visibility, load };')(
-    require, {}, fetch, document, { setInterval: fn => { poll = fn; return 1 } }, () => { poll = undefined },
+  const state = new Function('require', 'exports', 'fetch', 'document', 'window', 'clearInterval', 'clearTimeout',
+    outputText + '\nreturn { select, items, error: tip, visibility, load,displayLimit,loading };')(
+    require, {}, fetch, document, { setInterval: fn => { poll = fn; return 1 },setTimeout:(fn,ms)=>{deadlines.set(++sequence,{fn,ms});return sequence} }, () => { poll = undefined },id=>deadlines.delete(id),
   )
   mount()
-  return { ...state, requests, document, poll: () => poll?.(), unmount }
+  return { ...state, requests, deadlines, document, poll: () => poll?.(), unmount }
 }
 
 const settle = () => new Promise(resolve => setImmediate(resolve))
@@ -88,4 +89,39 @@ test('rapid tab and filter changes invalidate all older requests', async () => {
   await settle()
 
   assert.deepEqual(page.items.value, [{ id: 'latest' }])
+})
+
+test('current inbox read denial clears old snapshot before body decode',async()=>{
+ const page=fixture();page.requests[0].reply('old');await settle()
+ assert.deepEqual(page.items.value,[{id:'old'}])
+ const request=page.load(false)
+ let readBody=false,cancelled=false
+ page.requests[1].resolve({ok:false,status:403,body:{cancel:async()=>{cancelled=true}},json:()=>{readBody=true;return new Promise(()=>{})}})
+ await settle()
+ assert.deepEqual(page.items.value,[])
+ assert.equal(page.displayLimit.value,100)
+ assert.equal(page.loading.value,false)
+ assert.equal(readBody,false);assert.equal(cancelled,true)
+ await request
+ page.unmount()
+})
+test('inbox deadline releases stalled fetch or body, preserves snapshot and retries',async()=>{
+ for(const stage of ['fetch','body']){
+  const page=fixture();page.requests[0].reply('old');await settle()
+  const request=page.load(false,200);const old=page.requests[1]
+  let finishBody
+  if(stage==='body')old.resolve({ok:true,status:200,json:()=>new Promise(resolve=>{finishBody=resolve})})
+  await settle()
+  const deadline=[...page.deadlines.values()].find(x=>x.ms>=10000)
+  assert.ok(deadline,'live inbox fetch and body must both have an absolute deadline')
+  deadline.fn();await request
+  assert.equal(old.signal.aborted,true);assert.equal(page.loading.value,false)
+  assert.deepEqual(page.items.value,[{id:'old'}]);assert.equal(page.displayLimit.value,100)
+  assert.match(page.error.value,/超时/)
+  const retry=page.load(false,200);page.requests[2].reply('new');await retry
+  if(stage==='fetch')old.reply('late');else finishBody({ok:true,items:[{id:'late'}]})
+  await settle()
+  assert.deepEqual(page.items.value,[{id:'new'}]);assert.equal(page.displayLimit.value,200)
+  page.unmount()
+ }
 })
