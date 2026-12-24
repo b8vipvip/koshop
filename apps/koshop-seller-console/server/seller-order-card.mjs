@@ -24,6 +24,12 @@ function exactOrderAmount(value){
   const fixed=value.toFixed(2)
   return Number(fixed)===value?fixed:null
 }
+// The native Go Order.ID is uint; never coerce an unsafe JS number or
+// arbitrary path segment into an authoritative order-detail lookup.
+export function sellerOrderLookupId(value){
+  const id=typeof value==='string'?value:Number.isSafeInteger(value)&&value>0?String(value):''
+  return /^[1-9]/.test(id)&&!/[^0-9]/.test(id)&&id.length<=20&&(id.length<20||id<='18446744073709551615')?id:''
+}
 export function buildVerifiedSellerOrderCard(payload,raw){
   if(!raw||typeof raw!=='object'||Array.isArray(raw))return null
   const id=typeof raw.id==='string'?raw.id:Number.isSafeInteger(raw.id)&&raw.id>0?String(raw.id):''
