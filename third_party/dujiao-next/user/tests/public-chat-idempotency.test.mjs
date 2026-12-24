@@ -341,3 +341,78 @@ test('stored metadata cannot redirect receipt cleanup to another storage record'
  assert.equal(storage.getItem(first.key),null)
  assert.ok(storage.getItem(other.key))
 })
+
+
+// Previous releases indexed pending card records by the JSON representation
+// of IDs. Seed the actual old fingerprint rather than creating it through
+// the updated implementation.
+function legacyCardSignature(payload) {
+  const input=JSON.stringify(payload)
+  let hash=14695981039346656037n
+  for(let i=0;i<input.length;i++)hash=BigInt.asUintN(64,(hash^BigInt(input.charCodeAt(i)))*1099511628211n)
+  return hash.toString(16).padStart(16,'0')
+}
+
+test('numeric and exact decimal string card IDs are the same pending selection across old/new APIs',()=>{
+  const storage=memoryStorage()
+  let allocations=0
+  const create=()=> 'new-card-request-'+(++allocations)+'-000000'
+  for(const [type,field] of [['product_card','productId'],['order_card','orderId']]){
+    const numeric={type,[field]:42},string={type,[field]:'42'}
+    const signature=legacyCardSignature(numeric),key='koshop_public_chat_pending:7:card:'+signature
+    const prior='old-'+type+'-0000000000'
+    storage.setItem(key,JSON.stringify({requestId:prior,signature,createdAt:1000}))
+    const pending=getPendingPublicChatRequest(storage,7,'card',string,create,2000)
+    assert.deepEqual(pending,{key,requestId:prior})
+    assert.equal(readPendingPublicChatRequest(storage,7,'card',string,2000).requestId,prior)
+    clearPendingPublicChatRequest(storage,pending)
+    const first=getPendingPublicChatRequest(storage,7,'card',numeric,create,2000)
+    assert.deepEqual(getPendingPublicChatRequest(storage,7,'card',string,create,3000),first)
+    clearPendingPublicChatRequest(storage,first)
+  }
+  assert.equal(allocations,2)
+})
+
+test('legacy one-key numeric alias and two competing aliases resolve without allocating a new card ID',()=>{
+  const storage=memoryStorage()
+  const numeric={type:'product_card',productId:42},string={type:'product_card',productId:'42'}
+  const nSig=legacyCardSignature(numeric),sSig=legacyCardSignature(string)
+  const legacyKey='koshop_public_chat_pending:7:card'
+  storage.setItem(legacyKey,JSON.stringify({requestId:'legacy-card-000000001',signature:nSig,createdAt:1000}))
+  const never=()=>{throw Error('must not allocate')}
+  assert.equal(getPendingPublicChatRequest(storage,7,'card',string,never,2000).key,legacyKey)
+  storage.removeItem(legacyKey)
+  const prefix=legacyKey+':'
+  storage.setItem(prefix+nSig,JSON.stringify({requestId:'numeric-card-000001',signature:nSig,createdAt:1000}))
+  storage.setItem(prefix+sSig,JSON.stringify({requestId:'string-card-0000001',signature:sSig,createdAt:1000}))
+  assert.throws(()=>getPendingPublicChatRequest(storage,7,'card',string,never,2000),e=>e.code==='IDEMPOTENCY_STORAGE_UNAVAILABLE')
+  assert.deepEqual(listPendingPublicChatRequests(storage,7,2000).map(x=>x.requestId).sort(),['numeric-card-000001','string-card-0000001'])
+})
+
+test('exact large string card ID is never converted to an unsafe numeric alias',()=>{
+  const storage=memoryStorage()
+  let n=0
+  const create=()=> 'exact-card-request-'+(++n)+'-000000'
+  const a=getPendingPublicChatRequest(storage,7,'card',{type:'order_card',orderId:'9007199254740992'},create,1000)
+  const b=getPendingPublicChatRequest(storage,7,'card',{type:'order_card',orderId:'9007199254740993'},create,1000)
+  assert.notEqual(a.requestId,b.requestId)
+  assert.equal(getPendingPublicChatRequest(storage,7,'card',{type:'order_card',orderId:'9007199254740992'},create,2000).requestId,a.requestId)
+})
+
+
+test('observed concurrent legacy numeric alias update refuses a new card allocation',()=>{
+  const backing=memoryStorage()
+  const numeric={type:'product_card',productId:42}
+  const signature=legacyCardSignature(numeric)
+  const alias='koshop_public_chat_pending:7:card:'+signature
+  let reads=0,allocations=0
+  const raw=JSON.stringify({requestId:'other-tab-card-000001',signature,createdAt:1000})
+  const storage={...backing,getItem(key){
+    if(key===alias&&++reads===2)backing.setItem(key,raw)
+    return backing.getItem(key)
+  }}
+  assert.throws(()=>getPendingPublicChatRequest(storage,7,'card',{type:'product_card',productId:'42'},()=>{allocations++;return 'new-card-request-00001'},2000),
+    e=>e.code==='IDEMPOTENCY_STORAGE_UNAVAILABLE')
+  assert.equal(allocations,0)
+  assert.equal(backing.getItem(alias),raw)
+})
