@@ -498,3 +498,41 @@ func TestProductRepositoryListFiltersWholesalePrices(t *testing.T) {
 		t.Fatalf("product without wholesale missing: %+v", rows)
 	}
 }
+
+func TestAdminProductActiveFilterBeforePagination(t *testing.T) {
+	repo, db := setupProductRepositoryTest(t)
+	createManualProduct(t, repo, "active-filter-a", 10, 0, 0)
+	inactive := createManualProduct(t, repo, "active-filter-b", 10, 0, 0)
+	createManualProduct(t, repo, "active-filter-c", 10, 0, 0)
+	if err := db.Model(&models.Product{}).Where("id = ?", inactive.ID).Update("is_active", false).Error; err != nil {
+		t.Fatalf("disable product: %v", err)
+	}
+	for _, tc := range []struct {
+		name      string
+		active    bool
+		wantTotal int64
+	}{{"active", true, 2}, {"inactive", false, 1}} {
+		t.Run(tc.name, func(t *testing.T) {
+			rows, total, err := repo.List(ProductListFilter{Page: 1, PageSize: 1, AdminActive: &tc.active})
+			if err != nil || total != tc.wantTotal || len(rows) != 1 || rows[0].IsActive != tc.active {
+				t.Fatalf("filtered result got %+v total=%d err=%v", rows, total, err)
+			}
+			if !tc.active && rows[0].ID != inactive.ID {
+				t.Fatalf("wrong inactive ID: %d", rows[0].ID)
+			}
+		})
+	}
+	rows, total, err := repo.List(ProductListFilter{Page: 1, PageSize: 10, OnlyActive: true})
+	if err != nil || total != 2 || len(rows) != 2 {
+		t.Fatalf("public active filter changed: %+v total=%d err=%v", rows, total, err)
+	}
+	for _, row := range rows {
+		if row.ID == inactive.ID || !row.IsActive {
+			t.Fatalf("inactive product leaked into public list: %d", row.ID)
+		}
+	}
+	rows, total, err = repo.List(ProductListFilter{Page: 1, PageSize: 10})
+	if err != nil || total != 3 || len(rows) != 3 {
+		t.Fatalf("unfiltered admin list changed: %+v total=%d err=%v", rows, total, err)
+	}
+}
