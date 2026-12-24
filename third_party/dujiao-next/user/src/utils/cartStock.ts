@@ -1,6 +1,5 @@
 import { productAPI } from '../api'
 import type { CartItem } from '../stores/cart'
-import { normalizeSkuId } from './sku'
 
 interface CartStoreLike {
   items: CartItem[]
@@ -41,29 +40,34 @@ export const cartItemPurchaseMin = (item: Pick<CartItem, 'minPurchaseQuantity'>)
   return minimum && minimum > 0 ? minimum : 1
 }
 
+const exactPositiveId = (value: unknown): number | null => {
+  if (typeof value !== 'number' && (typeof value !== 'string' || !/^[1-9][0-9]*$/.test(value))) return null
+  const id = Number(value)
+  return Number.isSafeInteger(id) && id > 0 ? id : null
+}
+
 const resolveActiveSkus = (product: any) => {
   const rows = Array.isArray(product?.skus) ? product.skus : []
-  return rows.filter((sku: any) => Boolean(sku?.is_active))
+  return rows.filter((sku: any) => (sku?.is_active === true || sku?.is_active === 1) && exactPositiveId(sku?.id) !== null)
 }
 
 const resolveMatchedSku = (item: CartItem, activeSkus: any[]) => {
-  const skuId = normalizeSkuId(item.skuId)
-  if (skuId > 0) {
-    const matchedById = activeSkus.find((sku: any) => normalizeSkuId(sku?.id) === skuId)
-    if (matchedById) return matchedById
+  const raw = item.skuId
+  const skuId = exactPositiveId(raw)
+  if (raw !== undefined && raw !== null && raw !== 0) {
+    // An explicit SKU ID is authoritative. A removed SKU may have the same
+    // code as a replacement; neither code nor single-SKU fallback authorizes
+    // rewriting the old line's stock metadata.
+    if (skuId === null) return null
+    const matches = activeSkus.filter(sku => exactPositiveId(sku?.id) === skuId)
+    return matches.length === 1 ? matches[0] : null
   }
 
+  // The legacy checkout without a SKU ID sends no code to the order API.
+  // Only a genuinely single active SKU can be safely inferred.
+  if (activeSkus.length !== 1) return null
   const skuCode = normalizeSkuCode(item.skuCode)
-  if (skuCode) {
-    const matchedByCode = activeSkus.find((sku: any) => normalizeSkuCode(sku?.sku_code) === skuCode)
-    if (matchedByCode) return matchedByCode
-  }
-
-  if (activeSkus.length === 1) {
-    return activeSkus[0]
-  }
-
-  return null
+  return !skuCode || normalizeSkuCode(activeSkus[0]?.sku_code) === skuCode ? activeSkus[0] : null
 }
 
 const shouldEnforceSkuStock = (product: any, sku: any) => {
@@ -77,14 +81,21 @@ const shouldEnforceSkuStock = (product: any, sku: any) => {
   return true
 }
 
+const refreshOwners = new WeakMap<CartStoreLike, symbol>()
+
 export const refreshCartStockSnapshots = async (cartStore: CartStoreLike) => {
+  const owner = Symbol()
+  refreshOwners.set(cartStore, owner)
   const items = Array.isArray(cartStore.items) ? cartStore.items : []
-  if (items.length === 0) return
+  const snapshots = items.map(item => ({
+    item, productId: item.productId, skuId: item.skuId, skuCode: item.skuCode,
+    slug: String(item.slug || '').trim(), updatedAt: item.skuStockSnapshotAt,
+  }))
+  if (snapshots.length === 0) return
 
   const slugSet = new Set<string>()
-  for (const item of items) {
-    const slug = String(item.slug || '').trim()
-    if (slug) slugSet.add(slug)
+  for (const snapshot of snapshots) {
+    if (snapshot.slug && exactPositiveId(snapshot.productId) !== null) slugSet.add(snapshot.slug)
   }
   if (slugSet.size === 0) return
 
@@ -103,11 +114,15 @@ export const refreshCartStockSnapshots = async (cartStore: CartStoreLike) => {
 
   await Promise.all(requests)
 
-  for (const item of items) {
-    const slug = String(item.slug || '').trim()
-    if (!slug) continue
+  for (const snapshot of snapshots) {
+    if (refreshOwners.get(cartStore) !== owner) return
+    const { item, slug } = snapshot
+    const currentItems = Array.isArray(cartStore.items) ? cartStore.items : []
+    if (!currentItems.includes(item) || item.productId !== snapshot.productId || item.skuId !== snapshot.skuId
+      || item.skuCode !== snapshot.skuCode || String(item.slug || '').trim() !== slug || item.skuStockSnapshotAt !== snapshot.updatedAt) continue
     const product = productMap.get(slug)
-    if (!product) continue
+    const productId = exactPositiveId(snapshot.productId)
+    if (productId === null || exactPositiveId(product?.id) !== productId) continue
 
     const activeSkus = resolveActiveSkus(product)
     if (activeSkus.length === 0) continue
@@ -122,20 +137,25 @@ export const refreshCartStockSnapshots = async (cartStore: CartStoreLike) => {
     const upstreamStock = normalizeManualStockTotal(matchedSku?.upstream_stock)
     const skuStockEnforced = shouldEnforceSkuStock(product, matchedSku)
 
-    cartStore.patchItem(item.productId, item.skuId, {
-      skuCode: String(matchedSku?.sku_code || item.skuCode || ''),
-      skuSpecValues: (matchedSku?.spec_values && typeof matchedSku.spec_values === 'object')
-        ? matchedSku.spec_values
-        : item.skuSpecValues,
-      skuManualStockTotal: manualStockTotal,
-      skuManualStockLocked: manualStockLocked,
-      skuManualStockSold: manualStockSold,
-      skuAutoStockAvailable: autoStockAvailable,
-      skuUpstreamStock: upstreamStock,
-      skuStockEnforced,
-      skuStockSnapshotAt: new Date().toISOString(),
-      minPurchaseQuantity: normalizeOptionalLimitNumber(product?.min_purchase_quantity),
-      maxPurchaseQuantity: normalizeOptionalLimitNumber(product?.max_purchase_quantity),
-    })
+    try {
+      cartStore.patchItem(item.productId, item.skuId, {
+        skuCode: String(matchedSku?.sku_code || item.skuCode || ''),
+        skuSpecValues: (matchedSku?.spec_values && typeof matchedSku.spec_values === 'object')
+          ? matchedSku.spec_values
+          : item.skuSpecValues,
+        skuManualStockTotal: manualStockTotal,
+        skuManualStockLocked: manualStockLocked,
+        skuManualStockSold: manualStockSold,
+        skuAutoStockAvailable: autoStockAvailable,
+        skuUpstreamStock: upstreamStock,
+        skuStockEnforced,
+        skuStockSnapshotAt: new Date().toISOString(),
+        minPurchaseQuantity: normalizeOptionalLimitNumber(product?.min_purchase_quantity),
+        maxPurchaseQuantity: normalizeOptionalLimitNumber(product?.max_purchase_quantity),
+      })
+    } catch {
+      // Stock refresh is best effort; one unavailable local cart write
+      // must not prevent the remaining independent lines from refreshing.
+    }
   }
 }
