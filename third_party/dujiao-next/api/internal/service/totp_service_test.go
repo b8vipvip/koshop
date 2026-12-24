@@ -114,10 +114,10 @@ func TestVerifyChallengeCode(t *testing.T) {
 		t.Fatalf("expected enabled")
 	}
 	good, _ := totp.GenerateCode(setupRes.Secret, time.Now())
-	if err := svc.VerifyChallengeCode(admin.ID, good); err != nil {
+	if err := svc.VerifyChallengeCode(admin.ID, currentAdminChallengeVersion(t, repo, admin.ID), good); err != nil {
 		t.Fatalf("verify good: %v", err)
 	}
-	if err := svc.VerifyChallengeCode(admin.ID, "000000"); err != ErrTOTPCodeInvalid {
+	if err := svc.VerifyChallengeCode(admin.ID, currentAdminChallengeVersion(t, repo, admin.ID), "000000"); err != ErrTOTPCodeInvalid {
 		t.Fatalf("expected invalid for 000000, got %v", err)
 	}
 }
@@ -133,10 +133,10 @@ func TestRecoveryCodeConsume(t *testing.T) {
 	}
 	first := enableRes.RecoveryCodes[0]
 
-	if err := svc.VerifyChallengeRecoveryCode(admin.ID, first); err != nil {
+	if err := svc.VerifyChallengeRecoveryCode(admin.ID, currentAdminChallengeVersion(t, repo, admin.ID), first); err != nil {
 		t.Fatalf("first use: %v", err)
 	}
-	if err := svc.VerifyChallengeRecoveryCode(admin.ID, first); err != ErrTOTPRecoveryInvalid {
+	if err := svc.VerifyChallengeRecoveryCode(admin.ID, currentAdminChallengeVersion(t, repo, admin.ID), first); err != ErrTOTPRecoveryInvalid {
 		t.Fatalf("expected ErrTOTPRecoveryInvalid on reuse, got %v", err)
 	}
 	st, _ := svc.GetStatus(admin.ID)
@@ -163,7 +163,7 @@ func TestRegenerateRecoveryCodes(t *testing.T) {
 		t.Fatalf("expected %d, got %d", totpRecoveryCodeCount, len(regen))
 	}
 	for _, oldCode := range first.RecoveryCodes {
-		if err := svc.VerifyChallengeRecoveryCode(admin.ID, oldCode); err != ErrTOTPRecoveryInvalid {
+		if err := svc.VerifyChallengeRecoveryCode(admin.ID, currentAdminChallengeVersion(t, repo, admin.ID), oldCode); err != ErrTOTPRecoveryInvalid {
 			t.Fatalf("expected old code invalid, got %v", err)
 		}
 	}
@@ -222,4 +222,13 @@ func TestAdminResetClearsTarget(t *testing.T) {
 	if updated.TOTPEnabledAt != nil || updated.TOTPSecret != "" {
 		t.Fatalf("expected cleared, got enabled_at=%v secret_len=%d", updated.TOTPEnabledAt, len(updated.TOTPSecret))
 	}
+}
+
+func currentAdminChallengeVersion(t *testing.T, repo repository.AdminRepository, id uint) uint64 {
+	t.Helper()
+	row, err := repo.GetByID(id)
+	if err != nil || row == nil {
+		t.Fatalf("get current synthetic subject: %v", err)
+	}
+	return row.TokenVersion
 }

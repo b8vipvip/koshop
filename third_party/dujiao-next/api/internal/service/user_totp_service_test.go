@@ -148,10 +148,10 @@ func TestUserTOTPVerifyChallengeCode(t *testing.T) {
 		t.Fatalf("enable: %v", err)
 	}
 	good, _ := totp.GenerateCode(setupRes.Secret, time.Now())
-	if err := svc.VerifyChallengeCode(user.ID, good); err != nil {
+	if err := svc.VerifyChallengeCode(user.ID, currentUserChallengeVersion(t, repo, user.ID), good); err != nil {
 		t.Fatalf("verify good: %v", err)
 	}
-	if err := svc.VerifyChallengeCode(user.ID, "000000"); err != ErrTOTPCodeInvalid {
+	if err := svc.VerifyChallengeCode(user.ID, currentUserChallengeVersion(t, repo, user.ID), "000000"); err != ErrTOTPCodeInvalid {
 		t.Fatalf("expected invalid for 000000, got %v", err)
 	}
 }
@@ -159,10 +159,10 @@ func TestUserTOTPVerifyChallengeCode(t *testing.T) {
 func TestUserTOTPVerifyChallengeRejectsWhenNotEnabled(t *testing.T) {
 	svc, repo, _ := newUserTOTPTestService(t)
 	user := createUserTOTPTestUser(t, repo, "noenable@example.com")
-	if err := svc.VerifyChallengeCode(user.ID, "123456"); err != ErrTOTPNotEnabled {
+	if err := svc.VerifyChallengeCode(user.ID, currentUserChallengeVersion(t, repo, user.ID), "123456"); err != ErrTOTPNotEnabled {
 		t.Fatalf("expected not enabled, got %v", err)
 	}
-	if err := svc.VerifyChallengeRecoveryCode(user.ID, "abcd-efgh"); err != ErrTOTPNotEnabled {
+	if err := svc.VerifyChallengeRecoveryCode(user.ID, currentUserChallengeVersion(t, repo, user.ID), "abcd-efgh"); err != ErrTOTPNotEnabled {
 		t.Fatalf("expected not enabled for recovery, got %v", err)
 	}
 }
@@ -178,10 +178,10 @@ func TestUserTOTPRecoveryCodeOneShot(t *testing.T) {
 	}
 	first := enableRes.RecoveryCodes[0]
 
-	if err := svc.VerifyChallengeRecoveryCode(user.ID, first); err != nil {
+	if err := svc.VerifyChallengeRecoveryCode(user.ID, currentUserChallengeVersion(t, repo, user.ID), first); err != nil {
 		t.Fatalf("first use: %v", err)
 	}
-	if err := svc.VerifyChallengeRecoveryCode(user.ID, first); err != ErrTOTPRecoveryInvalid {
+	if err := svc.VerifyChallengeRecoveryCode(user.ID, currentUserChallengeVersion(t, repo, user.ID), first); err != ErrTOTPRecoveryInvalid {
 		t.Fatalf("expected ErrTOTPRecoveryInvalid on reuse, got %v", err)
 	}
 	st, _ := svc.GetStatus(user.ID)
@@ -201,10 +201,10 @@ func TestUserTOTPRecoveryCodeRejectsBogus(t *testing.T) {
 	if _, err := svc.Enable(user.ID, code); err != nil {
 		t.Fatalf("enable: %v", err)
 	}
-	if err := svc.VerifyChallengeRecoveryCode(user.ID, "0000-0000"); err != ErrTOTPRecoveryInvalid {
+	if err := svc.VerifyChallengeRecoveryCode(user.ID, currentUserChallengeVersion(t, repo, user.ID), "0000-0000"); err != ErrTOTPRecoveryInvalid {
 		t.Fatalf("expected invalid, got %v", err)
 	}
-	if err := svc.VerifyChallengeRecoveryCode(user.ID, ""); err != ErrTOTPRecoveryInvalid {
+	if err := svc.VerifyChallengeRecoveryCode(user.ID, currentUserChallengeVersion(t, repo, user.ID), ""); err != ErrTOTPRecoveryInvalid {
 		t.Fatalf("expected invalid for empty, got %v", err)
 	}
 }
@@ -231,11 +231,11 @@ func TestUserTOTPRegenerateRecoveryCodes(t *testing.T) {
 		t.Fatalf("expected %d, got %d", userTotpRecoveryCodeCount, len(regen))
 	}
 	for _, oldCode := range first.RecoveryCodes {
-		if err := svc.VerifyChallengeRecoveryCode(user.ID, oldCode); err != ErrTOTPRecoveryInvalid {
+		if err := svc.VerifyChallengeRecoveryCode(user.ID, currentUserChallengeVersion(t, repo, user.ID), oldCode); err != ErrTOTPRecoveryInvalid {
 			t.Fatalf("expected old code invalid, got %v", err)
 		}
 	}
-	if err := svc.VerifyChallengeRecoveryCode(user.ID, regen[0]); err != nil {
+	if err := svc.VerifyChallengeRecoveryCode(user.ID, currentUserChallengeVersion(t, repo, user.ID), regen[0]); err != nil {
 		t.Fatalf("expected new code valid: %v", err)
 	}
 }
@@ -357,4 +357,13 @@ func TestUserTOTPAdminResetRequiresOperatorID(t *testing.T) {
 	if _, err := svc.AdminResetUser2FA(0, user.ID); err == nil {
 		t.Fatalf("expected error when operatorID=0")
 	}
+}
+
+func currentUserChallengeVersion(t *testing.T, repo repository.UserRepository, id uint) uint64 {
+	t.Helper()
+	row, err := repo.GetByID(id)
+	if err != nil || row == nil {
+		t.Fatalf("get current synthetic subject: %v", err)
+	}
+	return row.TokenVersion
 }

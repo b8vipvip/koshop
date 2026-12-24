@@ -222,7 +222,7 @@ func (s *UserAuthService) loginWithVerifiedTelegram(verified *TelegramIdentityVe
 
 	// 已启用 2FA → 仅签发挑战 token
 	if user.TOTPEnabledAt != nil {
-		challenge, jti, expiresAt, err := s.IssueUserChallengeToken(user.ID, false)
+		challenge, jti, expiresAt, err := s.IssueUserChallengeToken(user.ID, user.TokenVersion, false)
 		if err != nil {
 			return nil, err
 		}
