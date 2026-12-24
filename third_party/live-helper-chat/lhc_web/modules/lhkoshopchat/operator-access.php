@@ -226,6 +226,65 @@ function koshopGetOperatorLiveChatIds($operatorContext,$operatorId,$closed,$limi
     return array_values($ids);
 }
 
+/** Read-scope identity must not depend on SQL row order or duplicate departments. */
+function koshopOperatorReadScopeMatches($before,$after):bool{
+    if(!is_array($before)||!is_array($after))return false;
+    $identity=static function($context){
+        $departments=array_values(array_unique($context['departments']));
+        sort($departments,SORT_NUMERIC);
+        return array($context['id'],$context['all_departments']!==0,$context['allow_open_remote'],$context['allow_open_closed'],$departments);
+    };
+    return $identity($before)===$identity($after);
+}
+
+/** Apply authorized keyset scope before the history scan budget and ORM hydration. */
+function koshopGetOperatorHistoryChatIds($operatorContext,$operatorId,$closed,$beforeId,$limit){
+    $scope=koshopBuildOperatorChatScope($operatorContext,$operatorId);
+    $where='('.$scope['where'].')';
+    $params=$scope['params'];
+    if($closed)$where.=' AND status = 2';
+    if($beforeId>0){$where.=' AND id < ?';$params[]=$beforeId;}
+    $limit=min(100,max(1,(int)$limit));
+    $stmt=ezcDbInstance::get()->prepare('SELECT id FROM lh_chat WHERE '.$where.' ORDER BY id DESC LIMIT '.$limit);
+    if(!$stmt||$stmt->execute($params)!==true)
+        throw new RuntimeException('Could not select scoped conversation history');
+    $rows=$stmt->fetchAll(PDO::FETCH_COLUMN);
+    if(!is_array($rows)||($stmt->errorCode()!==null&&$stmt->errorCode()!=='00000')||count($rows)>$limit)
+        throw new RuntimeException('Could not fetch scoped conversation history');
+    $ids=array();$last=$beforeId>0?$beforeId:null;
+    foreach($rows as $row){
+        $id=koshopOperatorNonNegativeId($row);
+        if(!$id||($last!==null&&$id>=$last))throw new RuntimeException('Invalid scoped history cursor');
+        $ids[]=$id;$last=$id;
+    }
+    return $ids;
+}
+
+/** Before returning previews, revalidate the bounded returned ID set against
+ * current shop ownership, including transfers after native row hydration. */
+function koshopOperatorHistoryIdsStillVisible($operatorContext,$operatorId,$closed,array $ids):bool{
+    if(!$ids)return true;
+    if(count($ids)>100)return false;
+    $scope=koshopBuildOperatorChatScope($operatorContext,$operatorId);
+    $where='('.$scope['where'].')';
+    if($closed)$where.=' AND status = 2';
+    $where.=' AND id IN ('.implode(',',array_fill(0,count($ids),'?')).')';
+    $stmt=ezcDbInstance::get()->prepare('SELECT id FROM lh_chat WHERE '.$where);
+    if(!$stmt||$stmt->execute(array_merge($scope['params'],$ids))!==true)
+        throw new RuntimeException('Could not verify current history ownership');
+    $rows=$stmt->fetchAll(PDO::FETCH_COLUMN);
+    if(!is_array($rows)||($stmt->errorCode()!==null&&$stmt->errorCode()!=='00000'))
+        throw new RuntimeException('Could not fetch current history ownership');
+    $visible=array();
+    foreach($rows as $row){
+        $id=koshopOperatorNonNegativeId($row);
+        if(!$id||isset($visible[$id]))throw new RuntimeException('Invalid current history ownership');
+        $visible[$id]=true;
+    }
+    foreach($ids as $id)if(!isset($visible[$id]))return false;
+    return count($visible)===count($ids);
+}
+
 function koshopGetOperatorChatBatchPage($operatorId, $beforeId = null, $limit = 500) {
     $operatorContext = koshopLoadOperatorContext($operatorId);
     if ($operatorContext === null) return array('chats'=>array(),'rawCount'=>0,'nextBeforeId'=>null,'hasMore'=>false);

@@ -3,24 +3,30 @@ class CapturedOutput extends Exception {}
 class erLhcoreClassModelChat {
     public static array $rows = [];
     public static int $queries = 0;
+    public static $afterQuery=null;
     public static function getList(array $query): array {
         self::$queries++;
         $rows=self::matching($query);
-        usort($rows, fn($a,$b)=>[$b->last_msg_id,$b->id]<=>[$a->last_msg_id,$a->id]);
-        return array_slice($rows,0,$query['limit']);
+        usort($rows, ($query['sort']??'')==='id DESC' ? fn($a,$b)=>$b->id<=>$a->id : fn($a,$b)=>[$b->last_msg_id,$b->id]<=>[$a->last_msg_id,$a->id]);
+        $selected=array_slice($rows,0,$query['limit']);
+        if(self::$afterQuery!==null)(self::$afterQuery)();
+        return $selected;
     }
     public static function getCount(array $query): int { return count(self::matching($query)); }
     private static function matching(array $query): array {
         return array_values(array_filter(self::$rows, fn($r)=>
             (!isset($query['filter']['status']) || $query['filter']['status']===$r->status) &&
             (!isset($query['filterlt']['status']) || $r->status<$query['filterlt']['status']) &&
+            (!isset($query['filterlt']['id']) || $r->id<$query['filterlt']['id']) &&
             (!isset($query['filterin']['id']) || in_array($r->id,$query['filterin']['id'],true))));
     }
 }
 function chatItem($c,$last=null,$unreadCount=0): array { return ['id'=>$c->id,'lastMessageTime'=>$c->latestMessageTime,'unreadCount'=>$unreadCount,'status'=>$c->status===2?'closed':'active','isOnline'=>$c->status!==2,'lastMessage'=>$c->lastMessage??'短消息']; }
 function koshopChatItems($chats): array { return array_map(fn($chat)=>chatItem($chat),$chats); }
 class erLhcoreClassModelUser {
-    public static function fetch($id,$cache=true) {
+    public static bool $fault=false;
+    public static function fetch($id,$cache=true,$throwException=false) {
+        if(self::$fault){if($throwException)throw new RuntimeException('synthetic role storage unavailable');return false;}
         if(!in_array($id,[1,2,3,4],true))return null;
         return new class($id) {
             public int $disabled=0,$cache_version=1,$all_departments;
@@ -88,10 +94,20 @@ foreach ([['page'=>'1.5'],['page'=>'1e2'],['page'=>['1']],['page'=>null],['page'
 check(runPage($source,500,'online',false,1)['items']===[],'Canonical bounded page 500 remains supported');
 echo "PASS live inbox page validation and bounded offset before ORM.\n";
 
+
+function runScopedHistoryPage(string $source,int $operatorId,array $params=[]):array{
+    $action='conversations';
+    $_GET=array_replace(['history'=>'1','pageSize'=>50,'filter'=>'all'],$params);
+    try{eval($source);}
+    catch(CapturedOutput $e){return json_decode($e->getMessage(),true,flags:JSON_THROW_ON_ERROR);}
+    throw new RuntimeException('No scoped history response');
+}
 function verifyScopedLiveWindow(PDO $db,string $source){
     ezcDbInstance::$connection=$db;
     $driver=$db->getAttribute(PDO::ATTR_DRIVER_NAME);
     $db->exec('CREATE TEMPORARY TABLE lh_chat (id INTEGER PRIMARY KEY,user_id INTEGER,dep_id INTEGER,status INTEGER,last_msg_id INTEGER)'.($driver==='mysql'?' ENGINE=InnoDB':''));
+    $db->exec('CREATE TEMPORARY TABLE lh_userdep (id INTEGER PRIMARY KEY,user_id INTEGER,dep_id INTEGER,ro INTEGER)'.($driver==='mysql'?' ENGINE=InnoDB':''));
+    $db->exec('INSERT INTO lh_userdep VALUES(1,2,5,0),(2,4,5,0)');
     $insert=$db->prepare('INSERT INTO lh_chat VALUES(?,?,?,?,?)');
     erLhcoreClassModelChat::$rows=[];
     // More than 500 higher-activity unrelated chats, including closed
@@ -114,6 +130,55 @@ function verifyScopedLiveWindow(PDO $db,string $source){
     check(array_column($r['items'],'id')===range(7,1),'Closed permission selects older authorized closed conversations');
     $r=runPage($source,1,'closed',false,100,2);
     check($r['items']===[]&&$r['pagination']['total']===0,'No closed access remains denied');
+
+    // Authorization must be applied before scanning history, not to a
+    // global 500-record scan that may disclose unrelated metadata.
+    $h=runScopedHistoryPage($source,2,['pageSize'=>10]);
+    check($h['status']===200&&array_column($h['payload']['items'],'id')===range(37,28),'History first page must access older authorized rows without traversing >500 unrelated chats');
+    $p=$h['payload']['pagination'];
+    check($p['scanned']<=30&&$p['nextBeforeId']===28&&$p['hasMore']===true,'Restricted history cursor and scan metadata must only reflect scoped candidates');
+    $h=runScopedHistoryPage($source,2,['pageSize'=>50,'before_id'=>28]);
+    check(array_column($h['payload']['items'],'id')===range(27,8)&&$h['payload']['pagination']['hasMore']===false,'Scoped history resumes without omissions or unrelated metadata');
+    erLhcoreClassModelChat::$queries=0;
+    $h=runScopedHistoryPage($source,3);
+    check($h['status']===200&&$h['payload']['items']===[]&&$h['payload']['pagination']['scanned']===0&&$h['payload']['pagination']['nextBeforeId']===0&&!$h['payload']['pagination']['hasMore']&&erLhcoreClassModelChat::$queries===0,'No authorized history must not query unrelated ORM rows or expose global history bounds');
+    $h=runScopedHistoryPage($source,4,['filter'=>'closed']);
+    check(array_column($h['payload']['items'],'id')===range(7,1)&&$h['payload']['pagination']['scanned']===7,'Closed scoped history follows actual authorization');
+    $h=runScopedHistoryPage($source,99);
+    check($h['status']===403&&!isset($h['payload']['pagination']),'Missing operator cannot obtain history or cursor metadata');
+    erLhcoreClassModelUser::$fault=true;erLhcoreClassModelChat::$queries=0;
+    try{
+        $h=runScopedHistoryPage($source,2);
+        check($h['status']===503&&!isset($h['payload']['pagination'])&&erLhcoreClassModelChat::$queries===0,'Initial role outage is unavailable, not empty history or definitive denial');
+    }finally{erLhcoreClassModelUser::$fault=false;}
+    erLhcoreClassModelChat::$afterQuery=function(){throw new RuntimeException('synthetic native hydration fault');};
+    try{
+        $h=runScopedHistoryPage($source,2);
+        check($h['status']===503&&!isset($h['payload']['items'])&&!isset($h['payload']['pagination']),'Native history hydration outage must not silently consume the cursor');
+    }finally{erLhcoreClassModelChat::$afterQuery=null;}
+    erLhcoreClassModelChat::$afterQuery=function(){erLhcoreClassModelUser::$fault=true;};
+    try{
+        $h=runScopedHistoryPage($source,2);
+        check($h['status']===503&&!isset($h['payload']['items'])&&!isset($h['payload']['pagination']),'Role storage failure after hydration cannot serialize stale history');
+    }finally{erLhcoreClassModelChat::$afterQuery=null;erLhcoreClassModelUser::$fault=false;}
+    erLhcoreClassModelChat::$afterQuery=function()use($db){$db->exec('DELETE FROM lh_userdep WHERE user_id=2');};
+    try{
+        $h=runScopedHistoryPage($source,2,['pageSize'=>10]);
+        check($h['status']===403&&!isset($h['payload']['items'])&&!isset($h['payload']['pagination']),'Revoked department during hydration must discard the entire stale history response');
+    }finally{
+        erLhcoreClassModelChat::$afterQuery=null;$db->exec('INSERT INTO lh_userdep VALUES(1,2,5,0)');
+        // The fixture executes multiple HTTP requests in a single process.
+        // Restore the same cache state a fresh request would load.
+        koshopLoadOperatorContext(2,true,true);
+    }
+    erLhcoreClassModelChat::$afterQuery=function()use($db){$db->exec('UPDATE lh_chat SET dep_id=9 WHERE id=37');};
+    try{
+        $h=runScopedHistoryPage($source,2,['pageSize'=>10]);
+        check($h['status']===403&&!isset($h['payload']['items'])&&!isset($h['payload']['pagination']),'Transferred returned row after hydration must not serialize stale preview or pagination');
+    }finally{
+        erLhcoreClassModelChat::$afterQuery=null;$db->exec('UPDATE lh_chat SET dep_id=5 WHERE id=37');
+    }
+    echo "PASS actual scoped history before budget/ORM, cursor and current authority ($driver).\n";
     // Simulate a row reassigned between scoped SQL and ORM hydration.
     foreach(erLhcoreClassModelChat::$rows as $row)if($row->id===37)$row->dep_id=9;
     $r=runPage($source,1,'online',true,100,2);
