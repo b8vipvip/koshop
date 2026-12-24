@@ -5,7 +5,7 @@
       <TopBar :title="readOnly ? (conversation.buyerName || '买家') + ' · 聊天记录' : (conversation.buyerName || '买家咨询')" :tag="conversation.orderStatus" back fallback="/messages">
         <button type="button" class="history-link" @click="navigate(readOnly ? '/messages/' + route.chatId : '/messages/' + route.chatId + '/history')">{{ readOnly ? '返回接待' : '查看历史' }}</button>
       </TopBar>
-      <main class="message-stream">
+      <main ref="messageStream" class="message-stream">
         <button
           v-if="hasOlder"
           type="button"
@@ -16,7 +16,7 @@
           {{ loadingOlder ? '正在加载…' : '加载更早消息' }}
         </button>
         <p v-if="error" class="error">{{ error }}</p>
-        <div v-for="(m,i) in messages" :key="m.id">
+        <div v-for="(m,i) in messages" :key="m.id" :data-message-id="m.id">
           <time v-if="i===0 || messages[i-1].createdAt!==m.createdAt">{{ formatBeijingDateTime(m.createdAt) }}</time>
           <MessageBubble :item="m" />
         </div>
@@ -82,10 +82,13 @@ const currentDraft = computed(() => getConversationDraft(draftsByConversation.va
 const keyword = ref('')
 const hasOlder = ref(false)
 const loadingOlder = ref(false)
+const messageStream = ref<HTMLElement>()
 const initialLoaded = ref(false)
 const lastMessageId = ref(0)
 let timer: number | undefined
 let lastRead: any
+let readViewGeneration = 0
+const readInFlight = new Map<number, AbortController>()
 let pollController: AbortController | undefined
 let olderController: AbortController | undefined
 let choicesController: AbortController | undefined
@@ -183,9 +186,7 @@ function appendMessages(incoming: any[], forceScroll = false, advanceCursor = fa
   error.value = ''
   if (advanceCursor) lastMessageId.value = Math.max(lastMessageId.value, latestMessageId(incoming))
   if (added.length) {
-    const latest = messages.value.at(-1)
-    if (latest && !readOnly.value) void read(String(route.value.chatId || ''), latest.id)
-    if (shouldScroll) scrollBottom()
+    void presentTail(String(route.value.chatId || ''), shouldScroll)
   }
 }
 
@@ -259,12 +260,37 @@ async function sendCard(item: any) {
 }
 
 const nearBottom = () => document.documentElement.scrollHeight - innerHeight - scrollY < 160
-const scrollBottom = () => nextTick(() => scrollTo(0, document.body.scrollHeight))
+// Read only after the rendered tail reaches the unobscured viewport. Fetching
+// a newer message while looking at older history (or another panel) is not reading it.
+function readPresentedTail() {
+  if (document.hidden || readOnly.value || quickPage.value || picker.value || more.value) return
+  const stream = messageStream.value
+  const latest = messages.value.at(-1)
+  const tail = stream?.lastElementChild
+  if (!stream || !latest || !tail || tail.getAttribute('data-message-id') !== String(latest.id)) return
+  const page = stream.closest('.chat-page')
+  if (!page) return
+  const top = Math.max(0, page.querySelector('.topbar')?.getBoundingClientRect().bottom ?? 0)
+  const bottom = Math.min(innerHeight, page.querySelector('.composer')?.getBoundingClientRect().top ?? innerHeight)
+  const bounds = tail.getBoundingClientRect()
+  if (bounds.height <= 0 || bounds.bottom <= top || bounds.bottom > bottom + 1) return
+  void read(String(route.value.chatId || ''), latest.id)
+}
+
+async function presentTail(id: string, shouldScroll: boolean) {
+  const generation = readViewGeneration
+  await nextTick()
+  if (!id || generation !== readViewGeneration || String(route.value.chatId || '') !== id || document.hidden || quickPage.value || picker.value || more.value) return
+  if (shouldScroll) scrollTo(0, document.body.scrollHeight)
+  readPresentedTail()
+}
 
 async function read(id: string, messageId: any) {
   const targetId = Number(messageId)
   if (readOnly.value || !id || !Number.isSafeInteger(targetId) || targetId <= 0 || targetId <= (Number(lastRead) || 0)) return
+  if (readInFlight.has(targetId)) return
   const operation = beginOperation(5000)
+  readInFlight.set(targetId, operation.controller)
   try {
     const response = await fetch(`/api/koshop-seller/messages/conversations/${id}/read`, {
       method: 'POST',
@@ -272,8 +298,9 @@ async function read(id: string, messageId: any) {
       body: JSON.stringify({ messageId: targetId }),
       signal: operation.controller.signal,
     })
-    if (response.ok && route.value.chatId === id) lastRead = Math.max(Number(lastRead) || 0, targetId)
+    if (response.ok && !operation.controller.signal.aborted && String(route.value.chatId || '') === id) lastRead = Math.max(Number(lastRead) || 0, targetId)
   } catch {} finally {
+    if (readInFlight.get(targetId) === operation.controller) readInFlight.delete(targetId)
     operation.finish()
   }
 }
@@ -291,9 +318,7 @@ async function load(force = false) {
     lastMessageId.value = latestMessageId(messages.value)
     initialLoaded.value = true
     error.value = ''
-    const latest = messages.value.at(-1)
-    if (latest && !readOnly.value) void read(id, latest.id)
-    if (shouldScroll) scrollBottom()
+    void presentTail(String(id), shouldScroll)
   } catch (e: any) {
     if (route.value.chatId === id) error.value = e.message || '消息加载失败'
   }
@@ -504,8 +529,10 @@ function start() {
   stopReads()
   if (!document.hidden && !readOnly.value) {
     timer = window.setInterval(() => {
-      if (initialLoaded.value) void pollNewer()
-      else void load(true)
+      if (initialLoaded.value) {
+        readPresentedTail()
+        void pollNewer()
+      } else void load(true)
     }, 2000)
   }
 }
@@ -517,8 +544,10 @@ function visibility() {
     choicesController?.abort()
   } else if (!readOnly.value) {
     start()
-    if (initialLoaded.value) void pollNewer()
-    else void load(true)
+    if (initialLoaded.value) {
+      readPresentedTail()
+      void pollNewer()
+    } else void load(true)
   }
 }
 
@@ -559,6 +588,8 @@ async function reconcilePendingSends(chatId: string | number, attempts = 1) {
 }
 
 function open() {
+  readViewGeneration++
+  readInFlight.clear()
   stop()
   conversationLoader.cancel()
   choicesController?.abort()
@@ -591,13 +622,19 @@ watch(() => [route.value.chatId, route.value.readOnly], open)
 onMounted(() => {
   open()
   document.addEventListener('visibilitychange', visibility)
+  window.addEventListener('scroll', readPresentedTail, { passive: true })
+  window.addEventListener('resize', readPresentedTail)
 })
 
 onBeforeUnmount(() => {
+  readViewGeneration++
+  readInFlight.clear()
   stop()
   conversationLoader.cancel()
   choicesController?.abort()
   choicesSequence++
   document.removeEventListener('visibilitychange', visibility)
+  window.removeEventListener('scroll', readPresentedTail)
+  window.removeEventListener('resize', readPresentedTail)
 })
 </script>
