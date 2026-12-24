@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { stripTypeScriptTypes } from 'node:module'
 import test from 'node:test'
+import { listPublicChatRetryWarnings, recordPublicChatRetryWarning, clearObservedPublicChatRetryWarnings, publicChatRetryWarningPrefix } from '../src/utils/publicChatRetryWarning.mjs'
 
 function deferred() {
   let resolve
@@ -11,6 +12,8 @@ function deferred() {
 function storage() {
   const rows = new Map()
   return {
+    get length() { return rows.size },
+    key: index => [...rows.keys()][index] ?? null,
     getItem: key => rows.get(key) ?? null,
     setItem: (key, value) => rows.set(key, value),
     removeItem: key => rows.delete(key)
@@ -19,17 +22,17 @@ function storage() {
 
 // Execute the actual component script with isolated Vue refs, synthetic auth,
 // simulated deferred media prep and a fake fetch. No external account or API.
-function fixture({ firstSession = true, secondSession = true, compress = async f => f, reply, pendingRows = [] } = {}) {
+function fixture({ firstSession = true, secondSession = true, compress = async f => f, reply, pendingRows = [], sharedStorage } = {}) {
   const source = readFileSync(new URL('../src/components/CustomerChatOverlay.vue', import.meta.url), 'utf8')
   const script = source.split('<script setup lang="ts">')[1].split('</script>')[0]
     .replace(/^import .*$/gm, '')
     .replace('import.meta.env.VITE_PUBLIC_CHAT_API_URL', "'https://example.invalid/chat'")
   const auth = { isAuthenticated: true, user: { id: 101 }, token: 'fixture-token-a' }
-  const localStorage = storage()
+  const localStorage = sharedStorage || storage()
   const sessionStorage = storage()
   const publicChatSessionKey = id => id ? 'koshop_public_chat:user:' + id : 'koshop_public_chat:guest'
-  if (firstSession) localStorage.setItem(publicChatSessionKey(101), JSON.stringify({ id: 1, hash: 'fixture-a' }))
-  if (secondSession) localStorage.setItem(publicChatSessionKey(202), JSON.stringify({ id: 2, hash: 'fixture-b' }))
+  if (firstSession && !localStorage.getItem(publicChatSessionKey(101))) localStorage.setItem(publicChatSessionKey(101), JSON.stringify({ id: 1, hash: 'fixture-a' }))
+  if (secondSession && !localStorage.getItem(publicChatSessionKey(202))) localStorage.setItem(publicChatSessionKey(202), JSON.stringify({ id: 2, hash: 'fixture-b' }))
   localStorage.setItem('koshop_browser_id', 'fixture-browser')
   const calls = []
   const allocated = []
@@ -47,6 +50,7 @@ function fixture({ firstSession = true, secondSession = true, compress = async f
     compressImage: compress,
     getVideoThumbnail: async () => null,
     publicChatSessionKey,
+    listPublicChatRetryWarnings, recordPublicChatRetryWarning, clearObservedPublicChatRetryWarnings, publicChatRetryWarningPrefix,
     getPendingPublicChatRequest: (_s, chatId, kind, payload) => {
       allocated.push({ chatId, kind, payload })
       return { key: 'fixture-' + chatId + '-' + kind, requestId: 'fixture-request-' + allocated.length }
@@ -73,12 +77,12 @@ function fixture({ firstSession = true, secondSession = true, compress = async f
   }
   const component = new Function(...Object.keys(deps), stripTypeScriptTypes(script) +
     '\nreturn { session, draft, isComposing, sendingUpload, sending, messages, status, upload, send, sendCard, picker, reconcilePendingRequests, more, emoji, close, start, uncertainTextSessionNotice, confirmUncertainTextRetry }')(...Object.values(deps))
-  function switchAccount() {
-    auth.user = { id: 202 }
+  function switchAccount(id = 202) {
+    auth.user = { id }
     auth.token = 'fixture-token-b'
     onIdentityChange()
   }
-  return { ...component, switchAccount, calls, allocated, cleared }
+  return { ...component, switchAccount, calls, allocated, cleared, localStorage }
 }
 
 test('prepared image from a previous account must never allocate or POST under the next account', async () => {
@@ -332,4 +336,106 @@ test('polling replacement while send is in flight never reconciles the old ID in
   assert.match(f.status.value,/发送结果无法确认/)
   f.switchAccount()
   assert.equal(f.uncertainTextSessionNotice.value,'','Old account warning does not carry into another account')
+})
+
+test('uncertain text warning survives component reload and returning to the same account', async () => {
+  const old=fixture({reply:call=>call.action==='send'||call.action==='send-status'
+    ? {fixtureHttpStatus:403,ok:false,message:'会话无效'}
+    : call.action==='start'?{ok:true,session:{id:3,hash:'replacement'}}:{ok:true,items:[]}})
+  old.draft.value='synthetic'
+  await old.send()
+  const scope='koshop_public_chat:user:101'
+  const keys=listPublicChatRetryWarnings(old.localStorage,scope)
+  assert.equal(keys.length,1)
+  assert.equal(old.localStorage.getItem(keys[0]),'1','Marker must not contain message or session hash')
+  const reloaded=fixture({sharedStorage:old.localStorage})
+  assert.equal(reloaded.session.value.id,3)
+  assert.match(reloaded.uncertainTextSessionNotice.value,/发送结果无法确认/)
+  reloaded.draft.value='synthetic'
+  await reloaded.send()
+  assert.equal(reloaded.calls.length,0)
+  reloaded.switchAccount(202)
+  assert.equal(reloaded.uncertainTextSessionNotice.value,'')
+  reloaded.switchAccount(101)
+  assert.match(reloaded.uncertainTextSessionNotice.value,/发送结果无法确认/)
+  reloaded.confirmUncertainTextRetry()
+  assert.equal(reloaded.calls.length,0,'Acknowledgement does not send')
+  assert.equal(listPublicChatRetryWarnings(old.localStorage,scope).length,0)
+})
+
+test('confirmation removes only displayed markers, preserving a newer concurrent tab warning', async () => {
+  const shared=storage(),scope='koshop_public_chat:user:101'
+  recordPublicChatRetryWarning(shared,scope,'observed')
+  const view=fixture({sharedStorage:shared})
+  assert.match(view.uncertainTextSessionNotice.value,/发送结果无法确认/)
+  const newer=recordPublicChatRetryWarning(shared,scope,'newer')
+  view.confirmUncertainTextRetry()
+  assert.equal(shared.getItem(newer),'1')
+  assert.deepEqual(listPublicChatRetryWarnings(shared,scope),[newer])
+  assert.match(view.uncertainTextSessionNotice.value,/发送结果无法确认/)
+  view.draft.value='synthetic'
+  await view.send()
+  assert.equal(view.calls.length,0)
+  view.confirmUncertainTextRetry()
+  await view.send()
+  assert.equal(view.calls.filter(x=>x.action==='send').length,1)
+})
+
+test('unavailable warning storage blocks a new text request instead of ignoring uncertainty', async () => {
+  const shared=storage(),view=fixture({sharedStorage:shared})
+  Object.defineProperty(shared,'length',{get(){throw new Error('storage unavailable')}})
+  view.draft.value='synthetic'
+  await view.send()
+  assert.equal(view.calls.length,0)
+  assert.match(view.status.value,/无法检查历史发送状态/)
+})
+
+test('polling invalidation preserves a warning for an earlier unresolved text before replacing the session', async () => {
+  const view=fixture({pendingRows:[{kind:'text',key:'pending',requestId:'old-request'}],reply:call=>{
+    if(call.action==='messages'&&call.chat==='1')return {fixtureHttpStatus:403,ok:false,message:'会话无效'}
+    if(call.action==='start')return {ok:true,session:{id:3,hash:'replacement'}}
+    return {ok:true,items:[]}
+  }})
+  await view.start()
+  assert.equal(view.session.value.id,3)
+  assert.equal(listPublicChatRetryWarnings(view.localStorage,'koshop_public_chat:user:101').length,1)
+  assert.match(view.uncertainTextSessionNotice.value,/发送结果无法确认/)
+  assert.equal(view.calls.filter(x=>x.action==='send').length,0)
+})
+
+test('warning is durable before asynchronous replacement finishes, including close or reload', async () => {
+  const replacement=deferred(), started=deferred()
+  const old=fixture({reply:call=>{
+    if(call.action==='send'||call.action==='send-status')return {fixtureHttpStatus:403,ok:false,message:'会话无效'}
+    if(call.action==='start'){started.resolve();return replacement.promise}
+    return {ok:true,items:[]}
+  }})
+  old.draft.value='synthetic'
+  const sending=old.send()
+  await started.promise
+  assert.equal(listPublicChatRetryWarnings(old.localStorage,'koshop_public_chat:user:101').length,1)
+  old.close()
+  const reload=fixture({sharedStorage:old.localStorage,firstSession:false})
+  assert.match(reload.uncertainTextSessionNotice.value,/发送结果无法确认/)
+  replacement.resolve({ok:true,session:{id:3,hash:'replacement'}})
+  await sending
+  assert.equal(old.calls.filter(x=>x.action==='send').length,1)
+})
+
+test('failed warning write preserves account-scoped in-memory protection while the component lives', async () => {
+  const shared=storage(),original=shared.setItem
+  shared.setItem=(key,value)=>{if(key.includes(':uncertain-text-retry:'))throw new Error('synthetic full storage');original(key,value)}
+  const view=fixture({sharedStorage:shared,reply:call=>call.action==='send'||call.action==='send-status'
+    ?{fixtureHttpStatus:403,ok:false,message:'会话无效'}:call.action==='start'
+      ?{ok:true,session:{id:3,hash:'replacement'}}:{ok:true,items:[]}})
+  view.draft.value='synthetic'
+  await view.send()
+  assert.match(view.uncertainTextSessionNotice.value,/发送结果无法确认/)
+  view.switchAccount(202)
+  assert.equal(view.uncertainTextSessionNotice.value,'')
+  view.switchAccount(101)
+  assert.match(view.uncertainTextSessionNotice.value,/发送结果无法确认/)
+  view.draft.value='synthetic'
+  await view.send()
+  assert.equal(view.calls.filter(x=>x.action==='send').length,1)
 })
