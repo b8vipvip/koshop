@@ -15,6 +15,25 @@ function payloadFingerprint(payload) {
   return hash.toString(16).padStart(16, '0')
 }
 
+// Product/order IDs from old chat context may be numeric, while newer APIs
+// return exact decimal strings. A value-representation change is not a new
+// card send. Preserve every prior keyed/legacy signature during the transition.
+function pendingPayloadFingerprints(kind, payload) {
+  const original=payloadFingerprint(payload)
+  if (kind!=='card'||!payload||typeof payload!=='object'||Array.isArray(payload)) return [original]
+  const type=payload.type
+  const field=type==='product_card'?'productId':type==='order_card'?'orderId':null
+  if (!field||Object.keys(payload).length!==2||!Object.hasOwn(payload,field)) return [original]
+  const value=payload[field]
+  if (!(typeof value==='string'&&value!==''||Number.isSafeInteger(value)&&value>0)) return [original]
+  const exact=String(value)
+  const canonical=payloadFingerprint({type,[field]:exact})
+  const number=Number(exact)
+  const numeric=Number.isSafeInteger(number)&&number>0&&String(number)===exact
+    ?payloadFingerprint({type,[field]:number}):canonical
+  return [...new Set([canonical,numeric,original])]
+}
+
 function validPendingRecord(record, now = Date.now()) {
   return Boolean(record && typeof record === 'object'
     && typeof record.requestId === 'string' && record.requestId
@@ -85,13 +104,14 @@ export function listPendingPublicChatRequests(storage, chatId, now = Date.now())
 
 export function readPendingPublicChatRequest(storage, chatId, kind, payload, now = Date.now()) {
   if (payload !== undefined) {
-    const signature = payloadFingerprint(payload)
-    const keyed = readStoredRecord(storage, publicChatPendingKey(chatId, kind, signature), now)
-    if (keyed && keyed.signature === signature) return keyed
+    const signatures=pendingPayloadFingerprints(kind,payload)
+    const records=signatures.map(signature=>readStoredRecord(storage,publicChatPendingKey(chatId,kind,signature),now))
+      .filter((record,index)=>record&&record.signature===signatures[index])
+    if (signatures.length===1&&records.length) return records[0]
     // Compatibility with the legacy one-record-per-kind key.
-    const legacy = readStoredRecord(storage, publicChatPendingKey(chatId, kind), now)
-    if (legacy && legacy.signature === signature) return legacy
-    return null
+    const legacy=readStoredRecord(storage,publicChatPendingKey(chatId,kind),now)
+    if (legacy&&signatures.includes(legacy.signature)) records.push(legacy)
+    return records.length===1?records[0]:null
   }
   return listPendingPublicChatRequests(storage, chatId, now)
     .filter(record => record.kind === String(kind))
@@ -119,19 +139,27 @@ function readPendingForSend(storage, key, signature, legacy, now) {
     && typeof value.requestId === 'string' && value.requestId
     && typeof value.signature === 'string' && value.signature
     && Number.isSafeInteger(value.createdAt) && value.createdAt > 0
-  if (!recognized || (!legacy && value.signature !== signature)) {
+  const accepted=Array.isArray(signature)?signature:[signature]
+  if (!recognized || (!legacy && !accepted.includes(value.signature))) {
     throw pendingStorageError('上一次发送凭证格式异常，请勿重复发送。')
   }
-  return { raw, record: value.signature === signature && validPendingRecord(value, now) ? { ...value, key } : null }
+  return { raw, record: accepted.includes(value.signature) && validPendingRecord(value, now) ? { ...value, key } : null }
 }
 
 export function getPendingPublicChatRequest(storage, chatId, kind, payload, createId, now = Date.now()) {
-  const signature = payloadFingerprint(payload)
-  const key = publicChatPendingKey(chatId, kind, signature)
-  const legacyKey = publicChatPendingKey(chatId, kind)
-  const keyed = readPendingForSend(storage, key, signature, false, now)
-  const legacy = keyed.record ? null : readPendingForSend(storage, legacyKey, signature, true, now)
-  const existing = keyed.record || legacy?.record
+  const signatures=pendingPayloadFingerprints(kind,payload)
+  const signature=signatures[0]
+  const key=publicChatPendingKey(chatId,kind,signature)
+  const legacyKey=publicChatPendingKey(chatId,kind)
+  const candidates=signatures.map(sig=>{
+    const candidateKey=publicChatPendingKey(chatId,kind,sig)
+    return {key:candidateKey,...readPendingForSend(storage,candidateKey,sig,false,now)}
+  })
+  const keyed=candidates[0]
+  const legacy=keyed.record&&signatures.length===1?null:readPendingForSend(storage,legacyKey,signatures,true,now)
+  const records=[...candidates.map(candidate=>candidate.record),legacy?.record].filter(Boolean)
+  if (records.length>1) throw pendingStorageError('同一张卡片存在多个未确认发送凭证，请先确认发送状态。')
+  const existing=records[0]
   if (existing) {
     // A clock rollback does not prove that the previous send failed. Retain
     // its ID for status reconciliation and do not issue another send yet.
@@ -145,7 +173,7 @@ export function getPendingPublicChatRequest(storage, chatId, kind, payload, crea
   try {
     // Storage has no compare-and-swap operation; refuse known concurrent
     // changes before allocating a new ID rather than replacing their record.
-    if (storage.getItem(key) !== keyed.raw || storage.getItem(legacyKey) !== legacy.raw) {
+    if (candidates.some(candidate=>storage.getItem(candidate.key)!==candidate.raw) || storage.getItem(legacyKey) !== legacy.raw) {
       throw pendingStorageError('另一个页面已更新发送凭证，请重新确认发送状态。')
     }
     requestId = createId()
