@@ -23,6 +23,33 @@ publicStartGuardCheck(koshopPublicResolveAction(array(), '/index.php/koshopchat/
     'Unknown routes must not fall back to start.');
 publicStartGuardCheck(koshopPublicResolveAction(array('user_parameters_unordered' => array('action' => 'bogus')), '/index.php/koshopchat/public') === null,
     'Unknown explicit actions must be rejected instead of falling back to start.');
+// Malformed or conflicting native routing parameters cannot create a
+// chat by silently falling back to the backwards-compatible bare route.
+foreach ([[],['start'],true,0,1,' ',' start','start ','START'] as $invalid) {
+    foreach (['user_parameters','user_parameters_unordered'] as $key) {
+        publicStartGuardCheck(koshopPublicResolveAction([$key=>['action'=>$invalid]], '/index.php/koshopchat/public')===null,
+            'Malformed explicit action must not become start.');
+        publicStartGuardCheck(koshopPublicResolveAction([$key=>['action'=>$invalid]], '/index.php/koshopchat/public/start')===null,
+            'Malformed explicit action must not be overridden by the URL.');
+    }
+}
+foreach ([
+    [['user_parameters'=>['action'=>'start'],'user_parameters_unordered'=>['action'=>'send']], '/index.php/koshopchat/public'],
+    [['user_parameters_unordered'=>['action'=>'start']], '/index.php/koshopchat/public/send'],
+    [['user_parameters'=>['action'=>'send']], '/index.php/koshopchat/public/(action)/start'],
+    [['user_parameters_unordered'=>['action'=>'start']], '/index.php/koshopchat/public/not-a-real-action'],
+    [['user_parameters_unordered'=>'start'], '/index.php/koshopchat/public']
+] as [$params,$uri]) publicStartGuardCheck(koshopPublicResolveAction($params,$uri)===null,'Conflicting/malformed route must fail closed.');
+foreach ([null,false,''] as $missing) {
+    // The LHC framework always assigns configured ordered parameters,
+    // including missing values. Keep the actual bare start alias usable.
+    publicStartGuardCheck(koshopPublicResolveAction(['user_parameters'=>['action'=>$missing],'user_parameters_unordered'=>['id'=>null,'hash'=>null]], '/index.php/koshopchat/public')==='start','Framework absent action retains bare start.');
+    publicStartGuardCheck(koshopPublicResolveAction(['user_parameters'=>['action'=>$missing]], '/index.php/koshopchat/public/(action)/send')==='send','Framework absent action retains recognized legacy URL.');
+    publicStartGuardCheck(koshopPublicResolveAction(['user_parameters'=>['action'=>$missing]], '/index.php/koshopchat/public/no-such-action')===null,'Absent action cannot override unknown explicit URL.');
+}
+publicStartGuardCheck(koshopPublicResolveAction(['user_parameters'=>[], 'user_parameters_unordered'=>['action'=>'send']], '/index.php/koshopchat/public')==='send','Legacy parameter-only action on bare endpoint stays valid.');
+publicStartGuardCheck(koshopPublicResolveAction(['user_parameters'=>['action'=>'send'],'user_parameters_unordered'=>['action'=>'send']], '/index.php/koshopchat/public/(action)/send')==='send','Identical framework and URL action stays valid.');
+publicStartGuardCheck(koshopPublicResolveAction(['user_parameters_unordered'=>['action'=>'send']], '/index.php')==='send','Rewritten front controller preserves valid parsed action.');
 publicStartGuardCheck(koshopPublicStartMethodAllowed('POST'), 'POST must be allowed for start.');
 foreach (array('GET', 'HEAD', 'OPTIONS', 'DELETE', 'PUT') as $method) {
     publicStartGuardCheck(!koshopPublicStartMethodAllowed($method), $method . ' must not create a chat.');
@@ -106,9 +133,21 @@ $dispatchStart = strpos($publicSource, '$action=koshopPublicAction($Params);');
 $dispatchEnd = strpos($publicSource, '$id=0;', $dispatchStart);
 publicStartGuardCheck($dispatchStart !== false && $dispatchEnd !== false, 'Public dispatch must have a guard before session lookup.');
 $dispatch = substr($publicSource, $dispatchStart, $dispatchEnd - $dispatchStart);
-function koshopPublicAction($Params) { return $Params['action']; }
+$actionFunctionStart=strpos($publicSource,'function koshopPublicAction(');
+publicStartGuardCheck($actionFunctionStart!==false&&$dispatchStart>$actionFunctionStart,'Actual route resolver must exist');
+eval(substr($publicSource,$actionFunctionStart,$dispatchStart-$actionFunctionStart));
+$_SERVER['REQUEST_URI']='/index.php/koshopchat/public';
+foreach ([
+    ['user_parameters_unordered'=>['action'=>[]]],
+    ['user_parameters_unordered'=>['action'=>true]],
+    ['user_parameters'=>['action'=>'start'],'user_parameters_unordered'=>['action'=>'send']]
+] as $Params) {
+    $_SERVER['REQUEST_METHOD']='POST';
+    try { eval($dispatch); publicStartGuardCheck(false,'Malformed action reached session/ORM boundary'); }
+    catch(CapturedInvalidBody $error) { publicStartGuardCheck($error->status===404,'Malformed action returns 404 before session lookup'); }
+}
 foreach (['context'=>'GET','orders'=>'GET','messages'=>'GET','products'=>'GET','send-status'=>'GET','start'=>'POST','send'=>'POST','send-card'=>'POST','upload'=>'POST'] as $action => $method) {
-    $Params=['action'=>$action];
+    $Params=['user_parameters_unordered'=>['action'=>$action]];
     foreach (['HEAD','GET','POST','DELETE','PUT','PATCH','TRACE',''] as $candidate) {
         $_SERVER['REQUEST_METHOD']=$candidate;
         try {
@@ -191,12 +230,12 @@ try{
     foreach(['start','messages','context','products','orders','send-status'] as $read)
         publicStartGuardCheck(koshopPublicBuyerPendingProtocolStatus($read,[],'2')===200,'Read/status/start remain available during upgrade');
     putenv('KOSHOP_BUYER_PENDING_PROTOCOL_REQUIRED=2');
-    $Params=['action'=>'send'];$_SERVER['REQUEST_METHOD']='POST';
+    $Params=['user_parameters_unordered'=>['action'=>'send']];$_SERVER['REQUEST_METHOD']='POST';
     unset($_SERVER['HTTP_X_KOSHOP_CHAT_PENDING_PROTOCOL']);
     try{eval($dispatch);publicStartGuardCheck(false,'Legacy write reached session/ORM boundary');}
     catch(CapturedInvalidBody $e){publicStartGuardCheck($e->status===426,'Actual dispatch gate rejects old write before session lookup');}
     $_SERVER['HTTP_X_KOSHOP_CHAT_PENDING_PROTOCOL']='2';eval($dispatch);
-    $Params=['action'=>'send-status'];$_SERVER['REQUEST_METHOD']='GET';unset($_SERVER['HTTP_X_KOSHOP_CHAT_PENDING_PROTOCOL']);eval($dispatch);
+    $Params=['user_parameters_unordered'=>['action'=>'send-status']];$_SERVER['REQUEST_METHOD']='GET';unset($_SERVER['HTTP_X_KOSHOP_CHAT_PENDING_PROTOCOL']);eval($dispatch);
     publicStartGuardCheck(strpos($publicSource,'X-Koshop-Chat-Pending-Protocol')!==false,'Public CORS declares protocol header');
 }finally{
     if($oldRequired===false)putenv('KOSHOP_BUYER_PENDING_PROTOCOL_REQUIRED');else putenv('KOSHOP_BUYER_PENDING_PROTOCOL_REQUIRED='.$oldRequired);
