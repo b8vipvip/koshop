@@ -85,7 +85,7 @@ function fixture({ firstSession = true, secondSession = true, compress = async f
     },
   }
   const component = new Function(...Object.keys(deps), stripTypeScriptTypes(script) +
-    '\nreturn { session, draft, isComposing, sendingUpload, sending, messages, status, upload, send, sendCard, picker, reconcilePendingRequests, more, emoji, close, start, uncertainTextSessionNotice, confirmUncertainTextRetry }')(...Object.values(deps))
+    '\nreturn { session, draft, isComposing, sendingUpload, sending, messages, status, upload, send, sendCard, picker, choices, openPicker, reconcilePendingRequests, more, emoji, close, start, uncertainTextSessionNotice, confirmUncertainTextRetry }')(...Object.values(deps))
   function switchAccount(id = 202) {
     auth.user = { id }
     auth.token = 'fixture-token-b'
@@ -563,4 +563,76 @@ test('buyer session credential stays out of URL and is bound to captured account
  assert.equal(b.queryHash,null)
  assert.equal(b.sessionHeader,'fixture-b')
  assert.equal(b.accountAuth,'Bearer fixture-token-b')
+})
+
+
+test('latest card picker request owns its list even when earlier response resolves last',async()=>{
+  const first=deferred()
+  const f=fixture({reply:call=>call.action==='products'?first.promise:{ok:true,items:[{id:21,orderNo:'KS-21',amount:'1.00'}]}})
+  const old=f.openPicker('products')
+  await f.openPicker('orders')
+  assert.equal(f.picker.value,'orders')
+  first.resolve({ok:true,items:[{id:7,title:'old product'}]})
+  await old
+  assert.equal(f.picker.value,'orders')
+  assert.deepEqual(f.choices.value.map(x=>x.id),[21])
+})
+
+test('an earlier failed card picker cannot clear a newer successful picker',async()=>{
+  const first=deferred()
+  const f=fixture({reply:call=>call.action==='products'?first.promise:{ok:true,items:[{id:21,orderNo:'KS-21'}]}})
+  const old=f.openPicker('products')
+  await f.openPicker('orders')
+  first.resolve({ok:false,fixtureHttpStatus:502,message:'old failure'})
+  await old
+  assert.equal(f.picker.value,'orders')
+  assert.deepEqual(f.choices.value.map(x=>x.id),[21])
+})
+
+test('old card completion preserves newer picker while merging the committed same-session message',async()=>{
+  const send=deferred()
+  const f=fixture({reply:call=>call.action==='send-card'?send.promise:call.action==='products'?{ok:true,items:[{id:7,title:'fixture',price:'1.00'}]}:{ok:true,items:[{id:21,orderNo:'KS-21',amount:'1.00'}]}})
+  await f.openPicker('products')
+  const running=f.sendCard(f.choices.value[0])
+  await f.openPicker('orders')
+  send.resolve({ok:true,message:{id:900,sender:'buyer',type:'product_card',content:'fixture',card:{koshopType:'product_card',productId:7}}})
+  await running
+  assert.equal(f.messages.value.length,1)
+  assert.equal(f.picker.value,'orders')
+  assert.deepEqual(f.choices.value.map(x=>x.id),[21])
+})
+
+test('closing or changing identity invalidates a pending card picker',async()=>{
+  const first=deferred()
+  const f=fixture({reply:()=>first.promise})
+  const running=f.openPicker('products')
+  f.switchAccount()
+  first.resolve({ok:true,items:[{id:7,title:'old account'}]})
+  await running
+  assert.equal(f.picker.value,'')
+  assert.deepEqual(f.choices.value,[])
+})
+
+
+test('malformed picker list and stale click do not reveal or send another item',async()=>{
+  const f=fixture({reply:call=>call.action==='orders'?{ok:true,items:[null]}:{ok:true,items:[{id:7,title:'fixture'}]}})
+  await f.openPicker('products')
+  const stale=f.choices.value[0]
+  await f.openPicker('orders')
+  assert.equal(f.picker.value,'')
+  assert.deepEqual(f.choices.value,[])
+  await f.sendCard(stale)
+  assert.deepEqual(f.allocated,[])
+})
+
+test('closing overlay discards old picker and delayed response',async()=>{
+  const late=deferred()
+  const f=fixture({reply:call=>call.action==='orders'?late.promise:{ok:true,items:[{id:7,title:'fixture'}]}})
+  await f.openPicker('products')
+  const running=f.openPicker('orders')
+  f.close()
+  late.resolve({ok:true,items:[{id:21,orderNo:'KS-21'}]})
+  await running
+  assert.equal(f.picker.value,'')
+  assert.deepEqual(f.choices.value,[])
 })
