@@ -368,8 +368,11 @@ function koshopGetSellerReplyStatus($chatId, $kind, $requestId, $operatorId = nu
                 'FROM lh_chat c LEFT JOIN lh_koshop_message_idempotency i ' .
                 'ON i.chat_id=c.id AND i.action=? AND i.request_id=? LEFT JOIN lh_msg m ON m.id=i.message_id WHERE c.id=? LIMIT 1'
             );
-            $stmt->execute(array((string)$kind,(string)$requestId,(int)$chatId));
+            if ($stmt === false || $stmt->execute(array((string)$kind,(string)$requestId,(int)$chatId)) !== true)
+                throw new KoshopIdempotencyException(503,'发送结果查询暂不可用，请稍后重试。');
             $record = $stmt->fetch(PDO::FETCH_ASSOC);
+            if ($record === false && $stmt->errorCode() !== null && $stmt->errorCode() !== '00000')
+                throw new KoshopIdempotencyException(503,'发送结果查询暂不可用，请稍后重试。');
             if (!is_array($record) || !koshopOperatorCanReadChat((object)$record,$operatorId,true)) {
                 throw new KoshopIdempotencyException(404,'会话不存在');
             }
@@ -381,8 +384,11 @@ function koshopGetSellerReplyStatus($chatId, $kind, $requestId, $operatorId = nu
                 'SELECT i.request_id AS match_request_id,i.message_id,i.response_json,m.chat_id AS message_chat_id,m.user_id AS message_user_id FROM lh_koshop_message_idempotency i ' .
                 'LEFT JOIN lh_msg m ON m.id=i.message_id WHERE i.chat_id = ? AND i.action = ? AND i.request_id = ? LIMIT 1'
             );
-            $stmt->execute(array((int)$chatId, (string)$kind, (string)$requestId));
+            if ($stmt === false || $stmt->execute(array((int)$chatId, (string)$kind, (string)$requestId)) !== true)
+                throw new KoshopIdempotencyException(503,'发送结果查询暂不可用，请稍后重试。');
             $record = $stmt->fetch(PDO::FETCH_ASSOC);
+            if ($record === false && $stmt->errorCode() !== null && $stmt->errorCode() !== '00000')
+                throw new KoshopIdempotencyException(503,'发送结果查询暂不可用，请稍后重试。');
         }
     } catch (Throwable $e) {
         $errorInfo = $e instanceof PDOException ? ($e->errorInfo ?? array()) : array();
