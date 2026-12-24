@@ -7,6 +7,8 @@ on:
       - 'scripts/benchmark-chat-unread.php'
       - 'scripts/run-chat-unread-benchmark.mjs'
       - 'scripts/run-chat-unread-full-benchmark.mjs'
+      - 'scripts/run-chat-unread-scoped-benchmark.mjs'
+      - 'third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/operator-access.php'
       - 'third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/unread-query-plan.php'
       - 'third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/unread-cache.php'
       - 'third_party/live-helper-chat/lhc_web/cli/lib/install.php'
@@ -141,6 +143,14 @@ jobs:
             echo "Cached unread benchmark: chats=100000 clients=$clients"
             php scripts/benchmark-chat-unread.php reset-cache
             node scripts/run-chat-unread-full-benchmark.mjs --cached --clients="$clients" --iterations=2 --dataset-chats="$BENCH_DATASET_CHATS" --chats=100000
+          done
+      - name: Seed synthetic operator permission tuples
+        run: php scripts/benchmark-chat-unread.php scope-seed
+
+      - name: Scoped grouped unread aggregation - 100k chats, distinct 4/8/16 operators
+        run: |
+          for clients in 4 8 16; do
+            node scripts/run-chat-unread-scoped-benchmark.mjs --clients="$clients" --iterations=2 --dataset-chats="$BENCH_DATASET_CHATS"
           done
       - name: Verify production cache invalidation, TTL, lock fallback and missing-schema fallback
         run: php scripts/benchmark-chat-unread.php verify-cache

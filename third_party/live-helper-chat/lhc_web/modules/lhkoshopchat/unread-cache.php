@@ -16,14 +16,17 @@ function koshopJsonIntegerExpression(string $jsonExpression): string
     END";
 }
 
-function koshopBuildUnreadAggregateSql(bool $perChat = false, bool $limitByChatId = false): string
+function koshopBuildUnreadAggregateSql(bool $perChat = false, bool $limitByChatId = false, string $scopeWhere = '', bool $groupScope = false): string
 {
     $readId = "CASE WHEN JSON_VALID(c.chat_variables) THEN JSON_EXTRACT(c.chat_variables, '$.koshop_seller_read_message_id') END";
     $readAt = "CASE WHEN JSON_VALID(c.chat_variables) THEN JSON_EXTRACT(c.chat_variables, '$.koshop_seller_read_at') END";
     $idValue = koshopJsonIntegerExpression($readId);
     $atValue = koshopJsonIntegerExpression($readAt);
-    $select = $perChat ? 'c.id AS chat_id, COUNT(*) AS unread_count' : 'COUNT(*) AS unread_count';
+    $select = $groupScope ? 'c.user_id, c.dep_id, c.status, COUNT(*) AS unread_count'
+        : ($perChat ? 'c.id AS chat_id, COUNT(*) AS unread_count' : 'COUNT(*) AS unread_count');
     $wherePrefix = $limitByChatId ? 'c.id <= ? AND ' : '';
+    // scopeWhere is generated solely by the internal operator scope builder.
+    if ($scopeWhere !== '') $wherePrefix .= '(' . $scopeWhere . ') AND ';
 
     return "SELECT $select
         FROM lh_chat AS c
@@ -33,13 +36,42 @@ function koshopBuildUnreadAggregateSql(bool $perChat = false, bool $limitByChatI
             ($readId IS NOT NULL AND CAST(m.id AS SIGNED) > ($idValue))
             OR ($readId IS NULL AND $readAt IS NOT NULL AND m.time > ($atValue))
             OR ($readId IS NULL AND $readAt IS NULL AND c.user_status = 0 AND m.time > 0)
-        )" . ($perChat ? ' GROUP BY c.id' : '');
+        )" . ($groupScope ? ' GROUP BY c.user_id, c.dep_id, c.status' : ($perChat ? ' GROUP BY c.id' : ''));
 }
 
 function koshopComputeUnreadAggregate(PDO $db): int
 {
     $statement = $db->query(koshopBuildUnreadAggregateSql());
     return (int)$statement->fetchColumn();
+}
+
+/**
+ * One grouped-result query for a restricted operator. The SQL scope is a
+ * candidate filter only: aggregate by every field used in the canonical read
+ * policy, then recheck each group before counting. Never share this result
+ * across operators or replace a failed query with an unscoped total.
+ */
+function koshopComputeOperatorUnreadAggregate(PDO $db, array $operator, int $operatorId): ?int
+{
+    if ($operatorId <= 0 || (int)($operator['id'] ?? 0) !== $operatorId) return null;
+    try {
+        if ($db->getAttribute(PDO::ATTR_DRIVER_NAME) !== 'mysql') return null;
+        $scope = koshopBuildOperatorChatScope($operator, $operatorId, 'c');
+        $statement = $db->prepare(koshopBuildUnreadAggregateSql(false, false, $scope['where'], true));
+        if (!$statement || !$statement->execute($scope['params'])) return null;
+        $count = 0;
+        while (($row = $statement->fetch(PDO::FETCH_ASSOC)) !== false) {
+            if (koshopOperatorContextCanReadChat((object)$row, $operator)) {
+                $count += (int)$row['unread_count'];
+            }
+        }
+        if ($statement->errorCode() !== '00000') return null;
+        return $count;
+    } catch (Throwable $e) {
+        // Legacy schema/index or query failure: retain existing canonical
+        // per-chat fallback instead of ever serving an unscoped count.
+        return null;
+    }
 }
 
 function koshopInvalidateUnreadTotalCache(PDO $db): bool
