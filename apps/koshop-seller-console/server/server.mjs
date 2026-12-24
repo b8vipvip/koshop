@@ -63,7 +63,25 @@ const setCookie=(req,id,maxAge=sessionTtl)=>`${cookieName}=${encodeURIComponent(
 const tokenFrom=data=>data?.data?.token||data?.data?.access_token||data?.token||data?.access_token;
 const hasTotp=data=>Boolean(data?.requires_totp||data?.data?.requires_totp||data?.captcha_required||data?.data?.captcha_required||data?.requires_captcha||data?.data?.requires_captcha);
 function mappedLhcOperatorId(username){return resolveLhcOperatorId(lhcOperatorMap,username)}
-async function adminLogin(username,password){if(!base)throw Object.assign(Error('Dujiao API 地址未配置'),{status:503});const r=await fetchWithTimeout(fetch,new URL(paths.login,base),{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({username,password})},10000);const data=await readJsonWithTimeout(r,{});if(hasTotp(data))throw Object.assign(Error('当前 Dujiao Admin 登录需要二次验证，暂不支持自动登录'),{status:422});const t=tokenFrom(data);if(!r.ok||!validSellerToken(t)||('status_code'in data&&Number(data.status_code)!==0))throw Object.assign(Error(data.message||data.msg||'用户名或密码错误'),{status:r.status===401?401:422});return t}
+async function adminLogin(username,password){
+  if(!base)throw Object.assign(Error('Dujiao API 地址未配置'),{status:503});
+  const r=await fetchWithTimeout(fetch,new URL(paths.login,base),{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({username,password})},10000);
+  const data=await readJsonWithTimeout(r,null);
+  if(r.status===401||r.status===403)throw Object.assign(Error('用户名或密码错误'),{status:401});
+  if(!r.ok){const status=mapUpstreamHttpStatus(r.status);throw Object.assign(Error(safeUpstreamErrorMessage(status,data,'Dujiao Admin 登录服务暂不可用')),{status})}
+  if(!data||typeof data!=='object'||Array.isArray(data)||!Object.hasOwn(data,'status_code'))throw Object.assign(Error('Dujiao Admin 登录响应格式无效'),{status:502});
+  if(hasTotp(data))throw Object.assign(Error('当前 Dujiao Admin 登录需要二次验证，暂不支持自动登录'),{status:422});
+  const value=data.status_code;
+  const valid=(typeof value==='number'&&Number.isSafeInteger(value))||(typeof value==='string'&&/^(0|[1-9][0-9]*)$/.test(value)&&Number.isSafeInteger(Number(value)));
+  if(!valid)throw Object.assign(Error('Dujiao Admin 登录响应格式无效'),{status:502});
+  const code=Number(value);
+  if(code!==0){const status=mapDujiaoResponseStatus(r.status,code);throw Object.assign(Error(safeUpstreamErrorMessage(status,data,'Dujiao Admin 登录失败')),{status})}
+  // The supported Go login success contract places the token under data.
+  const payload=data.data;
+  const t=payload&&typeof payload==='object'&&!Array.isArray(payload)?tokenFrom({data:payload}):null;
+  if(!validSellerToken(t))throw Object.assign(Error('Dujiao Admin 登录响应缺少有效令牌'),{status:502});
+  return t
+}
 async function auth(req){const found=await currentSession(req);if(found)return{...found,token:found.session.dujiaoToken};throw Object.assign(Error('请先登录卖家后台'),{status:401})}
 async function expire(req){const found=await currentSession(req);if(found){delete sessions[found.id];await saveSessions()}}
 async function dujiao(req,path,{method='GET',query,body:payload}={}){
