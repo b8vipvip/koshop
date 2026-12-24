@@ -39,19 +39,14 @@ type telegramOIDCState struct {
 }
 
 func defaultTelegramOIDCStateSet(ctx context.Context, key string, value string, ttlSeconds int) (bool, error) {
+	if !cache.Enabled() {
+		return false, nil
+	}
 	return cache.SetNX(ctx, key, value, time.Duration(ttlSeconds)*time.Second)
 }
 
 func defaultTelegramOIDCStateTake(ctx context.Context, key string) (string, bool, error) {
-	v, err := cache.GetString(ctx, key)
-	if err != nil {
-		return "", false, err
-	}
-	if v == "" {
-		return "", false, nil
-	}
-	_ = cache.Del(ctx, key)
-	return v, true, nil
+	return cache.TakeString(ctx, key)
 }
 
 func base64URLNoPad(b []byte) string {
