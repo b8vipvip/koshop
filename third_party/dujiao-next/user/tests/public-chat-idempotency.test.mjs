@@ -590,3 +590,52 @@ test('authoritative IndexedDB never reissues a matching uncertain buyer send aft
  await clearPendingPublicChatRequestAtomic(storage,7,old,{indexedDB})
  assert.deepEqual(await listPendingPublicChatRequestsAtomic(storage,7,{indexedDB,now:()=>expired}),[])
 })
+
+
+test('same-payload keyed and single-key legacy text/media receipts cannot choose one uncertain send',()=>{
+  for(const [kind,payload] of [['text',{content:'duplicate uncertain fixture'}],['media',{file:'fixture'}]]){
+    const storage=memoryStorage()
+    const keyed=getPendingPublicChatRequest(storage,7,kind,payload,()=> 'keyed-request-fixture',1000)
+    const raw=storage.getItem(keyed.key),legacyKey='koshop_public_chat_pending:7:'+kind
+    const legacyRaw=JSON.stringify({...JSON.parse(raw),requestId:'older-legacy-request-fixture',createdAt:900})
+    storage.setItem(legacyKey,legacyRaw)
+    let allocated=0;const create=()=>{allocated++;return 'unexpected-new-request'}
+    assert.throws(()=>getPendingPublicChatRequest(storage,7,kind,payload,create,2000),e=>e.code==='IDEMPOTENCY_STORAGE_UNAVAILABLE'&&/多个/.test(e.message))
+    assert.equal(readPendingPublicChatRequest(storage,7,kind,payload,2000),null)
+    assert.equal(allocated,0)
+    assert.equal(storage.getItem(keyed.key),raw)
+    assert.equal(storage.getItem(legacyKey),legacyRaw)
+    assert.deepEqual(listPendingPublicChatRequests(storage,7,2000).map(x=>x.requestId),['older-legacy-request-fixture','keyed-request-fixture'])
+    clearPendingPublicChatRequest(storage,{key:legacyKey,requestId:'older-legacy-request-fixture'})
+    assert.deepEqual(getPendingPublicChatRequest(storage,7,kind,payload,create,2000),keyed)
+    assert.equal(allocated,0)
+  }
+})
+
+test('atomic migration preserves both ambiguous send IDs and waits for exact reconciliation',async()=>{
+  const storage=memoryStorage(),indexedDB=fixtureIndexedDb(),payload={content:'ambiguous migration fixture'}
+  const keyed=getPendingPublicChatRequest(storage,9,'text',payload,()=> 'keyed-migration-fixture',1000)
+  const legacyKey='koshop_public_chat_pending:9:text'
+  storage.setItem(legacyKey,JSON.stringify({...JSON.parse(storage.getItem(keyed.key)),requestId:'legacy-migration-fixture',createdAt:900}))
+  let allocated=0;const create=()=>{allocated++;return 'unexpected-new-request'}
+  const options={indexedDB,now:()=>2000}
+  await assert.rejects(getPendingPublicChatRequestAtomic(storage,9,'text',payload,create,options),e=>e.code==='IDEMPOTENCY_STORAGE_UNAVAILABLE')
+  assert.equal(allocated,0)
+  const pending=await listPendingPublicChatRequestsAtomic(storage,9,options)
+  assert.deepEqual(pending.map(x=>x.requestId),['legacy-migration-fixture','keyed-migration-fixture'])
+  await clearPendingPublicChatRequestAtomic(storage,9,{key:legacyKey,requestId:'legacy-migration-fixture'},options)
+  assert.deepEqual(await getPendingPublicChatRequestAtomic(storage,9,'text',payload,create,options),keyed)
+  assert.equal(allocated,0)
+  assert.ok(storage.getItem(legacyKey),'Legacy shadow is preserved, not re-imported')
+})
+
+test('unknown legacy data can block a keyed retry rather than silently ignore a possible old send',()=>{
+  const storage=memoryStorage(),payload={content:'known keyed receipt'}
+  const keyed=getPendingPublicChatRequest(storage,7,'text',payload,()=> 'known-keyed-request',1000)
+  const legacyKey='koshop_public_chat_pending:7:text'
+  storage.setItem(legacyKey,'unknown-legacy-content')
+  const before=storage.getItem(keyed.key)
+  assert.throws(()=>getPendingPublicChatRequest(storage,7,'text',payload,()=> 'unexpected',2000),e=>e.code==='IDEMPOTENCY_STORAGE_UNAVAILABLE')
+  assert.equal(storage.getItem(keyed.key),before)
+  assert.equal(storage.getItem(legacyKey),'unknown-legacy-content')
+})
