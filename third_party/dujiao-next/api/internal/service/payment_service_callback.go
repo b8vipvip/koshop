@@ -357,35 +357,40 @@ func (s *PaymentService) applyPaymentUpdate(payment *models.Payment,order *model
         if locked.Status==constants.PaymentStatusSuccess||locked.Status==status||((locked.Status==constants.PaymentStatusFailed||locked.Status==constants.PaymentStatusExpired)&&status!=constants.PaymentStatusSuccess){
             return mergeCurrentCallbackMetadata(repo,locked,input,now)
         }
-        if status==constants.PaymentStatusSuccess && lockedOrder.Status==constants.OrderStatusPendingPayment && !callbackFundsCurrentOrder(locked,lockedOrder){
-            // Verified provider success is durable evidence, but not proof
-            // that current order funding is complete. A previous wallet
-            // refund can make the old online share insufficient. Retain the
-            // reservation explicitly for reconciliation, never mark paid or
-            // create a fresh charge; keep the observed receipt for review.
+        holdReason:=""
+        if status==constants.PaymentStatusSuccess{
+            switch lockedOrder.Status{
+            case constants.OrderStatusPendingPayment:
+                if !callbackFundsCurrentOrder(locked,lockedOrder){holdReason="order_funding_mismatch"}
+            case constants.OrderStatusPaid,constants.OrderStatusFulfilling,constants.OrderStatusPartiallyDelivered,constants.OrderStatusDelivered,constants.OrderStatusCompleted:
+                // A distinct successful attempt is not the already-accounted
+                // payment, even when it has the same amount. Preserve the
+                // newly observed funds for operator reconciliation.
+                holdReason="order_already_funded"
+            default:
+                // Never resurrect a canceled/refunded/unknown order and never
+                // discard a verified provider receipt by rolling back its row.
+                holdReason="order_terminal_or_unavailable"
+            }
+        }
+        if holdReason!=""{
             locked.ReconciliationRequired=true
-            locked.ReconciliationReason="order_funding_mismatch"
+            locked.ReconciliationReason=holdReason
             locked.Status=constants.PaymentStatusPending
             locked.CallbackAt=&now
             locked.UpdatedAt=now
             if input.ProviderRef!=""{locked.ProviderRef=input.ProviderRef}
             if input.Payload!=nil{locked.ProviderPayload=input.Payload}
             if err:=repo.Update(locked);err!=nil{return ErrPaymentUpdateFailed}
-            paymentLogger().Warnw("payment_order_funding_requires_reconciliation","payment_id",locked.ID,"order_id",lockedOrder.ID)
+            paymentLogger().Warnw("payment_order_requires_reconciliation","payment_id",locked.ID,"order_id",lockedOrder.ID,"reason",holdReason)
             return nil
         }
         setCallbackTransition(locked,status,input,now)
         if err:=repo.Update(locked);err!=nil{return ErrPaymentUpdateFailed}
         if status==constants.PaymentStatusSuccess{
-            // Distinct payments may arrive late; do not repeat stock/fulfillment
-            // once the order is already paid. A canceled/refunded order still
-            // needs explicit reconciliation via the pre-existing status guard.
-            switch lockedOrder.Status{
-            case constants.OrderStatusPaid,constants.OrderStatusFulfilling,constants.OrderStatusPartiallyDelivered,constants.OrderStatusDelivered,constants.OrderStatusCompleted:
-            default:
-                if err:=s.markOrderPaid(tx,lockedOrder,now);err!=nil{return err}
-                orderPaid=true
-            }
+            // Only a sufficiently funded pending order reaches this point.
+            if err:=s.markOrderPaid(tx,lockedOrder,now);err!=nil{return err}
+            orderPaid=true
         }
         if (status==constants.PaymentStatusFailed||status==constants.PaymentStatusExpired)&&lockedOrder.Status==constants.OrderStatusPendingPayment&&s.walletSvc!=nil{
             if _,err:=s.walletSvc.ReleaseOrderBalance(tx,lockedOrder,constants.WalletTxnTypeOrderRefund,"在线支付失败，退回余额");err!=nil{return err}
