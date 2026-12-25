@@ -433,6 +433,8 @@ export interface AdminPaymentChannel {
 // --- Payment ---
 export interface AdminPayment {
   id: number
+  reconciliation_required?: boolean
+  reconciliation_reason?: string
   payment_no: string
   order_id: number
   channel_id: number
