@@ -1,3 +1,4 @@
+import { createSellerTextDraftReceipts } from '../src/utils/seller-text-draft-receipts.mjs'
 import { captureSellerArchivedCandidate,sameSellerArchivedCandidate,rememberSellerArchivedCandidate,releaseSellerArchivedPending,sellerArchivedPreviewQuery,sellerArchivedPreviewMessage } from '../src/utils/seller-archived-pending-resolution.mjs'
 import { recordSellerCleanupResult } from '../src/utils/message-request-outcome.mjs'
 import assert from 'node:assert/strict'
@@ -13,7 +14,8 @@ function fixture(action = 'text', draft = '旧回复', cleared = true, options={
   const start = source.indexOf('async function reconcilePendingSends(')
   const end = source.indexOf('function open()', start)
   assert.ok(start >= 0 && end > start)
-  const implementation = stripTypeScriptTypes(source.slice(start, end))
+  const helper=source.slice(source.indexOf('function settleSellerTextDraft('),source.indexOf('function abortOperations('))
+  const implementation = stripTypeScriptTypes(helper+source.slice(start, end))
   const route = { value: { chatId: 'chat-a' } }
   const readOnly = { value: false }
   const draftsByConversation = { value: new Map([['chat-a', draft], ['chat-b', 'B 的草稿']]) }
@@ -38,17 +40,20 @@ function fixture(action = 'text', draft = '旧回复', cleared = true, options={
     removals.push([id, kind, requestId])
     return clearResult
   }
+  const sellerTextDrafts=createSellerTextDraftReceipts()
+  if(action==='text'&&options.owned!==false&&(!options.rows||options.rows.some(row=>row.requestId==='old-request')))sellerTextDrafts.remember('chat-a','a'.repeat(64),'old-request',sellerTextDrafts.revision('chat-a'),'旧回复')
   const saveDraft = (id, value) => {
+    sellerTextDrafts.edit(id)
     draftsByConversation.value = setConversationDraft(draftsByConversation.value, id, value)
   }
   const appendMessages = messages => appended.push(...messages)
   const sellerPage={current:true}
   const owner={scope:'a'.repeat(64),requests:{listPendingIdempotencyKeys,clearIdempotencyKeyByRequestId}}
   const pendingIdentity={current:()=>owner,rejectResponse:()=>false}
-  const names = ['pendingIdentity','isSellerPageCurrent','route', 'readOnly', 'draftsByConversation', 'picker', 'choices', 'fetch',
+  const names = ['sellerTextDrafts','pendingIdentity','isSellerPageCurrent','route', 'readOnly', 'draftsByConversation', 'picker', 'choices', 'fetch',
     'listPendingIdempotencyKeys', 'clearIdempotencyKeyByRequestId', 'getConversationDraft', 'saveDraft', 'appendMessages', 'isCommittedSellerMessage','error','pendingStatusSweep','pendingSendNotice','pendingCleanup','recordSellerCleanupResult','archivedPending','archiveResolving','archiveActionNotice','captureSellerArchivedCandidate','sameSellerArchivedCandidate','rememberSellerArchivedCandidate','releaseSellerArchivedPending','confirm','archivePreview','archiveUnreviewable','sellerArchivedPreviewQuery','sellerArchivedPreviewMessage']
   const controls = new Function(...names, `let readViewGeneration=0, archiveResolutionOwner=null;function resetArchiveReview(){archivedPending.value=new Map();archivePreview.value=null;archiveResolutionOwner=null;archiveResolving.value='';archiveActionNotice.value='';archiveUnreviewable.value=false}`+implementation + '; return {reconcile:reconcilePendingSends,previewArchivedPending,confirmArchivedPending,advanceView(){readViewGeneration++}}')(
-    pendingIdentity,()=>sellerPage.current, route, readOnly, draftsByConversation, picker, choices, fetch, listPendingIdempotencyKeys,
+    sellerTextDrafts,pendingIdentity,()=>sellerPage.current, route, readOnly, draftsByConversation, picker, choices, fetch, listPendingIdempotencyKeys,
     clearIdempotencyKeyByRequestId, getConversationDraft, saveDraft, appendMessages, isCommittedSellerMessage,error,pendingStatusSweep,pendingSendNotice,pendingCleanup,recordSellerCleanupResult,archivedPending,archiveResolving,archiveActionNotice,captureSellerArchivedCandidate,sameSellerArchivedCandidate,rememberSellerArchivedCandidate,releaseSellerArchivedPending,options.confirm??(()=>false),archivePreview,archiveUnreviewable,sellerArchivedPreviewQuery,sellerArchivedPreviewMessage,
   )
   const finish = (message = { id: 1, sender: 'seller', type: 'text', content: '旧回复' }) => {
@@ -80,7 +85,7 @@ test('the exact committed text still clears its retained draft', async () => {
 })
 
 test('an already removed request cannot clear a later draft of the same text', async () => {
-  const view = fixture('text', '旧回复', false)
+  const view = fixture('text', '旧回复', false,{owned:false})
   const pending = view.reconcile('chat-a')
   view.finish()
   await pending
@@ -290,3 +295,4 @@ test('actual preview with a different native message ID cannot enable archive re
  await view.confirmArchivedPending(candidate)
  assert.equal(prompts,0);assert.deepEqual(view.removals,[]);assert.equal(view.calls.length,2)
 })
+

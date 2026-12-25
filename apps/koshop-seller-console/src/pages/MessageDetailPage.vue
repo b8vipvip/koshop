@@ -877,15 +877,14 @@ async function reconcilePendingSends(chatId: string | number, attempts = 1, back
             // Exact old proof can still retire its own ID within this document;
             // the bound request helper independently checks the captured lease.
             let retain=false
-            if(record.action==='text'){
-              if(!ownsPendingView())return
+            if(record.action==='text'&&isSellerPageCurrent()&&pendingIdentity.current()===owner){
               const decision=settleSellerTextDraft(id,owner.scope,record.requestId,data.message.content)
               if(decision==='mismatch'){
-                pendingSendNotice.value='旧发送回执正文与原请求不匹配；保留发送凭证，未重发。'
+                if(ownsPendingView())pendingSendNotice.value='旧发送回执正文与原请求不匹配；保留发送凭证，未重发。'
                 break
               }
               retain=decision==='retain-token'
-              if(retain)pendingSendNotice.value='已确认历史发送，但该草稿归属未知；保留原凭证供核对，未自动重发。'
+              if(retain&&ownsPendingView())pendingSendNotice.value='已确认历史发送，但该草稿归属未知；保留原凭证供核对，未自动重发。'
             }
             if(!retain){
               const cleared=owner.requests.clearIdempotencyKeyByRequestId(id,record.action,record.requestId)
