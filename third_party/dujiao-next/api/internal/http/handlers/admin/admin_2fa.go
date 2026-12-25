@@ -289,8 +289,12 @@ func (h *Handler) ResetTargetAdmin2FA(c *gin.Context) {
 		shared.RespondError(c, response.CodeBadRequest, "error.bad_request", nil)
 		return
 	}
-	if err := h.TOTPService.AdminReset(operatorID, targetID); err != nil {
+    version,ok:=shared.GetAuthTokenVersion(c,"admin_token_version")
+    if !ok{return}
+	if err := h.TOTPService.AdminReset(operatorID,version,targetID); err != nil {
 		switch {
+        case errors.Is(err,service.ErrInvalidCredentials):
+            shared.RespondError(c,response.CodeUnauthorized,"error.token_revoked",nil)
 		case errors.Is(err, service.ErrTOTPCannotResetSelf):
 			shared.RespondError(c, response.CodeBadRequest, "error.totp_cannot_reset_self", nil)
 		case errors.Is(err, service.ErrNotFound):

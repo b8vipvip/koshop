@@ -20,9 +20,10 @@ func newUserTOTPTestService(t *testing.T) (*UserTOTPService, repository.UserRepo
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
-	if err := db.AutoMigrate(&models.User{}); err != nil {
+	if err := db.AutoMigrate(&models.User{},&models.Admin{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
+    if err:=db.Create(&models.Admin{ID:1,Username:"ci-reset-operator",PasswordHash:"synthetic"}).Error;err!=nil{t.Fatal(err)}
 	cfg := &config.Config{App: config.AppConfig{SecretKey: "test-secret-key-for-user-totp"}}
 	userRepo := repository.NewUserRepository(db)
 	svc := NewUserTOTPService(cfg, userRepo, nil)
@@ -306,7 +307,7 @@ func TestUserTOTPAdminResetClearsAndBumpsTokenVersion(t *testing.T) {
 	}
 	enabledSnap, _ := repo.GetByID(user.ID)
 
-	target, err := svc.AdminResetUser2FA(1, user.ID)
+	target, err := svc.AdminResetUser2FA(1, 0, user.ID)
 	if err != nil {
 		t.Fatalf("admin reset: %v", err)
 	}
@@ -339,14 +340,14 @@ func TestUserTOTPAdminResetClearsAndBumpsTokenVersion(t *testing.T) {
 func TestUserTOTPAdminResetRejectsWhenNotEnabled(t *testing.T) {
 	svc, repo, _ := newUserTOTPTestService(t)
 	user := createUserTOTPTestUser(t, repo, "noreset@example.com")
-	if _, err := svc.AdminResetUser2FA(1, user.ID); err != ErrTOTPNotEnabled {
+	if _, err := svc.AdminResetUser2FA(1, 0, user.ID); err != ErrTOTPNotEnabled {
 		t.Fatalf("expected ErrTOTPNotEnabled, got %v", err)
 	}
 }
 
 func TestUserTOTPAdminResetRejectsUnknownUser(t *testing.T) {
 	svc, _, _ := newUserTOTPTestService(t)
-	if _, err := svc.AdminResetUser2FA(1, 99999); err != ErrNotFound {
+	if _, err := svc.AdminResetUser2FA(1, 0, 99999); err != ErrNotFound {
 		t.Fatalf("expected ErrNotFound, got %v", err)
 	}
 }
@@ -354,7 +355,7 @@ func TestUserTOTPAdminResetRejectsUnknownUser(t *testing.T) {
 func TestUserTOTPAdminResetRequiresOperatorID(t *testing.T) {
 	svc, repo, _ := newUserTOTPTestService(t)
 	user := createUserTOTPTestUser(t, repo, "noopid@example.com")
-	if _, err := svc.AdminResetUser2FA(0, user.ID); err == nil {
+	if _, err := svc.AdminResetUser2FA(0, 0, user.ID); err == nil {
 		t.Fatalf("expected error when operatorID=0")
 	}
 }
