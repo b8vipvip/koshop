@@ -5,6 +5,7 @@ import (
     "errors"
 	"math"
 	"math/big"
+    "sort"
 	"strconv"
 	"strings"
 	"time"
@@ -456,10 +457,18 @@ func (s *AffiliateService) ConfirmDueCommissions(now time.Time) error {
 
 // HandleOrderCanceled 处理订单取消/退款后的佣金逆向
 func (s *AffiliateService) HandleOrderCanceled(orderID uint, reason string) error {
-	if orderID == 0 || s.repo == nil {
+	if s==nil||orderID == 0 || s.repo == nil {
 		return nil
 	}
-	rows, err := s.repo.ListCommissionsByOrder(orderID, []string{
+    return s.repo.Transaction(func(tx *gorm.DB)error{
+        return rejectAffiliateCommissionRows(s.repo.WithTx(tx),orderID,reason,time.Now())
+    })
+}
+
+// Only exact eligible rows are locked, re-read and rejected. A concurrent
+// withdrawal that has already reserved a row must never be undone.
+func rejectAffiliateCommissionRows(repo repository.AffiliateRepository,orderID uint,reason string,now time.Time)error{
+	rows, err := repo.ListCommissionsByOrderForUpdate(orderID, []string{
 		constants.AffiliateCommissionStatusPendingConfirm,
 		constants.AffiliateCommissionStatusAvailable,
 	})
@@ -470,7 +479,6 @@ func (s *AffiliateService) HandleOrderCanceled(orderID uint, reason string) erro
 		return nil
 	}
 
-	now := time.Now()
 	reasonText := strings.TrimSpace(reason)
 	if reasonText == "" {
 		reasonText = "order_canceled"
@@ -484,11 +492,46 @@ func (s *AffiliateService) HandleOrderCanceled(orderID uint, reason string) erro
 		item.Status = constants.AffiliateCommissionStatusRejected
 		item.InvalidReason = reasonText
 		item.UpdatedAt = now
-		if err := s.repo.UpdateCommission(&item); err != nil {
+		if err := repo.UpdateCommission(&item); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// HandleOrderCanceledInTx rolls back outstanding commission authority in
+// the same locked cancellation transaction. Historical payouts/reserved
+// rows and unrelated siblings are not altered.
+func(s *AffiliateService)HandleOrderCanceledInTx(tx *gorm.DB,order *models.Order,reason string,now time.Time)error{
+    if s==nil||s.repo==nil||order==nil||order.ID==0{return nil}
+    if tx==nil{return ErrOrderUpdateFailed}
+    orders:=repository.NewOrderRepository(tx)
+    current,err:=orders.GetByID(order.ID)
+    if err!=nil{return err}
+    if current==nil||current.Status!=constants.OrderStatusCanceled||current.UserID!=order.UserID{return ErrOrderStatusInvalid}
+    ids:=map[uint]bool{current.ID:true}
+    for _,child:=range current.Children{
+        if child.Status==constants.OrderStatusCanceled{ids[child.ID]=true}
+    }
+    if current.ParentID!=nil{
+        parent,err:=orders.GetByID(*current.ParentID)
+        if err!=nil{return err}
+        if parent==nil||parent.ParentID!=nil||parent.UserID!=current.UserID{return ErrOrderStatusInvalid}
+        // The cancellation locks an unpaid parent. A legacy commission on
+        // a never-paid root is not earned. Do not touch a genuinely paid
+        // root solely because one pending leaf was canceled.
+        if parent.Status==constants.OrderStatusCanceled||parent.PaidAt==nil{
+            ids[parent.ID]=true
+        }
+        if parent.Status==constants.OrderStatusCanceled{
+            for _,child:=range parent.Children{if child.Status==constants.OrderStatusCanceled{ids[child.ID]=true}}
+        }
+    }
+    ordered:=make([]uint,0,len(ids));for id:=range ids{ordered=append(ordered,id)}
+    sort.Slice(ordered,func(i,j int)bool{return ordered[i]<ordered[j]})
+    repo:=s.repo.WithTx(tx)
+    for _,id:=range ordered{if err:=rejectAffiliateCommissionRows(repo,id,reason,now);err!=nil{return err}}
+    return nil
 }
 
 // HandleOrderRefundedTx 在事务内处理订单退款后的佣金回滚

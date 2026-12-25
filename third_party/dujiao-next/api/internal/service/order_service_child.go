@@ -44,15 +44,17 @@ func lockPendingOrderCancellation(repo *repository.GormOrderRepository,snapshot 
 }
 
 // cancelOrderWithChildren 取消父订单并级联子订单
-func (s *OrderService) cancelOrderWithChildren(order *models.Order, rollbackCoupon bool) error {
-    return s.cancelOrderWithChildrenScope(order,rollbackCoupon,nil)
+func (s *OrderService) cancelOrderWithChildren(order *models.Order, rollbackCoupon bool, reasons ...string) error {
+    return s.cancelOrderWithChildrenScope(order,rollbackCoupon,nil,reasons...)
 }
 
-func (s *OrderService) cancelOrderWithChildrenScope(order *models.Order, rollbackCoupon bool,scope *ChannelMutationScope) error {
+func (s *OrderService) cancelOrderWithChildrenScope(order *models.Order, rollbackCoupon bool,scope *ChannelMutationScope,reasons ...string) error {
 	if order == nil {
 		return ErrOrderNotFound
 	}
     requested:=order
+    affiliateReason:="order_canceled"
+    if len(reasons)>0&&strings.TrimSpace(reasons[0])!=""{affiliateReason=strings.TrimSpace(reasons[0])}
 	now := time.Now()
 	err := s.orderRepo.Transaction(func(tx *gorm.DB) error {
 		orderRepo := s.orderRepo.WithTx(tx)
@@ -148,6 +150,7 @@ func (s *OrderService) cancelOrderWithChildrenScope(order *models.Order, rollbac
 			}
 		}
         if order.ParentID!=nil{if _,err:=syncParentStatus(orderRepo,*order.ParentID,now);err!=nil{return err}}
+        if err:=s.affiliateSvc.HandleOrderCanceledInTx(tx,order,affiliateReason,now);err!=nil{return err}
         if err:=s.stageCancellationCallback(tx,order,now);err!=nil{return err}
         return nil
     })
@@ -187,17 +190,9 @@ func (s *OrderService) cancelOrderForUser(orderID uint,userID uint,scope *Channe
 	if order.Status != constants.OrderStatusPendingPayment {
 		return nil, ErrOrderCancelNotAllowed
 	}
-	if err := s.cancelOrderWithChildrenScope(order, false,scope); err != nil {
+	if err := s.cancelOrderWithChildrenScope(order, false,scope,"order_canceled_by_user"); err != nil {
         if errors.Is(err,ErrOrderCancelNotAllowed)||errors.Is(err,ErrChannelMutationAuthority){return nil,err}
 		return nil, ErrOrderUpdateFailed
-	}
-	if s.affiliateSvc != nil {
-		if err := s.affiliateSvc.HandleOrderCanceled(order.ID, "order_canceled_by_user"); err != nil {
-			logger.Warnw("affiliate_handle_order_canceled_failed",
-				"order_id", order.ID,
-				"error", err,
-			)
-		}
 	}
 	if s.queueClient != nil {
 		if _, err := enqueueOrderStatusEmailTaskIfEligible(s.orderRepo, s.queueClient, s.settingService, s.defaultEmailConfig, order.ID, constants.OrderStatusCanceled); err != nil {
@@ -261,17 +256,9 @@ func (s *OrderService) UpdateOrderStatus(orderID uint, targetStatus string) (*mo
 	if isParent {
 		switch target {
 		case constants.OrderStatusCanceled:
-			if err := s.cancelOrderWithChildren(order, true); err != nil {
+			if err := s.cancelOrderWithChildren(order, true,"order_canceled_by_admin"); err != nil {
                 if errors.Is(err,ErrOrderCancelNotAllowed){return nil,ErrOrderStatusInvalid}
 				return nil, ErrOrderUpdateFailed
-			}
-			if s.affiliateSvc != nil {
-				if err := s.affiliateSvc.HandleOrderCanceled(order.ID, "order_canceled_by_admin"); err != nil {
-					logger.Warnw("affiliate_handle_order_canceled_failed",
-						"order_id", order.ID,
-						"error", err,
-					)
-				}
 			}
 			if s.queueClient != nil {
 				if _, err := enqueueOrderStatusEmailTaskIfEligible(s.orderRepo, s.queueClient, s.settingService, s.defaultEmailConfig, order.ID, constants.OrderStatusCanceled); err != nil {
@@ -480,14 +467,6 @@ func (s *OrderService) UpdateOrderStatus(orderID uint, targetStatus string) (*mo
 		return nil, ErrOrderUpdateFailed
 	}
     if target==constants.OrderStatusCanceled{s.enqueueCancellationCallback(order)}else{s.enqueueAdminStatusCallbacks(callbackOrders)}
-	if target == constants.OrderStatusCanceled && s.affiliateSvc != nil {
-		if err := s.affiliateSvc.HandleOrderCanceled(order.ID, "order_canceled_by_admin"); err != nil {
-			logger.Warnw("affiliate_handle_order_canceled_failed",
-				"order_id", order.ID,
-				"error", err,
-			)
-		}
-	}
 	order.Status = target
 	order.UpdatedAt = now
 	if v, ok := updates["paid_at"]; ok {
@@ -635,6 +614,7 @@ func (s *OrderService) cancelSingleOrderInTx(tx *gorm.DB, order *models.Order, t
     eventAt:=time.Now()
     if canceledAt,ok:=updates["canceled_at"].(time.Time);ok{eventAt=canceledAt}
     if order.ParentID!=nil{if _,err:=syncParentStatus(orderRepo,*order.ParentID,eventAt);err!=nil{return err}}
+    if err:=s.affiliateSvc.HandleOrderCanceledInTx(tx,order,"order_canceled_by_admin",eventAt);err!=nil{return err}
     if err:=s.stageCancellationCallback(tx,order,eventAt);err!=nil{return err}
     *requested=*order
     return nil
@@ -662,20 +642,12 @@ func (s *OrderService) CancelExpiredOrder(orderID uint) (*models.Order, error) {
 	if order.ExpiresAt.After(now) {
 		return order, nil
 	}
-	if err := s.cancelOrderWithChildren(order, true); err != nil {
+	if err := s.cancelOrderWithChildren(order, true,"order_expired_canceled"); err != nil {
         if errors.Is(err,ErrOrderCancelNotAllowed){
             current,lookupErr:=s.orderRepo.GetByID(order.ID)
             if lookupErr==nil&&current!=nil&&current.Status!=constants.OrderStatusPendingPayment{return current,nil}
         }
 		return nil, err
-	}
-	if s.affiliateSvc != nil {
-		if err := s.affiliateSvc.HandleOrderCanceled(order.ID, "order_expired_canceled"); err != nil {
-			logger.Warnw("affiliate_handle_order_canceled_failed",
-				"order_id", order.ID,
-				"error", err,
-			)
-		}
 	}
 	if s.queueClient != nil {
 		if _, err := enqueueOrderStatusEmailTaskIfEligible(s.orderRepo, s.queueClient, s.settingService, s.defaultEmailConfig, order.ID, constants.OrderStatusCanceled); err != nil {
