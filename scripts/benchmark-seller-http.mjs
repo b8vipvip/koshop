@@ -5,6 +5,7 @@ import { dirname, isAbsolute, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 import { performance } from 'node:perf_hooks'
+import { validateLiveConversationPage } from '../apps/koshop-seller-console/src/utils/conversation-list.mjs'
 
 const cookiePrefix = 'koshop_seller_session='
 const cookiePattern = /^koshop_seller_session=[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
@@ -93,9 +94,12 @@ function bindingFor(cookie) {
 function validEnvelope(body,kind) {
   if (!body || typeof body!=='object'||Array.isArray(body)||body.ok!==true) return false
   if(kind==='auth')return typeof body.sessionBinding==='string'&&/^[0-9a-f]{64}$/.test(body.sessionBinding)
+    && body.user&&typeof body.user==='object'&&!Array.isArray(body.user)&&typeof body.user.username==='string'&&Boolean(body.user.username.trim())
   if(kind==='unread')return Number.isSafeInteger(body.count)&&body.count>=0
-  return Array.isArray(body.items)&&body.items.length<=100
-    && body.items.every(x=>x&&typeof x==='object'&&!Array.isArray(x)&&((Number.isSafeInteger(x.id)&&x.id>0)||(typeof x.id==='string'&&/^[1-9][0-9]*$/.test(x.id))))
+  // A fast HTTP 200 that the actual client rejects is not a successful
+  // conversation poll. Reuse its exact production snapshot/metadata gate
+  // (including ID alias/duplicate checks and optional field types).
+  return validateLiveConversationPage(body,{pageSize:100,poll:true})!==null
 }
 async function request(config,cookie,kind,fetcher,clock,verify) {
   const started=clock()

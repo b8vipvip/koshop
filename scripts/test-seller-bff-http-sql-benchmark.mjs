@@ -6,7 +6,7 @@ const expected={datasetChats:100000,operators:Object.fromEntries(Array.from({len
 const worker=async(kind,id)=>{
   await delay(50)
   const e=expected.operators[id]
-  return {sqlMs:5,body:kind==='unread'?{ok:true,count:e.count}:{ok:true,items:e.ids.map(id=>({id}))}}
+  return {sqlMs:5,body:kind==='unread'?{ok:true,count:e.count}:{ok:true,items:e.ids.map(id=>({id})),pagination:{page:1,pageSize:100,candidateLimit:100,total:e.ids.length,availableTotal:e.ids.length,truncated:false}}}
 }
 test('actual BFF exercises paired 8/16 synthetic authenticated polls and exact operator receipts',async()=>{
   // Release each round only when every paired request has arrived at the

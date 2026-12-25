@@ -109,3 +109,10 @@ This covers actual BFF dispatch and scoped PHP SQL, but is not the full
 LHC ORM, PHP-FPM, live concurrent data changes, production proxy/network,
 or a real seller UI. The independent authorized acceptance above and
 database migration/rollback evidence remain required.
+
+The HTTP acceptance client uses the same live conversation snapshot validation
+as the production seller console. A malformed/duplicate ID, incomplete page
+metadata, invalid display field or unverified auth envelope is an error even
+if the upstream returns HTTP 200 within the latency budget. The isolated SQL
+adapter supplies minimal truthful pagination metadata for its seeded window;
+this still does not replace full LHC ORM or real seller UI acceptance.

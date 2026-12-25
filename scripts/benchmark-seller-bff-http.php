@@ -89,6 +89,7 @@ if ($mode==='unread') {
             $items[]=['id'=>$id];
         }
     }
-    $body=['ok'=>true,'items'=>$items];
+    $body=['ok'=>true,'items'=>$items,'pagination'=>['page'=>1,'pageSize'=>100,'candidateLimit'=>100,
+        'total'=>count($items),'availableTotal'=>count($items),'truncated'=>count($items)===100]];
 }
 emit(['body'=>$body,'sqlMs'=>(hrtime(true)-$start)/1000000]);

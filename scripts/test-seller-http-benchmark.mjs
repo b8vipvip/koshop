@@ -47,14 +47,18 @@ async function withFixture(run,mode='normal'){
    setTimeout(()=>{
      res.setHeader('content-type','application/json')
      if(!cookies.includes(cookie)){res.statusCode=401;return res.end('{"ok":false}')}
-     if(pathname.endsWith('/auth/me'))return res.end(JSON.stringify({ok:true,sessionBinding:mode==='bad-auth'?'bad':binding(cookie),user:{username:'private-fixture-user'}}))
+     if(pathname.endsWith('/auth/me'))return res.end(JSON.stringify({ok:true,sessionBinding:mode==='bad-auth'?'bad':binding(cookie),user:mode==='bad-auth-user'?null:{username:'private-fixture-user'}}))
      if(pathname.endsWith('/unread-count')){
        if(mode==='redirect'){res.statusCode=302;res.setHeader('location','/unexpected');return res.end()}
        if(mode==='oversize'){return res.end(JSON.stringify({ok:true,private:'x'.repeat(2*1024*1024)}))}
        if(mode==='invalid'){return res.end(JSON.stringify({ok:true,count:'1',private:'private-fixture-message'}))}
        return res.end(JSON.stringify({ok:true,count:1}))
      }
-     if(pathname.endsWith('/conversations'))return res.end(JSON.stringify({ok:true,items:[{id:1,buyerName:'private-fixture-message'}]}))
+     if(pathname.endsWith('/conversations')){
+       const items=mode==='duplicate-list'?[{id:1},{id:'1'}]:mode==='unsafe-list'?[{id:'9007199254740993'}]:mode==='bad-field'?[{id:1,buyerName:[]}]:[{id:1,buyerName:'private-fixture-message'}]
+       const availableTotal=mode==='partial-page'?items.length+1:items.length
+       return res.end(JSON.stringify({ok:true,items,pagination:{page:1,pageSize:100,candidateLimit:100,total:availableTotal,availableTotal,truncated:false}}))
+     }
      res.statusCode=404;return res.end('{"ok":false}')
    },5)
  })
@@ -77,7 +81,7 @@ test('actual loopback HTTP fixture measures bounded 8/16 polls without serializi
    assert.equal(output.includes('127.0.0.1'),false)
  })
 })
-for(const mode of ['bad-auth','redirect','invalid','oversize']){
+for(const mode of ['bad-auth','bad-auth-user','redirect','invalid','oversize']){
  test('fails closed and stops polling on '+mode,async()=>{
    await withFixture(async(config,calls)=>{
      const report=await runSellerHttpBenchmark(config,{sleep:async()=>{}})
@@ -85,8 +89,22 @@ for(const mode of ['bad-auth','redirect','invalid','oversize']){
      assert.equal(report.completed,false)
      assert.equal(calls.some(x=>x.pathname==='/unexpected'),false)
      assert.equal(calls.some(x=>x.pathname.endsWith('/conversations')),false)
-     assert.equal(calls.length,mode==='bad-auth'?16:24)
+     assert.equal(calls.length,mode.startsWith('bad-auth')?16:24)
    },mode)
  })
 }
 
+
+for(const mode of ['duplicate-list','unsafe-list','bad-field','partial-page']){
+ test('HTTP acceptance rejects application-invalid live list: '+mode,async()=>{
+  await withFixture(async(config,calls)=>{
+    const report=await runSellerHttpBenchmark(config,{sleep:async()=>{}})
+    assert.equal(report.passed,false)
+    assert.equal(report.completed,false)
+    assert.equal(report.scenarios.length,1)
+    assert.equal(report.scenarios[0].unread.succeeded,8)
+    assert.equal(report.scenarios[0].conversations.errors.invalid_response,8)
+    assert.equal(calls.length,32,'Stop before another polling round')
+  },mode)
+ })
+}
