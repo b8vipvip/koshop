@@ -29,6 +29,8 @@ test('context distinguishes stalled body from invalid JSON', { timeout: 12000 },
   let orderRequests = 0
   const denialClosed=new Set()
   const upstream = http.createServer((req, res) => {
+  if(req.url==='/api/v1/admin/session-authority'){res.writeHead(200,{'content-type':'application/json'});return res.end(JSON.stringify({status_code:0,data:{admin_id:'1',username:'fixture'}}))}
+
     if (req.url.startsWith('/api/v1/admin/dashboard')) {
       res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify({status_code:0,data:{today_orders:1,fixture:'x'.repeat(2048)}}));return
     }

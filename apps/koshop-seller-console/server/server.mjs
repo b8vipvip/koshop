@@ -35,7 +35,7 @@ const bffInboundHeadersTimeoutMs=boundedNumber(env.BFF_INBOUND_HEADERS_TIMEOUT_M
 const bffInboundHttpOptions={requestTimeout:bffInboundRequestTimeoutMs,headersTimeout:bffInboundHeadersTimeoutMs,connectionsCheckingInterval:1000};
 const upstreamResponseMaxBytes=Math.trunc(boundedNumber(env.SELLER_UPSTREAM_RESPONSE_MAX_BYTES,32*1024*1024,1024,128*1024*1024));
 const sessionFile=env.SELLER_SESSION_FILE||'/var/lib/koshop-seller-bff/sessions.json',sessionTtl=boundedNumber(env.SELLER_SESSION_TTL_SECONDS,604800,60,2592000),cookieName='koshop_seller_session',sessionStore=createJsonFileStore(sessionFile,{fileMode:0o600,directoryMode:0o700}),loginRateLimitStore=createJsonFileStore(env.SELLER_LOGIN_RATE_LIMIT_FILE||`${dirname(sessionFile)}/login-attempts.json`,{fileMode:0o600,directoryMode:0o700}),loginRateLimiter=createLoginRateLimiter({store:loginRateLimitStore,maxAttempts:boundedNumber(env.SELLER_LOGIN_MAX_ATTEMPTS,8,3,20),windowSeconds:boundedNumber(env.SELLER_LOGIN_WINDOW_SECONDS,900,60,3600),blockSeconds:boundedNumber(env.SELLER_LOGIN_BLOCK_SECONDS,900,60,86400)});let sessions=Object.create(null);
-const paths={login:'/api/v1/admin/login',dashboard:env.DUJIAO_DASHBOARD_PATH||'/api/v1/admin/dashboard/overview',products:env.DUJIAO_PRODUCTS_PATH||'/api/v1/admin/products',productDetail:env.DUJIAO_PRODUCT_DETAIL_PATH||'/api/v1/admin/products/:id',orders:env.DUJIAO_ORDERS_PATH||'/api/v1/admin/orders',orderDetail:env.DUJIAO_ORDER_DETAIL_PATH||'/api/v1/admin/orders/:id',finance:env.DUJIAO_FINANCE_PATH||'/api/v1/admin/payments',settings:env.DUJIAO_SETTINGS_PATH||'/api/v1/admin/settings'};
+const paths={login:'/api/v1/admin/login',sessionAuthority:'/api/v1/admin/session-authority',dashboard:env.DUJIAO_DASHBOARD_PATH||'/api/v1/admin/dashboard/overview',products:env.DUJIAO_PRODUCTS_PATH||'/api/v1/admin/products',productDetail:env.DUJIAO_PRODUCT_DETAIL_PATH||'/api/v1/admin/products/:id',orders:env.DUJIAO_ORDERS_PATH||'/api/v1/admin/orders',orderDetail:env.DUJIAO_ORDER_DETAIL_PATH||'/api/v1/admin/orders/:id',finance:env.DUJIAO_FINANCE_PATH||'/api/v1/admin/payments',settings:env.DUJIAO_SETTINGS_PATH||'/api/v1/admin/settings'};
 const json=(r,s,b,h={})=>{if(r.destroyed||r.writableEnded)return;r.writeHead(s,{'content-type':'application/json; charset=utf-8','cache-control':'no-store',...h});r.end(JSON.stringify(b))},body=async(q,limit=jsonBodyMaxBytes)=>readJsonLimited(q,limit,Number(q.headers['content-length']||0));
 // A failed durable write must not make a revoked in-memory session look
 // successfully logged out on retry while the old record remains on disk.
@@ -211,7 +211,7 @@ async function expire(req){
   if(req.headers?.['x-koshop-seller-session-binding']!==undefined)assertSellerSessionBinding(req,id);
   await revokeSession(id)
 }
-async function dujiao(req,path,{method='GET',query,body:payload,preserveNativeIds=false}={}){
+async function dujiao(req,path,{method='GET',query,body:payload,preserveNativeIds=false,timeoutMs=10000}={}){
   if(!base)throw Object.assign(Error('Dujiao API 地址未配置'),{status:503});
   // Use the session already bound to a conversation request, when present.
   const a=req.koshopSellerSession||await auth(req),u=new URL(path,base.endsWith('/')?base:`${base}/`);
@@ -220,7 +220,7 @@ async function dujiao(req,path,{method='GET',query,body:payload,preserveNativeId
   // Only reads initiated by an HTTP GET can be cancelled when the browser leaves.
   // Card/product mutations may perform preparatory GETs; preserve their lifecycle.
   const readSignal=method==='GET'&&req.method==='GET'?req.koshopReadAbort:undefined;
-  const r=await fetchWithTimeout(fetch,u,{method,...(readSignal?{signal:readSignal}:{}),headers:{accept:'application/json',authorization:`Bearer ${a.token}`,...(payload?{'content-type':'application/json'}:{})},body:payload?JSON.stringify(payload):undefined},10000);
+  const r=await fetchWithTimeout(fetch,u,{method,...(readSignal?{signal:readSignal}:{}),headers:{accept:'application/json',authorization:`Bearer ${a.token}`,...(payload?{'content-type':'application/json'}:{})},body:payload?JSON.stringify(payload):undefined},timeoutMs);
   // An explicit upstream HTTP 401 already proves credential rejection.
   // Revoking the exact captured session must not depend on decoding a
   // potentially stalled/oversized error body. Business-only 401 below
@@ -271,6 +271,8 @@ const quickFile=env.QUICK_REPLIES_FILE||'/var/lib/koshop-seller-bff/quick-replie
   if(req.koshopSellerSession&&!isCurrentSellerSession(req.koshopSellerSession))throw Object.assign(Error('登录已过期，请重新登录'),{status:401});
   if(!lhc.base)throw Object.assign(Error('尚未配置 LHC 服务端地址'),{status:503});
   const contextUrl=new URL(`/index.php/site_admin/koshopchat/api/(action)/conversation/(id)/${encodeURIComponent(id)}`,lhc.base);
+  await verifyLiveSellerAuthority(req);
+  if(!isCurrentSellerSession(req.koshopSellerSession))throw Object.assign(Error('登录已过期，请重新登录'),{status:401});
   const contextSignal=req.method==='GET'?req.koshopReadAbort:undefined;
   const response=await fetchWithTimeout(fetch,contextUrl,{...(contextSignal?{signal:contextSignal}:{}),headers:{...(lhc.token?{authorization:`Bearer ${lhc.token}`}:{}),'x-koshop-operator-id':String(req.koshopLhcOperatorId||'')}},lhcRequestTimeoutMs);
   if(isDefinitiveLhcReadDenial(req,response)){
@@ -289,6 +291,12 @@ const quickFile=env.QUICK_REPLIES_FILE||'/var/lib/koshop-seller-bff/quick-replie
   if(data?.ok!==true||canonicalSellerChatId(conversation?.id)!==expected||!context||typeof context!=='object'||Array.isArray(context)&&context.length!==0){
     throw Object.assign(Error('上游客服会话响应与请求不匹配'),{status:502});
   }
+  // The caller may have lost upstream authority while LHC was preparing
+  // a sensitive read. Recheck before any context can leave the BFF.
+  if(req.method==='GET'){
+    await verifyLiveSellerAuthority(req);
+    if(!isCurrentSellerSession(req.koshopSellerSession))throw Object.assign(Error('登录已过期，请重新登录'),{status:401})
+  }
   if(projection==='internal')return context;
   const safeContext=publicSellerContext(context,conversation.buyerId);
   if(projection==='public')return safeContext;
@@ -299,6 +307,26 @@ const quickFile=env.QUICK_REPLIES_FILE||'/var/lib/koshop-seller-bff/quick-replie
     const value=conversation[key];if(typeof value==='string'&&value.length<=4096&&value!==conversation.buyerId)result[key]=value
   }
   return result;
+}
+// Local BFF cookies can outlive the upstream Admin JWT. Query the
+// authoritative current principal at the LHC dispatch boundary, with no
+// cached grant, and never confuse a dependency outage with revocation.
+async function verifyLiveSellerAuthority(req){
+  const found=req.koshopSellerSession;
+  if(!isCurrentSellerSession(found))throw Object.assign(Error('登录已过期，请重新登录'),{status:401});
+  let raw;
+  try{raw=await dujiao(req,paths.sessionAuthority,{timeoutMs:3000})}
+  catch(e){
+    if(e?.status===404)throw Object.assign(Error('卖家身份校验服务尚未就绪，请稍后重试'),{status:502});
+    throw e
+  }
+  const identity=raw?.data;
+  if(!identity||typeof identity!=='object'||Array.isArray(identity)||typeof identity.username!=='string'||!identity.username||typeof identity.admin_id!=='string'||!/^[1-9][0-9]*$/.test(identity.admin_id))throw Object.assign(Error('Dujiao Admin 身份响应格式无效'),{status:502});
+  if(identity.username!==found.session.username){
+    await revokeSession(found.id,found.session);
+    throw Object.assign(Error('卖家账户已变更，请重新登录'),{status:401})
+  }
+  if(!isCurrentSellerSession(found))throw Object.assign(Error('登录已过期，请重新登录'),{status:401})
 }
 function canonicalSellerChatId(value){
   if(typeof value!=='string'&&!(Number.isSafeInteger(value)&&value>0))return '';
@@ -317,7 +345,7 @@ function publicSellerContext(context,privateId){
 }
 function sellerDispatchAllowed(req){return isCurrentSellerSession(req.koshopSellerSession)}
 const revokedSellerResponse=res=>json(res,401,{ok:false,message:'登录已过期，请重新登录'});
-async function lrequest(req,res,path,u,method='GET',payload,headers={},timeoutMs=lhcRequestTimeoutMs){if(!sellerDispatchAllowed(req))return revokedSellerResponse(res);if(!lhc.base)return json(res,503,{ok:false,message:'尚未配置 LHC 服务端地址'});const x=new URL(path,lhc.base);u.searchParams.forEach((v,k)=>x.searchParams.append(k,v));if(lhc.token)headers.authorization=`Bearer ${lhc.token}`;headers['x-koshop-operator-id']=String(req.koshopLhcOperatorId||'');if(payload&&!headers['content-type'])headers['content-type']='application/json';try{const readSignal=req.method==='GET'&&method==='GET'&&/\/\(action\)\/(?:unread|conversations|messages|send-status)(?:\/|$)/.test(path)?req.koshopReadAbort:undefined;const r=await fetchWithTimeout(fetch,x,{method,...(readSignal?{signal:readSignal}:{}),headers,body:Buffer.isBuffer(payload)?payload:payload?JSON.stringify(payload):undefined},timeoutMs);if(isDefinitiveLhcReadDenial(req,r,method)){discardLhcDenialBody(r);if(!sellerDispatchAllowed(req))return revokedSellerResponse(res);const status=mapUpstreamHttpStatus(r.status);return json(res,status,{ok:false,message:safeUpstreamErrorMessage(status,null,'上游客服服务暂时不可用')})}const raw=await readTextWithTimeout(r,upstreamResponseMaxBytes);if(method==='GET'&&!sellerDispatchAllowed(req))return revokedSellerResponse(res);let j;try{j=JSON.parse(raw)}catch{return json(res,502,{ok:false,message:'上游客服服务返回了无效响应'})}const responseHeaders={};if(r.status===429&&r.headers.get('retry-after'))responseHeaders['retry-after']=r.headers.get('retry-after');if(r.ok)return json(res,200,j,responseHeaders);const status=mapUpstreamHttpStatus(r.status);return json(res,status,{ok:false,message:safeUpstreamErrorMessage(status,j,'上游客服服务暂时不可用')},responseHeaders)}catch(e){const timedOut=e?.status===504||e?.code==='UPSTREAM_TIMEOUT'||e?.name==='TimeoutError'||e?.name==='AbortError';return json(res,timedOut?504:502,{ok:false,message:timedOut?'上游客服服务响应超时':e?.code==='UPSTREAM_RESPONSE_TOO_LARGE'?'上游服务响应过大，请缩小查询范围':'上游服务暂时不可用'})}}
+async function lrequest(req,res,path,u,method='GET',payload,headers={},timeoutMs=lhcRequestTimeoutMs){if(!sellerDispatchAllowed(req))return revokedSellerResponse(res);if(!lhc.base)return json(res,503,{ok:false,message:'尚未配置 LHC 服务端地址'});try{await verifyLiveSellerAuthority(req)}catch(e){return fail(res,e)}if(!sellerDispatchAllowed(req))return revokedSellerResponse(res);const x=new URL(path,lhc.base);u.searchParams.forEach((v,k)=>x.searchParams.append(k,v));if(lhc.token)headers.authorization=`Bearer ${lhc.token}`;headers['x-koshop-operator-id']=String(req.koshopLhcOperatorId||'');if(payload&&!headers['content-type'])headers['content-type']='application/json';try{const readSignal=req.method==='GET'&&method==='GET'&&/\/\(action\)\/(?:unread|conversations|messages|send-status)(?:\/|$)/.test(path)?req.koshopReadAbort:undefined;const r=await fetchWithTimeout(fetch,x,{method,...(readSignal?{signal:readSignal}:{}),headers,body:Buffer.isBuffer(payload)?payload:payload?JSON.stringify(payload):undefined},timeoutMs);if(isDefinitiveLhcReadDenial(req,r,method)){discardLhcDenialBody(r);if(!sellerDispatchAllowed(req))return revokedSellerResponse(res);const status=mapUpstreamHttpStatus(r.status);return json(res,status,{ok:false,message:safeUpstreamErrorMessage(status,null,'上游客服服务暂时不可用')})}const raw=await readTextWithTimeout(r,upstreamResponseMaxBytes);if(method==='GET'&&!sellerDispatchAllowed(req))return revokedSellerResponse(res);let j;try{j=JSON.parse(raw)}catch{return json(res,502,{ok:false,message:'上游客服服务返回了无效响应'})}const responseHeaders={};if(r.status===429&&r.headers.get('retry-after'))responseHeaders['retry-after']=r.headers.get('retry-after');if(r.ok){if(method==='GET'){try{await verifyLiveSellerAuthority(req)}catch(e){return fail(res,e)}if(!sellerDispatchAllowed(req))return revokedSellerResponse(res)}return json(res,200,j,responseHeaders)}const status=mapUpstreamHttpStatus(r.status);return json(res,status,{ok:false,message:safeUpstreamErrorMessage(status,j,'上游客服服务暂时不可用')},responseHeaders)}catch(e){const timedOut=e?.status===504||e?.code==='UPSTREAM_TIMEOUT'||e?.name==='TimeoutError'||e?.name==='AbortError';return json(res,timedOut?504:502,{ok:false,message:timedOut?'上游客服服务响应超时':e?.code==='UPSTREAM_RESPONSE_TOO_LARGE'?'上游服务响应过大，请缩小查询范围':'上游服务暂时不可用'})}}
 async function quickRepliesApi(req,res,u){
  const root='/api/koshop-seller/quick-replies',p=u.pathname;
  if(p!==root&&!p.startsWith(root+'/'))return false;

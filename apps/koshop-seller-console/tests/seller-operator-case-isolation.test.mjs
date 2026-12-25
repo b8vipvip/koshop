@@ -12,6 +12,8 @@ test('actual BFF must not grant mapped LHC operator to a different case-distinct
  const dir=await mkdtemp(path.join(os.tmpdir(),'koshop-operator-case-'))
  const calls=[]
  const upstream=http.createServer((req,res)=>{
+  if(req.url==='/api/v1/admin/session-authority'){res.writeHead(200,{'content-type':'application/json'});return res.end(JSON.stringify({status_code:0,data:{admin_id:'1',username:req.headers.authorization==='Bearer synthetic-token-1'?'CaseSeller':'caseseller'}}))}
+
   res.writeHead(200,{'content-type':'application/json'})
   if(req.url==='/api/v1/admin/login'){
    const parts=[];req.on('data',p=>parts.push(p));req.on('end',()=>{
