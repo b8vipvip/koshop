@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { reactive, ref, watch } from 'vue'
+import { computed, reactive, ref, watch, onBeforeUnmount } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Package } from 'lucide-vue-next'
 import { adminAPI } from '@/api/admin'
@@ -43,7 +43,14 @@ const detailError = ref('')
 const selectedOrder = ref<AdminOrder | null>(null)
 const procurementOrder = ref<AdminProcurementOrder | null | undefined>(null)
 
-const refundSubmitting = ref(false)
+let detailEpoch = 0
+const pendingRefunds = reactive(new Map<number, { mode: 'manual' | 'wallet'; token: number }>()
+let refundToken = 0)
+const refundFamilyId = (order: AdminOrder | null) => Number(order?.parent_id || order?.id || 0)
+const currentPendingRefund = computed(() => pendingRefunds.get(refundFamilyId(selectedOrder.value)))
+const refundSubmitting = computed(() => currentPendingRefund.value?.mode === 'wallet')
+const manualRefundSubmitting = computed(() => currentPendingRefund.value?.mode === 'manual')
+const currentDetail = (epoch: number, orderId: number) => props.modelValue && Number(props.order?.id) === orderId && epoch === detailEpoch
 const refundError = ref('')
 const refundSuccess = ref('')
 const refundTab = ref<'manual' | 'wallet'>('wallet')
@@ -51,7 +58,6 @@ const refundForm = reactive({
   amount: '',
   remark: '',
 })
-const manualRefundSubmitting = ref(false)
 const manualRefundError = ref('')
 const manualRefundSuccess = ref('')
 const manualRefundForm = reactive({
@@ -520,111 +526,112 @@ const formatFeeRate = (channel: AdminPayment | { fee_rate: number | string; fixe
 }
 
 const fetchOrderDetail = async (orderId: number) => {
+  const epoch = ++detailEpoch
   detailLoading.value = true
   detailError.value = ''
   selectedOrder.value = null
   procurementOrder.value = null
   try {
     const response = await adminAPI.getOrder(orderId)
-    selectedOrder.value = response.data.data
-    ensureRefundTabAvailable(selectedOrder.value)
+    if (!currentDetail(epoch, orderId)) return
+    const order = response.data.data
+    if (!order || Number(order.id) !== orderId) throw new Error(t('admin.orders.detailFetchFailed'))
+    selectedOrder.value = order
+    ensureRefundTabAvailable(order)
     try {
-      const procRes = await adminAPI.getProcurementOrders({ order_no: selectedOrder.value?.order_no, page_size: 1 })
+      const procRes = await adminAPI.getProcurementOrders({ order_no: order.order_no, page_size: 1 })
+      if (!currentDetail(epoch, orderId)) return
       const procList = procRes.data.data
-      if (Array.isArray(procList) && procList.length > 0) {
-        procurementOrder.value = procList[0]
+      if (Array.isArray(procList)) {
+        procurementOrder.value = procList.find((item: AdminProcurementOrder) => item.local_order_no === order.order_no) || null
       }
     } catch {
-      // silently ignore - procurement order may not exist
+      // Procurement may not exist; do not alter a replacement view.
     }
   } catch (err: any) {
-    detailError.value = err?.message || t('admin.orders.detailFetchFailed')
+    if (currentDetail(epoch, orderId)) detailError.value = err?.message || t('admin.orders.detailFetchFailed')
   } finally {
-    detailLoading.value = false
+    if (currentDetail(epoch, orderId)) detailLoading.value = false
   }
 }
 
-const submitRefundToWallet = async () => {
-  if (!selectedOrder.value) return
-  refundError.value = ''
-  refundSuccess.value = ''
-  if (!canRefundToWallet(selectedOrder.value)) {
-    refundError.value = t('admin.orders.refundNoRemaining')
+const submitScopedRefund = async (mode: 'manual' | 'wallet') => {
+  const order = selectedOrder.value
+  if (!order) return
+  const orderId = Number(order.id)
+  const familyId = refundFamilyId(order)
+  const epoch = detailEpoch
+  if (!currentDetail(epoch, orderId) || !familyId || pendingRefunds.has(familyId)) return
+  const error = mode === 'wallet' ? refundError : manualRefundError
+  const success = mode === 'wallet' ? refundSuccess : manualRefundSuccess
+  const amount = (mode === 'wallet' ? refundForm.amount : manualRefundForm.amount).trim()
+  const remark = (mode === 'wallet' ? refundForm.remark : manualRefundForm.reason).trim() || undefined
+  error.value = ''
+  success.value = ''
+  if (!(mode === 'wallet' ? canRefundToWallet(order) : canManualRefund(order))) {
+    error.value = t('admin.orders.refundNoRemaining')
     return
   }
-  const amount = refundForm.amount.trim()
   const value = Number(amount)
-  if (!amount || Number.isNaN(value) || value <= 0) {
-    refundError.value = t('admin.orders.refundInvalidAmount')
+  if (!amount || !Number.isFinite(value) || value <= 0) {
+    error.value = t('admin.orders.refundInvalidAmount')
     return
   }
-  if (value > refundableAmountValue(selectedOrder.value)) {
-    refundError.value = t('admin.orders.refundExceeded')
+  if (value > refundableAmountValue(order)) {
+    error.value = t('admin.orders.refundExceeded')
     return
   }
-
-  refundSubmitting.value = true
+  const operation = { mode, token: ++refundToken }
+  pendingRefunds.set(familyId, operation)
   try {
-    await adminAPI.refundOrderToWallet(Number(selectedOrder.value.id), {
-      amount,
-      remark: refundForm.remark.trim() || undefined,
-    })
-    refundSuccess.value = t('admin.orders.refundSuccess')
-    refundForm.amount = ''
-    refundForm.remark = ''
-    await fetchOrderDetail(Number(selectedOrder.value.id))
+    const response = mode === 'wallet'
+      ? await adminAPI.refundOrderToWallet(orderId, { amount, remark })
+      : await adminAPI.manualRefundOrder(orderId, { amount, remark })
+    // The receipt belongs to the originally submitted order, not the current
+    // dialog. A mismatched/missing receipt is not a confirmed refund.
+    if (Number(response.data.data?.order?.id) !== orderId) throw new Error(t('admin.orders.refundFailed'))
+    if (currentDetail(epoch, orderId)) {
+      success.value = t(mode === 'wallet' ? 'admin.orders.refundSuccess' : 'admin.orders.manualRefundSuccess')
+      if (mode === 'wallet') { refundForm.amount = ''; refundForm.remark = '' }
+      else { manualRefundForm.amount = ''; manualRefundForm.reason = '' }
+      await fetchOrderDetail(orderId)
+    } else if (props.modelValue && selectedOrder.value && refundFamilyId(selectedOrder.value) === familyId && Number(props.order?.id) === Number(selectedOrder.value.id)) {
+      await fetchOrderDetail(Number(selectedOrder.value.id))
+    }
+    // Refresh the surrounding list even when navigating away; never clear
+    // the replacement dialog's draft or display the previous receipt.
     emit('refresh')
   } catch (err: any) {
-    refundError.value = err?.message || t('admin.orders.refundFailed')
-  } finally {
-    refundSubmitting.value = false
-  }
-}
-
-const submitManualRefund = async () => {
-  if (!selectedOrder.value) return
-  manualRefundError.value = ''
-  manualRefundSuccess.value = ''
-  if (!canManualRefund(selectedOrder.value)) {
-    manualRefundError.value = t('admin.orders.refundNoRemaining')
-    return
-  }
-  const amount = manualRefundForm.amount.trim()
-  const value = Number(amount)
-  if (!amount || Number.isNaN(value) || value <= 0) {
-    manualRefundError.value = t('admin.orders.refundInvalidAmount')
-    return
-  }
-  if (value > refundableAmountValue(selectedOrder.value)) {
-    manualRefundError.value = t('admin.orders.refundExceeded')
-    return
-  }
-
-  manualRefundSubmitting.value = true
-  try {
-    await adminAPI.manualRefundOrder(Number(selectedOrder.value.id), {
-      amount,
-      remark: manualRefundForm.reason.trim() || undefined,
-    })
-    manualRefundSuccess.value = t('admin.orders.manualRefundSuccess')
-    manualRefundForm.amount = ''
-    manualRefundForm.reason = ''
-    await fetchOrderDetail(Number(selectedOrder.value.id))
+    if (currentDetail(epoch, orderId)) {
+      error.value = err?.message || t('admin.orders.refundFailed')
+      // Reconcile the displayed ledger before another explicit attempt.
+      await fetchOrderDetail(orderId)
+    } else if (props.modelValue && selectedOrder.value && refundFamilyId(selectedOrder.value) === familyId && Number(props.order?.id) === Number(selectedOrder.value.id)) {
+      await fetchOrderDetail(Number(selectedOrder.value.id))
+    }
     emit('refresh')
-  } catch (err: any) {
-    manualRefundError.value = err?.message || t('admin.orders.refundFailed')
   } finally {
-    manualRefundSubmitting.value = false
+    if (pendingRefunds.get(familyId)?.token === operation.token) pendingRefunds.delete(familyId)
   }
 }
 
-const handleClose = () => {
-  emit('update:modelValue', false)
+const submitRefundToWallet = () => submitScopedRefund('wallet')
+const submitManualRefund = () => submitScopedRefund('manual')
+
+const clearDetail = () => {
+  ++detailEpoch
+  detailLoading.value = false
   selectedOrder.value = null
+  procurementOrder.value = null
   detailError.value = ''
   refundTab.value = 'wallet'
   resetRefundForm()
   resetManualRefundForm()
+}
+
+const handleClose = () => {
+  clearDetail()
+  emit('update:modelValue', false)
 }
 
 const handleOpenFulfillment = (order: AdminOrder, parentId?: number) => {
@@ -632,33 +639,18 @@ const handleOpenFulfillment = (order: AdminOrder, parentId?: number) => {
   emit('openFulfillment', order, parentId)
 }
 
-// Watch for the order prop to trigger detail fetch
 watch(
-  () => props.order,
-  (newOrder) => {
-    if (newOrder && props.modelValue) {
-      refundTab.value = defaultRefundTab(newOrder)
-      resetRefundForm()
-      resetManualRefundForm()
-      fetchOrderDetail(newOrder.id)
-    }
-  }
+  () => [props.modelValue, props.order?.id] as const,
+  ([open, orderId]) => {
+    if (!open || !orderId) { clearDetail(); return }
+    refundTab.value = defaultRefundTab(props.order)
+    resetRefundForm()
+    resetManualRefundForm()
+    void fetchOrderDetail(Number(orderId))
+  },
+  { immediate: true }
 )
-
-watch(
-  () => props.modelValue,
-  (open) => {
-    if (open && props.order) {
-      refundTab.value = defaultRefundTab(props.order)
-      resetRefundForm()
-      resetManualRefundForm()
-      fetchOrderDetail(props.order.id)
-    }
-    if (!open) {
-      handleClose()
-    }
-  }
-)
+onBeforeUnmount(() => { ++detailEpoch })
 </script>
 
 <template>
@@ -1169,18 +1161,18 @@ watch(
                 class="min-w-0"
                 v-model="refundForm.amount"
                 :placeholder="t('admin.orders.refundAmountPlaceholder')"
-                :disabled="refundSubmitting || !canRefundToWallet(selectedOrder)"
+                :disabled="refundSubmitting || manualRefundSubmitting || !canRefundToWallet(selectedOrder)"
               />
               <Input
                 class="min-w-0"
                 v-model="refundForm.remark"
                 :placeholder="t('admin.orders.refundRemarkPlaceholder')"
-                :disabled="refundSubmitting || !canRefundToWallet(selectedOrder)"
+                :disabled="refundSubmitting || manualRefundSubmitting || !canRefundToWallet(selectedOrder)"
               />
               <Button
                 class="w-full md:w-auto"
                 type="submit"
-                :disabled="refundSubmitting || !canRefundToWallet(selectedOrder)"
+                :disabled="refundSubmitting || manualRefundSubmitting || !canRefundToWallet(selectedOrder)"
               >
                 {{ refundSubmitting ? t('admin.orders.refunding') : t('admin.orders.refundSubmit') }}
               </Button>
@@ -1194,18 +1186,18 @@ watch(
                 class="min-w-0"
                 v-model="manualRefundForm.amount"
                 :placeholder="t('admin.orders.refundAmountPlaceholder')"
-                :disabled="manualRefundSubmitting || !canManualRefund(selectedOrder)"
+                :disabled="refundSubmitting || manualRefundSubmitting || !canManualRefund(selectedOrder)"
               />
               <Input
                 class="min-w-0"
                 v-model="manualRefundForm.reason"
                 :placeholder="t('admin.orders.manualRefundReasonPlaceholder')"
-                :disabled="manualRefundSubmitting || !canManualRefund(selectedOrder)"
+                :disabled="refundSubmitting || manualRefundSubmitting || !canManualRefund(selectedOrder)"
               />
               <Button
                 class="w-full md:w-auto"
                 type="submit"
-                :disabled="manualRefundSubmitting || !canManualRefund(selectedOrder)"
+                :disabled="refundSubmitting || manualRefundSubmitting || !canManualRefund(selectedOrder)"
               >
                 {{ manualRefundSubmitting ? t('admin.orders.refunding') : t('admin.orders.manualRefundSubmit') }}
               </Button>
