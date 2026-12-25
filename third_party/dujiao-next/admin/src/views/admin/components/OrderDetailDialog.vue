@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch, onBeforeUnmount } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useAdminAuthStore } from '@/stores/auth'
+import { readPendingRefund, reserveRefundIdentity, completeRefundIdentity, type PendingRefundIdentity } from '@/utils/refundRequestIdentity'
 import { Package } from 'lucide-vue-next'
 import { adminAPI } from '@/api/admin'
 import type { AdminOrder, AdminOrderItem, AdminFulfillment, AdminProcurementOrder, AdminPayment } from '@/api/types'
@@ -37,6 +39,9 @@ const emit = defineEmits<{
 }>()
 
 const { t, locale } = useI18n()
+const auth = useAdminAuthStore()
+const recovery = ref<PendingRefundIdentity | null>(null)
+let detailAuthToken = ''
 
 const detailLoading = ref(false)
 const detailError = ref('')
@@ -50,6 +55,15 @@ const refundFamilyId = (order: AdminOrder | null) => Number(order?.parent_id || 
 const currentPendingRefund = computed(() => pendingRefunds.get(refundFamilyId(selectedOrder.value)))
 const refundSubmitting = computed(() => currentPendingRefund.value?.mode === 'wallet')
 const manualRefundSubmitting = computed(() => currentPendingRefund.value?.mode === 'manual')
+const refreshRefundRecovery = (order: AdminOrder | null) => {
+  recovery.value = null
+  try {
+    if (!order || !auth.adminId || auth.token !== localStorage.getItem('admin_token')) return
+    recovery.value = readPendingRefund(localStorage, auth.adminId, refundFamilyId(order))
+  } catch { /* unavailable/corrupt storage is rejected before POST */ }
+}
+const retryExactView = (order: AdminOrder | null, mode: 'manual' | 'wallet') =>
+  Boolean(order && recovery.value?.orderId === Number(order.id) && recovery.value?.mode === mode)
 const currentDetail = (epoch: number, orderId: number) => props.modelValue && Number(props.order?.id) === orderId && epoch === detailEpoch
 const refundError = ref('')
 const refundSuccess = ref('')
@@ -445,9 +459,10 @@ const isOrderRefundWindowExpired = (order: AdminOrder | null) => {
 const refundableAmountValue = (order: AdminOrder | null) => {
   if (!order) return 0
   if (!isPaidOrder(order)) return 0
-  const total = parseMoneyValue(order.total_amount)
-  const refunded = parseMoneyValue(order.refunded_amount)
-  const value = total - refunded
+  // The server computes the root/child shared principal, including
+  // refunds against siblings; per-order arithmetic is not authoritative.
+  if (order.refundable_amount === undefined || order.refundable_amount === null) return 0
+  const value = Number(order.refundable_amount)
   if (!Number.isFinite(value)) return 0
   return Number(Math.max(value, 0).toFixed(2))
 }
@@ -455,7 +470,8 @@ const refundableAmountValue = (order: AdminOrder | null) => {
 const refundableAmountDisplay = (order: AdminOrder | null) => formatMoney(refundableAmountValue(order).toFixed(2), order?.currency)
 
 const canRefundToWallet = (order: AdminOrder | null) => {
-  if (!order) return false
+  if (!order || !order.refund_request_id_supported) return false
+  if (recovery.value) return retryExactView(order, 'wallet')
   if (!order.user_id) return false
   if (!isPaidOrder(order)) return false
   if (isOrderRefundWindowExpired(order)) return false
@@ -463,7 +479,8 @@ const canRefundToWallet = (order: AdminOrder | null) => {
 }
 
 const canManualRefund = (order: AdminOrder | null) => {
-  if (!order) return false
+  if (!order || !order.refund_request_id_supported) return false
+  if (recovery.value) return retryExactView(order, 'manual')
   if (!isPaidOrder(order)) return false
   if (isOrderRefundWindowExpired(order)) return false
   return refundableAmountValue(order) > 0
@@ -472,6 +489,7 @@ const canManualRefund = (order: AdminOrder | null) => {
 const shouldShowRefundCard = (order: AdminOrder | null) => {
   if (!order) return false
   if (!isPaidOrder(order)) return false
+  if (recovery.value?.orderId === Number(order.id)) return true
   if (order.status === 'canceled') return false
   if (isOrderRefundWindowExpired(order)) return false
   return true
@@ -527,20 +545,27 @@ const formatFeeRate = (channel: AdminPayment | { fee_rate: number | string; fixe
 
 const fetchOrderDetail = async (orderId: number) => {
   const epoch = ++detailEpoch
+  const token = auth.token
+  detailAuthToken = ''
+  const sameDetailAuth = () => Boolean(token && auth.token === token && localStorage.getItem('admin_token') === token)
   detailLoading.value = true
   detailError.value = ''
   selectedOrder.value = null
   procurementOrder.value = null
   try {
-    const response = await adminAPI.getOrder(orderId)
-    if (!currentDetail(epoch, orderId)) return
+    if (!sameDetailAuth()) return
+    const response = await adminAPI.getOrder(orderId,token)
+    if (!currentDetail(epoch, orderId) || !sameDetailAuth()) return
     const order = response.data.data
     if (!order || Number(order.id) !== orderId) throw new Error(t('admin.orders.detailFetchFailed'))
     selectedOrder.value = order
+    detailAuthToken = token
+    refreshRefundRecovery(order)
     ensureRefundTabAvailable(order)
+    if (recovery.value?.orderId === orderId) refundTab.value = recovery.value.mode
     try {
       const procRes = await adminAPI.getProcurementOrders({ order_no: order.order_no, page_size: 1 })
-      if (!currentDetail(epoch, orderId)) return
+      if (!currentDetail(epoch, orderId) || !sameDetailAuth()) return
       const procList = procRes.data.data
       if (Array.isArray(procList)) {
         procurementOrder.value = procList.find((item: AdminProcurementOrder) => item.local_order_no === order.order_no) || null
@@ -555,13 +580,55 @@ const fetchOrderDetail = async (orderId: number) => {
   }
 }
 
+const checkRefundReceipt = async () => {
+  const order = selectedOrder.value
+  if (!order || !order.refund_request_id_supported) return
+  const token = auth.token
+  const adminId = auth.adminId
+  const orderId = Number(order.id)
+  const familyId = refundFamilyId(order)
+  const epoch = detailEpoch
+  const sameScope = () => currentDetail(epoch,orderId) && auth.adminId === adminId && auth.token === token &&
+    detailAuthToken === token && localStorage.getItem('admin_token') === token
+  if (!adminId || !token || !familyId || !sameScope() || pendingRefunds.has(familyId)) return
+  let identity: PendingRefundIdentity | null
+  try { identity = readPendingRefund(localStorage,adminId,familyId) } catch { return }
+  if (!identity || identity.orderId !== orderId) return
+  const error = identity.mode === 'wallet' ? refundError : manualRefundError
+  const success = identity.mode === 'wallet' ? refundSuccess : manualRefundSuccess
+  const operation = { mode:identity.mode,token:++refundToken }
+  pendingRefunds.set(familyId,operation)
+  error.value = ''
+  success.value = ''
+  try {
+    const response = await adminAPI.getRefundRequestReceipt(orderId,identity.requestId,token)
+    if (!sameScope()) return
+    const receipt = response.data.data?.refund_request_receipt
+    if (!receipt || receipt.request_id !== identity.requestId || Number(receipt.order_id) !== orderId ||
+        !Number.isSafeInteger(Number(receipt.refund_record_id)) || Number(receipt.refund_record_id) <= 0) {
+      error.value = t('admin.orders.refundReceiptUnconfirmed')
+      return
+    }
+    await completeRefundIdentity(localStorage,navigator.locks,adminId,familyId,identity.requestId)
+    if (!sameScope()) return
+    refreshRefundRecovery(order)
+    success.value = t('admin.orders.refundReceiptConfirmed')
+    await fetchOrderDetail(orderId)
+    emit('refresh')
+  } catch (err: any) {
+    if (sameScope()) error.value = err?.message || t('admin.orders.refundReceiptUnconfirmed')
+  } finally {
+    if (pendingRefunds.get(familyId)?.token === operation.token) pendingRefunds.delete(familyId)
+  }
+}
+
 const submitScopedRefund = async (mode: 'manual' | 'wallet') => {
   const order = selectedOrder.value
   if (!order) return
   const orderId = Number(order.id)
   const familyId = refundFamilyId(order)
   const epoch = detailEpoch
-  if (!currentDetail(epoch, orderId) || !familyId || pendingRefunds.has(familyId)) return
+  if (!currentDetail(epoch, orderId) || !familyId || pendingRefunds.has(familyId) || detailAuthToken !== auth.token) return
   const error = mode === 'wallet' ? refundError : manualRefundError
   const success = mode === 'wallet' ? refundSuccess : manualRefundSuccess
   const amount = (mode === 'wallet' ? refundForm.amount : manualRefundForm.amount).trim()
@@ -577,19 +644,33 @@ const submitScopedRefund = async (mode: 'manual' | 'wallet') => {
     error.value = t('admin.orders.refundInvalidAmount')
     return
   }
-  if (value > refundableAmountValue(order)) {
+  if (!retryExactView(order,mode) && value > refundableAmountValue(order)) {
     error.value = t('admin.orders.refundExceeded')
     return
   }
   const operation = { mode, token: ++refundToken }
   pendingRefunds.set(familyId, operation)
   try {
+    const adminId = auth.adminId
+    const token = auth.token
+    if (!order.refund_request_id_supported || !adminId || !token || token !== localStorage.getItem('admin_token')) throw new Error(t('admin.orders.refundIdentityUnavailable'))
+    let identity: PendingRefundIdentity
+    try {
+      identity = await reserveRefundIdentity(localStorage, navigator.locks, crypto, adminId, familyId, orderId, mode, amount, remark)
+    } catch (err: any) {
+      if (currentDetail(epoch,orderId)) refreshRefundRecovery(order)
+      throw new Error(t(err?.message === 'refund_identity_pending' ? 'admin.orders.refundIdentityPending' : 'admin.orders.refundIdentityUnavailable'))
+    }
+    if (!currentDetail(epoch,orderId) || auth.adminId !== adminId || auth.token !== token || localStorage.getItem('admin_token') !== token) return
     const response = mode === 'wallet'
-      ? await adminAPI.refundOrderToWallet(orderId, { amount, remark })
-      : await adminAPI.manualRefundOrder(orderId, { amount, remark })
+      ? await adminAPI.refundOrderToWallet(orderId, { amount, remark, request_id: identity.requestId }, token)
+      : await adminAPI.manualRefundOrder(orderId, { amount, remark, request_id: identity.requestId }, token)
     // The receipt belongs to the originally submitted order, not the current
     // dialog. A mismatched/missing receipt is not a confirmed refund.
-    if (Number(response.data.data?.order?.id) !== orderId) throw new Error(t('admin.orders.refundFailed'))
+    if (Number(response.data.data?.order?.id) !== orderId || response.data.data?.request_id !== identity.requestId ||
+        !Number.isSafeInteger(Number(response.data.data?.refund_record_id)) || Number(response.data.data?.refund_record_id) <= 0) throw new Error(t('admin.orders.refundFailed'))
+    await completeRefundIdentity(localStorage,navigator.locks,adminId,familyId,identity.requestId)
+    if (currentDetail(epoch,orderId)) refreshRefundRecovery(order)
     if (currentDetail(epoch, orderId)) {
       success.value = t(mode === 'wallet' ? 'admin.orders.refundSuccess' : 'admin.orders.manualRefundSuccess')
       if (mode === 'wallet') { refundForm.amount = ''; refundForm.remark = '' }
@@ -604,6 +685,7 @@ const submitScopedRefund = async (mode: 'manual' | 'wallet') => {
   } catch (err: any) {
     if (currentDetail(epoch, orderId)) {
       error.value = err?.message || t('admin.orders.refundFailed')
+      refreshRefundRecovery(order)
       // Reconcile the displayed ledger before another explicit attempt.
       await fetchOrderDetail(orderId)
     } else if (props.modelValue && selectedOrder.value && refundFamilyId(selectedOrder.value) === familyId && Number(props.order?.id) === Number(selectedOrder.value.id)) {
@@ -623,6 +705,8 @@ const clearDetail = () => {
   detailLoading.value = false
   selectedOrder.value = null
   procurementOrder.value = null
+  detailAuthToken = ''
+  recovery.value = null
   detailError.value = ''
   refundTab.value = 'wallet'
   resetRefundForm()
@@ -650,6 +734,7 @@ watch(
   },
   { immediate: true }
 )
+watch(() => auth.adminId, () => refreshRefundRecovery(selectedOrder.value))
 onBeforeUnmount(() => { ++detailEpoch })
 </script>
 
@@ -1129,6 +1214,13 @@ onBeforeUnmount(() => { ++detailEpoch })
 
           <div v-if="shouldShowRefundCard(selectedOrder)" class="rounded-xl border border-border bg-muted/20 p-4">
             <h3 class="text-sm font-semibold text-foreground mb-3">{{ t('admin.orders.refundCardTitle') }}</h3>
+            <div v-if="recovery" class="mb-3 rounded border border-amber-500/40 p-2 text-sm text-muted-foreground">
+              {{ t('admin.orders.refundIdentityPending') }}
+              <button v-if="recovery.orderId === Number(selectedOrder?.id)" type="button"
+                class="ml-2 rounded border border-border bg-background px-2 py-1 text-xs text-foreground"
+                :disabled="pendingRefunds.has(refundFamilyId(selectedOrder))"
+                @click="checkRefundReceipt">{{ t('admin.orders.refundCheckReceipt') }}</button>
+            </div>
             <div class="mb-3 text-xs text-muted-foreground">
               {{ t('admin.orders.refundableAmount') }}：{{ refundableAmountDisplay(selectedOrder) }}
             </div>

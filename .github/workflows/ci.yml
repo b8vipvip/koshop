@@ -327,7 +327,11 @@ jobs:
 
       - name: Test admin order refund lifecycle scope
         working-directory: third_party/dujiao-next/admin
-        run: node tests/order-refund-scope.cjs
+        run: |
+          node tests/order-refund-scope.cjs
+          node tests/order-refund-budget.cjs
+          node tests/refund-request-identity.cjs
+          node tests/admin-refund-auth-boundary.cjs
 
       - name: Build admin console
         working-directory: third_party/dujiao-next/admin
@@ -431,6 +435,12 @@ jobs:
         env:
           KOSHOP_TEST_POSTGRES_DSN: postgres://koshop_ci:koshop_ci_synthetic_only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/koshop_ci_ephemeral?sslmode=disable
         run: go test -count=1 -v -run '^TestCIPostgresOrderFamilyRefundSharedBudget$' ./internal/service
+
+      - name: Verify explicit refund request replay against isolated PostgreSQL
+        working-directory: third_party/dujiao-next/api
+        env:
+          KOSHOP_TEST_POSTGRES_DSN: postgres://koshop_ci:koshop_ci_synthetic_only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/koshop_ci_ephemeral?sslmode=disable
+        run: go test -count=1 -v -run '^TestCIPostgresAdminRefundSameRequestReplay$' ./internal/service
 
       - name: Run API tests
         working-directory: third_party/dujiao-next/api
