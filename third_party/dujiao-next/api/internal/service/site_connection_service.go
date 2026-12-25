@@ -18,6 +18,7 @@ import (
 var (
 	ErrConnectionNotFound = errors.New("site connection not found")
 	ErrConnectionInvalid  = errors.New("site connection is invalid")
+	ErrConnectionChanged = errors.New("site connection changed concurrently")
 )
 
 // SiteConnectionService 对接连接服务
@@ -133,6 +134,7 @@ func (s *SiteConnectionService) Update(id uint, input UpdateConnectionInput) (*m
 		return nil, ErrConnectionNotFound
 	}
 
+    before:=*conn
 	if strings.TrimSpace(input.Name) != "" {
 		conn.Name = strings.TrimSpace(input.Name)
 	}
@@ -178,10 +180,15 @@ func (s *SiteConnectionService) Update(id uint, input UpdateConnectionInput) (*m
 		conn.AutoSyncPrice = *input.AutoSyncPrice
 	}
 
-	if err := s.connRepo.Update(conn); err != nil {
-		return nil, err
-	}
-	return conn, nil
+    changed,err:=s.connRepo.UpdateIfCurrent(&before,conn)
+    if err!=nil{return nil,err}
+    if !changed{return nil,ErrConnectionChanged}
+    // Reload the actual committed status/telemetry instead of returning
+    // the obsolete form when endpoint credentials changed.
+    saved,err:=s.GetByID(id)
+    if err!=nil{return nil,err}
+    if saved==nil{return nil,ErrConnectionChanged}
+    return saved,nil
 }
 
 // Delete 删除连接
@@ -208,6 +215,7 @@ func (s *SiteConnectionService) List(filter repository.SiteConnectionListFilter)
 
 // SetStatus 设置连接状态
 func (s *SiteConnectionService) SetStatus(id uint, status string) error {
+    switch status{case constants.ConnectionStatusPending,constants.ConnectionStatusActive,constants.ConnectionStatusDisabled:default:return ErrConnectionInvalid}
 	conn, err := s.connRepo.GetByID(id)
 	if err != nil {
 		return err
@@ -215,8 +223,12 @@ func (s *SiteConnectionService) SetStatus(id uint, status string) error {
 	if conn == nil {
 		return ErrConnectionNotFound
 	}
+    before:=*conn
 	conn.Status = status
-	return s.connRepo.Update(conn)
+    changed,err:=s.connRepo.UpdateIfCurrent(&before,conn)
+    if err!=nil{return err}
+    if !changed{return ErrConnectionChanged}
+    return nil
 }
 
 // Ping 测试连接
@@ -248,17 +260,11 @@ func (s *SiteConnectionService) Ping(id uint) (*upstream.PingResult, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
+    startedAt:=time.Now()
 	result, pingErr := adapter.Ping(ctx)
-	now := time.Now()
-	conn.LastPingAt = &now
-	conn.LastPingOK = pingErr == nil
-
-	if pingErr == nil && conn.Status == constants.ConnectionStatusPending {
-		conn.Status = constants.ConnectionStatusActive
-	}
-
-	// 更新连接状态（不管 ping 是否成功）
-	_ = s.connRepo.Update(conn)
+    changed,err:=s.connRepo.RecordPingIfCurrent(conn,startedAt,pingErr==nil)
+    if err!=nil{return nil,err}
+    if !changed{return nil,ErrConnectionChanged}
 
 	if pingErr != nil {
 		return nil, pingErr
