@@ -51,6 +51,12 @@ func registerPeriodicTasks(scheduler *asynq.Scheduler, consumer *Consumer, cfg *
 	if scheduler == nil || consumer == nil {
 		return
 	}
+    if consumer.DownstreamCallbackService!=nil{
+        task:=queue.NewDownstreamCallbackRecoveryTask()
+        if _,err:=scheduler.Register("@every 1m",task,asynq.Queue(queue.DefaultQueue));err!=nil{
+            logger.Warnw("scheduler_register_downstream_callback_recovery_failed","error",err)
+        }
+    }
 	if consumer.AffiliateService != nil {
 		task := queue.NewAffiliateConfirmCommissionsTask()
 		entryID, err := scheduler.Register("@every 1m", task, asynq.Queue(queue.DefaultQueue))
