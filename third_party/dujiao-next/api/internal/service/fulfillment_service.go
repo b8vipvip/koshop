@@ -171,6 +171,12 @@ func (s *FulfillmentService) CreateManual(input CreateManualInput) (*models.Fulf
             parentStatus,syncErr=syncParentStatus(txRepo,*order.ParentID,now)
             if syncErr!=nil{return ErrOrderUpdateFailed}
         }
+        if s.downstreamCallbackSvc!=nil{
+            if err:=s.downstreamCallbackSvc.StageOrderCallbackInTx(tx,order.ID,now);err!=nil{return err}
+            if order.ParentID!=nil{
+                if err:=s.downstreamCallbackSvc.StageOrderCallbackInTx(tx,*order.ParentID,now);err!=nil{return err}
+            }
+        }
 		created = fulfillment
 		return nil
 	})
@@ -211,6 +217,7 @@ func (s *FulfillmentService) CreateManual(input CreateManualInput) (*models.Fulf
 	// B 侧：人工交付完成后触发下游回调
 	if s.downstreamCallbackSvc != nil {
 		s.downstreamCallbackSvc.EnqueueCallback(input.OrderID)
+        if order.ParentID!=nil{s.downstreamCallbackSvc.EnqueueCallback(*order.ParentID)}
 	}
 	return created, nil
 }
@@ -341,6 +348,12 @@ func (s *FulfillmentService) CreateAuto(orderID uint) (*models.Fulfillment, erro
             parentStatus,syncErr=syncParentStatus(txRepo,*order.ParentID,now)
             if syncErr!=nil{return ErrOrderUpdateFailed}
         }
+        if s.downstreamCallbackSvc!=nil{
+            if err:=s.downstreamCallbackSvc.StageOrderCallbackInTx(tx,order.ID,now);err!=nil{return err}
+            if order.ParentID!=nil{
+                if err:=s.downstreamCallbackSvc.StageOrderCallbackInTx(tx,*order.ParentID,now);err!=nil{return err}
+            }
+        }
 		return nil
 	})
 	if err != nil {
@@ -386,6 +399,7 @@ func (s *FulfillmentService) CreateAuto(orderID uint) (*models.Fulfillment, erro
 	// B 侧：自动交付完成后触发下游回调
 	if s.downstreamCallbackSvc != nil {
 		s.downstreamCallbackSvc.EnqueueCallback(orderID)
+        if order.ParentID!=nil{s.downstreamCallbackSvc.EnqueueCallback(*order.ParentID)}
 	}
 	return fulfillment, nil
 }
