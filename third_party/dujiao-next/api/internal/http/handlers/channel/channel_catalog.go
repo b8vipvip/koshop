@@ -154,15 +154,17 @@ func (h *Handler) GetProducts(c *gin.Context) {
 
 	// 可选：通过 channel_user_id 获取用户会员等级
 	var memberLevelID uint
+    var scopedUser *models.User
+    var scopedIdentity *models.UserOAuthIdentity
 	if cuid := channelUserIDFromQuery(c); cuid != "" {
-		user, _, err := h.UserAuthService.ResolveTelegramChannelIdentity(service.TelegramChannelIdentityInput{
+		user, identity, err := h.UserAuthService.ResolveTelegramChannelIdentity(service.TelegramChannelIdentityInput{
 			ChannelUserID: cuid,
 		})
 		if err != nil {
             respondChannelIdentityServiceError(c,err)
             return
         }
-        if user != nil { memberLevelID = user.MemberLevelID }
+        if user != nil { scopedUser,scopedIdentity=user,identity;memberLevelID = user.MemberLevelID }
 	}
 
 	type productItem struct {
@@ -222,6 +224,7 @@ func (h *Handler) GetProducts(c *gin.Context) {
 
 	totalPages := int64(math.Ceil(float64(total) / float64(pageSize)))
 
+	if scopedUser!=nil&&!h.ensureChannelOwner(c,scopedUser,scopedIdentity){return}
 	respondChannelSuccess(c, gin.H{
 		"items":      items,
 		"total":      total,
@@ -282,15 +285,17 @@ func (h *Handler) GetProductDetail(c *gin.Context) {
 
 	// 可选：通过 channel_user_id 获取用户会员等级
 	var memberLevelID uint
+    var scopedUser *models.User
+    var scopedIdentity *models.UserOAuthIdentity
 	if cuid := channelUserIDFromQuery(c); cuid != "" {
-		user, _, err := h.UserAuthService.ResolveTelegramChannelIdentity(service.TelegramChannelIdentityInput{
+		user, identity, err := h.UserAuthService.ResolveTelegramChannelIdentity(service.TelegramChannelIdentityInput{
 			ChannelUserID: cuid,
 		})
 		if err != nil {
             respondChannelIdentityServiceError(c,err)
             return
         }
-        if user != nil { memberLevelID = user.MemberLevelID }
+        if user != nil { scopedUser,scopedIdentity=user,identity;memberLevelID = user.MemberLevelID }
 	}
 
 	type skuItem struct {
@@ -335,6 +340,7 @@ func (h *Handler) GetProductDetail(c *gin.Context) {
 		}
 	}
 
+	if scopedUser!=nil&&!h.ensureChannelOwner(c,scopedUser,scopedIdentity){return}
 	respondChannelSuccess(c, gin.H{
 		"id":                    product.ID,
 		"title":                 title,
