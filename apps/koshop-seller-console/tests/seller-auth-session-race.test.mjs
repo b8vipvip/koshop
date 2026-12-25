@@ -337,3 +337,46 @@ test('protected page ownership advances even when the same seller logs in again'
  assert.match(detail,/isSellerPageCurrent = \(\) => typeof pageSeller === 'string' && Boolean\(pageSeller.trim\(\)\) && currentSellerSession\(\) && currentUser.value\?\.username === pageSeller/)
  assert.match(detail,/createSellerVerifiedPendingIdentity\(isSellerPageCurrent\)/)
 })
+
+
+test('completed failed auth probe cannot dispatch protected reads, mutations or logout under an unverified shared cookie',async()=>{
+ for(const status of [401,503]){
+  const f=authFixture()
+  const checked=f.checkAuth()
+  f.calls[0].resolve(response(status,null));assert.equal(await checked,false)
+  assert.equal(f.authReady.value,true);assert.equal(f.currentUser.value,null)
+  for(const [route,method] of [['/api/koshop-seller/messages/conversations','GET'],['/api/koshop-seller/messages/conversations/7/messages','POST'],['/api/koshop-seller/auth/logout','POST']]){
+   await assert.rejects(f.window.fetch(route,{method}),/登录状态已变更/)
+  }
+  assert.equal(await f.logout(),false)
+  assert.equal(f.calls.length,1,'no request can use an unverified cookie')
+ }
+})
+test('valid verified seller and its explicit logout keep existing session binding; stale callback after logout is blocked',async()=>{
+ const f=authFixture()
+ const binding='a'.repeat(64)
+ const ready=f.checkAuth()
+ f.calls[0].resolve({ok:true,status:200,json:async()=>({ok:true,user:{username:'fixture'},sessionBinding:binding})})
+ assert.equal(await ready,true)
+ const valid=f.window.fetch('/api/koshop-seller/messages/conversations/7/messages',{method:'POST'})
+ assert.equal(new Headers(f.calls[1].init.headers).get('x-koshop-seller-session-binding'),binding)
+ f.calls[1].resolve(response(200,null));await valid
+ const loggingOut=f.logout()
+ assert.equal(new Headers(f.calls[2].init.headers).get('x-koshop-seller-session-binding'),binding)
+ f.calls[2].resolve(response(200,null));assert.equal(await loggingOut,true)
+ assert.equal(f.authReady.value,true);assert.equal(f.currentUser.value,null)
+ await assert.rejects(f.window.fetch('/api/koshop-seller/messages/conversations/7/messages',{method:'POST'}),/登录状态已变更/)
+ assert.equal(await f.logout(),false);assert.equal(f.calls.length,3)
+})
+test('login and auth/me remain usable without seller identity, but direct logout route is protected and bound',async()=>{
+ const f=authFixture()
+ const login=f.window.fetch('/api/koshop-seller/auth/login',{method:'POST'})
+ assert.equal(f.calls.length,1)
+ f.calls[0].resolve(response(200,null));await login
+ const binding='b'.repeat(64)
+ const check=f.checkAuth()
+ f.calls[1].resolve({ok:true,status:200,json:async()=>({ok:true,user:{username:'fixture'},sessionBinding:binding})});await check
+ const direct=f.window.fetch('/api/koshop-seller/auth/logout',{method:'POST'})
+ assert.equal(new Headers(f.calls[2].init.headers).get('x-koshop-seller-session-binding'),binding)
+ f.calls[2].resolve(response(200,null));await direct
+})
