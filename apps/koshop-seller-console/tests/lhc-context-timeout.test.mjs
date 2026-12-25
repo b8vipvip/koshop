@@ -21,7 +21,7 @@ test('context distinguishes stalled body from invalid JSON', { timeout: 12000 },
   const sessionId = randomUUID()
   await writeFile(sessionFile, JSON.stringify({
     [sessionId]: {
-      username: 'fixture', dujiaoToken: 'fixture-only',
+      username: 'fixture', lhcOperatorId: 1, dujiaoToken: 'fixture-only',
       createdAt: Math.floor(Date.now() / 1000), updatedAt: Math.floor(Date.now() / 1000),
       expiresAt: Math.floor(Date.now() / 1000) + 3600,
     },
