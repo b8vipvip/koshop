@@ -486,9 +486,9 @@ func (r *GormOrderRepository) UpdateChildrenStatus(parentID uint, targetStatus s
 	if parentID == 0 || strings.TrimSpace(targetStatus) == "" {
 		return 0, nil
 	}
-	result := r.db.Model(&models.Order{}).
-		Where("parent_id = ? AND status <> ?", parentID, targetStatus).
-		Updates(map[string]interface{}{
+	query:=r.db.Model(&models.Order{}).Where("parent_id = ? AND status <> ? AND status <> ?",parentID,targetStatus,constants.OrderStatusCanceled)
+    if targetStatus==constants.OrderStatusPartiallyRefunded{query=query.Where("status <> ?",constants.OrderStatusRefunded)}
+    result:=query.Updates(map[string]interface{}{
 			"status":     targetStatus,
 			"updated_at": now,
 		})
