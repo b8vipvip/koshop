@@ -687,12 +687,16 @@ func (s *ProcurementOrderService) requeuePoll(procOrder *models.ProcurementOrder
 
 	delay := pollIntervals[idx]
 
-	// 递增轮询计数
-	now := time.Now()
-	_ = s.procRepo.UpdateStatus(procOrder.ID, procOrder.Status, map[string]interface{}{
-		"retry_count": procOrder.RetryCount + 1,
-		"updated_at":  now,
-	})
+    // A slow polling result must not restore a terminal procurement state or
+    // enqueue a stale retry after the authoritative callback has won.
+    var advanced bool
+    err := s.procRepo.Transaction(func(tx *gorm.DB) error {
+        var err error
+        advanced,err=s.procRepo.WithTx(tx).AdvanceAcceptedPollIfCurrent(procOrder,time.Now())
+        return err
+    })
+    if err!=nil{return err}
+    if !advanced{return nil}
 
 	return s.queueClient.EnqueueProcurementPollStatus(queue.ProcurementPollStatusPayload{
 		ProcurementOrderID: procOrder.ID,
