@@ -78,11 +78,20 @@ func boundedAffiliateClickMetadata(raw string, n int) string {
 	return v
 }
 
+func normalizeAffiliateVisitorKey(raw string) (string, bool) {
+	key := strings.TrimSpace(raw)
+	if !utf8.ValidString(key) || utf8.RuneCountInString(key) > 128 {
+		return "", false
+	}
+	return key, true
+}
+
 func normalizeAffiliateClickInput(input AffiliateTrackClickInput) (AffiliateTrackClickInput, bool) {
-	input.VisitorKey = strings.TrimSpace(input.VisitorKey)
-	if !utf8.ValidString(input.VisitorKey) || utf8.RuneCountInString(input.VisitorKey) > 128 {
+	key, valid := normalizeAffiliateVisitorKey(input.VisitorKey)
+	if !valid {
 		return AffiliateTrackClickInput{}, false
 	}
+	input.VisitorKey = key
 	input.LandingPath = normalizeAffiliateLandingKind(input.LandingPath)
 	input.Referrer = normalizeAffiliateReferrerOrigin(input.Referrer)
 	input.ClientIP = boundedAffiliateClickMetadata(input.ClientIP, 64)

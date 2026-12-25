@@ -3,6 +3,7 @@ package service
 import (
 	"fmt"
 	"strings"
+    "unicode/utf8"
 
 	"github.com/dujiao-next/internal/constants"
 	"github.com/dujiao-next/internal/models"
@@ -82,14 +83,9 @@ func buildOrderItemKey(productID, skuID uint) string {
 
 // normalizeAffiliateCode 统一归一化推广码输入。
 func normalizeAffiliateCode(raw string) string {
-	code := strings.TrimSpace(raw)
-	if code == "" {
-		return ""
-	}
-	if len(code) > 32 {
-		return code[:32]
-	}
-	return code
+    code := strings.ToUpper(strings.TrimSpace(raw))
+    if code == "" || len(code)>32 || !utf8.ValidString(code) { return "" }
+    return code
 }
 
 // normalizeOrderAmount 归一化金额精度与下限。

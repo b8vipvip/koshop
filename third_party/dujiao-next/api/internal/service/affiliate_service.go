@@ -215,7 +215,8 @@ func(s *AffiliateService)openAffiliate(userID uint,scope *ChannelMutationScope)(
 // ResolveOrderAffiliateSnapshot 解析下单归因快照（最近30天最后一次有效点击优先）
 func (s *AffiliateService) ResolveOrderAffiliateSnapshot(userID uint, rawCode, rawVisitorKey string) (*uint, string, error) {
 	code := normalizeAffiliateCode(rawCode)
-	visitorKey := strings.TrimSpace(rawVisitorKey)
+	visitorKey,validVisitor := normalizeAffiliateVisitorKey(rawVisitorKey)
+    if !validVisitor{visitorKey=""}
 	if s.repo == nil {
 		return nil, "", nil
 	}
@@ -229,7 +230,8 @@ func (s *AffiliateService) ResolveOrderAffiliateSnapshot(userID uint, rawCode, r
 	}
 
 	if visitorKey != "" {
-		profile, err := s.repo.GetLatestActiveProfileByVisitorKey(visitorKey, time.Now().Add(-affiliateAttributionWindow))
+        now:=time.Now()
+		profile, err := s.repo.GetLatestActiveProfileByVisitorKey(visitorKey, now.Add(-affiliateAttributionWindow),now)
 		if err != nil {
 			return nil, "", err
 		}
@@ -286,7 +288,7 @@ func (s *AffiliateService) TrackClick(input AffiliateTrackClickInput) error {
         if err:=lockAffiliateClickDedupe(tx,profile.ID,input.VisitorKey);err!=nil{return err}
         now:=time.Now()
         if input.VisitorKey!=""{
-            duplicate,err:=repo.HasRecentClick(profile.ID,input.VisitorKey,input.LandingPath,now.Add(-affiliateClickDedupeWindow))
+            duplicate,err:=repo.HasRecentClick(profile.ID,input.VisitorKey,input.LandingPath,now.Add(-affiliateClickDedupeWindow),now)
             if err!=nil{return err}
             if duplicate{return nil}
         }
