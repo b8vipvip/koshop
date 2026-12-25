@@ -1,3 +1,4 @@
+import { captureSellerArchivedCandidate,sameSellerArchivedCandidate,rememberSellerArchivedCandidate,releaseSellerArchivedPending,sellerArchivedPreviewQuery,sellerArchivedPreviewMessage } from '../src/utils/seller-archived-pending-resolution.mjs'
 import { recordSellerCleanupResult } from '../src/utils/message-request-outcome.mjs'
 import { createSellerPendingStatusSweep } from '../src/utils/seller-pending-status-sweep.mjs'
 import assert from 'node:assert/strict'
@@ -43,7 +44,7 @@ test('hiding the seller chat pauses polling, not an explicit send; route exit an
   const storage = { getItem: k => values.get(k) ?? null, setItem: (k, v) => values.set(k, v), removeItem: k => values.delete(k) }
   const durableKey = (chatId, action, payload) => getOrCreateIdempotencyKey(chatId, action, payload, storage)
   const clearKey = (chatId, action, payload, requestId) => clearIdempotencyKey(chatId, action, payload, requestId, storage)
-  const bind = new Function('recordSellerCleanupResult','createSellerPendingStatusSweep','isSellerPageCurrent','ref', 'computed', 'watch', 'onMounted', 'onBeforeUnmount',
+  const bind = new Function('sellerArchivedPreviewQuery','sellerArchivedPreviewMessage','captureSellerArchivedCandidate','sameSellerArchivedCandidate','rememberSellerArchivedCandidate','releaseSellerArchivedPending','recordSellerCleanupResult','createSellerPendingStatusSweep','isSellerPageCurrent','ref', 'computed', 'watch', 'onMounted', 'onBeforeUnmount',
     'route', 'document', 'window', 'clearInterval', 'clearTimeout', 'fetch', 'outcomes', 'isUncertainMessageRequest', 'uncertainMessageRequestText', 'getOrCreateIdempotencyKey', 'clearIdempotencyKey', 'listPendingIdempotencyKeys', 'clearIdempotencyKeyByRequestId', 'isCommittedSellerMessage', 'h',
     `const pendingOwner={scope:'a'.repeat(64),requests:{getOrCreateIdempotencyKey,clearIdempotencyKey,listPendingIdempotencyKeys,clearIdempotencyKeyByRequestId}};const pendingIdentity={current:()=>pendingOwner,rejectResponse:()=>false};
      const readOnly = computed(() => route.value.readOnly), picker = ref(''), choices = ref([]), keyword = ref(''), choicesLoading=ref(false), nextChoicePage=ref(null);
@@ -66,7 +67,7 @@ test('hiding the seller chat pauses polling, not an explicit send; route exit an
     nextSibling: () => null,
     patchProp(_node, key, _prev, value) { if (key === 'onClick') click = value },
   })
-  const app = renderer.createApp({ setup: () => bind(recordSellerCleanupResult,createSellerPendingStatusSweep,()=>true,ref, computed, watch, onMounted, onBeforeUnmount,
+  const app = renderer.createApp({ setup: () => bind(sellerArchivedPreviewQuery,sellerArchivedPreviewMessage,captureSellerArchivedCandidate,sameSellerArchivedCandidate,rememberSellerArchivedCandidate,releaseSellerArchivedPending,recordSellerCleanupResult,createSellerPendingStatusSweep,()=>true,ref, computed, watch, onMounted, onBeforeUnmount,
     route, document, window, id => intervals.delete(id), () => {}, fetch, outcomes, isUncertainMessageRequest, uncertainMessageRequestText, durableKey, clearKey, () => [], () => false, isCommittedSellerMessage, h) })
   const visibility = hidden => { document.hidden = hidden; listeners.get('visibilitychange')() }
   const settle = () => new Promise(setImmediate)

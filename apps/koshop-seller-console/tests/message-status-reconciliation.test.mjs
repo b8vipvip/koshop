@@ -1,3 +1,4 @@
+import { captureSellerArchivedCandidate,sameSellerArchivedCandidate,rememberSellerArchivedCandidate,releaseSellerArchivedPending,sellerArchivedPreviewQuery,sellerArchivedPreviewMessage } from '../src/utils/seller-archived-pending-resolution.mjs'
 import { recordSellerCleanupResult } from '../src/utils/message-request-outcome.mjs'
 import assert from 'node:assert/strict'
 import test from 'node:test'
@@ -18,7 +19,7 @@ function fixture(action = 'text', draft = '旧回复', cleared = true, options={
   const draftsByConversation = { value: new Map([['chat-a', draft], ['chat-b', 'B 的草稿']]) }
   const picker = { value: 'products' }
   const choices = { value: [{ id: 'new-card' }] }
-  const error={value:''},pendingSendNotice={value:''},pendingCleanup={value:{ids:new Set(),overflow:false}}
+  const error={value:''},pendingSendNotice={value:''},pendingCleanup={value:{ids:new Set(),overflow:false}},archivedPending={value:new Map()},archiveResolving={value:''},archiveActionNotice={value:''},archivePreview={value:null},archiveUnreviewable={value:false}
   let clock=0
   const pendingStatusSweep=createSellerPendingStatusSweep(()=>clock)
   const calls=[]
@@ -45,15 +46,15 @@ function fixture(action = 'text', draft = '旧回复', cleared = true, options={
   const owner={scope:'a'.repeat(64),requests:{listPendingIdempotencyKeys,clearIdempotencyKeyByRequestId}}
   const pendingIdentity={current:()=>owner,rejectResponse:()=>false}
   const names = ['pendingIdentity','isSellerPageCurrent','route', 'readOnly', 'draftsByConversation', 'picker', 'choices', 'fetch',
-    'listPendingIdempotencyKeys', 'clearIdempotencyKeyByRequestId', 'getConversationDraft', 'saveDraft', 'appendMessages', 'isCommittedSellerMessage','error','pendingStatusSweep','pendingSendNotice','pendingCleanup','recordSellerCleanupResult']
-  const controls = new Function(...names, 'let readViewGeneration=0;'+implementation + '; return {reconcile:reconcilePendingSends,advanceView(){readViewGeneration++}}')(
+    'listPendingIdempotencyKeys', 'clearIdempotencyKeyByRequestId', 'getConversationDraft', 'saveDraft', 'appendMessages', 'isCommittedSellerMessage','error','pendingStatusSweep','pendingSendNotice','pendingCleanup','recordSellerCleanupResult','archivedPending','archiveResolving','archiveActionNotice','captureSellerArchivedCandidate','sameSellerArchivedCandidate','rememberSellerArchivedCandidate','releaseSellerArchivedPending','confirm','archivePreview','archiveUnreviewable','sellerArchivedPreviewQuery','sellerArchivedPreviewMessage']
+  const controls = new Function(...names, `let readViewGeneration=0, archiveResolutionOwner=null;function resetArchiveReview(){archivedPending.value=new Map();archivePreview.value=null;archiveResolutionOwner=null;archiveResolving.value='';archiveActionNotice.value='';archiveUnreviewable.value=false}`+implementation + '; return {reconcile:reconcilePendingSends,previewArchivedPending,confirmArchivedPending,advanceView(){readViewGeneration++}}')(
     pendingIdentity,()=>sellerPage.current, route, readOnly, draftsByConversation, picker, choices, fetch, listPendingIdempotencyKeys,
-    clearIdempotencyKeyByRequestId, getConversationDraft, saveDraft, appendMessages, isCommittedSellerMessage,error,pendingStatusSweep,pendingSendNotice,pendingCleanup,recordSellerCleanupResult,
+    clearIdempotencyKeyByRequestId, getConversationDraft, saveDraft, appendMessages, isCommittedSellerMessage,error,pendingStatusSweep,pendingSendNotice,pendingCleanup,recordSellerCleanupResult,archivedPending,archiveResolving,archiveActionNotice,captureSellerArchivedCandidate,sameSellerArchivedCandidate,rememberSellerArchivedCandidate,releaseSellerArchivedPending,options.confirm??(()=>false),archivePreview,archiveUnreviewable,sellerArchivedPreviewQuery,sellerArchivedPreviewMessage,
   )
   const finish = (message = { id: 1, sender: 'seller', type: 'text', content: '旧回复' }) => {
     respond({ ok: true, json: async () => ({ ok: true, status: 'committed', message }) })
   }
-  return { ...controls, calls,pendingCleanup, pendingSendNotice,setClearResult:value=>{clearResult=value}, advanceClock:n=>{clock+=n}, sellerPage, route, readOnly, picker, choices, appended, removals, finish, saveDraft,error,finishArchived:()=>respond({ok:true,json:async()=>({ok:true,status:'archived',messageId:'7'})}),finishProcessing:()=>respond({ok:true,json:async()=>({ok:true,status:'processing'})}),
+  return { ...controls, calls,pendingCleanup, pendingSendNotice,archivedPending,archiveResolving,archiveActionNotice,archivePreview,archiveUnreviewable,setClearResult:value=>{clearResult=value}, advanceClock:n=>{clock+=n}, sellerPage, route, readOnly, picker, choices, appended, removals, finish, saveDraft,error,finishArchived:()=>respond({ok:true,json:async()=>({ok:true,status:'archived',messageId:'7'})}),finishProcessing:()=>respond({ok:true,json:async()=>({ok:true,status:'processing'})}),finishPreview:(item={id:7,sender:'seller',type:'text',content:'old reviewed message'})=>respond({ok:true,json:async()=>({ok:true,items:[item]})}),
     draft: id => getConversationDraft(draftsByConversation.value, id) }
 }
 
@@ -234,4 +235,58 @@ test('status receipt cleanup warning clears only after the exact recovered ID an
  const second=view.reconcile('chat-a');view.finish();await second
  assert.equal(view.pendingCleanup.value.ids.size,0)
  assert.equal(view.pendingSendNotice.value,'旧发送回执已归档')
+})
+
+
+test('actual seller archive review action asks explicit confirmation, rechecks same owned native pointer, never sends or clears draft',async()=>{
+ const old={action:'text',requestId:'synthetic-old-archive-0001'}
+ let prompts=0
+ const view=fixture('text','current draft',true,{rows:[old],confirm:()=>{prompts++;return true}})
+ const scan=view.reconcile('chat-a');view.finishArchived();await scan
+ const candidate=view.archivedPending.value.get(old.requestId)
+ assert.equal(candidate.messageId,'7')
+ assert.equal(view.removals.length,0)
+ await view.confirmArchivedPending(candidate);assert.equal(prompts,0);assert.equal(view.calls.length,1)
+ const preview=view.previewArchivedPending(candidate);view.finishPreview();await preview
+ assert.equal(view.archivePreview.value.message.id,7)
+ const review=view.confirmArchivedPending(candidate)
+ assert.equal(prompts,1);assert.equal(view.calls.length,3)
+ assert.equal(view.removals.length,0)
+ view.finishArchived();await review
+ assert.deepEqual(view.removals,[['chat-a','text',old.requestId]])
+ assert.equal(view.archivedPending.value.size,0)
+ assert.equal(view.appended.length,0)
+ assert.equal(view.draft('chat-a'),'current draft')
+ assert.match(view.archiveActionNotice.value,/没有发送新消息/)
+})
+
+test('actual archive review decline and account switch during recheck never release or resend',async()=>{
+ const old={action:'card',requestId:'synthetic-old-archive-0002'}
+ for(const accepted of [false,true]){
+  let prompts=0
+  const view=fixture('card','draft',true,{rows:[old],confirm:()=>{prompts++;return accepted}})
+  const scan=view.reconcile('chat-a');view.finishArchived();await scan
+  const candidate=view.archivedPending.value.get(old.requestId)
+  const preview=view.previewArchivedPending(candidate);view.finishPreview({id:7,sender:'seller',type:'product_card',content:'fixture',card:{koshopType:'product_card',productId:'1'}});await preview
+  const review=view.confirmArchivedPending(candidate)
+  if(accepted){view.sellerPage.current=false;view.finishArchived()}
+  await review
+  assert.equal(prompts,1)
+  assert.equal(view.calls.length,accepted?3:2)
+  assert.deepEqual(view.removals,[])
+  assert.equal(view.archivedPending.value.size,1)
+ }
+})
+
+
+test('actual preview with a different native message ID cannot enable archive resolution',async()=>{
+ const old={action:'text',requestId:'synthetic-old-archive-0003'}
+ let prompts=0
+ const view=fixture('text','draft',true,{rows:[old],confirm:()=>{prompts++;return true}})
+ const scan=view.reconcile('chat-a');view.finishArchived();await scan
+ const candidate=view.archivedPending.value.get(old.requestId)
+ const preview=view.previewArchivedPending(candidate);view.finishPreview({id:8,sender:'seller',type:'text',content:'unrelated'});await preview
+ assert.equal(view.archivePreview.value,null)
+ await view.confirmArchivedPending(candidate)
+ assert.equal(prompts,0);assert.deepEqual(view.removals,[]);assert.equal(view.calls.length,2)
 })

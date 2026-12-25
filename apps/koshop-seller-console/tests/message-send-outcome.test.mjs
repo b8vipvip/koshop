@@ -26,15 +26,16 @@ function fixture(fetchImpl, timedOut = false, keyFactory = null, identityFactory
   const appended=[]
   const appendMessages = records => appended.push(...records)
   const sellerPage={current:true},pendingSendNotice={value:''},pendingCleanup={value:{ids:new Set(),overflow:false}}
+  let archiveResetCount=0
   const owner={scope:'a'.repeat(64),requests:{getOrCreateIdempotencyKey:durableKey,clearIdempotencyKey:(id,action,payload,requestId)=>clearIdempotencyKey(id,action,payload,requestId,storage)}}
   const pendingIdentity=identityFactory?identityFactory(storage,()=>sellerPage.current):{current:()=>owner,rejectResponse:()=>false}
-  const controls = new Function('recordSellerCleanupResult','pendingCleanup','pendingIdentity','pendingSendNotice','isSellerPageCurrent','route', 'readOnly', 'error', 'beginOperation', 'appendMessages', 'fetch',
+  const controls = new Function('resetArchiveReview','recordSellerCleanupResult','pendingCleanup','pendingIdentity','pendingSendNotice','isSellerPageCurrent','route', 'readOnly', 'error', 'beginOperation', 'appendMessages', 'fetch',
     'isUncertainMessageRequest', 'uncertainMessageRequestText', 'getOrCreateIdempotencyKey', 'reconcilePendingSends', 'clearIdempotencyKey', 'isCommittedSellerMessage',
     'let readViewGeneration=0;'+outputText + '; return {send,advanceView(){readViewGeneration++}}')(
-    recordSellerCleanupResult,pendingCleanup,pendingIdentity,pendingSendNotice,()=>sellerPage.current, route, readOnly,error, beginOperation, appendMessages, fetchImpl,
+    ()=>{archiveResetCount++},recordSellerCleanupResult,pendingCleanup,pendingIdentity,pendingSendNotice,()=>sellerPage.current, route, readOnly,error, beginOperation, appendMessages, fetchImpl,
     isUncertainMessageRequest, uncertainMessageRequestText, durableKey, () => {}, (id, action, payload, requestId) => clearIdempotencyKey(id, action, payload, requestId, storage), isCommittedSellerMessage,
   )
-  return { ...controls, pendingCleanup, sellerPage,pendingSendNotice,pendingIdentity,storage, route, readOnly,error, outcomes,appended }
+  return { ...controls, archiveResetCount:()=>archiveResetCount, pendingCleanup, sellerPage,pendingSendNotice,pendingIdentity,storage, route, readOnly,error, outcomes,appended }
 }
 
 test('a client timeout retains the draft and clearly warns that send outcome is unknown', async () => {
@@ -247,6 +248,7 @@ test('scope mismatch from actual BFF response retains exact durable old ID and p
  const snapshot=new Map(view.storage.values)
  assert.equal(snapshot.size,1)
  assert.match(view.pendingSendNotice.value,/发送身份已变更/)
+ assert.equal(view.archiveResetCount(),1)
  await view.send('synthetic',ok=>view.outcomes.push(ok))
  assert.equal(calls,1);assert.deepEqual(view.storage.values,snapshot);assert.deepEqual(view.outcomes,[false,false])
 })

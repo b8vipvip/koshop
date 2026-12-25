@@ -358,7 +358,7 @@ function sellerPendingScope(req,adminId){
 function assertSellerPendingScope(req,path,method,adminId){
  const supplied=req.headers?.['x-koshop-seller-pending-scope'];
  if(supplied===undefined)return; // older clients remain compatible during rollout
- const scoped=method==='GET'&&/\/\(action\)\/send-status(?:\/|$)/.test(path)||
+ const scoped=method==='GET'&&/\/\(action\)\/(?:send-status|messages)(?:\/|$)/.test(path)||
     method==='POST'&&/\/\(action\)\/(?:messages|cards|upload)(?:\/|$)/.test(path);
  if(scoped&&(typeof supplied!=='string'||!/^[a-f0-9]{64}$/.test(supplied)||supplied!==sellerPendingScope(req,adminId)))
   throw Object.assign(Error('卖家发送身份已变更，请重新打开会话；未重发。'),{status:409,code:'SELLER_PENDING_SCOPE_CHANGED'});
