@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { webcrypto } from 'node:crypto'
-import { canonicalAffiliateWithdrawAmount, readAffiliateWithdrawPending, claimAffiliateWithdrawIdentity, completeAffiliateWithdrawIdentity, affiliateWithdrawReceiptMatches } from '../src/utils/affiliateWithdrawIdentity.mjs'
+import { canonicalAffiliateWithdrawAmount, readAffiliateWithdrawPending, claimAffiliateWithdrawIdentity, completeAffiliateWithdrawIdentity, affiliateWithdrawReceiptMatches, affiliateWithdrawAbandonReceiptMatches } from '../src/utils/affiliateWithdrawIdentity.mjs'
 function fixture(){
   const rows=new Map(),queues=new Map()
   const storage={getItem:k=>rows.get(k)??null,setItem:(k,v)=>rows.set(k,v),removeItem:k=>rows.delete(k)}
@@ -50,4 +50,15 @@ test('a revoked action cannot claim or erase an already durable request',async()
   await assert.rejects(claimAffiliateWithdrawIdentity(storage,locks,webcrypto,scope,payload,()=>false),{name:'AbortError'})
   assert.deepEqual(readAffiliateWithdrawPending(storage,scope),saved)
   assert.equal(readAffiliateWithdrawPending(storage,other),null)
+})
+
+
+test('only an exact nonfinancial fence is abandonment proof, never a positive or contradictory receipt',()=>{
+  const id='7f16f8a3-0c35-4d05-a3fc-bb39418710ab'
+  const proof={id:0,request_id:id,abandoned:true,status:'abandoned_before_submit'}
+  assert.equal(affiliateWithdrawAbandonReceiptMatches(proof,id),true)
+  for(const invalid of [null,{...proof,id:1},{...proof,id:'0'},{...proof,abandoned:false},{...proof,status:'pending_review'},{...proof,request_id:'other'}]){
+    assert.equal(affiliateWithdrawAbandonReceiptMatches(invalid,id),false)
+  }
+  assert.equal(affiliateWithdrawReceiptMatches({...proof,id:2},id),false)
 })
