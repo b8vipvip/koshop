@@ -262,7 +262,7 @@ func (s *PaymentService) CreatePayment(input CreatePaymentInput) (*CreatePayment
         var existing *models.Payment
         if len(unsettled)==1{
             existing=&unsettled[0]
-            if input.ChannelID==0||existing.ChannelID!=input.ChannelID||!hasProviderResult(existing)||(existing.ExpiredAt!=nil&&!existing.ExpiredAt.After(time.Now()))||(!input.UseBalance&&lockedOrder.WalletPaidAmount.Decimal.GreaterThan(decimal.Zero)){
+            if existing.ReconciliationRequired||input.ChannelID==0||existing.ChannelID!=input.ChannelID||!hasProviderResult(existing)||(existing.ExpiredAt!=nil&&!existing.ExpiredAt.After(time.Now()))||(!input.UseBalance&&lockedOrder.WalletPaidAmount.Decimal.GreaterThan(decimal.Zero)){
                 return ErrPaymentInProgress
             }
         }
@@ -380,6 +380,8 @@ func (s *PaymentService) CreatePayment(input CreatePaymentInput) (*CreatePayment
 			FixedFee:        models.NewMoneyFromDecimal(fixedFee),
 			FeeAmount:       models.NewMoneyFromDecimal(feeAmount),
 			Currency:        lockedOrder.Currency,
+            OrderNetAmount: models.NewMoneyFromDecimal(onlineAmount),
+            OrderNetCurrency: lockedOrder.Currency,
 			Status:          constants.PaymentStatusInitiated,
 			CreatedAt:       now,
 			UpdatedAt:       now,
