@@ -637,6 +637,8 @@ async function reconcilePendingRequest(kind: 'text' | 'card' | 'media', pending:
   return false
 }
 
+let pendingStatusOwner=''
+let pendingStatusOffset=0
 async function reconcilePendingRequests() {
   if (accountIdentityPending()||hasRejectedChatScope()||!session.value) return
   const isCurrent = captureChatOperation(true)
@@ -656,7 +658,19 @@ async function reconcilePendingRequests() {
     if(!isCurrent())return
     pendingRequests=listPendingPublicChatRequests(pendingStorage(),session.value.id,Date.now(),false)
   }
-  for (const pending of pendingRequests) {
+  if(!isCurrent()||!session.value) return
+  // Retaining old uncertain IDs must not let an unbounded backlog stall
+  // current status recovery. Rotate bounded batches without deleting records.
+  const owner=identityKey.value+':'+session.value.id
+  if(pendingStatusOwner!==owner){pendingStatusOwner=owner;pendingStatusOffset=0}
+  const now=Date.now()
+  const current=(record:any)=>Number.isSafeInteger(record.createdAt)&&now>=record.createdAt&&now-record.createdAt<30*24*60*60*1000
+  const ordered=[...pendingRequests].sort((a,b)=>Number(current(b))-Number(current(a)))
+  const limit=Math.min(20,ordered.length)
+  const offset=ordered.length?pendingStatusOffset%ordered.length:0
+  const selected=Array.from({length:limit},(_,i)=>ordered[(offset+i)%ordered.length])
+  pendingStatusOffset=ordered.length?(offset+limit)%ordered.length:0
+  for (const pending of selected) {
     if (!isCurrent()) return
     if (pending.requestId) await reconcilePendingRequest(pending.kind, pending)
   }
@@ -703,6 +717,8 @@ const upload = async (e: Event, type: string) => {
     if (!isCurrent()) return
     const sourceFileHash = await sha256PublicChatFile(f, preparationSignal)
     if (!isCurrent()) return
+    const sentName=f.name.trim()
+    expectedMedia={type,size:uploadFile.size,fileName:new TextEncoder().encode(sentName).length<=255?sentName:undefined}
     const currentPending = await pendingRequest('media', { type, sourceFileHash, fileName: f.name, size: f.size, lastModified: f.lastModified })
     if(!isCurrent())return
     pending = currentPending
@@ -712,8 +728,6 @@ const upload = async (e: Event, type: string) => {
     fd.append('type', type)
     fd.append('requestId', currentPending.requestId)
 
-    const sentName=f.name.trim()
-    expectedMedia={type,size:uploadFile.size,fileName:new TextEncoder().encode(sentName).length<=255?sentName:undefined}
     const data = await request('upload', { method: 'POST', body: fd, headers: {} }, expectedMedia)
     if (!isCurrent()) return
     await clearPendingRequest(currentPending)
@@ -724,7 +738,9 @@ const upload = async (e: Event, type: string) => {
     await scroll()
   } catch (err: any) {
     if (isCurrent() && err?.name !== 'AbortError') {
-      const reconciled = pending ? await reconcilePendingRequest('media', pending, expectedMedia) : false
+      const statusOnly=err?.code==='IDEMPOTENCY_STORAGE_UNAVAILABLE'?err.pending:null
+      const receipt=pending||statusOnly
+      const reconciled = receipt ? await reconcilePendingRequest('media', receipt, expectedMedia) : false
       if (!isCurrent()) return
       status.value = reconciled ? '上传成功' : (err.message || '上传失败，请重试')
     }
@@ -1062,7 +1078,13 @@ const send = async (canRebuildSession: boolean | Event = true) => {
       return
     }
     if (e?.code === 'IDEMPOTENCY_STORAGE_UNAVAILABLE') {
-      status.value = e.message
+      const statusOnly=e.pending
+      const reconciled=statusOnly&&sameOrigin()?await reconcilePendingRequest('text',statusOnly,{content}):false
+      if(!isCurrent()||!sameOrigin())return
+      if(reconciled){
+        if(draft.value.trim()===content)draft.value=''
+        status.value='店铺客服在线，您可以直接留言'
+      }else status.value=e.message
     } else if (e?.name !== 'AbortError') {
       const reconciled = pending ? await reconcilePendingRequest('text', pending, {content}) : false
       if (!isCurrent()) return
@@ -1190,11 +1212,11 @@ async function sendCard(x:any){
       ?{koshopType:'product_card',productId:x.id,title:x.title,price:x.price,cover:x.cover,url:x.url,text:`[商品] ${x.title}`}
       :{koshopType:'order_card',orderId:x.id,orderNo:x.orderNo,productTitle:x.productTitle,amount:x.amount,statusText:x.statusText,createdAt:x.createdAt,text:`[订单] ${x.orderNo}`}
     const identity=product?{type:'product_card',productId:x.id}:{type:'order_card',orderId:x.id}
+    expectedCard=payload
     const currentPending=await pendingRequest('card',identity)
     if(!isCurrent()||pickerOwner!==pickerGeneration)return
     pending=currentPending
     payload.requestId=currentPending.requestId
-    expectedCard=payload
     const d=await request('send-card',{method:'POST',body:JSON.stringify(payload)},expectedCard)
     if (!isCurrent()) return
     await clearPendingRequest(currentPending)
@@ -1204,7 +1226,9 @@ async function sendCard(x:any){
     await scroll()
   }catch(error:any){
     if(isCurrent() && error?.name!=='AbortError'){
-      const reconciled=pending?await reconcilePendingRequest('card',pending,expectedCard):false
+      const statusOnly=error?.code==='IDEMPOTENCY_STORAGE_UNAVAILABLE'?error.pending:null
+      const receipt=pending||statusOnly
+      const reconciled=receipt?await reconcilePendingRequest('card',receipt,expectedCard):false
       if (!isCurrent()) return
       if(reconciled){if(pickerOwner===pickerGeneration) resetPicker()}
       else status.value=error.message||'卡片发送失败，请重试'
@@ -1224,6 +1248,7 @@ const goShop = () => {
 }
 
 watch([identityKey,()=>auth.token], () => {
+  pendingStatusOwner='';pendingStatusOffset=0
   contextFlight=null
   rejectedChatScope=null
   verifiedBuyerScope=null
