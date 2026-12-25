@@ -122,6 +122,16 @@ func (h *Handler) AdminGetOrder(c *gin.Context) {
 		return
 	}
 
+    if requestIDs, requested := c.Request.URL.Query()["refund_request_id"]; requested {
+        if len(requestIDs) != 1 {
+            c.Header("Cache-Control", "no-store")
+            shared.RespondError(c,response.CodeBadRequest,"error.bad_request",nil)
+            return
+        }
+        h.respondAdminRefundRequestReceipt(c, orderID, requestIDs[0])
+        return
+    }
+
 	order, err := h.OrderService.GetOrderForAdmin(orderID)
 	if err != nil {
 		switch {
