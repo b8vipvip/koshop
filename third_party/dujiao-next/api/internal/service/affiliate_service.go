@@ -64,6 +64,7 @@ type AffiliateTrackClickInput struct {
 type AffiliateDashboard struct {
     WithdrawRequestIDSupported bool `json:"withdraw_request_id_supported,omitempty"`
     WithdrawRequestScope string `json:"withdraw_request_scope,omitempty"`
+    WithdrawRequestScopeVersion int `json:"withdraw_request_scope_version,omitempty"`
 	Opened              bool         `json:"opened"`
 	AffiliateCode       string       `json:"affiliate_code"`
 	PromotionPath       string       `json:"promotion_path"`
@@ -642,7 +643,8 @@ func (s *AffiliateService) GetUserDashboard(userID uint) (AffiliateDashboard, er
 	}
 	dashboard.Opened = true
     dashboard.WithdrawRequestIDSupported=true
-    dashboard.WithdrawRequestScope=affiliateWithdrawScope(userID,profile.ID)
+    dashboard.WithdrawRequestScope=affiliateWithdrawScope(userID)
+    dashboard.WithdrawRequestScopeVersion=2
 	dashboard.AffiliateCode = profile.AffiliateCode
 	dashboard.PromotionPath = "/?aff=" + profile.AffiliateCode
 	dashboard.ClickCount = stats.ClickCount

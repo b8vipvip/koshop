@@ -60,7 +60,7 @@ func TestPublicAffiliateWithdrawExplicitReceipt(t *testing.T){
     dashboard,_:=get("/affiliate/dashboard")
     data,ok:=dashboard["data"].(map[string]any);if !ok{t.Fatalf("dashboard missing data %#v",dashboard)}
     scope,_:=data["withdraw_request_scope"].(string)
-    if data["withdraw_request_id_supported"]!=true||len(scope)!=64{t.Fatal("receipt capability missing")}
+    if data["withdraw_request_id_supported"]!=true||len(scope)!=64||data["withdraw_request_scope_version"]!=float64(2){t.Fatal("receipt capability missing")}
     result,w:=get("/affiliate/withdraw?request_id="+id)
     if w.Header().Get("Cache-Control")!="no-store"{t.Fatal("receipt response cacheable")}
     receipt:=result["data"].(map[string]any)["withdraw_request_receipt"].(map[string]any)

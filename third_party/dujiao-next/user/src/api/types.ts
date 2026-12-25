@@ -147,6 +147,9 @@ export interface GiftCardRedeemResult {
 }
 
 export interface AffiliateDashboardData {
+    withdraw_request_id_supported?: boolean
+    withdraw_request_scope?: string
+    withdraw_request_scope_version?: number
     opened: boolean
     affiliate_code: string
     promotion_path: string
@@ -169,6 +172,8 @@ export interface AffiliateCommissionData {
 }
 
 export interface AffiliateWithdrawData {
+    request_id?: string
+    request_replay?: boolean
     id: number
     amount: string
     channel: string
@@ -179,6 +184,7 @@ export interface AffiliateWithdrawData {
 }
 
 export interface AffiliateWithdrawApplyPayload {
+    request_id?: string
     amount: string
     channel: string
     account: string
