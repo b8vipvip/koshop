@@ -108,7 +108,7 @@ func (h *Handler) PreviewOrder(c *gin.Context) {
 		return
 	}
 
-	userID, err := h.provisionTelegramChannelUserID(telegramChannelIdentityInput(
+	subject,identity,err:=h.provisionTelegramChannelUser(telegramChannelIdentityInput(
 		req.ChannelUserID,
 		req.TelegramUserID,
 		req.Username,
@@ -122,6 +122,7 @@ func (h *Handler) PreviewOrder(c *gin.Context) {
 		respondChannelIdentityServiceError(c, err)
 		return
 	}
+	userID:=subject.ID
 
 	preview, err := h.OrderService.PreviewOrder(service.CreateOrderInput{
 		UserID:              userID,
@@ -139,6 +140,7 @@ func (h *Handler) PreviewOrder(c *gin.Context) {
 	}
 
 	locale := channelLocaleValue(c, req.Locale)
+	if !h.ensureChannelOwner(c,subject,identity){return}
 	respondChannelSuccess(c, buildChannelOrderPreviewResponse(preview, locale))
 }
 
@@ -221,6 +223,8 @@ func (h *Handler) GetPaymentChannels(c *gin.Context) {
         return
     }
     var channels []models.PaymentChannel
+    var scopedUser *models.User
+    var scopedIdentity *models.UserOAuthIdentity
     var err error
     if contextParam=="recharge"{
         channels,err=h.PaymentService.GetWalletRechargeChannels()
@@ -230,7 +234,9 @@ func (h *Handler) GetPaymentChannels(c *gin.Context) {
         user,identity,resolveErr:=h.UserAuthService.ResolveTelegramChannelIdentity(service.TelegramChannelIdentityInput{ChannelUserID:channelUserID})
         if resolveErr!=nil{respondChannelIdentityServiceError(c,resolveErr);return}
         if user==nil||identity==nil{respondChannelError(c,404,response.CodeNotFound,"order_not_found","error.order_not_found",nil);return}
+        scopedUser,scopedIdentity=user,identity
         order,orderErr:=h.OrderService.GetOrderByUserOrderNo(orderNo,user.ID)
+        if !h.ensureChannelOwner(c,scopedUser,scopedIdentity){return}
         if errors.Is(orderErr,service.ErrOrderNotFound)||(orderErr==nil&&order==nil){
             respondChannelError(c,404,response.CodeNotFound,"order_not_found","error.order_not_found",nil);return
         }
@@ -283,6 +289,7 @@ func (h *Handler) GetPaymentChannels(c *gin.Context) {
 	if h.SettingService != nil && h.SettingService.GetWalletOnlyPayment() {
 		resp["wallet_only_payment"] = true
 	}
+	if scopedUser!=nil&&!h.ensureChannelOwner(c,scopedUser,scopedIdentity){return}
 	respondChannelSuccess(c, resp)
 }
 
@@ -300,14 +307,16 @@ func (h *Handler) GetLatestPayment(c *gin.Context) {
 		return
 	}
 
-	userID, err := h.provisionTelegramChannelUserID(service.TelegramChannelIdentityInput{ChannelUserID: channelUserID})
+	subject,identity,err:=h.provisionTelegramChannelUser(service.TelegramChannelIdentityInput{ChannelUserID: channelUserID})
 	if err != nil {
 		logger.Errorw("channel_payment_latest_resolve_user", "channel_user_id", channelUserID, "error", err)
 		respondChannelIdentityServiceError(c, err)
 		return
 	}
+	userID:=subject.ID
 
 	order, err := h.OrderService.GetOrderByUser(query.OrderID, userID)
+	if !h.ensureChannelOwner(c,subject,identity){return}
 	if err != nil {
 		if errors.Is(err, service.ErrOrderNotFound) {
 			respondChannelError(c, 404, response.CodeNotFound, "order_not_found", "error.order_not_found", nil)
@@ -334,6 +343,7 @@ func (h *Handler) GetLatestPayment(c *gin.Context) {
 	}
 
 	payment, err := h.PaymentRepo.GetLatestPendingByOrder(order.ID, time.Now())
+	if !h.ensureChannelOwner(c,subject,identity){return}
 	if err != nil {
 		respondChannelError(c, 500, response.CodeInternal, "internal_error", "error.payment_fetch_failed", err)
 		return
@@ -343,6 +353,7 @@ func (h *Handler) GetLatestPayment(c *gin.Context) {
 		return
 	}
 
+	if !h.ensureChannelOwner(c,subject,identity){return}
 	respondChannelSuccess(c, buildChannelPaymentResponse(order, payment))
 }
 
@@ -420,14 +431,16 @@ func (h *Handler) GetOrderStatus(c *gin.Context) {
 		return
 	}
 
-	userID, err := h.provisionTelegramChannelUserID(service.TelegramChannelIdentityInput{ChannelUserID: channelUserID})
+	subject,identity,err:=h.provisionTelegramChannelUser(service.TelegramChannelIdentityInput{ChannelUserID: channelUserID})
 	if err != nil {
 		logger.Errorw("channel_order_status_resolve_user", "channel_user_id", channelUserID, "error", err)
 		respondChannelIdentityServiceError(c, err)
 		return
 	}
+	userID:=subject.ID
 
 	order, err := h.OrderService.GetOrderByUser(orderID, userID)
+	if !h.ensureChannelOwner(c,subject,identity){return}
 	if err != nil {
 		if errors.Is(err, service.ErrOrderNotFound) {
 			respondChannelError(c, 404, response.CodeNotFound, "order_not_found", "error.order_not_found", nil)
@@ -443,6 +456,7 @@ func (h *Handler) GetOrderStatus(c *gin.Context) {
 
 	order.MaskUpstreamFulfillmentType()
 	order.StripCostPrice()
+	if !h.ensureChannelOwner(c,subject,identity){return}
 	respondChannelSuccess(c, buildChannelOrderDetailResponse(order, channelLocaleValue(c, c.Query("locale"))))
 }
 
@@ -460,14 +474,16 @@ func (h *Handler) GetOrderByOrderNo(c *gin.Context) {
 		return
 	}
 
-	userID, err := h.provisionTelegramChannelUserID(service.TelegramChannelIdentityInput{ChannelUserID: channelUserID})
+	subject,identity,err:=h.provisionTelegramChannelUser(service.TelegramChannelIdentityInput{ChannelUserID: channelUserID})
 	if err != nil {
 		logger.Errorw("channel_order_by_no_resolve_user", "channel_user_id", channelUserID, "error", err)
 		respondChannelIdentityServiceError(c, err)
 		return
 	}
+	userID:=subject.ID
 
 	order, err := h.OrderService.GetOrderByUserOrderNo(orderNo, userID)
+	if !h.ensureChannelOwner(c,subject,identity){return}
 	if err != nil {
 		if errors.Is(err, service.ErrOrderNotFound) {
 			respondChannelError(c, 404, response.CodeNotFound, "order_not_found", "error.order_not_found", nil)
@@ -483,6 +499,7 @@ func (h *Handler) GetOrderByOrderNo(c *gin.Context) {
 
 	order.MaskUpstreamFulfillmentType()
 	order.StripCostPrice()
+	if !h.ensureChannelOwner(c,subject,identity){return}
 	respondChannelSuccess(c, buildChannelOrderDetailResponse(order, channelLocaleValue(c, c.Query("locale"))))
 }
 
@@ -540,12 +557,13 @@ func (h *Handler) ListOrders(c *gin.Context) {
 		return
 	}
 
-	userID, err := h.provisionTelegramChannelUserID(service.TelegramChannelIdentityInput{ChannelUserID: channelUserID})
+	subject,identity,err:=h.provisionTelegramChannelUser(service.TelegramChannelIdentityInput{ChannelUserID: channelUserID})
 	if err != nil {
 		logger.Errorw("channel_order_list_resolve_user", "channel_user_id", channelUserID, "error", err)
 		respondChannelIdentityServiceError(c, err)
 		return
 	}
+	userID:=subject.ID
 
 	page, pageSize := shared.ParsePaginationWithBounds(c, "page", "page_size", 5, 20)
 	status := c.Query("status")
@@ -586,6 +604,7 @@ func (h *Handler) ListOrders(c *gin.Context) {
 	}
 
 	totalPages := (total + int64(pageSize) - 1) / int64(pageSize)
+	if !h.ensureChannelOwner(c,subject,identity){return}
 	respondChannelSuccess(c, gin.H{
 		"items":       items,
 		"page":        page,
@@ -609,14 +628,16 @@ func (h *Handler) GetPaymentDetail(c *gin.Context) {
 		return
 	}
 
-	userID, err := h.provisionTelegramChannelUserID(service.TelegramChannelIdentityInput{ChannelUserID: channelUserID})
+	subject,identity,err:=h.provisionTelegramChannelUser(service.TelegramChannelIdentityInput{ChannelUserID: channelUserID})
 	if err != nil {
 		logger.Errorw("channel_payment_detail_resolve_user", "channel_user_id", channelUserID, "error", err)
 		respondChannelIdentityServiceError(c, err)
 		return
 	}
+	userID:=subject.ID
 
 	payment, err := h.PaymentRepo.GetByID(uint(paymentID))
+	if !h.ensureChannelOwner(c,subject,identity){return}
 	if err != nil {
 		respondChannelError(c, 500, response.CodeInternal, "internal_error", "error.payment_fetch_failed", err)
 		return
@@ -627,6 +648,7 @@ func (h *Handler) GetPaymentDetail(c *gin.Context) {
 	}
 
 	order, err := h.OrderService.GetOrderByUser(payment.OrderID, userID)
+	if !h.ensureChannelOwner(c,subject,identity){return}
 	if err != nil {
 		if errors.Is(err, service.ErrOrderNotFound) {
 			respondChannelError(c, 404, response.CodeNotFound, "payment_not_found", "error.payment_not_found", nil)
@@ -640,6 +662,7 @@ func (h *Handler) GetPaymentDetail(c *gin.Context) {
 		return
 	}
 
+	if !h.ensureChannelOwner(c,subject,identity){return}
 	respondChannelSuccess(c, buildChannelPaymentResponse(order, payment))
 }
 

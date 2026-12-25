@@ -31,20 +31,23 @@ func (h *Handler) GetWallet(c *gin.Context) {
 		return
 	}
 
-	userID, err := h.provisionTelegramChannelUserID(service.TelegramChannelIdentityInput{ChannelUserID: channelUserID})
+	subject,identity,err:=h.provisionTelegramChannelUser(service.TelegramChannelIdentityInput{ChannelUserID: channelUserID})
 	if err != nil {
 		logger.Errorw("channel_wallet_resolve_user", "channel_user_id", channelUserID, "error", err)
 		respondChannelIdentityServiceError(c, err)
 		return
 	}
+	userID:=subject.ID
 
 	account, err := h.WalletService.GetAccount(userID)
+	if !h.ensureChannelOwner(c,subject,identity){return}
 	if err != nil {
 		logger.Errorw("channel_wallet_get_account", "user_id", userID, "error", err)
 		respondChannelError(c, 500, 500, "internal_error", "error.internal_error", err)
 		return
 	}
 
+	if !h.ensureChannelOwner(c,subject,identity){return}
 	respondChannelSuccess(c, gin.H{
 		"balance":  account.Balance.StringFixed(2),
 		"currency": "CNY",
@@ -61,12 +64,13 @@ func (h *Handler) GetWalletTransactions(c *gin.Context) {
 
 	page, pageSize := shared.ParsePaginationWithBounds(c, "page", "page_size", 5, 20)
 
-	userID, err := h.provisionTelegramChannelUserID(service.TelegramChannelIdentityInput{ChannelUserID: channelUserID})
+	subject,identity,err:=h.provisionTelegramChannelUser(service.TelegramChannelIdentityInput{ChannelUserID: channelUserID})
 	if err != nil {
 		logger.Errorw("channel_wallet_txns_resolve_user", "channel_user_id", channelUserID, "error", err)
 		respondChannelIdentityServiceError(c, err)
 		return
 	}
+	userID:=subject.ID
 
 	txns, total, err := h.WalletService.ListTransactions(repository.WalletTransactionListFilter{
 		UserID:   userID,
@@ -102,6 +106,7 @@ func (h *Handler) GetWalletTransactions(c *gin.Context) {
 
 	totalPages := (total + int64(pageSize) - 1) / int64(pageSize)
 
+	if !h.ensureChannelOwner(c,subject,identity){return}
 	respondChannelSuccess(c, gin.H{
 		"items":       items,
 		"page":        page,
