@@ -15,7 +15,12 @@ import { confirmAction } from '@/utils/confirm'
 import { notifyError, notifySuccess } from '@/utils/notify'
 import { useFormValidation, rules } from '@/composables/useFormValidation'
 
-const { t } = useI18n()
+const { t } = useI18n({ useScope: 'global' })
+const { t: callbackT } = useI18n({ useScope: 'local', messages: {
+  'zh-CN': { callbackHint: '仅支持公网 HTTPS（443）；留空使用订单轮询。旧回调地址须迁移。', callbackInvalid: '回调地址必须是公网 HTTPS（443），或留空使用订单轮询。' },
+  'zh-TW': { callbackHint: '僅支援公網 HTTPS（443）；留空使用訂單輪詢。舊回調地址須遷移。', callbackInvalid: '回調地址必須是公網 HTTPS（443），或留空使用訂單輪詢。' },
+  en: { callbackHint: 'Public HTTPS (443) only. Leave blank to use order polling. Migrate legacy callback URLs.', callbackInvalid: 'Use a public HTTPS (443) callback or leave blank for order polling.' },
+} })
 const loading = ref(true)
 const connections = ref<AdminSiteConnection[]>([])
 const pagination = reactive({
@@ -171,6 +176,18 @@ const buildPayload = () => {
 
 const handleSubmit = async () => {
   if (!validate({ ...form } as Record<string, unknown>)) return
+  if (form.callback_url.trim()) {
+    try {
+      const callback = new URL(form.callback_url.trim())
+      if (callback.protocol !== 'https:' || !callback.hostname || (callback.port && callback.port !== '443') || callback.username || callback.password || callback.hash) {
+        notifyError(callbackT('callbackInvalid'))
+        return
+      }
+    } catch {
+      notifyError(callbackT('callbackInvalid'))
+      return
+    }
+  }
   try {
     const payload = buildPayload()
     if (isEditing.value && editingId.value) {
@@ -407,6 +424,7 @@ onMounted(() => {
             <div>
               <label class="mb-1.5 block text-xs font-medium text-muted-foreground">{{ t('siteConnections.form.callbackUrl') }}</label>
               <Input v-model="form.callback_url" :placeholder="t('siteConnections.form.callbackUrlPlaceholder')" />
+              <p class="mt-1 text-xs text-muted-foreground">{{ callbackT('callbackHint') }}</p>
             </div>
             <div>
               <label class="mb-1.5 block text-xs font-medium text-muted-foreground">{{ t('siteConnections.form.retryMax') }}</label>

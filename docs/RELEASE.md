@@ -8,6 +8,9 @@ A release tag must be named `koshop-v<VERSION>`, for example `koshop-v0.1.0`. Pu
 
 ## Mandatory go/no-go checklist
 
+Before rollout of the downstream callback network boundary, inventory configured upstream connection callback URLs (do not expose credentials, query strings, or fulfillment content in evidence). Explicitly migrate HTTP, private DNS/address, and non-standard-port destinations to public HTTPS on 443, or deliberately clear the callback and verify order polling fallback on the authorized real integration. Do not silently rewrite existing destinations or initiate new upstream orders with invalid legacy configuration.
+
+
 Do not create a release tag until every production gate below has evidence attached to the release issue / deployment record:
 
 - [ ] All required GitHub CI checks pass on the exact tagged commit.
