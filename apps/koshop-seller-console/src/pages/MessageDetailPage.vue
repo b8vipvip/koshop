@@ -17,6 +17,7 @@
         </button>
         <p v-if="error" class="error">{{ error }}</p>
         <p v-if="pendingSendNotice && !readOnly" class="error" role="status">{{ pendingSendNotice }}</p>
+        <p v-if="!readOnly && (pendingCleanup.ids.size || pendingCleanup.overflow)" class="error" role="status">上一条发送结果已确认，但无法确认本地发送记录已清理；请核实历史消息，不要重复发送。</p>
         <div v-for="(m,i) in messages" :key="m.id" :data-message-id="m.id">
           <time v-if="i===0 || messages[i-1].createdAt!==m.createdAt">{{ formatBeijingDateTime(m.createdAt) }}</time>
           <MessageBubble :item="m" />
@@ -62,7 +63,7 @@ import { getConversationDraft, loadConversationDrafts, persistConversationDrafts
 import { currentUser, captureSellerLoginAttempt } from '../auth'
 import { createSellerPendingStatusSweep } from '../utils/seller-pending-status-sweep.mjs'
 import { createSellerVerifiedPendingIdentity, type VerifiedSellerPendingOwner } from '../utils/seller-verified-pending-identity.mjs'
-import { isUncertainMessageRequest, uncertainMessageRequestText } from '../utils/message-request-outcome.mjs'
+import { isUncertainMessageRequest, uncertainMessageRequestText, recordSellerCleanupResult } from '../utils/message-request-outcome.mjs'
 import { assertSellerSourceFile, assertSellerPreparedFile, sha256SellerChatFile } from '../utils/sellerChatFileHash.mjs'
 import { compressImage, getVideoThumbnail, isImage, isVideo } from '../utils/chatMedia'
 import { isCommittedSellerMessage } from '../utils/seller-send-ack.mjs'
@@ -103,6 +104,7 @@ const messageStream = ref<HTMLElement>()
 const initialLoaded = ref(false)
 const pendingStatusSweep = createSellerPendingStatusSweep()
 const pendingSendNotice = ref('')
+const pendingCleanup = ref({ids:new Set<string>(),overflow:false})
 const lastMessageId = ref(0)
 // Both directions use fetched page boundaries, not locally acknowledged rows.
 let oldestFetchedMessageId: number | null = null
@@ -322,7 +324,8 @@ async function sendCard(item: any) {
       responseParsed = false
       throw new Error('发送结果尚未确认')
     }
-    await pendingOwner?.requests.clearIdempotencyKey(id, 'card', requestPayload, requestId)
+    const cleared = await pendingOwner?.requests.clearIdempotencyKey(id, 'card', requestPayload, requestId)
+    if(isCurrent())recordSellerCleanupResult(pendingCleanup.value,requestId,cleared)
     if (isCurrent()) {
       const newerPicker=choicesSequence!==pickerOwner
       if (!newerPicker) {
@@ -342,7 +345,10 @@ async function sendCard(item: any) {
     const blockedBeforeSend = statusRequired || (!requestId && ['IDEMPOTENCY_STORAGE_UNAVAILABLE','IDEMPOTENCY_SCOPE_UNAVAILABLE'].includes(e?.code))
     const uncertain = !blockedBeforeSend && isUncertainMessageRequest({ timedOut: operation.timedOut(), status: responseStatus, responseParsed, errorName: e?.name })
     if (!uncertain && e?.name !== 'AbortError') {
-      if (requestId) await pendingOwner?.requests.clearIdempotencyKey(id, 'card', requestPayload, requestId)
+      if (requestId) {
+        const cleared=await pendingOwner?.requests.clearIdempotencyKey(id, 'card', requestPayload, requestId)
+        if(isCurrent())recordSellerCleanupResult(pendingCleanup.value,requestId,cleared)
+      }
     }
     if (isCurrent()) {
       if (uncertain) {
@@ -602,7 +608,8 @@ async function send(content: string, complete: (success: boolean) => void = () =
       responseParsed = false
       throw new Error('发送结果尚未确认')
     }
-    await pendingOwner?.requests.clearIdempotencyKey(id, 'text', requestPayload, requestId)
+    const cleared = await pendingOwner?.requests.clearIdempotencyKey(id, 'text', requestPayload, requestId)
+    if(isCurrent())recordSellerCleanupResult(pendingCleanup.value,requestId,cleared)
     if (isCurrent()) {
       complete(true)
       if (data.message) appendMessages([data.message], true, false)
@@ -612,7 +619,10 @@ async function send(content: string, complete: (success: boolean) => void = () =
     const statusRequired = !requestId && e?.code === 'IDEMPOTENCY_STATUS_REQUIRED'
     const blockedBeforeSend = statusRequired || (!requestId && ['IDEMPOTENCY_STORAGE_UNAVAILABLE','IDEMPOTENCY_SCOPE_UNAVAILABLE'].includes(e?.code))
     const uncertain = !blockedBeforeSend && isUncertainMessageRequest({ timedOut: operation.timedOut(), status: responseStatus, responseParsed, errorName: e?.name })
-    if (!uncertain && e?.name !== 'AbortError' && requestId) await pendingOwner?.requests.clearIdempotencyKey(id, 'text', requestPayload, requestId)
+    if (!uncertain && e?.name !== 'AbortError' && requestId) {
+      const cleared=await pendingOwner?.requests.clearIdempotencyKey(id, 'text', requestPayload, requestId)
+      if(isCurrent())recordSellerCleanupResult(pendingCleanup.value,requestId,cleared)
+    }
     if (isCurrent()) {
       if (uncertain) {
         error.value = uncertainMessageRequestText('发送')
@@ -700,7 +710,8 @@ async function upload(file: File, done: () => void) {
       responseParsed = false
       throw new Error('发送结果尚未确认')
     }
-    await pendingOwner?.requests.clearIdempotencyKey(id, 'media', requestPayload, requestId)
+    const cleared = await pendingOwner?.requests.clearIdempotencyKey(id, 'media', requestPayload, requestId)
+    if(isCurrent())recordSellerCleanupResult(pendingCleanup.value,requestId,cleared)
     if (isCurrent()) {
       if (error.value === '正在上传...') error.value = ''
       appendMessages([data.message], true, false)
@@ -720,7 +731,8 @@ async function upload(file: File, done: () => void) {
     const blockedBeforeSend = statusRequired || (!requestId && ['IDEMPOTENCY_STORAGE_UNAVAILABLE','IDEMPOTENCY_SCOPE_UNAVAILABLE'].includes(e?.code))
     const uncertain = !blockedBeforeSend && isUncertainMessageRequest({ timedOut: operation.timedOut(), status: responseStatus, responseParsed, errorName: e?.name })
     if (!uncertain && e?.name !== 'AbortError' && requestId && requestPayload) {
-      await pendingOwner?.requests.clearIdempotencyKey(id, 'media', requestPayload, requestId)
+      const cleared=await pendingOwner?.requests.clearIdempotencyKey(id, 'media', requestPayload, requestId)
+      if(isCurrent())recordSellerCleanupResult(pendingCleanup.value,requestId,cleared)
     }
     if (isCurrent()) {
       if (uncertain) {
@@ -810,6 +822,7 @@ async function reconcilePendingSends(chatId: string | number, attempts = 1, back
           const data = await response.json().catch(() => ({}))
           if (response.ok && data?.ok === true && data.status === 'committed' && isCommittedSellerMessage(data.message, record.action)) {
             const cleared = owner.requests.clearIdempotencyKeyByRequestId(id, record.action, record.requestId)
+            if(isCurrent())recordSellerCleanupResult(pendingCleanup.value,record.requestId,cleared)
             // A delayed status response may refer to an older send while the seller is
             // already composing another reply. Only clear the exact committed text.
             if (isCurrent() && cleared && record.action === 'text' && data.message.type === 'text'
@@ -853,6 +866,7 @@ function open() {
   more.value = false
   error.value = ''
   pendingSendNotice.value = ''
+  pendingCleanup.value={ids:new Set(),overflow:false}
   quickPage.value = false
   conversation.value = {}
   messages.value = []

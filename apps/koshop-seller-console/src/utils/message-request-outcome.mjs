@@ -1,5 +1,12 @@
 const memoryRequests = new Map()
 const memoryOnlyRequests = new Set()
+const terminalCleanupFailures = new WeakMap()
+function cleanupFailures(storage) {
+  if(!storage || typeof storage!=='object')return undefined
+  let failures=terminalCleanupFailures.get(storage)
+  if(!failures){failures=new Map();terminalCleanupFailures.set(storage,failures)}
+  return failures
+}
 // Keep uncertain client retries aligned with the server's 30-day idempotency ledger.
 const REQUEST_TTL_MS = 30 * 24 * 60 * 60 * 1000
 
@@ -147,10 +154,31 @@ function readRequest(key, storage) {
   return memoryRequests.get(key)
 }
 
-function forgetRequest(key, storage) {
-  memoryRequests.delete(key)
-  memoryOnlyRequests.delete(key)
-  try { storage?.removeItem(key) } catch {}
+function forgetRequest(key, storage, requestId) {
+  const failures=cleanupFailures(storage)
+  try {
+    // Verify the persistent record again immediately before deletion. Never
+    // delete a replacement record based on a stale in-memory read.
+    const before=storage?.getItem(key)
+    if(typeof before!=='string'||JSON.parse(before)?.requestId!==requestId)return false
+    try{storage.removeItem(key)}catch{}
+    const after=storage.getItem(key)
+    if(after===null){
+      memoryRequests.delete(key);memoryOnlyRequests.delete(key);failures?.delete(key)
+      return true
+    }
+    const retained=JSON.parse(after)
+    if(retained?.requestId!==requestId)return false
+    failures?.set(key,requestId)
+    // Mark a verified terminal response where removal failed but writes still
+    // work. Preserve identity; never write a new ID or overwrite a replacement.
+    if(storage.getItem(key)===after){
+      try{storage.setItem(key,JSON.stringify({...retained,terminalKnown:true}))}catch{}
+    }
+  } catch {
+    failures?.set(key,requestId)
+  }
+  return false
 }
 
 export function getOrCreateIdempotencyKey(chatId, action, payload, storage = getPersistentStorage(), now = Date.now(), makeId = createRequestId, scope = getTabScope(), account, strongFingerprint, priorMediaFingerprint) {
@@ -165,8 +193,10 @@ export function getOrCreateIdempotencyKey(chatId, action, payload, storage = get
   const key = requestStorageKey(chatId, action, fingerprint, scope, account)
   const legacyKey = legacyRequestStorageKey(chatId, action, weakFingerprint)
   let record
+  const failures=cleanupFailures(storage)
   try {
     const owned = storage.getItem(key)
+    if(owned===null)failures?.delete(key)
     // Older records have no seller identity. Do not claim, query or delete
     // them on behalf of whichever account happens to log in after upgrade.
     if (account !== undefined && owned === null &&
@@ -201,6 +231,11 @@ export function getOrCreateIdempotencyKey(chatId, action, payload, storage = get
   }
 
   if (record) {
+    if(record.terminalKnown===true||failures?.get(key)===record.requestId||account===undefined&&failures?.get(legacyKey)===record.requestId){
+      const error=new Error('上一条发送已收到最终回执，但发送记录未能清理；请核实历史消息，当前未重发。')
+      error.code='IDEMPOTENCY_STATUS_REQUIRED'
+      throw error
+    }
     // A client clock rollback or expiration of the server ledger is not
     // evidence that the old send failed. Keep the exact durable identity
     // for read-only reconciliation; never allocate a replacement implicitly.
@@ -257,13 +292,15 @@ export function clearIdempotencyKey(chatId, action, payload, requestId, storage 
   const fingerprint = strongFingerprint??weakFingerprint
   const key = requestStorageKey(chatId, action, fingerprint, scope, account)
   const legacyKey = legacyRequestStorageKey(chatId, action, weakFingerprint)
-  const record = readRequest(key, storage) || (account === undefined ? readRequest(legacyKey, storage) : undefined)
-
-  if (!record || record.requestId !== requestId) return false
-  forgetRequest(key, storage)
+  const record = readRequest(key, storage)
   const legacyRecord = account === undefined ? readRequest(legacyKey, storage) : undefined
-  if (legacyRecord?.requestId === requestId) forgetRequest(legacyKey, storage)
-  return true
+  // A current scoped record with a different ID must not permit a legacy
+  // acknowledgement to remove it.
+  if(record&&record.requestId!==requestId)return false
+  let matched=false,removed=true
+  if(record?.requestId===requestId){matched=true;removed=forgetRequest(key,storage,requestId)&&removed}
+  if(legacyRecord?.requestId===requestId){matched=true;removed=forgetRequest(legacyKey,storage,requestId)&&removed}
+  return matched&&removed
 }
 
 export function isUncertainMessageRequest({
@@ -329,7 +366,7 @@ export function listPendingIdempotencyKeys(chatId, storage = getPersistentStorag
 export function clearIdempotencyKeyByRequestId(chatId, action, requestId, storage = getPersistentStorage(), scope = getTabScope(), account) {
   const prefix = `${requestStoragePrefix(chatId, scope, account)}${String(action)}:`
   const legacyPrefix = `koshop:pending-send:${String(chatId)}:${String(action)}:`
-  let removed = false
+  let matched = false,removed = true
   const keys = new Set()
   try {
     if (storage) {
@@ -344,11 +381,11 @@ export function clearIdempotencyKeyByRequestId(chatId, action, requestId, storag
   }
   for (const key of keys) {
     if (readRequest(key, storage)?.requestId === requestId) {
-      forgetRequest(key, storage)
-      removed = true
+      matched=true
+      removed=forgetRequest(key,storage,requestId)&&removed
     }
   }
-  return removed
+  return matched&&removed
 }
 
 
@@ -428,4 +465,14 @@ export function bindSellerPendingRequests(account, isCurrent, storage, tabScope)
 export function bindSellerVerifiedPendingRequests(stableScope, isCurrent, storage, tabScope) {
   const valid=typeof stableScope==='string'&&/^[a-f0-9]{64}$/.test(stableScope)
   return bindPendingRequests({stableScope},valid,isCurrent,storage,tabScope,true)
+}
+
+
+// Keep terminal cleanup warnings independent of generic/archived send status.
+// Bound per-view state, and clear only the exact recovered identity.
+export function recordSellerCleanupResult(state, requestId, cleared) {
+  if(typeof requestId!=='string'||!requestId)return
+  if(cleared===true){state.ids.delete(requestId);return}
+  if(state.ids.size<256||state.ids.has(requestId))state.ids.add(requestId)
+  else state.overflow=true
 }

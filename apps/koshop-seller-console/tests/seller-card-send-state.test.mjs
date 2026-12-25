@@ -1,3 +1,4 @@
+import { recordSellerCleanupResult } from '../src/utils/message-request-outcome.mjs'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
@@ -34,16 +35,16 @@ function fixture(fetchImpl, timedOut = false) {
   const storage = { getItem: k => values.get(k) ?? null, setItem: (k, v) => values.set(k, v), removeItem: k => values.delete(k) }
   const durableKey = (chatId, action, payload) => getOrCreateIdempotencyKey(chatId, action, payload, storage)
   const clearKey = (chatId, action, payload, requestId) => clearIdempotencyKey(chatId, action, payload, requestId, storage)
-  const sellerPage={current:true},pendingSendNotice={value:''}
+  const sellerPage={current:true},pendingSendNotice={value:''},pendingCleanup={value:{ids:new Set(),overflow:false}}
   const pendingOwner={scope:'a'.repeat(64),requests:{getOrCreateIdempotencyKey:durableKey,clearIdempotencyKey:(id,action,payload,requestId)=>clearIdempotencyKey(id,action,payload,requestId,storage)}}
   const pendingIdentity={current:()=>pendingOwner,rejectResponse:()=>false}
-  const controls = new Function('pendingIdentity','pendingSendNotice','isSellerPageCurrent','route', 'readOnly', 'sendingCard', 'cardSendOwners', 'picker', 'choices', 'error',
+  const controls = new Function('recordSellerCleanupResult','pendingCleanup','pendingIdentity','pendingSendNotice','isSellerPageCurrent','route', 'readOnly', 'sendingCard', 'cardSendOwners', 'picker', 'choices', 'error',
     'beginOperation', 'appendMessages', 'fetch', 'reconcilePendingSends', 'isUncertainMessageRequest', 'uncertainMessageRequestText', 'getOrCreateIdempotencyKey', 'clearIdempotencyKey', 'isCommittedSellerMessage',
     'let readViewGeneration=0,choicesSequence=0,choicesController,choicesDebounceTimer;const choicesLoading={value:false},nextChoicePage={value:null};'+outputText+'; return {sendCard,newPicker(kind,items){choicesSequence++;picker.value=kind;choices.value=items},advanceView(){readViewGeneration++}}')(
-    pendingIdentity,pendingSendNotice,()=>sellerPage.current, route, readOnly, sendingCard, cardSendOwners, picker, choices, error, beginOperation, appendMessages, fetchImpl, () => {},
+    recordSellerCleanupResult,pendingCleanup,pendingIdentity,pendingSendNotice,()=>sellerPage.current, route, readOnly, sendingCard, cardSendOwners, picker, choices, error, beginOperation, appendMessages, fetchImpl, () => {},
     isUncertainMessageRequest, uncertainMessageRequestText, durableKey, clearKey, isCommittedSellerMessage,
   )
-  return { ...controls, sellerPage, route, readOnly, sendingCard, picker, choices, error, appended }
+  return { ...controls, pendingCleanup, sellerPage, route, readOnly, sendingCard, picker, choices, error, appended }
 }
 
 test('card sends are single-flight while a request is pending', async () => {

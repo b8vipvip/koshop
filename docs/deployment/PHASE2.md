@@ -110,7 +110,17 @@ abortable preparation step), rather than the former 32-bit identifier. A
 matching older weak fingerprint is retained as status-only; do not treat
 a collision or an unavailable cryptographic implementation as a reason to
 allocate a replacement request ID. Status reconciliation still requires
-exact server receipt evidence. Confirm HTTPS/WebCrypto availability and
+exact server receipt evidence.
+A terminal response is not proof that the local storage entry was removed.
+The seller client rechecks the exact stored request identity and verifies
+persistent absence after removal. If removal fails, it retains the original
+ID, marks the terminal state when the same entry is still writable, and
+blocks automatic reuse in the current page. When both writes and deletion
+are denied, the guard is page-local and cannot be promised across a reload.
+An original exact server status remains the authoritative reconciliation
+route; no new request is implicitly created. The UI reports unconfirmed
+local cleanup separately from archive status and clears only the exact
+recovered warning. Confirm HTTPS/WebCrypto availability and
 compatibility of old pending records in the approved environment.
 Seller media preparation also binds the pending identity to the original
 source file's SHA-256 bytes, not just filename, size and modification time.
