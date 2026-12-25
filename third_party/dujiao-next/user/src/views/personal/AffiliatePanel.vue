@@ -330,6 +330,7 @@ let accountEpoch = 0
 let formEpoch = 0
 let mounted = false
 let disposed = false
+let openOwner: symbol | null = null
 let dashboardOwner: symbol | null = null
 let commissionOwner: symbol | null = null
 let withdrawOwner: symbol | null = null
@@ -343,6 +344,8 @@ const captureAffiliateView = () => {
 }
 const invalidateAffiliateView = () => {
   accountEpoch++
+  openOwner = null
+  opening.value = false
   withdrawActionOwner = null
   submittingWithdraw.value = false
   pendingWithdrawId.value = ''
@@ -476,8 +479,11 @@ const initialize = async () => {
 }
 
 const openAffiliate = async () => {
-  const current = captureAffiliateView()
-  if (!current() || opening.value || loading.value || dashboard.value?.opened) return
+  const scope = captureAffiliateView()
+  if (!scope() || opening.value || loading.value || dashboard.value?.opened) return
+  const owner = Symbol()
+  openOwner = owner
+  const current = () => scope() && openOwner === owner
   opening.value = true
   panelAlert.value = null
   try {
@@ -496,7 +502,7 @@ const openAffiliate = async () => {
       message: err?.message || t('personalCenter.affiliate.errors.openFailed'),
     }
   } finally {
-    opening.value = false
+    if (openOwner === owner) { openOwner = null; opening.value = false }
   }
 }
 
@@ -552,7 +558,7 @@ const handleApplyWithdraw = async () => {
   submittingWithdraw.value = true
   const stillCurrent = () => current() && withdrawScope.value === scope && withdrawActionOwner === owner
   try {
-    const intent = await claimAffiliateWithdrawIdentity(localStorage, navigator.locks, crypto, scope, payload)
+    const intent = await claimAffiliateWithdrawIdentity(localStorage, navigator.locks, crypto, scope, payload, stillCurrent)
     if (!stillCurrent()) return
     syncPendingWithdraw()
     const response = await affiliateAPI.applyWithdraw({ ...payload, request_id: intent.requestId })
