@@ -20,9 +20,9 @@ test('failed session persistence never issues a cookie or retains an unreachable
     res.end(JSON.stringify({status_code:0,data:{token:'synthetic-fixture-token'}}))
   })
   const upstreamPort=await listen(upstream)
-  const reserve=http.createServer(),port=await listen(reserve);reserve.close();await once(reserve,'close')
+  let port
   const child=spawn(process.execPath,[fileURLToPath(new URL('../server/server.mjs',import.meta.url))],{
-    env:{HOST:'127.0.0.1',PORT:String(port),DUJIAO_API_BASE:'http://127.0.0.1:'+upstreamPort,
+    env:{HOST:'127.0.0.1',PORT:'0',DUJIAO_API_BASE:'http://127.0.0.1:'+upstreamPort,
       SELLER_SESSION_FILE:sessionFile,SELLER_LOGIN_RATE_LIMIT_FILE:path.join(dir,'rate','attempts.json'),
       QUICK_REPLIES_FILE:path.join(dir,'replies','replies.json'),NO_PROXY:'127.0.0.1'},
     stdio:['ignore','pipe','pipe']
@@ -31,7 +31,7 @@ test('failed session persistence never issues a cookie or retains an unreachable
   child.stderr.setEncoding('utf8').on('data',s=>stderr+=s)
   try{
     await Promise.race([
-      new Promise(resolve=>{let stdout='';child.stdout.setEncoding('utf8').on('data',s=>{stdout+=s;if(stdout.includes('Koshop seller BFF listening'))resolve()})}),
+      new Promise(resolve=>{let stdout='';child.stdout.setEncoding('utf8').on('data',s=>{stdout+=s;const bound=stdout.match(/Koshop seller BFF listening on http:\/\/127\.0\.0\.1:(\d+)\r?\n/);if(bound&&Number(bound[1])>0&&Number(bound[1])<=65535){port=Number(bound[1]);resolve()}})}),
       once(child,'exit').then(()=>{throw Error('Fixture exited: '+stderr)}),
       new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Fixture startup timeout')),5000)})
     ])

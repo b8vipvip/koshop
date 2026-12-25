@@ -486,6 +486,7 @@ func (s *PaymentService) markOrderPaid(tx *gorm.DB, order *models.Order, now tim
 func(s *PaymentService)stagePaidEffectsInTx(tx *gorm.DB,order *models.Order,at time.Time)error{
     if order==nil{return ErrOrderNotFound}
     if err:=s.memberLevelSvc.OnOrderPaidInTx(tx,order.UserID,order.TotalAmount.Decimal);err!=nil{return err}
+    if err:=s.affiliateSvc.HandleOrderPaidInTx(tx,order);err!=nil{return err}
     return s.stagePaidCallbackInTx(tx,order.ID,at)
 }
 
@@ -497,15 +498,6 @@ func(s *PaymentService)stagePaidCallbackInTx(tx *gorm.DB,orderID uint,at time.Ti
 func (s *PaymentService) enqueueOrderPaidAsync(order *models.Order, payment *models.Payment, log *zap.SugaredLogger) {
 	if order == nil {
 		return
-	}
-	if s.affiliateSvc != nil {
-		if err := s.affiliateSvc.HandleOrderPaid(order.ID); err != nil {
-			log.Warnw("affiliate_handle_order_paid_failed",
-				"order_id", order.ID,
-				"order_no", order.OrderNo,
-				"error", err,
-			)
-		}
 	}
 	if s.queueClient != nil && !isOrderFullyAutoFulfill(order) {
 		// 完全自动交付的订单会紧接着发送含卡密内容的"已完成"邮件，跳过"已支付"邮件避免重复打扰

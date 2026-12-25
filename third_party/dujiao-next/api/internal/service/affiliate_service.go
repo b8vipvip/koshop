@@ -314,6 +314,26 @@ func (s *AffiliateService) HandleOrderPaid(orderID uint) error {
 	}
 
     return s.orderRepo.Transaction(func(tx *gorm.DB)error{
+        return s.issueOrderCommissionInTx(tx,orderID,setting)
+    })
+}
+
+// A paid order and its earned commission must be committed together. This
+// reads current settings through the same transaction, not another DB
+// connection or a post-commit task that can be lost on restart.
+func(s *AffiliateService) HandleOrderPaidInTx(tx *gorm.DB,order *models.Order)error{
+    if s==nil||order==nil||order.ID==0||s.repo==nil||s.orderRepo==nil{return nil}
+    if tx==nil{return ErrOrderUpdateFailed}
+    // Ordinary unattributed orders do not require any promotion read.
+    // Split children inherit the canonical root attribution at creation.
+    if (order.AffiliateProfileID==nil||*order.AffiliateProfileID==0)&&strings.TrimSpace(order.AffiliateCode)==""{return nil}
+    setting,err:=NewSettingService(repository.NewSettingRepository(tx)).GetAffiliateSetting()
+    if err!=nil{return err}
+    if !setting.Enabled||setting.CommissionRate<=0{return nil}
+    return s.issueOrderCommissionInTx(tx,order.ID,setting)
+}
+
+func(s *AffiliateService)issueOrderCommissionInTx(tx *gorm.DB,orderID uint,setting AffiliateSetting)error{
         scoped:=*s
         scoped.repo=s.repo.WithTx(tx)
         if s.productRepo!=nil{scoped.productRepo=s.productRepo.WithTx(tx)}
@@ -412,7 +432,6 @@ func (s *AffiliateService) HandleOrderPaid(orderID uint) error {
 		AvailableAt:        availableAt,
 	}
 	return scoped.repo.CreateCommission(commission)
-    })
 }
 
 func affiliateCommissionEligibleStatus(status string)bool{
