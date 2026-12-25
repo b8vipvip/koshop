@@ -262,8 +262,8 @@ func CaptureOrder(ctx context.Context, cfg *Config, orderID string) (*CaptureRes
 		}
 	}
 
-	if result.OrderID == "" {
-		result.OrderID = orderID
+	if result.OrderID == "" || result.OrderID != orderID {
+		return nil, fmt.Errorf("%w: capture order identity mismatch", ErrResponseInvalid)
 	}
 	if result.Status == "" {
 		return nil, fmt.Errorf("%w: missing capture status", ErrResponseInvalid)
