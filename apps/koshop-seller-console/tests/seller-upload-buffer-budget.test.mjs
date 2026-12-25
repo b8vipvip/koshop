@@ -14,6 +14,8 @@ test('actual BFF bounds total in-flight upload buffers and recovers on upstream 
  const firstArrived=new Promise(resolve=>{firstArrival=resolve})
  const twoArrived=new Promise(resolve=>{arrival=resolve})
  const upstream=http.createServer((req,res)=>{
+  if(req.url==='/api/v1/admin/session-authority'){res.writeHead(200,{'content-type':'application/json'});return res.end(JSON.stringify({status_code:0,data:{admin_id:'1',username:'fixture'}}))}
+
   if(req.url==='/api/v1/admin/login'){res.writeHead(200,{'content-type':'application/json'});return res.end(JSON.stringify({status_code:0,data:{token:'synthetic-fixture-token'}}))}
   let bytes=0;req.on('data',data=>bytes+=data.length)
   req.on('end',()=>{

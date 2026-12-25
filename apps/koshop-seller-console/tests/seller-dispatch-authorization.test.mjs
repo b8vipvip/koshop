@@ -21,9 +21,9 @@ function fixture(){
   create:async()=>{mutations++;return {id:1}},update:async()=>{mutations++;return {id:1}},
   replace:async()=>{mutations++;return []},remove:async()=>{mutations++}
  }
- const run=new Function('isCurrentSellerSession','lhc','json','fetchWithTimeout','fetch','readTextWithTimeout','upstreamResponseMaxBytes','lhcRequestTimeoutMs','mapUpstreamHttpStatus','safeUpstreamErrorMessage','body','quickReplies','fail','quickRepliesImportMaxBytes',
+ const run=new Function('isCurrentSellerSession','lhc','json','fetchWithTimeout','fetch','readTextWithTimeout','upstreamResponseMaxBytes','lhcRequestTimeoutMs','mapUpstreamHttpStatus','safeUpstreamErrorMessage','body','quickReplies','fail','quickRepliesImportMaxBytes','verifyLiveSellerAuthority',
   source.slice(helperStart,helperEnd)+source.slice(from,end)+';return {lrequest,quickRepliesApi}')(
-  found=>current&&found===session,{base:'https://fixture.invalid'},json,async()=>{fetchCalls++;return {ok:true,status:200,headers:new Headers()}},null,readTextWithTimeout,1024,1000,x=>x,()=>'',body,quickReplies,(_r,e)=>({status:e.status||502}),7*1024*1024
+  found=>current&&found===session,{base:'https://fixture.invalid'},json,async()=>{fetchCalls++;return {ok:true,status:200,headers:new Headers()}},null,readTextWithTimeout,1024,1000,x=>x,()=>'',body,quickReplies,(_r,e)=>({status:e.status||502}),7*1024*1024,async()=>{if(!current)throw Object.assign(Error("revoked"),{status:401})}
  )
  return {...run,req,revoke:()=>{current=false},read:()=>respondRead?.('{"ok":true,"items":[{"id":1}]}'),body:()=>respondBody?.({content:'fixture',items:['fixture']}),list:()=>respondList?.([{id:1,content:'fixture'}]),fetchCalls:()=>fetchCalls,mutations:()=>mutations}
 }
@@ -40,7 +40,7 @@ test('revoked seller cannot dispatch a prepared request to LHC',async()=>{
 test('revoked seller cannot receive delayed LHC reads; dispatched writes keep their actual result',async()=>{
  for(const method of ['GET','POST']){
   const f=fixture(),request=f.lrequest(f.req,{},'/fixture',url,method)
-  await Promise.resolve()
+  await Promise.resolve();await Promise.resolve()
   assert.equal(f.fetchCalls(),1)
   f.revoke();f.read()
   const result=await request

@@ -257,6 +257,14 @@ func SetupRouter(cfg *config.Config, c *provider.Container) *gin.Engine {
 			admin.POST("/login", RateLimitMiddleware(redisClient, adminLoginRule, KeyByIP), adminHandler.AdminLogin)
 			admin.POST("/login/verify-2fa", RateLimitMiddleware(redisClient, adminLoginRule, KeyByIP), adminHandler.Verify2FA)
 
+			// Own-principal authority probe for the seller BFF. The same JWT
+			// middleware re-reads current DB identity; no role, other account,
+			// business data or write access is exposed by this endpoint.
+			admin.GET("/session-authority", func(ctx *gin.Context) {
+				ctx.Header("Cache-Control", "no-store")
+				ctx.Next()
+			}, JWTAuthMiddleware(cfg.JWT.SecretKey, c.AdminRepo), adminHandler.GetSessionAuthority)
+
 			// 需要鉴权的接口
 			authorized := admin.Use(JWTAuthMiddleware(cfg.JWT.SecretKey, c.AdminRepo), AdminRBACMiddleware(c.AuthzService))
 			// 支付/财务相关受保护子组：未确认合规声明时拦截
@@ -573,7 +581,7 @@ func buildAdminPermissionCatalog(engine *gin.Engine) []adminPermissionCatalogIte
 		if item.Path == "/api/v1/admin/login" {
 			continue
 		}
-		if item.Path == "/api/v1/admin/login/verify-2fa" {
+		if item.Path == "/api/v1/admin/login/verify-2fa" || item.Path == "/api/v1/admin/session-authority" {
 			continue
 		}
 		object := authz.NormalizeObject(item.Path)

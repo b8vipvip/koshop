@@ -23,6 +23,8 @@ test('actual BFF cancels abandoned upstream GET while a dispatched mutation reta
  const reads=Array.from({length:4},()=>({started:deferred(),closed:deferred()})),writeStarted=deferred(),releaseWrite=deferred(),writeFinished=deferred()
  let writePrematurelyClosed=false,unreadCalls=0
  const upstream=http.createServer(async(req,res)=>{
+  if(req.url==='/api/v1/admin/session-authority'){res.writeHead(200,{'content-type':'application/json'});return res.end(JSON.stringify({status_code:0,data:{admin_id:'1',username:'fixture'}}))}
+
     if(req.method==='GET'&&req.url.startsWith('/api/v1/admin/products')){
       const fixture=reads[req.url.includes('fixture-body')?1:0]
       res.on('close',()=>fixture.closed.resolve(!res.writableEnded))
