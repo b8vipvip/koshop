@@ -256,3 +256,5 @@ func TestTelegramBroadcastServiceProcessBroadcastUpdatesStats(t *testing.T) {
 		t.Fatalf("expected 2 send calls, got %d", len(sender.calls))
 	}
 }
+
+func (r *telegramUserRepoStub) IsCurrentOwner(identity *models.UserOAuthIdentity,user *models.User)(bool,error){return false,nil}

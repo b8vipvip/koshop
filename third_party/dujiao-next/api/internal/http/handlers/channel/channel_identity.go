@@ -58,6 +58,7 @@ func (h *Handler) ResolveTelegramIdentity(c *gin.Context) {
 		return
 	}
 
+	if !h.ensureChannelOwner(c,user,identity){return}
 	respondChannelSuccess(c, shared.BuildChannelIdentityResponse(true, false, user, identity))
 }
 
@@ -81,6 +82,7 @@ func (h *Handler) ProvisionTelegramIdentity(c *gin.Context) {
 		return
 	}
 
+	if !h.ensureChannelOwner(c,user,identity){return}
 	respondChannelSuccess(c, shared.BuildChannelIdentityResponse(true, created, user, identity))
 }
 
@@ -114,6 +116,7 @@ func (h *Handler) BindTelegramIdentity(c *gin.Context) {
 		return
 	}
 
+	if !h.ensureChannelOwner(c,user,identity){return}
 	resp := shared.BuildChannelIdentityResponse(true, false, user, identity)
 	resp["bound"] = true
 	if previousUserID != 0 {
@@ -144,6 +147,7 @@ func (h *Handler) GetCurrentIdentity(c *gin.Context) {
 		return
 	}
 
+	if !h.ensureChannelOwner(c,user,identity){return}
 	respondChannelSuccess(c, shared.BuildChannelIdentityResponse(true, false, user, identity))
 }
 
@@ -174,7 +178,16 @@ func (h *Handler) provisionTelegramChannelUser(input service.TelegramChannelIden
 	if err != nil {
 		return nil, nil, err
 	}
+    if user==nil||identity==nil{return nil,nil,service.ErrNotFound}
 	return user, identity, nil
+}
+
+func (h *Handler) ensureChannelOwner(c *gin.Context,user *models.User,identity *models.UserOAuthIdentity)bool{
+    if err:=h.UserAuthService.ValidateTelegramChannelOwner(user,identity);err!=nil{
+        respondChannelIdentityServiceError(c,err)
+        return false
+    }
+    return true
 }
 
 func (h *Handler) provisionTelegramChannelUserID(input service.TelegramChannelIdentityInput) (uint, error) {
