@@ -37,6 +37,7 @@ func TestPublicAffiliateWithdrawExplicitReceipt(t *testing.T){
     handler:=New(&provider.Container{AffiliateService:svc})
     router:=gin.New()
     router.POST("/affiliate/withdraw",func(c *gin.Context){c.Set("user_id",user.ID);handler.ApplyAffiliateWithdraw(c)})
+    router.POST("/affiliate/withdraw/abandon",func(c *gin.Context){c.Set("user_id",user.ID);handler.AbandonPendingAffiliateWithdrawal(c)})
     router.GET("/affiliate/withdraw",func(c *gin.Context){c.Set("user_id",user.ID);handler.ListAffiliateWithdraws(c)})
     router.GET("/affiliate/dashboard",func(c *gin.Context){c.Set("user_id",user.ID);handler.GetAffiliateDashboard(c)})
 
@@ -75,7 +76,7 @@ func TestPublicAffiliateWithdrawExplicitReceipt(t *testing.T){
     dashboard,_:=get("/affiliate/dashboard")
     data,ok:=dashboard["data"].(map[string]any);if !ok{t.Fatalf("dashboard missing data %#v",dashboard)}
     scope,_:=data["withdraw_request_scope"].(string)
-    if data["withdraw_request_id_supported"]!=true||len(scope)!=64||data["withdraw_request_scope_version"]!=float64(2){t.Fatal("receipt capability missing")}
+    if data["withdraw_request_id_supported"]!=true||len(scope)!=64||data["withdraw_request_scope_version"]!=float64(2)||data["withdraw_request_abandon_supported"]!=true{t.Fatal("receipt capability missing")}
     result,w:=get("/affiliate/withdraw?request_id="+id)
     if w.Header().Get("Cache-Control")!="no-store"{t.Fatal("receipt response cacheable")}
     receipt:=result["data"].(map[string]any)["withdraw_request_receipt"].(map[string]any)
@@ -85,4 +86,29 @@ func TestPublicAffiliateWithdrawExplicitReceipt(t *testing.T){
     invalid,_:=get("/affiliate/withdraw?request_id="+id+"&request_id="+id)
     if invalid["status_code"]==float64(0){t.Fatal("duplicate query accepted")}
     var count int64;if err:=db.Model(&models.AffiliateWithdrawRequest{}).Count(&count).Error;err!=nil||count!=1{t.Fatal("duplicate withdrawal")}
+    abandon:=func(requestID string)(map[string]any,*httptest.ResponseRecorder){
+        raw,_:=json.Marshal(map[string]string{"request_id":requestID})
+        req:=httptest.NewRequest(http.MethodPost,"/affiliate/withdraw/abandon",bytes.NewReader(raw));req.Header.Set("Content-Type","application/json")
+        w:=httptest.NewRecorder();router.ServeHTTP(w,req);var body map[string]any
+        if err:=json.Unmarshal(w.Body.Bytes(),&body);err!=nil{t.Fatal(err)}
+        return body,w
+    }
+    // A submitted withdrawal is never canceled, even when the caller
+    // explicitly attempts to abandon its unresolved request ID.
+    committed,w:=abandon(id)
+    if w.Header().Get("Cache-Control")!="no-store"{t.Fatal("abandon receipt cacheable")}
+    accepted:=committed["data"].(map[string]any)["withdraw_request_receipt"].(map[string]any)
+    if accepted["id"]!=float64(first.Data.ID)||accepted["abandoned"]!=nil{t.Fatal("committed withdrawal changed")}
+    newID:="7f16f8a3-0c35-4d05-a3fc-bb39418710bd"
+    result,w=abandon(newID)
+    fence:=result["data"].(map[string]any)["withdraw_request_receipt"].(map[string]any)
+    if fence["id"]!=float64(0)||fence["abandoned"]!=true||fence["request_id"]!=newID{t.Fatal("durable abandon proof missing")}
+    againProof,_:=get("/affiliate/withdraw?request_id="+newID)
+    got:=againProof["data"].(map[string]any)["withdraw_request_receipt"].(map[string]any)
+    if got["abandoned"]!=true||got["id"]!=float64(0){t.Fatal("read-only fence proof missing")}
+    raw,_:=json.Marshal(map[string]string{"request_id":newID,"amount":"1.00","channel":"synthetic","account":"fixture"})
+    late:=httptest.NewRequest(http.MethodPost,"/affiliate/withdraw",bytes.NewReader(raw));late.Header.Set("Content-Type","application/json")
+    w=httptest.NewRecorder();router.ServeHTTP(w,late);var lateResult envelope
+    if err:=json.Unmarshal(w.Body.Bytes(),&lateResult);err!=nil||lateResult.StatusCode==0{t.Fatal("late request escaped fence")}
+    if err:=db.Model(&models.AffiliateWithdrawRequest{}).Count(&count).Error;err!=nil||count!=1{t.Fatal("abandon created extra financial row")}
 }

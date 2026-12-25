@@ -9,3 +9,4 @@ export function readAffiliateWithdrawPending(storage: WithdrawalStorage, scope: 
 export function claimAffiliateWithdrawIdentity(storage: WithdrawalStorage, locks: WithdrawalLocks, cryptoApi: WithdrawalCrypto, scope: string, payload: WithdrawalPayload, isCurrent?: () => boolean): Promise<AffiliatePendingWithdraw>
 export function completeAffiliateWithdrawIdentity(storage: WithdrawalStorage, locks: WithdrawalLocks, scope: string, requestId: string): Promise<boolean>
 export function affiliateWithdrawReceiptMatches(receipt: unknown, requestId: string): boolean
+export function affiliateWithdrawAbandonReceiptMatches(receipt: unknown, requestId: string): boolean

@@ -80,6 +80,17 @@
         <span>{{ t('personalCenter.affiliate.withdrawPendingHint') }}</span>
         <button type="button" :disabled="submittingWithdraw" class="rounded-lg border theme-btn-secondary px-3 py-1.5"
           @click="handleCheckWithdrawReceipt">{{ t('personalCenter.affiliate.withdrawCheckReceipt') }}</button>
+        <button v-if="dashboard?.withdraw_request_abandon_supported === true && abandonConfirmationId !== pendingWithdrawId"
+          type="button" :disabled="submittingWithdraw" class="rounded-lg border theme-btn-secondary px-3 py-1.5"
+          @click="beginWithdrawAbandon">{{ t('personalCenter.affiliate.withdrawAbandonStart') }}</button>
+        <div v-if="dashboard?.withdraw_request_abandon_supported === true && abandonConfirmationId === pendingWithdrawId"
+          class="w-full rounded-lg border theme-surface-soft p-3">
+          <p class="mb-2">{{ t('personalCenter.affiliate.withdrawAbandonConfirmHint') }}</p>
+          <button type="button" :disabled="submittingWithdraw" class="rounded-lg border theme-btn-secondary px-3 py-1.5"
+            @click="handleAbandonWithdraw">{{ t('personalCenter.affiliate.withdrawAbandonConfirm') }}</button>
+          <button type="button" class="ml-2 rounded-lg border theme-btn-secondary px-3 py-1.5"
+            @click="abandonConfirmationId = ''">{{ t('personalCenter.affiliate.withdrawAbandonBack') }}</button>
+        </div>
       </div>
       <form class="mt-5 grid grid-cols-1 gap-4 md:grid-cols-4" @submit.prevent="handleApplyWithdraw">
         <div>
@@ -273,7 +284,7 @@ import {
 import { useAppStore } from '../../stores/app'
 import { useUserAuthStore } from '../../stores/userAuth'
 import { pageAlertClass, type PageAlert } from '../../utils/alerts'
-import { validAffiliateWithdrawScope, canonicalAffiliateWithdrawAmount, readAffiliateWithdrawPending, claimAffiliateWithdrawIdentity, completeAffiliateWithdrawIdentity, affiliateWithdrawReceiptMatches } from '../../utils/affiliateWithdrawIdentity.mjs'
+import { validAffiliateWithdrawScope, canonicalAffiliateWithdrawAmount, readAffiliateWithdrawPending, claimAffiliateWithdrawIdentity, completeAffiliateWithdrawIdentity, affiliateWithdrawReceiptMatches, affiliateWithdrawAbandonReceiptMatches } from '../../utils/affiliateWithdrawIdentity.mjs'
 
 
 const { t } = useI18n()
@@ -284,6 +295,7 @@ const loading = ref(true)
 const opening = ref(false)
 const submittingWithdraw = ref(false)
 const pendingWithdrawId = ref('')
+const abandonConfirmationId = ref('')
 const withdrawIdentityUnavailable = ref(false)
 let withdrawActionOwner: symbol | null = null
 const withdrawScope = computed(() => dashboard.value?.withdraw_request_id_supported === true
@@ -293,9 +305,10 @@ const syncPendingWithdraw = () => {
   pendingWithdrawId.value = ''
   withdrawIdentityUnavailable.value = false
   const scope = withdrawScope.value
-  if (!scope) return
+  if (!scope) { abandonConfirmationId.value = ''; return }
   try { pendingWithdrawId.value = readAffiliateWithdrawPending(localStorage, scope)?.requestId || '' }
   catch { withdrawIdentityUnavailable.value = true }
+  if (abandonConfirmationId.value !== pendingWithdrawId.value || dashboard.value?.withdraw_request_abandon_supported !== true) abandonConfirmationId.value = ''
 }
 
 const commissionsLoading = ref(false)
@@ -349,6 +362,7 @@ const invalidateAffiliateView = () => {
   withdrawActionOwner = null
   submittingWithdraw.value = false
   pendingWithdrawId.value = ''
+  abandonConfirmationId.value = ''
   withdrawIdentityUnavailable.value = false
   dashboardOwner = commissionOwner = withdrawOwner = initializeOwner = null
   dashboard.value = null
@@ -602,14 +616,55 @@ const handleCheckWithdrawReceipt = async () => {
     const intent = readAffiliateWithdrawPending(localStorage, scope)
     if (!intent) { if (stillCurrent()) syncPendingWithdraw(); return }
     const response = await affiliateAPI.withdrawReceipt(intent.requestId)
-    if (!affiliateWithdrawReceiptMatches(response.data?.data?.withdraw_request_receipt, intent.requestId)) {
+    const receipt = response.data?.data?.withdraw_request_receipt
+    const abandoned = affiliateWithdrawAbandonReceiptMatches(receipt, intent.requestId)
+    if (!abandoned && !affiliateWithdrawReceiptMatches(receipt, intent.requestId)) {
       if (stillCurrent()) panelAlert.value = { level: 'warning', message: t('personalCenter.affiliate.withdrawReceiptUnknown') }
       return
     }
     await completeAffiliateWithdrawIdentity(localStorage, navigator.locks, scope, intent.requestId)
     if (!stillCurrent()) return
     syncPendingWithdraw()
-    panelAlert.value = { level: 'success', message: t('personalCenter.affiliate.withdrawReceiptConfirmed') }
+    if (pendingWithdrawId.value && pendingWithdrawId.value !== intent.requestId) return
+    panelAlert.value = { level: 'success', message: t(abandoned ? 'personalCenter.affiliate.withdrawAbandonDone' : 'personalCenter.affiliate.withdrawReceiptConfirmed') }
+    await Promise.all([loadDashboard(), loadWithdraws(1)])
+  } catch {
+    if (stillCurrent()) panelAlert.value = { level: 'warning', message: t('personalCenter.affiliate.withdrawReceiptUnknown') }
+  } finally {
+    if (withdrawActionOwner === owner) { withdrawActionOwner = null; submittingWithdraw.value = false }
+  }
+}
+
+const beginWithdrawAbandon = () => {
+  if (!captureAffiliateView()() || submittingWithdraw.value || !withdrawScope.value || dashboard.value?.withdraw_request_abandon_supported !== true) return
+  syncPendingWithdraw()
+  abandonConfirmationId.value = pendingWithdrawId.value
+}
+
+const handleAbandonWithdraw = async () => {
+  const current = captureAffiliateView(), scope = withdrawScope.value
+  const confirmed = abandonConfirmationId.value
+  if (!current() || !scope || !confirmed || submittingWithdraw.value || dashboard.value?.withdraw_request_abandon_supported !== true) return
+  abandonConfirmationId.value = ''
+  const owner = Symbol()
+  withdrawActionOwner = owner
+  submittingWithdraw.value = true
+  const stillCurrent = () => current() && withdrawScope.value === scope && withdrawActionOwner === owner
+  try {
+    const intent = readAffiliateWithdrawPending(localStorage, scope)
+    if (!intent || intent.requestId !== confirmed || !stillCurrent()) { if (stillCurrent()) syncPendingWithdraw(); return }
+    const response = await affiliateAPI.abandonWithdraw(intent.requestId)
+    const receipt = response.data?.data?.withdraw_request_receipt
+    const abandoned = affiliateWithdrawAbandonReceiptMatches(receipt, intent.requestId)
+    if (!abandoned && !affiliateWithdrawReceiptMatches(receipt, intent.requestId)) {
+      if (stillCurrent()) panelAlert.value = { level: 'warning', message: t('personalCenter.affiliate.withdrawReceiptUnknown') }
+      return
+    }
+    await completeAffiliateWithdrawIdentity(localStorage, navigator.locks, scope, intent.requestId)
+    if (!stillCurrent()) return
+    syncPendingWithdraw()
+    if (pendingWithdrawId.value && pendingWithdrawId.value !== intent.requestId) return
+    panelAlert.value = { level: 'success', message: t(abandoned ? 'personalCenter.affiliate.withdrawAbandonDone' : 'personalCenter.affiliate.withdrawAbandonAlreadySubmitted') }
     await Promise.all([loadDashboard(), loadWithdraws(1)])
   } catch {
     if (stillCurrent()) panelAlert.value = { level: 'warning', message: t('personalCenter.affiliate.withdrawReceiptUnknown') }

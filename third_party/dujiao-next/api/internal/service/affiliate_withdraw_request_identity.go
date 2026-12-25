@@ -51,6 +51,7 @@ type AffiliateWithdrawReceipt struct{
     ID uint `json:"id"`
     RequestID string `json:"request_id"`
     Status string `json:"status"`
+    Abandoned bool `json:"abandoned,omitempty"`
 }
 
 // Receipt-only lookup is intentionally read-only. Null is not evidence of
@@ -66,9 +67,11 @@ func(s *AffiliateService)GetAffiliateWithdrawReceipt(userID uint,requestID strin
         if err!=nil{return err}
         if profile==nil{return nil}
         var row models.AffiliateWithdrawRequest
-        found:=tx.Select("id","affiliate_profile_id","status").Where("request_key = ? AND affiliate_profile_id = ?",meta.key,profile.ID).Limit(1).Find(&row)
+        found:=tx.Unscoped().Where("request_key = ? AND affiliate_profile_id = ?",meta.key,profile.ID).Limit(1).Find(&row)
         if found.Error!=nil{return found.Error}
         if found.RowsAffected==0{return nil}
+        if isAffiliateWithdrawAbandonFence(&row){if err:=validateAffiliateWithdrawAbandonFence(tx,row.ID);err!=nil{return err};receipt=affiliateWithdrawAbandonReceipt(meta);return nil}
+        if row.DeletedAt.Valid||row.ID==0||!row.Amount.Decimal.IsPositive(){return nil}
         receipt=&AffiliateWithdrawReceipt{ID:row.ID,RequestID:meta.id,Status:row.Status}
         return nil
     })
