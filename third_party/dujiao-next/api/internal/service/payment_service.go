@@ -131,6 +131,15 @@ type CreateWalletRechargePaymentInput struct {
 	Remark    string
 	ClientIP  string
 	Context   context.Context
+    channelScope *ChannelMutationScope // internal verified channel authority
+}
+
+// CreateChannelWalletRechargePayment fences reservation creation with the
+// same credential/user/binding that authorized the channel request.
+func (s *PaymentService) CreateChannelWalletRechargePayment(input CreateWalletRechargePaymentInput,scope *ChannelMutationScope)(*CreateWalletRechargePaymentResult,error){
+    if scope==nil{return nil,ErrChannelMutationAuthority}
+    input.channelScope=scope
+    return s.CreateWalletRechargePayment(input)
 }
 
 // CreateWalletRechargePaymentResult 创建钱包充值支付结果
@@ -569,6 +578,9 @@ func (s *PaymentService) CreateWalletRechargePayment(input CreateWalletRechargeP
 	var payment *models.Payment
 	var recharge *models.WalletRechargeOrder
 	err = s.paymentRepo.Transaction(func(tx *gorm.DB) error {
+        if input.channelScope!=nil{
+            if err:=guardChannelMutationTx(tx,input.channelScope,input.UserID);err!=nil{return err}
+        }
 		rechargeNo := generateWalletRechargeNo()
 		paymentRepo := s.paymentRepo.WithTx(tx)
 		payment = &models.Payment{
