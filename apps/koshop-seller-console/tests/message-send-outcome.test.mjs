@@ -165,3 +165,29 @@ test('read-only history cannot dispatch text from an old composer',async()=>{
  await view.send('fixture',ok=>view.outcomes.push(ok))
  assert.equal(calls,0);assert.deepEqual(view.outcomes,[false])
 })
+
+test('409 processing response keeps the original physical request ID for reconciliation',async()=>{
+ const ids=[]
+ const view=fixture(async (_url,options)=>{
+  ids.push(JSON.parse(options.body).requestId)
+  if(ids.length===1)return {ok:false,status:409,json:async()=>({ok:false,message:'相同发送请求仍在处理中'})}
+  return {ok:true,status:200,json:async()=>({ok:true,message:{id:9,sender:'seller',type:'text',content:'synthetic'}})}
+ })
+ await view.send('synthetic',ok=>view.outcomes.push(ok))
+ assert.equal(view.error.value,uncertainMessageRequestText('发送'))
+ await view.send('synthetic',ok=>view.outcomes.push(ok))
+ assert.deepEqual(view.outcomes,[false,true])
+ assert.equal(ids[0],ids[1])
+})
+
+test('status-only pending identity blocks new dispatch and retains the original user-facing reason',async()=>{
+ let calls=0
+ const view=fixture(async()=>{calls++;throw Error('must not send')},false,()=>{
+  const e=new Error('系统时间发生回退，上一条发送尚未确认，本次未发送。')
+  e.code='IDEMPOTENCY_STATUS_REQUIRED';throw e
+ })
+ await view.send('synthetic',ok=>view.outcomes.push(ok))
+ assert.equal(calls,0)
+ assert.deepEqual(view.outcomes,[false])
+ assert.match(view.error.value,/系统时间发生回退/)
+})

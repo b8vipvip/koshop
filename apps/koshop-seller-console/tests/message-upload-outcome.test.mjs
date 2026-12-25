@@ -169,3 +169,29 @@ test('a previous uncertain media ID is retained when a later attempt fails durin
  await view.upload(file,()=>{})
  assert.deepEqual(ids,[ids[0],ids[0]])
 })
+
+test('409 processing acknowledgement retains the exact upload identity',async()=>{
+ const ids=[],file={name:'buyer-proof.png',size:1234,lastModified:77}
+ const view=fixture(async(_url,options)=>{
+  ids.push(options.body.get('requestId'))
+  if(ids.length===1)return {ok:false,status:409,json:async()=>({ok:false,message:'相同发送请求仍在处理中'})}
+  return {ok:true,status:200,json:async()=>({ok:true,message:{id:20,sender:'seller',type:'image',content:'[图片]',url:'/fixture.png',fileName:file.name,size:file.size}})}
+ })
+ let finished=0
+ await view.upload(file,()=>finished++)
+ assert.match(view.error.value,/结果尚未确认/)
+ await view.upload(file,()=>finished++)
+ assert.equal(finished,2);assert.equal(ids[0],ids[1])
+})
+
+test('clock rollback during media retry blocks physical upload without erasing old key',async()=>{
+ const file={name:'buyer-proof.png',size:1234,lastModified:77}
+ let calls=0,finished=0
+ const view=fixture(async()=>{calls++;throw Error('must not send')})
+ const request={type:'image',name:file.name,size:file.size,lastModified:file.lastModified}
+ const original=getOrCreateIdempotencyKey('chat-a','media',request,view.storage,Date.now()+100000,()=> 'synthetic-upload-old-id')
+ await view.upload(file,()=>finished++)
+ assert.equal(calls,0);assert.equal(finished,1)
+ assert.match(view.error.value,/系统时间发生回退/)
+ assert.equal(JSON.parse([...view.storage.values.values()][0]).requestId,original)
+})

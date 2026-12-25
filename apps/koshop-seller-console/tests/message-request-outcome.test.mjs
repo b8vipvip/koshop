@@ -6,6 +6,7 @@ test('timeouts, upstream 5xx, network failures, and malformed success bodies are
   assert.equal(isUncertainMessageRequest({ timedOut: true, errorName: 'AbortError' }), true)
   assert.equal(isUncertainMessageRequest({ status: 504 }), true)
   assert.equal(isUncertainMessageRequest({ status: 500 }), true)
+  assert.equal(isUncertainMessageRequest({ status: 409 }), true)
   assert.equal(isUncertainMessageRequest({ errorName: 'TypeError' }), true)
   assert.equal(isUncertainMessageRequest({ status: 200, responseParsed: false }), true)
 })
@@ -50,7 +51,7 @@ test('idempotency keys survive uncertain retries, differ by payload, and clear o
   assert.notEqual(afterSuccess, first)
 })
 
-test('idempotency records survive the server ledger retention window and then expire; object key order is canonical', () => {
+test('idempotency records preserve the old identity after the retention window; object key order is canonical', () => {
   const storage = new MemoryStorage()
   let sequence = 0
   const makeId = () => `expired-id-${++sequence}`
@@ -59,8 +60,13 @@ test('idempotency records survive the server ledger retention window and then ex
   assert.equal(same, first)
   const beforeServerExpiry = getOrCreateIdempotencyKey('chat-2', 'card', { a: 1, b: 2 }, storage, 1000 + 29 * 24 * 60 * 60 * 1000, makeId)
   assert.equal(beforeServerExpiry, first)
-  const expired = getOrCreateIdempotencyKey('chat-2', 'card', { a: 1, b: 2 }, storage, 1000 + 30 * 24 * 60 * 60 * 1000 + 1, makeId)
-  assert.notEqual(expired, first)
+  for(const age of [30*24*60*60*1000,30*24*60*60*1000+1]){
+    assert.throws(()=>getOrCreateIdempotencyKey('chat-2','card',{a:1,b:2},storage,1000+age,makeId),e=>e.code==='IDEMPOTENCY_STATUS_REQUIRED')
+    assert.equal(listPendingIdempotencyKeys('chat-2',storage,1000+age)[0]?.requestId,first)
+  }
+  assert.equal(sequence,1)
+  assert.equal(clearIdempotencyKeyByRequestId('chat-2','card',first,storage),true)
+  assert.notEqual(getOrCreateIdempotencyKey('chat-2','card',{a:1,b:2},storage,1000+31*24*60*60*1000,makeId),first)
 })
 
 
@@ -162,7 +168,7 @@ test('legacy pending request IDs migrate into a tab scope without changing the r
 })
 
 
-test('failed localStorage replacement writes fail closed and preserve the old record', async () => {
+test('expired pending send remains durable while failed storage writes for genuinely different content fail closed', async () => {
   const mod = await import('../src/utils/message-request-outcome.mjs?quota-fallback')
   const storage = new MemoryStorage()
   const payload = { content: '存储空间不足' }
@@ -171,9 +177,42 @@ test('failed localStorage replacement writes fail closed and preserve the old re
   storage.setItem = () => { throw new DOMException('quota exceeded', 'QuotaExceededError') }
   const now = 1000 + 31 * 24 * 60 * 60 * 1000
   assert.throws(
-    () => mod.getOrCreateIdempotencyKey('chat-quota', 'text', payload, storage, now, () => 'quota-current'),
-    error => error.code === 'IDEMPOTENCY_STORAGE_UNAVAILABLE'
+    () => mod.getOrCreateIdempotencyKey('chat-quota','text',payload,storage,now,()=> 'quota-current'),
+    error=>error.code==='IDEMPOTENCY_STATUS_REQUIRED'
+  )
+  assert.throws(
+    () => mod.getOrCreateIdempotencyKey('chat-quota','text',{content:'genuinely different'},storage,now,()=> 'quota-current'),
+    error=>error.code==='IDEMPOTENCY_STORAGE_UNAVAILABLE'
   )
   assert.equal(storage.getItem([...storage.values.keys()][0]), oldRecord)
   assert.equal(old, 'quota-old')
+})
+
+test('clock rollback never replaces a pending text/media/card key and still allows exact status reconciliation',()=>{
+  const storage=new MemoryStorage()
+  for(const action of ['text','media','card']){
+    const payload={kind:action,content:'synthetic pending'}
+    const old=getOrCreateIdempotencyKey('clock-rollback',action,payload,storage,2000,()=>`synthetic-${action}-old-request`,'fixture-tab')
+    const snapshot=new Map(storage.values)
+    let allocations=0
+    assert.throws(()=>getOrCreateIdempotencyKey('clock-rollback',action,payload,storage,1000,()=>{allocations++;return 'unsafe-new-id'},'fixture-tab'),e=>e.code==='IDEMPOTENCY_STATUS_REQUIRED')
+    assert.equal(allocations,0)
+    assert.deepEqual(storage.values,snapshot)
+    assert.ok(listPendingIdempotencyKeys('clock-rollback',storage,1000,'fixture-tab').some(r=>r.requestId===old&&r.action===action))
+    // Catching up the clock restores the same pending send, never a new send.
+    assert.equal(getOrCreateIdempotencyKey('clock-rollback',action,payload,storage,3000,()=>{allocations++;return 'unsafe-new-id'},'fixture-tab'),old)
+    assert.equal(clearIdempotencyKeyByRequestId('clock-rollback',action,old,storage,'fixture-tab'),true)
+  }
+})
+
+test('clock rollback retains a legacy pending send across module reload for status only',async()=>{
+  const storage=new MemoryStorage()
+  const payload={content:'synthetic old desktop draft'}
+  const old=getOrCreateIdempotencyKey('clock-legacy','text',payload,storage,2000,()=> 'synthetic-legacy-request','non-browser')
+  const [key]=storage.values.keys(),value=storage.getItem(key)
+  storage.removeItem(key);storage.setItem(key.replace(':non-browser:',':'),value)
+  const next=await import('../src/utils/message-request-outcome.mjs?clock-legacy-reload')
+  assert.throws(()=>next.getOrCreateIdempotencyKey('clock-legacy','text',payload,storage,1000,()=> 'unsafe-new-id','fixture-tab'),e=>e.code==='IDEMPOTENCY_STATUS_REQUIRED')
+  assert.equal(storage.values.size,1)
+  assert.equal(next.listPendingIdempotencyKeys('clock-legacy',storage,1000,'fixture-tab')[0]?.requestId,old)
 })

@@ -374,3 +374,14 @@ test('definite failure from replaced picker cannot overwrite newer picker error'
  assert.equal(view.picker.value,'orders')
  assert.equal(view.sendingCard.value,false)
 })
+
+test('409 processing response preserves exact card send ID and picker until confirmed',async()=>{
+ const ids=[],item={id:'product-1',title:'商品 A',price:'10.00'}
+ const view=fixture(async(_url,options)=>{
+  ids.push(JSON.parse(options.body).requestId)
+  if(ids.length===1)return {ok:false,status:409,json:async()=>({ok:false,message:'相同发送请求仍在处理中'})}
+  return {ok:true,status:200,json:async()=>({ok:true,message:{id:30,sender:'seller',type:'product_card',content:'[商品] A',card:{koshopType:'product_card',productId:'product-1'}}})}
+ })
+ await view.sendCard(item);assert.equal(view.picker.value,'products');assert.match(view.error.value,/结果尚未确认/)
+ await view.sendCard(item);assert.equal(view.picker.value,'');assert.equal(ids[0],ids[1])
+})
