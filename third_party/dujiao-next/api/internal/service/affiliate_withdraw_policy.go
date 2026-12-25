@@ -5,10 +5,10 @@ import (
 	"gorm.io/gorm"
 )
 
-// getAffiliateSettingForReservation binds policy to the same transaction as
-// a new commission reservation. A policy update and a withdrawal have one
-// serialization order; a stale pre-transaction snapshot cannot authorize it.
-func (s *SettingService) getAffiliateSettingForReservation(tx *gorm.DB) (AffiliateSetting, error) {
+// getAffiliateSettingForMutation binds policy to the same transaction as
+// a new affiliate mutation. Acquire it only after the actor/profile lock so
+// the configuration update and financial operation have a serialization order.
+func (s *SettingService) getAffiliateSettingForMutation(tx *gorm.DB) (AffiliateSetting, error) {
 	fallback := AffiliateDefaultSetting()
 	if s == nil {
 		return fallback, nil
