@@ -41,8 +41,10 @@ func lookupAffiliateWithdrawReplay(tx *gorm.DB,meta *affiliateWithdrawIdentity,p
 
 // Scope from the authenticated dashboard is an opaque local persistence
 // namespace, not a credential. The server still authorizes every request.
-func affiliateWithdrawScope(userID,profileID uint)string{
-    sum:=sha256.Sum256([]byte(fmt.Sprintf("affiliate-withdraw-scope:%d:%d",userID,profileID)))
+func affiliateWithdrawScope(userID uint)string{
+    // Match the server request-key actor namespace even if an affiliate
+    // profile is replaced. Never hide the same user's unresolved intent.
+    sum:=sha256.Sum256([]byte(fmt.Sprintf("affiliate-withdraw-scope-v2:%d",userID)))
     return hex.EncodeToString(sum[:])
 }
 type AffiliateWithdrawReceipt struct{
