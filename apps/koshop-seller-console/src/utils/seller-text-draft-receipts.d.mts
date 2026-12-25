@@ -3,6 +3,9 @@ export function createSellerTextDraftReceipts():{
   revision(id:string|number):number
   edit(id:string|number):void
   loaded():void
+  beginComposition(id:string|number,scope:string,generation:number,token:symbol):void
+  endComposition(token:symbol):void
+  isComposing(id:string|number,scope:string,generation:number):boolean
   markPersisted(id:string|number,revision:number):void
   needsPersistence(id:string|number):boolean
   notConfirmed(id:string|number,revision:number):boolean
