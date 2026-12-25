@@ -201,11 +201,10 @@ func (r *GormAffiliateRepository) HasRecentClick(profileID uint, visitorKey, lan
 	if path := strings.TrimSpace(landingPath); path != "" {
 		query = query.Where("landing_path = ?", path)
 	}
-	var total int64
-	if err := query.Count(&total).Error; err != nil {
-		return false, err
-	}
-	return total > 0, nil
+    var match struct{ID uint}
+    result:=query.Select("id").Limit(1).Find(&match)
+    if result.Error!=nil{return false,result.Error}
+    return result.RowsAffected>0,nil
 }
 
 // GetLatestActiveProfileByVisitorKey 查询访客最近一次有效点击对应的推广用户
