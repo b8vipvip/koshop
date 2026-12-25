@@ -126,6 +126,16 @@ function koshopPublicIdempotencyStatus(PDO $db, $chatId, $kind, $requestId, $ses
     // Never acknowledge another request, even when its payload is identical.
     if (!is_string($record['match_request_id']??null)||!hash_equals($record['match_request_id'],$requestId))
         throw new KoshopPublicIdempotencyException(409,'请求 ID 与已保存的发送记录不完全匹配');
+    // A compacted receipt is an immutable no-resend fence, never a new
+    // attempt and never a fabricated committed message.
+    if (($record['response_json']??null)==='{"koshopLedgerArchived":1}') {
+        $result=array('status'=>'archived');
+        if(koshopPublicLedgerOwnsMessage($record,$chatId)) {
+            $id=koshopPublicLedgerMessageId($record['message_id']??null);
+            if($id!==null)$result['messageId']=$id;
+        }
+        return $result;
+    }
     if (!is_string($record['response_json']) || $record['response_json'] === '') {
         return array('status' => 'processing');
     }
@@ -211,6 +221,8 @@ function koshopPublicReplayCommittedCard(PDO $db,$chatId,$requestId,$intent,call
         $authorize($db);
         if (!is_string($existing['request_id']??null)||!hash_equals($existing['request_id'],$requestId))
             throw new KoshopPublicIdempotencyException(409,'请求 ID 与已保存的发送记录不完全匹配');
+        if (($existing['response_json']??null)==='{"koshopLedgerArchived":1}')
+            throw new KoshopPublicIdempotencyException(409,'旧发送回执已归档，请核实历史消息；本次未重发。');
         if (!is_string($existing['response_json'])||$existing['response_json']==='') {
             throw new KoshopPublicIdempotencyException(409,'相同发送请求仍在处理中，请稍后查询发送结果。');
         }
@@ -344,6 +356,8 @@ function koshopPublicIdempotencyExecuteInTransaction(PDO $db, $chatId, $kind, $r
         $matchCardIntent=$kind==='card'&&is_array($cardIntent);
         if (!$samePayload&&!$matchCardIntent) throw new KoshopPublicIdempotencyException(409, '该请求 ID 已用于不同内容，请重新发送当前内容。');
         if (!$inserted) {
+            if (($existing['response_json']??null)==='{"koshopLedgerArchived":1}')
+                throw new KoshopPublicIdempotencyException(409,'旧发送回执已归档，请核实历史消息；本次未重发。');
             if (!is_string($existing['response_json']) || $existing['response_json'] === '') {
                 throw new KoshopPublicIdempotencyException(409, '相同发送请求仍在处理中，请稍后查询发送结果。');
             }

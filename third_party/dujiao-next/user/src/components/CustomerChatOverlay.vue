@@ -631,6 +631,7 @@ async function reconcilePendingRequest(kind: 'text' | 'card' | 'media', pending:
       return isCurrent()
     }
     if (result.status === 'processing') status.value = '正在确认上一条消息是否已发送…'
+    else if(result.status==='archived')status.value='旧发送回执已归档，请核实历史消息；未自动重发。'
   } catch {
     // A timeout or unavailable status endpoint is not evidence that the send failed.
   }

@@ -1351,3 +1351,15 @@ test('buyer background status reconciliation rotates bounded batches with active
  assert.equal(new Set(f.calls.map(x=>x.requestId)).size,45)
  assert.deepEqual(f.cleared,[])
 })
+
+test('archived receipt is read-only evidence, never clears a buyer pending ID or fabricates a message',async()=>{
+ const row={kind:'text',key:'fixture-archived',requestId:'synthetic-archived-request'}
+ const f=fixture({pendingRows:[row],reply:call=>call.action==='send-status'?{ok:true,status:'archived',messageId:'7'}:{ok:false,message:'unexpected physical send'}})
+ f.draft.value='synthetic draft'
+ await f.reconcilePendingRequests()
+ assert.deepEqual(f.calls.map(x=>[x.action,x.requestId]),[['send-status',row.requestId]])
+ assert.equal(f.draft.value,'synthetic draft')
+ assert.deepEqual(f.cleared,[])
+ assert.deepEqual(f.messages.value,[])
+ assert.match(f.status.value,/已归档.*未自动重发/)
+})

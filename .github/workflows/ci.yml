@@ -105,6 +105,8 @@ jobs:
           php -l apps/koshop-seller-console/tests/public-buyer-product-card-policy.php
           php -l third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/public-request-guard.php
           php -l third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/public-idempotency.php
+          php -l third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/ledger-receipt-compaction.php
+          php -l third_party/live-helper-chat/lhc_web/modules/lhcron/koshop_ledger_compact.php
           php -l apps/koshop-seller-console/tests/public-chat-idempotency.php
           php -l apps/koshop-seller-console/tests/public-buyer-unread-cache-invalidation.php
           php -l apps/koshop-seller-console/tests/public-chat-idempotency-routes.php

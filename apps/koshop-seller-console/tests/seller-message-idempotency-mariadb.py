@@ -118,3 +118,6 @@ if __name__ == "__main__":
 
     assert result(spawn(".", "retention", "R", 0)) == {"retained": True, "seller": 1, "buyer": 1}
     print("MariaDB aged seller/buyer identity: unrelated sends retain both committed receipts, no duplicate physical messages")
+
+    assert result(spawn(".", "compact-retention", "C", 0)) == {"archived": True, "seller": 1, "buyer": 1, "blocked": 4}
+    print("MariaDB bounded chat receipt compaction: dry run unchanged, two fences retained, replay blocked, four unsafe rows preserved")

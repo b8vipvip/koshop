@@ -770,6 +770,10 @@ async function reconcilePendingSends(chatId: string | number, attempts = 1) {
           break
         }
         if (!isCurrent()) return
+        if(response.ok&&data?.ok===true&&data.status==='archived'){
+          error.value='旧发送回执已归档，请核实历史消息；未自动重发。'
+          break
+        }
         if (attempt + 1 < attempts) {
           await new Promise(resolve => window.setTimeout(resolve, 250 * (attempt + 1)))
         }
