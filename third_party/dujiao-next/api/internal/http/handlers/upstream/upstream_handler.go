@@ -448,7 +448,7 @@ func (h *Handler) CreateOrder(c *gin.Context) {
         // payment result is not authority to cancel it or release stock in a
         // second transaction. Re-read current state; normal expiry/recovery
         // handles a genuinely unpaid order.
-        persisted,statusErr:=h.OrderService.GetOrderByUser(order.ID,userID)
+        persisted,statusErr:=h.OrderRepo.GetByIDAndUser(order.ID,userID)
         current,receiptErr:=h.ApiCredentialRepo.RecordUseIfCurrent(credential,time.Now())
         if receiptErr!=nil{errorResponse(c,http.StatusInternalServerError,"internal_error","credential authority unavailable");return}
         if !current{errorResponse(c,http.StatusForbidden,"invalid_api_key","credential retired");return}
@@ -485,16 +485,42 @@ func (h *Handler) CreateOrder(c *gin.Context) {
 
 // respondExistingDownstreamOrder never falls through after an uncertain
 // lookup, ambiguous historical ref, nonmatching order or requested payload.
-// It returns the existing receipt only; a retry does not initiate payment.
+// A matching unexpired pending receipt can resume the wallet-only operation
+// on its existing root. The payment service locks that root and validates
+// the exact current credential/reference before any debit. No new order,
+// stock reservation or online provider attempt is created.
 func (h *Handler) respondExistingDownstreamOrder(c *gin.Context,credential *models.ApiCredential,req createOrderRequest)bool{
     ref,err:=h.downstreamRefRepo.GetByCredentialAndDownstreamNo(credential.ID,req.DownstreamOrderNo)
     if err!=nil{errorResponse(c,http.StatusInternalServerError,"internal_error","downstream order lookup failed");return true}
     if ref==nil{return false}
-    order,err:=h.OrderService.GetOrderByUser(ref.OrderID,credential.UserID)
+    // Use the raw owner-scoped repository snapshot. The ordinary order
+    // detail service lazily cancels expired orders and copies child items
+    // onto the root; neither mutation nor duplicated items belong here.
+    order,err:=h.OrderRepo.GetByIDAndUser(ref.OrderID,credential.UserID)
     if err!=nil||order==nil||!matchesExistingDownstreamRequest(order,ref,req){errorResponse(c,http.StatusConflict,"order_conflict","existing downstream order requires reconciliation");return true}
     current,err:=h.ApiCredentialRepo.RecordUseIfCurrent(credential,time.Now())
     if err!=nil{errorResponse(c,http.StatusInternalServerError,"internal_error","credential authority unavailable");return true}
     if !current{errorResponse(c,http.StatusForbidden,"invalid_api_key","credential retired");return true}
+    if order.Status==constants.OrderStatusPendingPayment && (order.ExpiresAt==nil||order.ExpiresAt.After(time.Now())) && h.PaymentService!=nil{
+        // The original create may have committed the reference but crashed
+        // before payment. Reuse the persisted immutable request scope, not
+        // a newly supplied trace ID. Concurrent replays serialize on order.
+        scope:=&service.DownstreamOrderScope{Credential:credential,OrderNo:req.DownstreamOrderNo,TraceID:ref.TraceID,CallbackURL:ref.CallbackURL}
+        _,payErr:=h.PaymentService.CreatePayment(service.CreatePaymentInput{OrderID:order.ID,UseBalance:true,ClientIP:c.ClientIP(),Context:c.Request.Context(),DownstreamScope:scope})
+        if errors.Is(payErr,service.ErrDownstreamOrderAuthority){errorResponse(c,http.StatusForbidden,"invalid_api_key","credential retired");return true}
+        // No cancellation, retry loop, or new provider call on uncertainty.
+        // Re-read the durable current result, including a concurrent winner.
+        fresh,readErr:=h.OrderRepo.GetByIDAndUser(order.ID,credential.UserID)
+        latest,refErr:=h.downstreamRefRepo.GetByCredentialAndDownstreamNo(credential.ID,req.DownstreamOrderNo)
+        current,err=h.ApiCredentialRepo.RecordUseIfCurrent(credential,time.Now())
+        if err!=nil{errorResponse(c,http.StatusInternalServerError,"internal_error","credential authority unavailable");return true}
+        if !current{errorResponse(c,http.StatusForbidden,"invalid_api_key","credential retired");return true}
+        if readErr!=nil||refErr!=nil||fresh==nil||latest==nil||latest.ID!=ref.ID||!matchesExistingDownstreamRequest(fresh,latest,req){
+            errorResponse(c,http.StatusConflict,"payment_unconfirmed","existing order requires reconciliation")
+            return true
+        }
+        order=fresh
+    }
     successResponse(c,gin.H{"ok":true,"order_id":order.ID,"order_no":order.OrderNo,"status":order.Status,"amount":order.TotalAmount.StringFixed(2),"currency":order.Currency})
     return true
 }
