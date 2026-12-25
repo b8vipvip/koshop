@@ -66,8 +66,17 @@ type UpdateGiftCardInput struct {
 
 // GiftCardRedeemInput 礼品卡兑换输入
 type GiftCardRedeemInput struct {
-	UserID uint
-	Code   string
+    UserID uint
+    Code string
+    channelScope *ChannelMutationScope
+}
+
+// RedeemChannelGiftCard requires the exact verified credential and user
+// binding; the ordinary authenticated storefront path is unchanged.
+func (s *GiftCardService) RedeemChannelGiftCard(input GiftCardRedeemInput, scope *ChannelMutationScope) (*models.GiftCard, *models.WalletAccount, *models.WalletTransaction, error) {
+    if scope == nil { return nil, nil, nil, ErrChannelMutationAuthority }
+    input.channelScope = scope
+    return s.RedeemGiftCard(input)
 }
 
 // NewGiftCardService 创建礼品卡服务
@@ -359,6 +368,9 @@ func (s *GiftCardService) RedeemGiftCard(input GiftCardRedeemInput) (*models.Gif
 		resultError error
 	)
 	err := s.repo.Transaction(func(tx *gorm.DB) error {
+        if input.channelScope != nil {
+            if err := guardChannelMutationTx(tx, input.channelScope, input.UserID); err != nil { return err }
+        }
 		repo := s.repo.WithTx(tx)
 		card, err := repo.GetByCodeForUpdate(code)
 		if err != nil {
