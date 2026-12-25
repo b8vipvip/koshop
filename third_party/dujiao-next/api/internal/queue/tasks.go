@@ -31,6 +31,7 @@ const (
 	TaskProcurementSyncAccepted = constants.TaskProcurementSyncAccepted
 	// TaskDownstreamCallback 下游回调通知任务
 	TaskDownstreamCallback = constants.TaskDownstreamCallback
+    TaskDownstreamCallbackRecovery = constants.TaskDownstreamCallbackRecovery
 	// TaskReconciliationRun 对账执行任务
 	TaskReconciliationRun = constants.TaskReconciliationRun
 	// TaskBotNotify Bot 交付通知任务
@@ -188,6 +189,7 @@ func NewReconciliationRunTask(payload ReconciliationRunPayload) (*asynq.Task, er
 // DownstreamCallbackPayload 下游回调通知任务载荷
 type DownstreamCallbackPayload struct {
 	DownstreamOrderRefID uint `json:"downstream_order_ref_id"`
+    Revision uint64 `json:"revision,omitempty"`
 }
 
 // NewDownstreamCallbackTask 创建下游回调通知任务
@@ -197,6 +199,10 @@ func NewDownstreamCallbackTask(payload DownstreamCallbackPayload) (*asynq.Task, 
 		return nil, err
 	}
 	return asynq.NewTask(TaskDownstreamCallback, body), nil
+}
+
+func NewDownstreamCallbackRecoveryTask()*asynq.Task{
+    return asynq.NewTask(TaskDownstreamCallbackRecovery,nil)
 }
 
 // BotNotifyPayload Bot 交付通知任务载荷
