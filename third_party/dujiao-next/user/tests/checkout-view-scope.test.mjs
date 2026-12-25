@@ -27,7 +27,7 @@ function fixture(overrides={}){
   const args={cartItems,isBuyNowMode,userAuthStore:auth,checkoutMode,guestEmail,guestPassword,preview,previewError,previewRequestId,previewLoading,syncingStock,couponRefreshing,normalizedCouponCode,manualFormFingerprint,
     orderPaymentChannels,orderPaymentChannelsRequestId,submitting,submitAttempted,error,selectedChannelId,useBalance,expectedOnlinePayCents,expectedWalletPaidCents,
     isGuestCheckout:computed(()=>!auth.isAuthenticated&&checkoutMode.value==='guest'),guestEmailValid:ref(true),itemStockExceeded:()=>false,itemMinNotMet:()=>false,
-    normalizeSkuId:value=>value,buildManualFormDataPayload:()=>({}),getAffiliateCode:()=>'',getAffiliateVisitorKey:()=>'',userOrderAPI,guestOrderAPI,
+    normalizeSkuId:value=>value,buildManualFormDataPayload:()=>({}),getAffiliateAttributionSnapshot:overrides.affiliateSnapshot||(()=>({code:'',visitorKey:''})),userOrderAPI,guestOrderAPI,
     debouncedLoadOrderPaymentChannels:noop,debouncedLoadPreview:noop,loadOrderPaymentChannels:async()=>true,
     cartStore:{clear:()=>{calls.clear++;cartItems.value=[]}},buyNowStore:{clear:()=>{calls.clear++;cartItems.value=[]}},router:{push:path=>calls.routes.push(path)},
     canSubmit:computed(()=>!submitting.value),canSubmitInputs:ref(true),submitBlockedReason:ref(''),requiresOnlineChannel:ref(true),
@@ -65,7 +65,7 @@ test('account change while submit refreshes preview must not dispatch creation f
   assert.deepEqual(f.calls.routes,[])
 })
 
-test('late successful order receipt cannot clear a changed cart or navigate its current view',async()=>{
+test('late successful order receipt cannot clear a changed cart or navigate its current view',{timeout:5000},async()=>{
   const create=deferred(),started=deferred()
   let creates=0
   const f=fixture({userOrder:{createAndPay:()=>{creates++;started.resolve();return create.promise}}})
@@ -113,7 +113,7 @@ test('channel terms change while refreshing quote requires review even if channe
   assert.equal(f.error.value,'checkout.errors.quoteChanged')
 })
 
-test('guest proof changed after create does not save replacement proof, clear cart or navigate old receipt',async()=>{
+test('guest proof changed after create does not save replacement proof, clear cart or navigate old receipt',{timeout:5000},async()=>{
   const pendingReceipt=deferred(),started=deferred()
   let captured
   const f=fixture({guestOrder:{createAndPay:payload=>{captured=payload;started.resolve();return pendingReceipt.promise}}})
@@ -130,4 +130,21 @@ test('guest proof changed after create does not save replacement proof, clear ca
   assert.equal(f.calls.clear,0)
   assert.deepEqual(f.calls.routes,[])
   assert.equal(f.localStorage.getItem('guest_order_auth'),null)
+})
+
+
+test('checkout preview and create carry each coherent referral snapshot as a pair',async()=>{
+  const previews=[]
+  const f=fixture({
+    affiliateSnapshot:()=>({code:'FIXTURE',visitorKey:'fixture-visitor'}),
+    userOrder:{preview:async payload=>{previews.push(payload);return response(quote())}},
+  })
+  await f.loadPreview()
+  await f.handleSubmit()
+  assert.ok(previews.length>=2)
+  for(const payload of [...previews,...f.calls.create]){
+    assert.equal(payload.affiliate_code,'FIXTURE')
+    assert.equal(payload.affiliate_visitor_key,'fixture-visitor')
+  }
+  assert.equal(f.calls.create.length,1)
 })
