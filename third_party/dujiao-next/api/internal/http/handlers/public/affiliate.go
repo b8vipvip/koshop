@@ -5,7 +5,6 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
-	"github.com/shopspring/decimal"
 
 	"github.com/dujiao-next/internal/dto"
 	"github.com/dujiao-next/internal/http/handlers/shared"
@@ -166,11 +165,13 @@ func (h *Handler) ApplyAffiliateWithdraw(c *gin.Context) {
 		shared.RespondBindError(c, err)
 		return
 	}
-	amount, err := decimal.NewFromString(strings.TrimSpace(req.Amount))
+	amount, err := service.ParseAffiliateWithdrawalAmount(req.Amount)
 	if err != nil {
 		shared.RespondError(c, response.CodeBadRequest, "error.bad_request", nil)
 		return
 	}
+
+    if err:=service.ValidateAffiliateWithdrawalPayoutFields(req.Channel,req.Account);err!=nil{shared.RespondError(c,response.CodeBadRequest,"error.bad_request",nil);return}
 
 	row, err := h.AffiliateService.ApplyWithdraw(uid, service.AffiliateWithdrawApplyInput{
 		Amount:  amount,
