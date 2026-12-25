@@ -24,9 +24,13 @@ func (h *Handler) ResetUser2FA(c *gin.Context) {
 		shared.RespondError(c, response.CodeBadRequest, "error.user_id_invalid", nil)
 		return
 	}
-	target, err := h.UserTOTPService.AdminResetUser2FA(operatorID, userID)
+    version,ok:=shared.GetAuthTokenVersion(c,"admin_token_version")
+    if !ok{return}
+	target, err := h.UserTOTPService.AdminResetUser2FA(operatorID,version,userID)
 	if err != nil {
 		switch {
+        case errors.Is(err,service.ErrInvalidCredentials):
+            shared.RespondError(c,response.CodeUnauthorized,"error.token_revoked",nil)
 		case errors.Is(err, service.ErrNotFound):
 			shared.RespondError(c, response.CodeNotFound, "error.user_not_found", nil)
 		case errors.Is(err, service.ErrTOTPNotEnabled):
