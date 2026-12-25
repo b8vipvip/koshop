@@ -2,6 +2,7 @@ package repository
 
 import (
 	"errors"
+    "time"
 
 	"github.com/dujiao-next/internal/constants"
 	"github.com/dujiao-next/internal/models"
@@ -17,6 +18,10 @@ type DownstreamOrderRefRepository interface {
 	Create(ref *models.DownstreamOrderRef) error
 	Update(ref *models.DownstreamOrderRef) error
 	ListPendingCallbacks(limit int) ([]models.DownstreamOrderRef, error)
+    StageCallbackEvent(id uint,eventKey string,at time.Time)(*models.DownstreamOrderRef,error)
+    ClaimCallback(id uint,revision uint64,token string,at,until time.Time)(*models.DownstreamOrderRef,error)
+    FinishCallback(id uint,revision uint64,token string,at time.Time,success bool,retryAt *time.Time)(CallbackFinishResult,error)
+    ListDueCallbacks(at time.Time,limit int)([]models.DownstreamOrderRef,error)
 	ListByCredentialID(credentialID uint, filter DownstreamOrderRefListFilter) ([]models.DownstreamOrderRef, int64, error)
 }
 
