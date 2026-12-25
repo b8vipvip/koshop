@@ -779,3 +779,14 @@ func (s *UserAuthService) persistTelegramIdentity(before models.UserOAuthIdentit
 	if !ok { return ErrUserOAuthIdentityExists }
 	return nil
 }
+
+// ValidateTelegramChannelOwner is the final receipt boundary for sensitive
+// reads. It does not authorize a later write: financial mutations require
+// their own transactional ownership fence.
+func (s *UserAuthService) ValidateTelegramChannelOwner(user *models.User,identity *models.UserOAuthIdentity)error{
+    if s.userOAuthIdentityRepo==nil||identity==nil||identity.Provider!=constants.UserOAuthProviderTelegram{return ErrUserOAuthIdentityExists}
+    current,err:=s.userOAuthIdentityRepo.IsCurrentOwner(identity,user)
+    if err!=nil{return err}
+    if !current{return ErrUserOAuthIdentityExists}
+    return nil
+}
