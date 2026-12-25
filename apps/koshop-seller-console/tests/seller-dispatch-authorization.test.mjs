@@ -45,7 +45,7 @@ test('revoked seller cannot receive delayed LHC reads; dispatched writes keep th
   f.revoke();f.read()
   const result=await request
   assert.equal(result.status,method==='GET'?401:200)
-  if(method==='GET')assert.equal(result.data.items,undefined)
+  if(method==='GET')assert.equal(result.data?.items,undefined)
  }
 })
 test('logout during quick reply body read or list wait prevents stale mutation or data return',async()=>{
@@ -60,10 +60,13 @@ test('logout during quick reply body read or list wait prevents stale mutation o
  }
  for(const path of [root,root+'/export',root+'/import-preview']){
   const f=fixture(),pending=f.quickRepliesApi(f.req,{},new URL(path))
+  // Wait for the pre-read live-authority check to settle; revoke during
+  // the subsequent local read, not before it begins.
+  await Promise.resolve()
   f.revoke();f.list()
   const result=await pending
   assert.equal(result.status,401)
-  assert.equal(result.data.items,undefined)
+  assert.equal(result.data?.items,undefined)
  }
  const f=fixture();f.req.method='POST'
  const ok=f.quickRepliesApi(f.req,{},new URL(root));f.body()
