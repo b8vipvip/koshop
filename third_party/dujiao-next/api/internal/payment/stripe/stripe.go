@@ -374,8 +374,8 @@ func queryCheckoutSession(ctx context.Context, cfg *Config, sessionID string) (*
 		paidAt := time.Unix(created, 0)
 		result.PaidAt = &paidAt
 	}
-	if result.SessionID == "" {
-		return nil, fmt.Errorf("%w: missing checkout session id", ErrResponseInvalid)
+	if result.SessionID == "" || result.SessionID != strings.TrimSpace(sessionID) {
+		return nil, fmt.Errorf("%w: checkout session identity mismatch", ErrResponseInvalid)
 	}
 	return result, nil
 }
@@ -408,8 +408,8 @@ func queryPaymentIntent(ctx context.Context, cfg *Config, paymentIntentID string
 		paidAt := time.Unix(created, 0)
 		result.PaidAt = &paidAt
 	}
-	if result.PaymentIntentID == "" {
-		return nil, fmt.Errorf("%w: missing payment intent id", ErrResponseInvalid)
+	if result.PaymentIntentID == "" || result.PaymentIntentID != strings.TrimSpace(paymentIntentID) {
+		return nil, fmt.Errorf("%w: payment intent identity mismatch", ErrResponseInvalid)
 	}
 	return result, nil
 }
