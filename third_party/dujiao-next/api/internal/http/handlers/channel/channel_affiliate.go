@@ -13,7 +13,6 @@ import (
 	"github.com/dujiao-next/internal/service"
 
 	"github.com/gin-gonic/gin"
-	"github.com/shopspring/decimal"
 )
 
 type channelAffiliateTrackClickRequest struct {
@@ -296,11 +295,13 @@ func (h *Handler) ApplyAffiliateWithdraw(c *gin.Context) {
 		return
 	}
 
-	amount, err := decimal.NewFromString(strings.TrimSpace(req.Amount))
+	amount, err := service.ParseAffiliateWithdrawalAmount(req.Amount)
 	if err != nil {
 		respondChannelError(c, http.StatusBadRequest, response.CodeBadRequest, "affiliate_withdraw_amount_invalid", "error.bad_request", nil)
 		return
 	}
+
+    if err:=service.ValidateAffiliateWithdrawalPayoutFields(req.Channel,req.Account);err!=nil{respondChannelError(c,http.StatusBadRequest,response.CodeBadRequest,"affiliate_withdraw_channel_invalid","error.bad_request",nil);return}
 
 	credentialValue,_:=c.Get(service.ChannelCredentialContextKey)
     credential,_:=credentialValue.(*service.ChannelCredentialProof)

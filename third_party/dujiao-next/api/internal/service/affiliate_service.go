@@ -713,9 +713,11 @@ func (s *AffiliateService) applyWithdraw(userID uint,input AffiliateWithdrawAppl
 	if userID == 0 || s.repo == nil {
 		return nil, ErrAffiliateNotOpened
 	}
-    amount:=input.Amount.Round(2)
+    amount,err:=boundedAffiliateWithdrawalAmount(input.Amount)
+    if err!=nil{return nil,err}
     channel:=strings.TrimSpace(input.Channel)
     account:=strings.TrimSpace(input.Account)
+    if err:=ValidateAffiliateWithdrawalPayoutFields(channel,account);err!=nil{return nil,err}
     meta,err:=newAffiliateWithdrawIdentity(userID,input.RequestID,amount,channel,account)
     if err!=nil{return nil,err}
     setting,settingErr:=s.settingService.GetAffiliateSetting()

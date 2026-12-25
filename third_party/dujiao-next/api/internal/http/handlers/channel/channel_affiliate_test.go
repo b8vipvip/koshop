@@ -449,6 +449,16 @@ func TestChannelAffiliateApplyWithdraw(t *testing.T) {
 		t.Fatalf("marshal withdraw request failed: %v", err)
 	}
 
+    // This is the same valid authenticated route with an out-of-contract
+    // decimal scale; parsing must reject before provisioning/reservation.
+    invalidRaw,err:=json.Marshal(map[string]any{"channel_user_id":"667788","request_id":"7f16f8a3-0c35-4d05-a3fc-bb39418710f2","amount":"12.0000000000000000000","channel":"alipay","account":"demo@pay.test"})
+    if err!=nil{t.Fatal(err)}
+    invalidResp,err:=http.Post(server.URL+"/api/v1/channel/affiliate/withdraws","application/json",bytes.NewReader(invalidRaw))
+    if err!=nil{t.Fatal(err)}
+    defer invalidResp.Body.Close()
+    if invalidResp.StatusCode!=http.StatusBadRequest{t.Errorf("invalid scale HTTP status=%d",invalidResp.StatusCode)}
+    var invalidCount int64
+    if err:=db.Model(&models.AffiliateWithdrawRequest{}).Count(&invalidCount).Error;err!=nil||invalidCount!=0{t.Fatalf("invalid scale created %d financial rows",invalidCount)}
 	resp, err := http.Post(server.URL+"/api/v1/channel/affiliate/withdraws", "application/json", bytes.NewReader(raw))
 	if err != nil {
 		t.Fatalf("post affiliate withdraw failed: %v", err)

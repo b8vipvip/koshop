@@ -7,6 +7,7 @@ import(
     "net/http"
     "net/http/httptest"
     "testing"
+    "strings"
     "time"
     "github.com/dujiao-next/internal/constants"
     "github.com/dujiao-next/internal/models"
@@ -48,6 +49,20 @@ func TestPublicAffiliateWithdrawExplicitReceipt(t *testing.T){
         if err:=json.Unmarshal(w.Body.Bytes(),&res);err!=nil{t.Fatal(err)}
         return res
     }
+    // Oversized payout fields and excessive decimal scale must be rejected
+    // at the actual HTTP boundary before creating any financial row.
+    for i,bad:=range []map[string]string{
+        {"amount":"1.0000000000000000000","channel":"synthetic","account":"fixture"},
+        {"amount":"1","channel":"synthetic","account":strings.Repeat("x",256)},
+        {"amount":"1","channel":strings.Repeat("x",51),"account":"fixture"},
+    }{
+        bad["request_id"]=fmt.Sprintf("7f16f8a3-0c35-4d05-a3fc-%012x",i+1)
+        body,_:=json.Marshal(bad);req:=httptest.NewRequest(http.MethodPost,"/affiliate/withdraw",bytes.NewReader(body));req.Header.Set("Content-Type","application/json")
+        w:=httptest.NewRecorder();router.ServeHTTP(w,req)
+        var res envelope;if err:=json.Unmarshal(w.Body.Bytes(),&res);err!=nil{t.Fatal(err)}
+        if res.StatusCode==0{t.Errorf("invalid bounded input created withdrawal")}
+    }
+    var invalidRows int64;if err:=db.Model(&models.AffiliateWithdrawRequest{}).Count(&invalidRows).Error;err!=nil||invalidRows!=0{t.Fatalf("invalid input created %d financial rows",invalidRows)}
     first:=call("7.00");if first.StatusCode!=0||first.Data.ID==0||first.Data.RequestID!=id||first.Data.Replay{t.Fatalf("invalid first receipt %#v",first)}
     again:=call("7");if again.StatusCode!=0||again.Data.ID!=first.Data.ID||again.Data.RequestID!=id||!again.Data.Replay{t.Fatalf("invalid retry receipt %#v",again)}
     conflict:=call("8");if conflict.StatusCode==0{t.Fatal("changed payload accepted")}
