@@ -325,6 +325,10 @@ jobs:
         working-directory: third_party/dujiao-next/admin
         run: npm audit --audit-level=high
 
+      - name: Test admin order refund lifecycle scope
+        working-directory: third_party/dujiao-next/admin
+        run: node tests/order-refund-scope.cjs
+
       - name: Build admin console
         working-directory: third_party/dujiao-next/admin
         run: npm run build
@@ -421,6 +425,12 @@ jobs:
         env:
           KOSHOP_TEST_POSTGRES_DSN: postgres://koshop_ci:koshop_ci_synthetic_only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/koshop_ci_ephemeral?sslmode=disable
         run: go test -count=1 -v -run '^TestCIPostgresPaymentCallbackSingleTerminalTransition$' ./internal/service
+
+      - name: Verify shared order-family refund principal against isolated PostgreSQL
+        working-directory: third_party/dujiao-next/api
+        env:
+          KOSHOP_TEST_POSTGRES_DSN: postgres://koshop_ci:koshop_ci_synthetic_only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/koshop_ci_ephemeral?sslmode=disable
+        run: go test -count=1 -v -run '^TestCIPostgresOrderFamilyRefundSharedBudget$' ./internal/service
 
       - name: Run API tests
         working-directory: third_party/dujiao-next/api
