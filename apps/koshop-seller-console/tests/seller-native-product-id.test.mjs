@@ -21,7 +21,7 @@ test('native product card ID is a canonical positive uint64',()=>{
 test('native Go product IDs are exact in seller picker and card lookup',{timeout:15000},async()=>{
  const dir=await mkdtemp(path.join(os.tmpdir(),'koshop-native-product-id-'))
  const sessionId=randomUUID(),sessionFile=path.join(dir,'sessions.json')
- await writeFile(sessionFile,JSON.stringify({[sessionId]:{username:'fixture',dujiaoToken:'synthetic',expiresAt:Math.floor(Date.now()/1000)+604800}}))
+ await writeFile(sessionFile,JSON.stringify({[sessionId]:{username:'fixture',lhcOperatorId:1,dujiaoToken:'synthetic',expiresAt:Math.floor(Date.now()/1000)+604800}}))
  const id='18446744073709551615',adjacent='18446744073709551614'
  const queries=[],sent=[]
  const product=(id,title,active=true)=>'{"id":'+id+',"title":"'+title+'","is_active":'+active+',"price_amount":"5.00","slug":"fixture"}'
