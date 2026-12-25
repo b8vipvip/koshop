@@ -62,6 +62,8 @@ type AffiliateTrackClickInput struct {
 
 // AffiliateDashboard 推广用户中心数据
 type AffiliateDashboard struct {
+    WithdrawRequestIDSupported bool `json:"withdraw_request_id_supported,omitempty"`
+    WithdrawRequestScope string `json:"withdraw_request_scope,omitempty"`
 	Opened              bool         `json:"opened"`
 	AffiliateCode       string       `json:"affiliate_code"`
 	PromotionPath       string       `json:"promotion_path"`
@@ -85,6 +87,7 @@ type AffiliateStats struct {
 
 // AffiliateWithdrawApplyInput 提现申请输入
 type AffiliateWithdrawApplyInput struct {
+    RequestID string
 	Amount  decimal.Decimal
 	Channel string
 	Account string
@@ -638,6 +641,8 @@ func (s *AffiliateService) GetUserDashboard(userID uint) (AffiliateDashboard, er
 		return dashboard, err
 	}
 	dashboard.Opened = true
+    dashboard.WithdrawRequestIDSupported=true
+    dashboard.WithdrawRequestScope=affiliateWithdrawScope(userID,profile.ID)
 	dashboard.AffiliateCode = profile.AffiliateCode
 	dashboard.PromotionPath = "/?aff=" + profile.AffiliateCode
 	dashboard.ClickCount = stats.ClickCount
@@ -706,31 +711,26 @@ func (s *AffiliateService) applyWithdraw(userID uint,input AffiliateWithdrawAppl
 	if userID == 0 || s.repo == nil {
 		return nil, ErrAffiliateNotOpened
 	}
-	setting, err := s.settingService.GetAffiliateSetting()
-	if err != nil {
-		return nil, err
-	}
-	if !setting.Enabled {
-		return nil, ErrAffiliateDisabled
-	}
-
-	amount := input.Amount.Round(2)
-	if amount.LessThanOrEqual(decimal.Zero) {
-		return nil, ErrAffiliateWithdrawAmountInvalid
-	}
-	minAmount := decimal.NewFromFloat(setting.MinWithdrawAmount).Round(2)
-	if amount.LessThan(minAmount) {
-		return nil, ErrAffiliateWithdrawAmountInvalid
-	}
-	channel := strings.TrimSpace(input.Channel)
-	account := strings.TrimSpace(input.Account)
-	if channel == "" || account == "" {
-		return nil, ErrAffiliateWithdrawChannelInvalid
-	}
-	if len(setting.WithdrawChannels) > 0 && !containsWithdrawChannel(setting.WithdrawChannels, channel) {
-		return nil, ErrAffiliateWithdrawChannelInvalid
-	}
+    amount:=input.Amount.Round(2)
+    channel:=strings.TrimSpace(input.Channel)
+    account:=strings.TrimSpace(input.Account)
+    meta,err:=newAffiliateWithdrawIdentity(userID,input.RequestID,amount,channel,account)
+    if err!=nil{return nil,err}
+    setting,settingErr:=s.settingService.GetAffiliateSetting()
+    validate:=func()error{
+        if settingErr!=nil{return settingErr}
+        if !setting.Enabled{return ErrAffiliateDisabled}
+        minAmount:=decimal.NewFromFloat(setting.MinWithdrawAmount).Round(2)
+        if !amount.IsPositive()||amount.LessThan(minAmount){return ErrAffiliateWithdrawAmountInvalid}
+        if channel==""||account==""||(len(setting.WithdrawChannels)>0&&!containsWithdrawChannel(setting.WithdrawChannels,channel)){return ErrAffiliateWithdrawChannelInvalid}
+        return nil
+    }
+    // Preserve the legacy validation contract for callers without an ID.
+    // A keyed exact replay is read-only and can be resolved after a policy
+    // change or a terminal review without reserving new funds.
+    if meta==nil{if err:=validate();err!=nil{return nil,err}}
     var createdID uint
+    var replayed bool
     err=s.repo.Transaction(func(tx *gorm.DB)error{
         if scope!=nil{if err:=guardChannelMutationTx(tx,scope,userID);err!=nil{return err}}
         repoTx:=s.repo.WithTx(tx)
@@ -740,6 +740,12 @@ func (s *AffiliateService) applyWithdraw(userID uint,input AffiliateWithdrawAppl
         err:=tx.Clauses(clause.Locking{Strength:"UPDATE"}).Where("user_id = ?",userID).Take(&profile).Error
         if errors.Is(err,gorm.ErrRecordNotFound){return ErrAffiliateNotOpened}
         if err!=nil{return err}
+        if meta!=nil{
+            replay,err:=lookupAffiliateWithdrawReplay(tx,meta,profile.ID)
+            if err!=nil{return err}
+            if replay!=nil{createdID=replay.ID;replayed=true;return nil}
+            if err:=validate();err!=nil{return err}
+        }
         if strings.TrimSpace(profile.Status)!=constants.AffiliateProfileStatusActive{return ErrAffiliateNotOpened}
         // A request must not promote other accounts' due commissions, or
         // mutate even its own before authentication/transaction succeeds.
@@ -816,9 +822,11 @@ func (s *AffiliateService) applyWithdraw(userID uint,input AffiliateWithdrawAppl
 			CreatedAt:          now,
 			UpdatedAt:          now,
 		}
-		if err := repoTx.CreateWithdraw(req); err != nil {
-			return err
-		}
+        if meta!=nil{req.RequestKey=&meta.key;req.RequestDigest=meta.digest}
+        if err:=repoTx.CreateWithdraw(req);err!=nil{
+            if meta!=nil&&isUniqueViolation(err){return ErrAffiliateWithdrawRequestConflict}
+            return err
+        }
 		if err := repoTx.BatchUpdateCommissions(selectedIDs, map[string]interface{}{
 			"withdraw_request_id": req.ID,
 			"updated_at":          now,
@@ -831,7 +839,11 @@ func (s *AffiliateService) applyWithdraw(userID uint,input AffiliateWithdrawAppl
 	if err != nil {
 		return nil, err
 	}
-	return s.repo.GetWithdrawByID(createdID)
+    row,err:=s.repo.GetWithdrawByID(createdID)
+    if err!=nil{return nil,err}
+    if row==nil{return nil,ErrNotFound}
+    if meta!=nil{row.RequestID=meta.id;row.RequestReplay=replayed}
+    return row,nil
 }
 
 // ReviewWithdraw 管理端审核提现申请

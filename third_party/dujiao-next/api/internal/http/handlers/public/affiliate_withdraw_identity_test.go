@@ -1,0 +1,73 @@
+package public
+
+import(
+    "bytes"
+    "encoding/json"
+    "fmt"
+    "net/http"
+    "net/http/httptest"
+    "testing"
+    "time"
+    "github.com/dujiao-next/internal/constants"
+    "github.com/dujiao-next/internal/models"
+    "github.com/dujiao-next/internal/provider"
+    "github.com/dujiao-next/internal/repository"
+    "github.com/dujiao-next/internal/service"
+    "github.com/gin-gonic/gin"
+    "github.com/glebarez/sqlite"
+    "github.com/shopspring/decimal"
+    "gorm.io/gorm"
+)
+func TestPublicAffiliateWithdrawExplicitReceipt(t *testing.T){
+    db,err:=gorm.Open(sqlite.Open(fmt.Sprintf("file:public_affiliate_%d?mode=memory&cache=shared",time.Now().UnixNano())),&gorm.Config{})
+    if err!=nil{t.Fatal(err)}
+    if err:=db.AutoMigrate(&models.User{},&models.Setting{},&models.Order{},&models.AffiliateProfile{},&models.AffiliateClick{},&models.AffiliateCommission{},&models.AffiliateWithdrawRequest{});err!=nil{t.Fatal(err)}
+    user:=models.User{Email:"public-fixture@example.invalid",PasswordHash:"fixture",Status:constants.UserStatusActive}
+    if err:=db.Create(&user).Error;err!=nil{t.Fatal(err)}
+    profile:=models.AffiliateProfile{UserID:user.ID,AffiliateCode:"fixture-public",Status:constants.AffiliateProfileStatusActive}
+    if err:=db.Create(&profile).Error;err!=nil{t.Fatal(err)}
+    order:=models.Order{UserID:user.ID,OrderNo:"fixture-public-withdraw",Status:constants.OrderStatusPaid,Currency:"CNY",TotalAmount:models.NewMoneyFromDecimal(decimal.NewFromInt(100))}
+    if err:=db.Create(&order).Error;err!=nil{t.Fatal(err)}
+    row:=models.AffiliateCommission{AffiliateProfileID:profile.ID,OrderID:order.ID,CommissionType:constants.AffiliateCommissionTypeOrder,BaseAmount:order.TotalAmount,CommissionAmount:models.NewMoneyFromDecimal(decimal.NewFromInt(20)),Status:constants.AffiliateCommissionStatusAvailable}
+    if err:=db.Create(&row).Error;err!=nil{t.Fatal(err)}
+    settings:=service.NewSettingService(repository.NewSettingRepository(db))
+    if _,err:=settings.UpdateAffiliateSetting(service.AffiliateSetting{Enabled:true,CommissionRate:20});err!=nil{t.Fatal(err)}
+    svc:=service.NewAffiliateService(repository.NewAffiliateRepository(db),repository.NewUserRepository(db),repository.NewOrderRepository(db),nil,settings)
+    handler:=New(&provider.Container{AffiliateService:svc})
+    router:=gin.New()
+    router.POST("/affiliate/withdraw",func(c *gin.Context){c.Set("user_id",user.ID);handler.ApplyAffiliateWithdraw(c)})
+    router.GET("/affiliate/withdraw",func(c *gin.Context){c.Set("user_id",user.ID);handler.ListAffiliateWithdraws(c)})
+    router.GET("/affiliate/dashboard",func(c *gin.Context){c.Set("user_id",user.ID);handler.GetAffiliateDashboard(c)})
+
+    id:="7f16f8a3-0c35-4d05-a3fc-bb39418710b3"
+    type envelope struct{StatusCode int `json:"status_code"`;Data struct{ID uint `json:"id"`;RequestID string `json:"request_id"`;Replay bool `json:"request_replay"`} `json:"data"`}
+    call:=func(amount string)envelope{
+        body,_:=json.Marshal(map[string]string{"amount":amount,"channel":"synthetic","account":"fixture","request_id":id})
+        req:=httptest.NewRequest(http.MethodPost,"/affiliate/withdraw",bytes.NewReader(body));req.Header.Set("Content-Type","application/json")
+        w:=httptest.NewRecorder();router.ServeHTTP(w,req);var res envelope
+        if err:=json.Unmarshal(w.Body.Bytes(),&res);err!=nil{t.Fatal(err)}
+        return res
+    }
+    first:=call("7.00");if first.StatusCode!=0||first.Data.ID==0||first.Data.RequestID!=id||first.Data.Replay{t.Fatalf("invalid first receipt %#v",first)}
+    again:=call("7");if again.StatusCode!=0||again.Data.ID!=first.Data.ID||again.Data.RequestID!=id||!again.Data.Replay{t.Fatalf("invalid retry receipt %#v",again)}
+    conflict:=call("8");if conflict.StatusCode==0{t.Fatal("changed payload accepted")}
+
+    get:=func(url string)(map[string]any,*httptest.ResponseRecorder){
+        w:=httptest.NewRecorder();router.ServeHTTP(w,httptest.NewRequest(http.MethodGet,url,nil));var res map[string]any
+        if err:=json.Unmarshal(w.Body.Bytes(),&res);err!=nil{t.Fatal(err)}
+        return res,w
+    }
+    dashboard,_:=get("/affiliate/dashboard")
+    data,ok:=dashboard["data"].(map[string]any);if !ok{t.Fatalf("dashboard missing data %#v",dashboard)}
+    scope,_:=data["withdraw_request_scope"].(string)
+    if data["withdraw_request_id_supported"]!=true||len(scope)!=64{t.Fatal("receipt capability missing")}
+    result,w:=get("/affiliate/withdraw?request_id="+id)
+    if w.Header().Get("Cache-Control")!="no-store"{t.Fatal("receipt response cacheable")}
+    receipt:=result["data"].(map[string]any)["withdraw_request_receipt"].(map[string]any)
+    if receipt["request_id"]!=id||uint(receipt["id"].(float64))!=first.Data.ID||receipt["account"]!=nil{t.Fatalf("wrong receipt %#v",receipt)}
+    unknown,_:=get("/affiliate/withdraw?request_id=7f16f8a3-0c35-4d05-a3fc-bb39418710ff")
+    if unknown["data"].(map[string]any)["withdraw_request_receipt"]!=nil{t.Fatal("unknown key resolved")}
+    invalid,_:=get("/affiliate/withdraw?request_id="+id+"&request_id="+id)
+    if invalid["status_code"]==float64(0){t.Fatal("duplicate query accepted")}
+    var count int64;if err:=db.Model(&models.AffiliateWithdrawRequest{}).Count(&count).Error;err!=nil||count!=1{t.Fatal("duplicate withdrawal")}
+}

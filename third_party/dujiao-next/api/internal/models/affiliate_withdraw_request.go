@@ -8,6 +8,10 @@ import (
 
 // AffiliateWithdrawRequest 推广返利提现申请
 type AffiliateWithdrawRequest struct {
+    RequestKey *string `gorm:"type:varchar(64);uniqueIndex:idx_affiliate_withdraw_request_key" json:"-"`
+    RequestDigest string `gorm:"type:varchar(64)" json:"-"`
+    RequestID string `gorm:"-" json:"-"`
+    RequestReplay bool `gorm:"-" json:"-"`
 	ID                 uint           `gorm:"primarykey" json:"id"`                                // 主键
 	AffiliateProfileID uint           `gorm:"not null;index" json:"affiliate_profile_id"`          // 推广用户ID
 	Amount             Money          `gorm:"type:decimal(20,2);not null;default:0" json:"amount"` // 申请金额

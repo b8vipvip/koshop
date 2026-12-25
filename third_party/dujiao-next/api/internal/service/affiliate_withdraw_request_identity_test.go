@@ -1,0 +1,102 @@
+package service
+
+import(
+    "errors"
+    "testing"
+    "github.com/dujiao-next/internal/constants"
+    "github.com/dujiao-next/internal/models"
+    "github.com/dujiao-next/internal/repository"
+    "github.com/shopspring/decimal"
+)
+func TestAffiliateWithdrawRequestIdentityExactReplayAndRollback(t *testing.T){
+    for _,failure:=range []bool{false,true}{
+        name:="exact";if failure{name="reservation-rollback"}
+        t.Run(name,func(t *testing.T){
+            svc,db:=setupAffiliateServiceTest(t)
+            if err:=db.AutoMigrate(&models.Order{},&models.AffiliateCommission{},&models.AffiliateWithdrawRequest{});err!=nil{t.Fatal(err)}
+            user:=createAffiliateTestUser(t,db,"withdraw-id@example.invalid")
+            profile:=createAffiliateTestProfile(t,db,user.ID,"fixture-withdraw-id",constants.AffiliateProfileStatusActive)
+            order:=createTestOrder(t,db,user.ID,"fixture-withdraw-id-order",decimal.NewFromInt(100))
+            repo:=repository.NewAffiliateRepository(db)
+            row:=models.AffiliateCommission{AffiliateProfileID:profile.ID,OrderID:order.ID,CommissionType:constants.AffiliateCommissionTypeOrder,BaseAmount:models.NewMoneyFromDecimal(decimal.NewFromInt(100)),CommissionAmount:models.NewMoneyFromDecimal(decimal.NewFromInt(20)),Status:constants.AffiliateCommissionStatusAvailable}
+            if err:=repo.CreateCommission(&row);err!=nil{t.Fatal(err)}
+            input:=AffiliateWithdrawApplyInput{RequestID:"7f16f8a3-0c35-4d05-a3fc-bb39418710b1",Amount:decimal.NewFromInt(7),Channel:"synthetic",Account:"fixture"}
+            if failure{if err:=db.Exec("CREATE TRIGGER fail_withdraw_reserve BEFORE UPDATE OF withdraw_request_id ON affiliate_commissions BEGIN SELECT RAISE(ABORT,'synthetic reserve failure'); END").Error;err!=nil{t.Fatal(err)}}
+            first,err:=svc.ApplyWithdraw(user.ID,input)
+            if failure{
+                if err==nil||first!=nil{t.Fatal("failed reservation returned success")}
+                var count int64
+                if err:=db.Model(&models.AffiliateWithdrawRequest{}).Count(&count).Error;err!=nil||count!=0{t.Fatal("failed reservation created request")}
+                if err:=db.Model(&models.AffiliateCommission{}).Count(&count).Error;err!=nil||count!=1{t.Fatal("failed split not rolled back")}
+                if err:=db.Exec("DROP TRIGGER fail_withdraw_reserve").Error;err!=nil{t.Fatal(err)}
+                first,err=svc.ApplyWithdraw(user.ID,input)
+            }
+            if err!=nil||first==nil||first.RequestReplay||first.RequestID!=input.RequestID{t.Fatalf("initial receipt failed %v",err)}
+            // Exact retry after amount/settings/profile changes returns the
+            // existing record without reserving a second amount.
+            again,err:=svc.ApplyWithdraw(user.ID,input)
+            if err!=nil||again==nil||again.ID!=first.ID||!again.RequestReplay||again.RequestID!=input.RequestID{t.Fatalf("exact replay failed %v",err)}
+            for _,field:=range []string{"amount","channel","account"}{
+                changed:=input
+                switch field{case "amount":changed.Amount=decimal.NewFromInt(8);case "channel":changed.Channel="changed";case "account":changed.Account="changed"}
+                if _,err:=svc.ApplyWithdraw(user.ID,changed);!errors.Is(err,ErrAffiliateWithdrawRequestConflict){t.Errorf("%s conflict not fenced %v",field,err)}
+            }
+            invalid:=input;invalid.RequestID="not-uuid"
+            if _,err:=svc.ApplyWithdraw(user.ID,invalid);!errors.Is(err,ErrAffiliateWithdrawRequestInvalid){t.Fatal("malformed ID accepted")}
+            // Review/status and profile deactivation may occur after a lost
+            // response. A confirmed immutable receipt is still readable.
+            if err:=db.Model(&models.AffiliateWithdrawRequest{}).Where("id=?",first.ID).Update("status",constants.AffiliateWithdrawStatusPaid).Error;err!=nil{t.Fatal(err)}
+            if err:=db.Model(&profile).Update("status",constants.AffiliateProfileStatusDisabled).Error;err!=nil{t.Fatal(err)}
+            if _,err:=svc.settingService.UpdateAffiliateSetting(AffiliateSetting{Enabled:false,CommissionRate:20});err!=nil{t.Fatal(err)}
+            again,err=svc.ApplyWithdraw(user.ID,input)
+            if err!=nil||again==nil||again.ID!=first.ID||again.Status!=constants.AffiliateWithdrawStatusPaid{t.Fatalf("terminal replay failed %v",err)}
+            var count int64;if err:=db.Model(&models.AffiliateWithdrawRequest{}).Count(&count).Error;err!=nil||count!=1{t.Fatal("duplicate withdrawal request")}
+            var commissions []models.AffiliateCommission;if err:=db.Find(&commissions).Error;err!=nil{t.Fatal(err)}
+            reserved:=decimal.Zero
+            for _,r:=range commissions{if r.WithdrawRequestID!=nil&&*r.WithdrawRequestID==first.ID{reserved=reserved.Add(r.CommissionAmount.Decimal)}}
+            if !reserved.Equal(input.Amount){t.Fatal("reservation duplicated")}
+            if err:=db.Delete(first).Error;err!=nil{t.Fatal(err)}
+            if _,err:=svc.ApplyWithdraw(user.ID,input);!errors.Is(err,ErrAffiliateWithdrawRequestConflict){t.Fatal("deleted key resurrected")}
+        })
+    }
+}
+
+func TestAffiliateWithdrawLegacyRequestKeyAndUniqueNullableIndex(t *testing.T){
+    svc,db:=setupAffiliateServiceTest(t)
+    if err:=db.AutoMigrate(&models.Order{},&models.AffiliateCommission{},&models.AffiliateWithdrawRequest{});err!=nil{t.Fatal(err)}
+    user:=createAffiliateTestUser(t,db,"withdraw-legacy@example.invalid")
+    profile:=createAffiliateTestProfile(t,db,user.ID,"fixture-legacy",constants.AffiliateProfileStatusActive)
+    order:=createTestOrder(t,db,user.ID,"fixture-legacy-order",decimal.NewFromInt(100))
+    repo:=repository.NewAffiliateRepository(db)
+    row:=models.AffiliateCommission{AffiliateProfileID:profile.ID,OrderID:order.ID,CommissionType:constants.AffiliateCommissionTypeOrder,BaseAmount:models.NewMoneyFromDecimal(decimal.NewFromInt(100)),CommissionAmount:models.NewMoneyFromDecimal(decimal.NewFromInt(20)),Status:constants.AffiliateCommissionStatusAvailable}
+    if err:=repo.CreateCommission(&row);err!=nil{t.Fatal(err)}
+    input:=AffiliateWithdrawApplyInput{Amount:decimal.NewFromInt(7),Channel:"synthetic",Account:"fixture"}
+    a,err:=svc.ApplyWithdraw(user.ID,input);if err!=nil{t.Fatal(err)}
+    b,err:=svc.ApplyWithdraw(user.ID,input);if err!=nil{t.Fatal(err)}
+    if a.ID==b.ID||a.RequestKey!=nil||b.RequestKey!=nil{t.Fatal("legacy calls must remain distinct with nullable keys")}
+    key:="fixture-unique"
+    item:=models.AffiliateWithdrawRequest{AffiliateProfileID:profile.ID,Amount:models.NewMoneyFromDecimal(decimal.NewFromInt(1)),Channel:"synthetic",Account:"fixture",Status:constants.AffiliateWithdrawStatusPendingReview,RequestKey:&key}
+    if err:=repo.CreateWithdraw(&item);err!=nil{t.Fatal(err)}
+    duplicate:=item;duplicate.ID=0
+    if err:=repo.CreateWithdraw(&duplicate);err==nil{t.Fatal("duplicate non-null key accepted")}
+}
+
+// Emulate the pre-key table shape in an isolated SQLite DB; no production
+// database is touched and legacy rows are never back-filled with guessed IDs.
+func TestAffiliateWithdrawIdentityNullableLegacyMigration(t *testing.T){
+    _,db:=setupAffiliateServiceTest(t)
+    user:=createAffiliateTestUser(t,db,"legacy-migration@example.invalid")
+    profile:=createAffiliateTestProfile(t,db,user.ID,"legacy-migration",constants.AffiliateProfileStatusActive)
+    oldSchema:="CREATE TABLE affiliate_withdraw_requests (id integer primary key, affiliate_profile_id integer not null, amount decimal(20,2) not null default 0, channel varchar(50) not null, account varchar(255) not null, status varchar(32) not null, reject_reason varchar(255), processed_by integer, processed_at datetime, created_at datetime, updated_at datetime, deleted_at datetime)"
+    if err:=db.Exec(oldSchema).Error;err!=nil{t.Fatal(err)}
+    for i:=1;i<=2;i++{if err:=db.Exec("INSERT INTO affiliate_withdraw_requests(id,affiliate_profile_id,amount,channel,account,status) VALUES (?,?,?,?,?,?)",i,profile.ID,7,"synthetic","fixture",constants.AffiliateWithdrawStatusPendingReview).Error;err!=nil{t.Fatal(err)}}
+    if err:=db.AutoMigrate(&models.AffiliateWithdrawRequest{});err!=nil{t.Fatal(err)}
+    if !db.Migrator().HasIndex(&models.AffiliateWithdrawRequest{},"idx_affiliate_withdraw_request_key"){t.Fatal("unique index missing")}
+    var rows []models.AffiliateWithdrawRequest
+    if err:=db.Order("id").Find(&rows).Error;err!=nil||len(rows)!=2{t.Fatalf("legacy rows missing %d %v",len(rows),err)}
+    for i,r:=range rows{if r.ID!=uint(i+1)||r.RequestKey!=nil||r.RequestDigest!=""||r.Amount.StringFixed(2)!="7.00"{t.Fatalf("legacy row changed %#v",r)}}
+    key:="fixture-migration-key";request:=models.AffiliateWithdrawRequest{AffiliateProfileID:profile.ID,Amount:models.NewMoneyFromDecimal(decimal.NewFromInt(1)),Channel:"synthetic",Account:"fixture",Status:constants.AffiliateWithdrawStatusPendingReview,RequestKey:&key}
+    if err:=db.Create(&request).Error;err!=nil{t.Fatal(err)}
+    duplicate:=request;duplicate.ID=0
+    if err:=db.Create(&duplicate).Error;err==nil{t.Fatal("post-migration non-null duplicate accepted")}
+}

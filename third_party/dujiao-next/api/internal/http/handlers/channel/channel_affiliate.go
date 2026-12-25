@@ -26,6 +26,7 @@ type channelAffiliateTrackClickRequest struct {
 }
 
 type channelAffiliateApplyWithdrawRequest struct {
+    RequestID string `json:"request_id,omitempty"`
 	ChannelUserID  string `json:"channel_user_id,omitempty"`
 	TelegramUserID string `json:"telegram_user_id,omitempty"`
 	Amount         string `json:"amount" binding:"required"`
@@ -315,6 +316,7 @@ func (h *Handler) ApplyAffiliateWithdraw(c *gin.Context) {
     scope:=service.NewChannelMutationScope(credential,subject,identity)
     row, err := h.AffiliateService.ApplyChannelWithdraw(userID, service.AffiliateWithdrawApplyInput{
 		Amount:  amount,
+        RequestID:req.RequestID,
 		Channel: strings.TrimSpace(req.Channel),
 		Account: strings.TrimSpace(req.Account),
     },scope)
@@ -326,7 +328,11 @@ func (h *Handler) ApplyAffiliateWithdraw(c *gin.Context) {
 			respondChannelError(c, http.StatusBadRequest, response.CodeBadRequest, "affiliate_disabled", "error.forbidden", nil)
 		case errors.Is(err, service.ErrAffiliateNotOpened):
 			respondChannelError(c, http.StatusBadRequest, response.CodeBadRequest, "affiliate_not_opened", "error.bad_request", nil)
-		case errors.Is(err, service.ErrAffiliateWithdrawAmountInvalid):
+		case errors.Is(err,service.ErrAffiliateWithdrawRequestInvalid):
+            respondChannelError(c,http.StatusBadRequest,response.CodeBadRequest,"affiliate_withdraw_request_invalid","error.bad_request",nil)
+        case errors.Is(err,service.ErrAffiliateWithdrawRequestConflict):
+            respondChannelError(c,http.StatusBadRequest,response.CodeBadRequest,"affiliate_withdraw_request_conflict","error.bad_request",nil)
+        case errors.Is(err, service.ErrAffiliateWithdrawAmountInvalid):
 			respondChannelError(c, http.StatusBadRequest, response.CodeBadRequest, "affiliate_withdraw_amount_invalid", "error.bad_request", nil)
 		case errors.Is(err, service.ErrAffiliateWithdrawChannelInvalid):
 			respondChannelError(c, http.StatusBadRequest, response.CodeBadRequest, "affiliate_withdraw_channel_invalid", "error.bad_request", nil)
@@ -343,6 +349,8 @@ func (h *Handler) ApplyAffiliateWithdraw(c *gin.Context) {
     if !h.ensureChannelOwner(c,subject,identity){return}
     respondChannelSuccess(c, gin.H{
 		"id":                   row.ID,
+        "request_id":row.RequestID,
+        "request_replay":row.RequestReplay,
 		"affiliate_profile_id": row.AffiliateProfileID,
 		"amount":               row.Amount,
 		"channel":              row.Channel,
