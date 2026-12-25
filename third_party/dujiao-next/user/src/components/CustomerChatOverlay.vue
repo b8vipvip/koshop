@@ -164,7 +164,7 @@ import { safePublicChatMediaURL } from '../utils/publicChatMediaURL.mjs'
 import { publicChatOrderRoute, publicChatProductRoute } from '../utils/publicChatCardRoute.mjs'
 import { publicChatSessionKey } from '../utils/publicChatSession.mjs'
 import { listPublicChatRetryWarnings, recordPublicChatRetryWarning, clearObservedPublicChatRetryWarnings, publicChatRetryWarningPrefix } from '../utils/publicChatRetryWarning.mjs'
-import { clearPendingPublicChatRequestAtomic, getPendingPublicChatRequestAtomic, listPendingPublicChatRequests, listPendingPublicChatRequestsAtomic } from '../utils/publicChatIdempotency.mjs'
+import { clearPendingPublicChatRequestAtomic, getPendingPublicChatRequestAtomic, listPendingPublicChatRequestsAtomic } from '../utils/publicChatIdempotency.mjs'
 import { mergePublicChatMessages, validatePublicChatPage } from '../utils/publicChatMessages.mjs'
 
 type Message = {
@@ -498,7 +498,7 @@ function isCommittedBuyerMessage(message: any, kind?: string, expected?: any) {
   return false
 }
 
-const request = async (action: string, options: RequestInit = {}, expected?: any) => {
+const request = async (action: string, options: RequestInit = {}, expected?: any, budgetMs?: number) => {
   if(accountIdentityPending())throw Object.assign(new Error(awaitingAccountIdentity),{status:503})
   const controller = identityController
   const isCurrent = captureChatOperation(true)
@@ -510,7 +510,8 @@ const request = async (action: string, options: RequestInit = {}, expected?: any
     await ensureVerifiedBuyerScope()
     if(!isCurrent())throw new DOMException('身份已切换','AbortError')
   }
-  const timeoutMs = operation === 'upload' ? 90000 : operation === 'send-status' ? 5000 : 15000
+  const defaultTimeoutMs = operation === 'upload' ? 90000 : operation === 'send-status' ? 5000 : 15000
+  const timeoutMs = budgetMs===undefined?defaultTimeoutMs:Math.max(1,Math.min(defaultTimeoutMs,Math.floor(budgetMs)))
   const requestController = new AbortController()
   const abortOnIdentityChange = () => requestController.abort()
   let timedOut = false
@@ -618,10 +619,10 @@ async function clearPendingRequest(pending: { key: string; requestId: string }) 
   }
 }
 
-async function reconcilePendingRequest(kind: 'text' | 'card' | 'media', pending: { key: string; requestId: string }, expected?: any) {
+async function reconcilePendingRequest(kind: 'text' | 'card' | 'media', pending: { key: string; requestId: string }, expected?: any, budgetMs?: number) {
   const isCurrent = captureChatOperation(true)
   try {
-    const result = await request(`send-status?kind=${kind}&requestId=${encodeURIComponent(pending.requestId)}`,{},expected)
+    const result = await request(`send-status?kind=${kind}&requestId=${encodeURIComponent(pending.requestId)}`,{},expected,budgetMs)
     if (!isCurrent()) return false
     if (result.status === 'committed' && result.message) {
       messages.value = mergePublicChatMessages(messages.value, [result.message])
@@ -638,42 +639,54 @@ async function reconcilePendingRequest(kind: 'text' | 'card' | 'media', pending:
   return false
 }
 
-let pendingStatusOwner=''
-let pendingStatusOffset=0
-async function reconcilePendingRequests() {
-  if (accountIdentityPending()||hasRejectedChatScope()||!session.value) return
-  const isCurrent = captureChatOperation(true)
-  if(auth.isAuthenticated&&!hasVerifiedBuyerScope()){
-    try{await ensureVerifiedBuyerScope()}catch{return}
-    if(!isCurrent())return
-  }
-  let pendingRequests:any[]
-  try{
-    pendingRequests=await listPendingPublicChatRequestsAtomic(pendingStorage(),session.value.id,{
-      indexedDB:window.indexedDB,
-      signal:identityController.signal,isCurrent
-    })
-  }catch{
-    // Read-only enumeration is safe even if cross-tab repair/pruning is
-    // unavailable; never delete a pending key outside the shared lock.
-    if(!isCurrent())return
-    pendingRequests=listPendingPublicChatRequests(pendingStorage(),session.value.id,Date.now(),false)
-  }
-  if(!isCurrent()||!session.value) return
-  // Retaining old uncertain IDs must not let an unbounded backlog stall
-  // current status recovery. Rotate bounded batches without deleting records.
-  const owner=identityKey.value+':'+session.value.id
-  if(pendingStatusOwner!==owner){pendingStatusOwner=owner;pendingStatusOffset=0}
-  const now=Date.now()
-  const current=(record:any)=>Number.isSafeInteger(record.createdAt)&&now>=record.createdAt&&now-record.createdAt<30*24*60*60*1000
-  const ordered=[...pendingRequests].sort((a,b)=>Number(current(b))-Number(current(a)))
-  const limit=Math.min(20,ordered.length)
-  const offset=ordered.length?pendingStatusOffset%ordered.length:0
-  const selected=Array.from({length:limit},(_,i)=>ordered[(offset+i)%ordered.length])
-  pendingStatusOffset=ordered.length?(offset+limit)%ordered.length:0
-  for (const pending of selected) {
-    if (!isCurrent()) return
-    if (pending.requestId) await reconcilePendingRequest(pending.kind, pending)
+// One bounded recovery sweep per exact account/session/page generation.
+// Keep a stable lexical cursor across deletes rather than indexing a moving
+// list; otherwise clearing early receipts can jump past unexamined records.
+let pendingStatusView:{isCurrent:()=>boolean;cursor:string;active:boolean;nextBackground:number}|null=null
+async function reconcilePendingRequests(background=false) {
+  if (accountIdentityPending()||hasRejectedChatScope()||!session.value||
+      background&&(!open.value||document.hidden)) return
+  const isCurrent=captureChatOperation(true)
+  if(!pendingStatusView?.isCurrent())pendingStatusView={isCurrent,cursor:'',active:false,nextBackground:0}
+  const view=pendingStatusView
+  const started=performance.now()
+  if(view.active||background&&started<view.nextBackground)return
+  view.active=true
+  view.nextBackground=started+15000
+  const deadline=started+12000
+  const mayContinue=()=>pendingStatusView===view&&isCurrent()&&(!background||open.value&&!document.hidden)
+  try {
+    if(auth.isAuthenticated&&!hasVerifiedBuyerScope()){
+      try{await ensureVerifiedBuyerScope()}catch{return}
+      if(!mayContinue())return
+    }
+    let pendingRequests:any[]
+    try{
+      pendingRequests=await listPendingPublicChatRequestsAtomic(pendingStorage(),session.value.id,{
+        indexedDB:window.indexedDB,
+        signal:identityController.signal,isCurrent
+      })
+    }catch{
+      // Legacy localStorage can be a stale migration shadow. An unavailable
+      // authoritative IndexedDB snapshot is not proof those IDs are pending.
+      return
+    }
+    if(!mayContinue())return
+    const now=Date.now()
+    const current=(record:any)=>Number.isSafeInteger(record.createdAt)&&now>=record.createdAt&&now-record.createdAt<30*24*60*60*1000
+    const key=(record:any)=>JSON.stringify([current(record)?0:1,record.requestId,record.key])
+    const ordered=pendingRequests.filter(record=>record.requestId).sort((a,b)=>key(a)<key(b)?-1:key(a)>key(b)?1:0)
+    const first=ordered.findIndex(record=>key(record)>view.cursor)
+    const index=first<0?0:first
+    const selected=[...ordered.slice(index),...ordered.slice(0,index)].slice(0,20)
+    for(const pending of selected){
+      const remaining=deadline-performance.now()
+      if(!mayContinue()||remaining<=0)return
+      view.cursor=key(pending)
+      await reconcilePendingRequest(pending.kind,pending,undefined,remaining)
+    }
+  }finally{
+    if(pendingStatusView===view)view.active=false
   }
 }
 
@@ -869,7 +882,7 @@ const stopPolling = () => {
 
 const startPolling = () => {
   stopPolling()
-  if (open.value && !document.hidden && session.value && !hasRejectedChatScope()&&!accountIdentityPending()&&(!auth.isAuthenticated||hasVerifiedBuyerScope())) timer.value = window.setInterval(() => void load(), 2500)
+  if (open.value && !document.hidden && session.value && !hasRejectedChatScope()&&!accountIdentityPending()&&(!auth.isAuthenticated||hasVerifiedBuyerScope())) timer.value = window.setInterval(() => {void load();void reconcilePendingRequests(true)}, 2500)
 }
 
 const onVisibilityChange = () => {
@@ -943,10 +956,8 @@ const start = async () => {
     if (!isCurrent() || hasRejectedChatScope() || !contextReady) return
     await load()
     if (!isCurrent()) return
-    await reconcilePendingRequests()
-
-    if (!isCurrent()) return
     startPolling()
+    void reconcilePendingRequests(true)
   } catch (error: any) {
     if (!isCurrent() || error?.name === 'AbortError') return
     console.warn('[KoshopChat]', 'start', { status: error?.status || 0 })
@@ -964,6 +975,7 @@ const show = () => {
 }
 
 const close = () => {
+  pendingStatusView=null
   contextFlight=null
   verifiedBuyerScope=null
   buyerVerificationFlight=null
@@ -1249,7 +1261,7 @@ const goShop = () => {
 }
 
 watch([identityKey,()=>auth.token], () => {
-  pendingStatusOwner='';pendingStatusOffset=0
+  pendingStatusView=null
   contextFlight=null
   rejectedChatScope=null
   verifiedBuyerScope=null
@@ -1414,3 +1426,4 @@ onBeforeUnmount(() => {
   }
 }
 </style>
+

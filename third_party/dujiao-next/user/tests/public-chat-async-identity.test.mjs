@@ -50,7 +50,7 @@ class FixtureFileReader extends EventTarget {
 }
 const fixtureHash=(file,signal)=>sha256PublicChatFile(file,signal,{createReader:()=>new FixtureFileReader()})
 
-function fixture({ firstSession = true, secondSession = true, compress = async f => f, hash = fixtureHash, reply, verifyReply, pendingRows = [], sharedStorage, initialBuyerId=101, guestSession, pendingError } = {}) {
+function fixture({ firstSession = true, secondSession = true, compress = async f => f, hash = fixtureHash, reply, verifyReply, pendingRows = [], sharedStorage, initialBuyerId=101, guestSession, pendingError, pendingListError } = {}) {
   const source = readFileSync(new URL('../src/components/CustomerChatOverlay.vue', import.meta.url), 'utf8')
   const script = source.split('<script setup lang="ts">')[1].split('</script>')[0]
     .replace(/^import .*$/gm, '')
@@ -70,8 +70,8 @@ function fixture({ firstSession = true, secondSession = true, compress = async f
   const allocated = []
   const cleared = []
   let onIdentityChange
-  const timeouts=new Map()
-  let timerSeq=0
+  const timeouts=new Map(),intervals=new Map()
+  let timerSeq=0,sweepClock=0
   const deps = {
     ref: value => ({ value }),
     computed: getter => ({ get value() { return getter() } }),
@@ -95,12 +95,13 @@ function fixture({ firstSession = true, secondSession = true, compress = async f
     },
     listPendingPublicChatRequests: (_s, chatId) => chatId === 1 ? pendingRows : [],
     clearPendingPublicChatRequestAtomic: async (_s, _id, record) => cleared.push(record),
-    listPendingPublicChatRequestsAtomic: async (_s, chatId) => chatId === 1 ? pendingRows : [],
+    listPendingPublicChatRequestsAtomic: async (_s, chatId) => {if(pendingListError)throw pendingListError;return chatId===1?pendingRows:[]},
     mergePublicChatMessages,validatePublicChatPage,
     latestPublicChatMessageId: messages => Math.max(0, ...messages.map(m => Number(m.id))),
     localStorage,
     sessionStorage,
-    window: { localStorage, location: { search: '' }, setInterval: () => 1, addEventListener: () => {}, removeEventListener: () => {},
+    performance:{now:()=>sweepClock},clearInterval:id=>intervals.delete(id),
+    window: { localStorage, location: { search: '' }, setInterval: (callback,delay)=>{const id=++timerSeq;intervals.set(id,{callback,delay});return id}, addEventListener: () => {}, removeEventListener: () => {},
       setTimeout: (callback,delay)=>{const id=++timerSeq;timeouts.set(id,{callback,delay});return id},
       clearTimeout: id=>timeouts.delete(id) },
     location: { search: '' },
@@ -114,6 +115,7 @@ function fixture({ firstSession = true, secondSession = true, compress = async f
         const status=result?.fixtureHttpStatus??200
         return {ok:status>=200&&status<300,status,json:async()=>result}
       }
+      call.deadlineMs=[...timeouts.values()].at(-1)?.delay
       calls.push(call)
       const sent=typeof call.body==='string'?JSON.parse(call.body):null
       const media=call.action==='upload'?call.body?.get('file'):null
@@ -140,7 +142,8 @@ function fixture({ firstSession = true, secondSession = true, compress = async f
     onIdentityChange()
   }
   function switchToken(token) {auth.token=token;onIdentityChange()}
-  return { ...component, document:deps.document, auth, switchAccount, switchToken, calls, verificationCalls, allocated, cleared, localStorage, sessionStorage, timeouts,
+  return { ...component, document:deps.document, auth, switchAccount, switchToken, calls, verificationCalls, allocated, cleared, localStorage, sessionStorage, timeouts, intervals,
+    advanceSweepClock:ms=>{sweepClock+=ms},tickPoll:()=>{for(const timer of intervals.values())timer.callback()},
     fireTimeout:delay=>{const item=[...timeouts.values()].find(x=>x.delay===delay);assert.ok(item,'expected bounded request timer: '+delay);item.callback()} }
 }
 
@@ -1362,4 +1365,55 @@ test('archived receipt is read-only evidence, never clears a buyer pending ID or
  assert.deepEqual(f.cleared,[])
  assert.deepEqual(f.messages.value,[])
  assert.match(f.status.value,/已归档.*未自动重发/)
+})
+
+
+test('opening chat starts normal polling while pending status hangs and duplicate sweep is single-flight',async()=>{
+ const hold=deferred()
+ const rows=[{kind:'text',key:'old',requestId:'old-id'}]
+ const f=fixture({pendingRows:rows,reply:call=>call.action==='send-status'?hold.promise:call.action==='messages'?historyPage([]):{ok:true}})
+ f.open.value=true;let started=false
+ const start=f.start().then(()=>{started=true})
+ await new Promise(setImmediate)
+ assert.ok(f.calls.some(x=>x.action==='send-status'),'expected status sweep to start')
+ const startedBeforeReceipt=started,normalPoll=f.intervals.size
+ const duplicate=f.reconcilePendingRequests()
+ await new Promise(setImmediate)
+ const beforeRelease=f.calls.filter(x=>x.action==='send-status').length
+ hold.resolve({ok:true,status:'not_found'})
+ await Promise.all([start,duplicate])
+ assert.equal(startedBeforeReceipt,true,'Normal startup must not wait for an uncertain receipt')
+ assert.equal(normalPoll,1)
+ assert.equal(beforeRelease,1,'Another sweep must not dispatch the same in-flight receipt')
+})
+test('status rotation advances from actual last key when earlier records disappear',async()=>{
+ const rows=Array.from({length:45},(_,i)=>({kind:'text',key:'key-'+String(i).padStart(2,'0'),requestId:'req-'+String(i).padStart(2,'0')}))
+ const f=fixture({pendingRows:rows,reply:()=>({ok:true,status:'not_found'})})
+ await f.reconcilePendingRequests()
+ rows.splice(0,20)
+ await f.reconcilePendingRequests()
+ assert.deepEqual(f.calls.slice(20,40).map(x=>x.requestId),rows.slice(0,20).map(x=>x.requestId))
+})
+test('status sweep bounds total dispatch time and the final request deadline',async()=>{
+ const rows=Array.from({length:20},(_,i)=>({kind:'text',key:'key-'+i,requestId:'req-'+String(i).padStart(2,'0')}))
+ const f=fixture({pendingRows:rows,reply:()=>{f.advanceSweepClock(5000);return {ok:true,status:'not_found'}}})
+ await f.reconcilePendingRequests()
+ assert.deepEqual(f.calls.map(x=>x.deadlineMs),[5000,5000,2000])
+})
+test('visible polling resumes bounded reconciliation no more than every fifteen seconds',async()=>{
+ const f=fixture({pendingRows:[{kind:'text',key:'old',requestId:'old-id'}],reply:call=>call.action==='send-status'?{ok:true,status:'not_found'}:call.action==='messages'?historyPage([]):{ok:true}})
+ f.open.value=true;await f.start();await new Promise(setImmediate)
+ const count=()=>f.calls.filter(x=>x.action==='send-status').length
+ assert.equal(count(),1)
+ f.advanceSweepClock(2500);f.tickPoll();await new Promise(setImmediate)
+ assert.equal(count(),1)
+ f.advanceSweepClock(12500);f.tickPoll();await new Promise(setImmediate)
+ assert.equal(count(),2)
+ f.document.hidden=true;f.advanceSweepClock(15000);f.tickPoll();await new Promise(setImmediate)
+ assert.equal(count(),2)
+})
+test('unavailable authoritative pending state never falls back to a stale legacy shadow',async()=>{
+ const f=fixture({pendingRows:[{kind:'text',key:'old',requestId:'cleared-shadow-id'}],pendingListError:Error('temporary indexedDB outage'),reply:()=>({ok:true,status:'not_found'})})
+ await f.reconcilePendingRequests()
+ assert.deepEqual(f.calls,[])
 })
