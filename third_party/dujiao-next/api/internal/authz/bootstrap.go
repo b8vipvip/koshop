@@ -1,6 +1,11 @@
 package authz
 
-import "fmt"
+import (
+    "fmt"
+    gormadapter "github.com/casbin/gorm-adapter/v3"
+    "gorm.io/gorm"
+    "gorm.io/gorm/clause"
+)
 
 // RoleSeed 预置角色定义
 type RoleSeed struct {
@@ -224,65 +229,27 @@ func BuiltinRoleSeeds() []RoleSeed {
 
 // BootstrapBuiltinRoles 初始化预置角色与默认策略
 func (s *Service) BootstrapBuiltinRoles() error {
-	if s == nil || s.enforcer == nil {
-		return fmt.Errorf("authz service unavailable")
-	}
-	s.policyMu.Lock()
-	defer s.policyMu.Unlock()
-	if !s.policyHealthy { return fmt.Errorf("authz policy reload required") }
-
-	changed := false
-	for _, seed := range BuiltinRoleSeeds() {
-		role, err := NormalizeRole(seed.Role)
-		if err != nil {
-			return err
-		}
-
-		exists, err := s.enforcer.HasNamedGroupingPolicy("g", role, roleAnchor)
-		if err != nil {
-			return fmt.Errorf("check builtin role failed: %w", err)
-		}
-		if !exists {
-			added, err := s.enforcer.AddNamedGroupingPolicy("g", role, roleAnchor)
-			if err != nil {
-				return fmt.Errorf("create builtin role failed: %w", err)
-			}
-			if added {
-				changed = true
-			}
-		}
-
-		for _, parent := range seed.Inherits {
-			parentRole, err := NormalizeRole(parent)
-			if err != nil {
-				return err
-			}
-			added, err := s.enforcer.AddNamedGroupingPolicy("g", role, parentRole)
-			if err != nil {
-				return fmt.Errorf("link role inheritance failed: %w", err)
-			}
-			if added {
-				changed = true
-			}
-		}
-
-		for _, policy := range seed.Policies {
-			action := NormalizeAction(policy.Action)
-			if action == "" {
-				return fmt.Errorf("builtin policy action is required")
-			}
-			added, err := s.enforcer.AddPolicy(role, NormalizeObject(policy.Object), action)
-			if err != nil {
-				return fmt.Errorf("add builtin policy failed: %w", err)
-			}
-			if added {
-				changed = true
-			}
-		}
-	}
-
-	if changed {
-		return s.saveAndReload()
-	}
-	return nil
+    if s==nil||s.enforcer==nil{return fmt.Errorf("authz service unavailable")}
+    // Validate the complete immutable seed set before touching storage.
+    rows:=make([]gormadapter.CasbinRule,0)
+    for _,seed:=range BuiltinRoleSeeds(){
+        role,err:=NormalizeRole(seed.Role);if err!=nil{return err}
+        if role==roleAnchor{return fmt.Errorf("reserved builtin role")}
+        rows=append(rows,gormadapter.CasbinRule{Ptype:"g",V0:role,V1:roleAnchor})
+        for _,parent:=range seed.Inherits{
+            parentRole,err:=NormalizeRole(parent);if err!=nil{return err}
+            rows=append(rows,gormadapter.CasbinRule{Ptype:"g",V0:role,V1:parentRole})
+        }
+        for _,policy:=range seed.Policies{
+            action:=NormalizeAction(policy.Action)
+            if action==""{return fmt.Errorf("builtin policy action is required")}
+            rows=append(rows,gormadapter.CasbinRule{Ptype:"p",V0:role,V1:NormalizeObject(policy.Object),V2:action})
+        }
+    }
+    s.policyMu.Lock();defer s.policyMu.Unlock()
+    if err:=s.ensurePolicyCurrentLocked();err!=nil{return err}
+    return s.mutatePolicyLocked(func(tx *gorm.DB)error{
+        if len(rows)==0{return nil}
+        return tx.Table(casbinTableName).Clauses(clause.OnConflict{DoNothing:true}).CreateInBatches(&rows,100).Error
+    })
 }

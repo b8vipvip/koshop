@@ -2,7 +2,6 @@ package authz
 
 import (
 	"database/sql"
-	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
@@ -471,61 +470,47 @@ func NormalizeAction(action string) string {
 	return strings.ToUpper(strings.TrimSpace(action))
 }
 
-// snapshotKey preserves the entire tuple, including delimiters contained in
-// names or paths. Sorting makes database order irrelevant without using
-// counts or MAX(id), which cannot prove equality under concurrent edits.
-func snapshotKey(rows [][]string) string {
-	encoded := make([]string,0,len(rows))
-	for _,row := range rows {
-		raw,_ := json.Marshal(row)
-		encoded = append(encoded,string(raw))
-	}
-	sort.Strings(encoded)
-	return strings.Join(encoded,"\n")
-}
+// policyTuple is an exact comparable tuple: no delimiters, lossy hashes,
+// row-count-only shortcuts or collation assumptions. Multiplicity is part of
+// the authority comparison, even if a corrupted store contains duplicate rows.
+type policyTuple struct{ kind,subject,object,action string }
+type policyMultiset map[policyTuple]int
 
-func (s *Service) storagePolicyKeyLocked() (string,error) {
-	if s.db == nil { return "",fmt.Errorf("authz database unavailable") }
-	var stored []gormadapter.CasbinRule
-	if err:=s.db.Table(casbinTableName).Select("ptype","v0","v1","v2","v3","v4","v5").Find(&stored).Error;err!=nil{return "",err}
-	rows:=make([][]string,0,len(stored))
-	for _,r:=range stored{
-		switch r.Ptype{
-		case "p":
-			if r.V3!=""||r.V4!=""||r.V5!="" { return "",fmt.Errorf("unexpected policy columns") }
-			rows=append(rows,[]string{"p",r.V0,r.V1,r.V2})
-		case "g":
-			if r.V2!=""||r.V3!=""||r.V4!=""||r.V5!="" { return "",fmt.Errorf("unexpected grouping columns") }
-			rows=append(rows,[]string{"g",r.V0,r.V1})
-		default:
-			return "",fmt.Errorf("unsupported policy type")
-		}
-	}
-	return snapshotKey(rows),nil
+func (s *Service) storagePolicySetLocked()(policyMultiset,error){
+    if s.db==nil{return nil,fmt.Errorf("authz database unavailable")}
+    var stored []gormadapter.CasbinRule
+    if err:=s.db.Table(casbinTableName).Select("ptype","v0","v1","v2","v3","v4","v5").Find(&stored).Error;err!=nil{return nil,err}
+    rows:=make(policyMultiset,len(stored))
+    for _,r:=range stored{
+        switch r.Ptype{
+        case "p":
+            if r.V3!=""||r.V4!=""||r.V5!=""{return nil,fmt.Errorf("unexpected policy columns")}
+            rows[policyTuple{"p",r.V0,r.V1,r.V2}]++
+        case "g":
+            if r.V2!=""||r.V3!=""||r.V4!=""||r.V5!=""{return nil,fmt.Errorf("unexpected grouping columns")}
+            rows[policyTuple{"g",r.V0,r.V1,""}]++
+        default:return nil,fmt.Errorf("unsupported policy type")
+        }
+    }
+    return rows,nil
 }
-
-func (s *Service) modelPolicyKeyLocked() (string,error) {
-	p,err:=s.enforcer.GetNamedPolicy("p")
-	if err!=nil{return "",err}
-	g,err:=s.enforcer.GetNamedGroupingPolicy("g")
-	if err!=nil{return "",err}
-	rows:=make([][]string,0,len(p)+len(g))
-	for _,r:=range p{
-		if len(r)!=3{return "",fmt.Errorf("unexpected model policy")}
-		rows=append(rows,append([]string{"p"},r...))
-	}
-	for _,r:=range g{
-		if len(r)!=2{return "",fmt.Errorf("unexpected model grouping")}
-		rows=append(rows,append([]string{"g"},r...))
-	}
-	return snapshotKey(rows),nil
+func (s *Service) modelPolicySetLocked()(policyMultiset,error){
+    p,err:=s.enforcer.GetNamedPolicy("p");if err!=nil{return nil,err}
+    g,err:=s.enforcer.GetNamedGroupingPolicy("g");if err!=nil{return nil,err}
+    rows:=make(policyMultiset,len(p)+len(g))
+    for _,r:=range p{if len(r)!=3{return nil,fmt.Errorf("unexpected model policy")};rows[policyTuple{"p",r[0],r[1],r[2]}]++}
+    for _,r:=range g{if len(r)!=2{return nil,fmt.Errorf("unexpected model grouping")};rows[policyTuple{"g",r[0],r[1],""}]++}
+    return rows,nil
 }
-
-func (s *Service) policyMatchesStorageLocked() (bool,error) {
-	stored,err:=s.storagePolicyKeyLocked()
-	if err!=nil{return false,err}
-	current,err:=s.modelPolicyKeyLocked()
-	return err==nil&&stored==current,err
+func equalPolicySets(a,b policyMultiset)bool{
+    if len(a)!=len(b){return false}
+    for row,count:=range a{if b[row]!=count{return false}}
+    return true
+}
+func (s *Service) policyMatchesStorageLocked()(bool,error){
+    stored,err:=s.storagePolicySetLocked();if err!=nil{return false,err}
+    current,err:=s.modelPolicySetLocked();if err!=nil{return false,err}
+    return equalPolicySets(stored,current),nil
 }
 
 func (s *Service) ensurePolicyCurrentLocked() error {
