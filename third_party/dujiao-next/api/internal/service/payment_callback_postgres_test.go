@@ -81,6 +81,26 @@ func TestCIPostgresPaymentCallbackSingleTerminalTransition(t *testing.T){
             });winners!=0{t.Fatal("late/duplicate callback caused another order paid transition")}
             var saved models.Order
             if err:=db.First(&saved,order.ID).Error;err!=nil||saved.Status!=constants.OrderStatusPaid{t.Fatal("durable order terminal status regressed")}
+            // Concurrent distinct external attempts for the same pending order:
+            // one accounts for the order; every other observed receipt is held.
+            second:=&models.Order{UserID:user.ID,OrderNo:"ci-distinct-payment",Status:constants.OrderStatusPendingPayment,Currency:"CNY",TotalAmount:amount,OriginalAmount:amount,OnlinePaidAmount:amount}
+            if err:=orders.Create(second,nil);err!=nil{t.Fatal(err)}
+            attempts:=make([]models.Payment,n)
+            for i:=range attempts{
+                attempts[i]=models.Payment{OrderID:second.ID,ChannelID:1,ProviderType:"synthetic",ChannelType:"synthetic",InteractionMode:"redirect",Amount:amount,Currency:"CNY",Status:constants.PaymentStatusPending,OrderNetAmount:amount,OrderNetCurrency:"CNY"}
+                if err:=db.Create(&attempts[i]).Error;err!=nil{t.Fatal(err)}
+            }
+            if winners:=runCallbackRace(t,n,func(i int)callbackRaceResult{
+                p,o:=attempts[i],*second
+                input:=PaymentCallbackInput{PaymentID:p.ID,OrderNo:o.OrderNo,ChannelID:p.ChannelID,Status:constants.PaymentStatusSuccess,Amount:amount,Currency:"CNY",ProviderRef:fmt.Sprintf("ci-distinct-%d",i)}
+                current,changed,err:=svc.applyPaymentUpdate(&p,&o,input.Status,input,time.Now())
+                if err==nil&&(current==nil||current.ProviderRef!=input.ProviderRef||(changed&&current.Status!=constants.PaymentStatusSuccess)||(!changed&&(!current.ReconciliationRequired||current.ReconciliationReason!="order_already_funded"))){err=fmt.Errorf("distinct receipt not accounted or held")}
+                return callbackRaceResult{changed,err}
+            });winners!=1{t.Fatalf("distinct payment winners=%d",winners)}
+            var accounted,held int64
+            if err:=db.Model(&models.Payment{}).Where("order_id = ? AND status = ?",second.ID,constants.PaymentStatusSuccess).Count(&accounted).Error;err!=nil||accounted!=1{t.Fatalf("distinct accounted=%d err=%v",accounted,err)}
+            if err:=db.Model(&models.Payment{}).Where("order_id = ? AND reconciliation_required = ? AND status = ? AND provider_ref <> ''",second.ID,true,constants.PaymentStatusPending).Count(&held).Error;err!=nil||held!=int64(n-1){t.Fatalf("distinct held=%d err=%v",held,err)}
+            t.Logf("%d distinct verified receipts: exactly one accounted, %d durably held",n,n-1)
             t.Logf("%d concurrent success calls: one recharge credit and one paid transition; %d late/duplicate callbacks retained terminal states",n,n)
         })
     }
