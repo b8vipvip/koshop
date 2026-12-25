@@ -29,7 +29,7 @@ jobs:
       - name: Validate coordinated release workflow contract
         run: node scripts/test-release-workflow-contract.mjs
       - name: Validate bounded seller HTTP benchmark using isolated loopback fixtures
-        run: node --test scripts/test-seller-http-benchmark.mjs
+        run: node --test scripts/test-seller-http-benchmark.mjs scripts/test-seller-bff-http-sql-benchmark.mjs
       - name: Install rsync for deployment regression
         run: |
           # GitHub-hosted images may include a third-party Microsoft apt feed
@@ -470,3 +470,4 @@ jobs:
         env:
           KOSHOP_TEST_REDIS_ADDR: 127.0.0.1:${{ job.services.redis.ports[6379] }}
         run: go test ./...
+

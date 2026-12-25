@@ -18,7 +18,7 @@ test('configuration requires 16 distinct authorized test sessions, full SHA, HTT
    {...raw(),sessionCookies:cookies.slice(0,8)}, {...raw(),sessionCookies:Array(16).fill(cookies[0])},
    {...raw(),sessionCookies:[...cookies.slice(0,15),'invalid']},{...raw(),sourceCommit:'main'},
    raw('http://external.invalid'),raw('https://fixture:fixture@external.invalid'),raw('https://external.invalid/path'),
-   {...raw(),iterations:1000},{...raw(),intervalMs:1},{...raw(),timeoutMs:50000}
+   {...raw(),iterations:1000},{...raw(),intervalMs:1},{...raw(),timeoutMs:50000},{...raw(),pairedPolls:'true'}
  ])assert.throws(()=>validateSellerHttpConfig(invalid))
 })
 test('private configuration refuses readable or symlinked files',async()=>{
@@ -89,3 +89,4 @@ for(const mode of ['bad-auth','redirect','invalid','oversize']){
    },mode)
  })
 }
+
