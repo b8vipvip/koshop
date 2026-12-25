@@ -1,6 +1,7 @@
 package service
 
 import (
+    "errors"
 	"sort"
 	"strings"
 	"time"
@@ -86,6 +87,13 @@ func (s *OrderService) ensureOrderCanceledIfExpired(order *models.Order) error {
 		return nil
 	}
 	if err := s.cancelOrderWithChildren(order, true); err != nil {
+        if errors.Is(err,ErrOrderCancelNotAllowed){
+            current,lookupErr:=s.orderRepo.GetByID(order.ID)
+            if lookupErr==nil&&current!=nil&&current.Status!=constants.OrderStatusPendingPayment&&current.UserID==order.UserID&&current.OrderNo==order.OrderNo&&(order.UserID!=0||(current.GuestEmail==order.GuestEmail&&current.GuestPassword==order.GuestPassword)){
+                *order=*current
+                return nil
+            }
+        }
 		return err
 	}
 	if s.queueClient != nil {
