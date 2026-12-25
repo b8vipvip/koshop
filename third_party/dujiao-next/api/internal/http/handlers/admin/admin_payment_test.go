@@ -350,7 +350,7 @@ func TestExportAdminPaymentsByUserID(t *testing.T) {
 		t.Fatalf("csv rows want 3 got %d", len(records))
 	}
 	header := strings.Join(records[0], ",")
-	if header != "id,order_id,recharge_no,recharge_status,recharge_user_id,channel_id,provider_type,channel_type,status,amount,currency,created_at,paid_at,expired_at,provider_ref" {
+	if header != "id,order_id,recharge_no,recharge_status,recharge_user_id,channel_id,provider_type,channel_type,status,amount,currency,created_at,paid_at,expired_at,provider_ref,reconciliation_required,reconciliation_reason" {
 		t.Fatalf("csv header mismatch, got %s", header)
 	}
 
@@ -477,3 +477,16 @@ func TestGetAdminPaymentsBadQueryReturnsBadRequestCode(t *testing.T) {
 		t.Fatalf("status_code want 400 got %d", resp.StatusCode)
 	}
 }
+
+func TestAdminPaymentReconciliationFilterIsStrict(t *testing.T){
+    for _,tc:=range []struct{query string;want *bool;invalid bool}{
+        {"",nil,false},{"?reconciliation_required=true",boolPointerForHold(true),false},{"?reconciliation_required=false",boolPointerForHold(false),false},{"?reconciliation_required=maybe",nil,true},{"?reconciliation_required=",nil,true},
+    }{
+        c,_:=gin.CreateTestContext(httptest.NewRecorder())
+        c.Request=httptest.NewRequest(http.MethodGet,"/synthetic"+tc.query,nil)
+        filter,err:=buildAdminPaymentFilter(c,1,10)
+        if tc.invalid{if err==nil{t.Fatal("invalid filter accepted")};continue}
+        if err!=nil||(filter.ReconciliationRequired==nil)!=(tc.want==nil)||(tc.want!=nil&&*filter.ReconciliationRequired!=*tc.want){t.Fatalf("wrong parsed filter: %v",err)}
+    }
+}
+func boolPointerForHold(v bool)*bool{return &v}

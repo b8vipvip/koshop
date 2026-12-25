@@ -39,9 +39,33 @@ const filters = reactive({
   createdFrom: '',
   createdTo: '',
   status: '__all__',
+  reconciliation: '__all__',
 })
 const normalizeFilterValue = (value: string) => (value === '__all__' ? '' : value)
-const { t } = useI18n()
+const { t } = useI18n({ useScope: 'global' })
+const { t: holdT } = useI18n({ useScope: 'local', messages: {
+  'zh-CN': {
+    filterReconciliationAll: '全部对账状态',
+    reconciliationRequired: '待资金对账',
+    reconciliationNotRequired: '无需对账',
+    reconciliationFundingMismatch: '网关已回执，但订单现有钱包金额与在线支付原币金额不匹配。已暂停重复支付和自动发货，请先核对实际到账及退款。',
+    reconciliationHoldExplanation: '付款已暂停，须核对真实网关回执、订单资金与退款记录。',
+  },
+  'zh-TW': {
+    filterReconciliationAll: '全部對帳狀態',
+    reconciliationRequired: '待資金對帳',
+    reconciliationNotRequired: '無需對帳',
+    reconciliationFundingMismatch: '網關已回執，但訂單現有錢包金額與線上支付原幣金額不符。已暫停重複支付及自動出貨，請先核對實際到帳與退款。',
+    reconciliationHoldExplanation: '付款已暫停，須核對真實網關回執、訂單資金及退款記錄。',
+  },
+  en: {
+    filterReconciliationAll: 'All reconciliation states',
+    reconciliationRequired: 'Reconciliation required',
+    reconciliationNotRequired: 'No reconciliation required',
+    reconciliationFundingMismatch: 'The provider receipt does not match current order funding after wallet adjustments. Further charges and automatic fulfillment are held pending verified receipt and refund review.',
+    reconciliationHoldExplanation: 'Payment is held until the actual provider receipt, order funding and refunds are reconciled.',
+  },
+} })
 const route = useRoute()
 const showDetail = ref(false)
 const detailLoading = ref(false)
@@ -57,6 +81,7 @@ const fetchPayments = async (page = 1, options: ListFetchOptions = {}) => {
       page,
       page_size: pagination.value.page_size,
       status: normalizeFilterValue(filters.status) || undefined,
+      reconciliation_required: normalizeFilterValue(filters.reconciliation) || undefined,
       user_id: filters.userId || undefined,
       order_id: filters.orderId || undefined,
       channel_id: filters.channelId || undefined,
@@ -111,6 +136,7 @@ const handleExport = async () => {
       created_from: toRFC3339(filters.createdFrom),
       created_to: toRFC3339(filters.createdTo),
       status: normalizeFilterValue(filters.status) || undefined,
+      reconciliation_required: normalizeFilterValue(filters.reconciliation) || undefined,
     })
     const blob = new Blob([response.data], { type: 'text/csv;charset=utf-8' })
     const url = URL.createObjectURL(blob)
@@ -344,6 +370,18 @@ watch(
             </SelectContent>
           </Select>
         </div>
+        <div class="w-full md:w-48">
+          <Select v-model="filters.reconciliation" @update:modelValue="handleSearch">
+            <SelectTrigger class="h-9 w-full">
+              <SelectValue :placeholder="holdT('filterReconciliationAll')" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="__all__">{{ holdT('filterReconciliationAll') }}</SelectItem>
+              <SelectItem value="true">{{ holdT('reconciliationRequired') }}</SelectItem>
+              <SelectItem value="false">{{ holdT('reconciliationNotRequired') }}</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
         <div class="hidden flex-1 sm:block"></div>
         <Button size="sm" variant="outline" class="w-full sm:w-auto" :disabled="refreshing" @click="refresh">{{ t('admin.common.refresh') }}</Button>
         <Button size="sm" :disabled="exporting" @click="handleExport">
@@ -424,6 +462,9 @@ watch(
               <span class="inline-flex rounded-full border px-2.5 py-1 text-xs" :class="statusClass(payment.status)">
                 {{ statusLabel(payment.status) }}
               </span>
+              <div v-if="payment.reconciliation_required" class="mt-1 font-semibold text-destructive">
+                {{ holdT('reconciliationRequired') }}
+              </div>
             </TableCell>
             <TableCell class="px-6 py-4 font-mono text-foreground">{{ payment.amount }} {{ payment.currency }}</TableCell>
             <TableCell class="px-6 py-4 text-xs text-muted-foreground">{{ formatFeeRate(payment) }}</TableCell>
@@ -531,6 +572,10 @@ watch(
                 <CardContent class="p-4">
                   <div class="text-xs text-muted-foreground mb-2">{{ t('admin.payments.detailStatus') }}</div>
                   <div class="text-foreground text-sm">{{ statusLabel(detailPayment.status) }}</div>
+                  <div v-if="detailPayment.reconciliation_required" class="mt-2 rounded border border-destructive/40 bg-destructive/10 p-2 text-xs text-destructive">
+                    <div class="font-semibold">{{ holdT('reconciliationRequired') }}</div>
+                    <div class="mt-1">{{ holdT(detailPayment.reconciliation_reason === 'order_funding_mismatch' ? 'reconciliationFundingMismatch' : 'reconciliationHoldExplanation') }}</div>
+                  </div>
                 </CardContent>
               </Card>
               <Card class="rounded-lg border-border bg-background shadow-none">

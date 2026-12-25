@@ -14,14 +14,47 @@ import (
 	"gorm.io/gorm"
 )
 
+// Lock the root before a child and use the authoritative current rows. A
+// stale pending snapshot cannot release inventory, coupon or wallet funding
+// after a provider callback has already paid the order.
+func lockPendingOrderCancellation(repo *repository.GormOrderRepository,snapshot *models.Order)(*models.Order,error){
+    if snapshot==nil{return nil,ErrOrderNotFound}
+    if snapshot.ParentID!=nil{
+        parent,err:=repo.GetByIDForUpdate(*snapshot.ParentID)
+        if err!=nil{return nil,ErrOrderFetchFailed}
+        if parent==nil||parent.ParentID!=nil||parent.UserID!=snapshot.UserID||parent.Status!=constants.OrderStatusPendingPayment{return nil,ErrOrderCancelNotAllowed}
+    }
+    current,err:=repo.GetByIDForUpdateWithChildren(snapshot.ID)
+    if err!=nil{return nil,ErrOrderFetchFailed}
+    if current==nil{return nil,ErrOrderNotFound}
+    if current.Status!=constants.OrderStatusPendingPayment||current.UserID!=snapshot.UserID||current.OrderNo!=snapshot.OrderNo||
+        (snapshot.UserID==0&&(current.GuestEmail!=snapshot.GuestEmail||current.GuestPassword!=snapshot.GuestPassword))||
+        (snapshot.ParentID==nil)!=(current.ParentID==nil)||(snapshot.ParentID!=nil&&*snapshot.ParentID!=*current.ParentID){
+        return nil,ErrOrderCancelNotAllowed
+    }
+    sort.Slice(current.Children,func(i,j int)bool{return current.Children[i].ID<current.Children[j].ID})
+    for i:=range current.Children{
+        child,err:=repo.GetByIDForUpdateWithChildren(current.Children[i].ID)
+        if err!=nil{return nil,ErrOrderFetchFailed}
+        if child==nil||child.ParentID==nil||*child.ParentID!=current.ID||child.UserID!=current.UserID||
+            child.Status!=constants.OrderStatusPendingPayment{return nil,ErrOrderCancelNotAllowed}
+        current.Children[i]=*child
+    }
+    return current,nil
+}
+
 // cancelOrderWithChildren 取消父订单并级联子订单
 func (s *OrderService) cancelOrderWithChildren(order *models.Order, rollbackCoupon bool) error {
 	if order == nil {
 		return ErrOrderNotFound
 	}
+    requested:=order
 	now := time.Now()
 	err := s.orderRepo.Transaction(func(tx *gorm.DB) error {
 		orderRepo := s.orderRepo.WithTx(tx)
+        current,err:=lockPendingOrderCancellation(orderRepo,requested)
+        if err!=nil{return err}
+        order=current
 		productRepo := s.productRepo.WithTx(tx)
 		var productSKURepo repository.ProductSKURepository
 		if s.productSKURepo != nil {
@@ -119,6 +152,7 @@ func (s *OrderService) cancelOrderWithChildren(order *models.Order, rollbackCoup
 		order.Children[i].CanceledAt = &now
 		order.Children[i].UpdatedAt = now
 	}
+	*requested=*order
 	return nil
 }
 
@@ -135,6 +169,7 @@ func (s *OrderService) CancelOrder(orderID uint, userID uint) (*models.Order, er
 		return nil, ErrOrderCancelNotAllowed
 	}
 	if err := s.cancelOrderWithChildren(order, false); err != nil {
+        if errors.Is(err,ErrOrderCancelNotAllowed){return nil,err}
 		return nil, ErrOrderUpdateFailed
 	}
 	if s.affiliateSvc != nil {
@@ -207,6 +242,7 @@ func (s *OrderService) UpdateOrderStatus(orderID uint, targetStatus string) (*mo
 		switch target {
 		case constants.OrderStatusCanceled:
 			if err := s.cancelOrderWithChildren(order, true); err != nil {
+                if errors.Is(err,ErrOrderCancelNotAllowed){return nil,ErrOrderStatusInvalid}
 				return nil, ErrOrderUpdateFailed
 			}
 			if s.affiliateSvc != nil {
@@ -412,6 +448,7 @@ func (s *OrderService) UpdateOrderStatus(orderID uint, targetStatus string) (*mo
         })
 	}
 	if err != nil {
+        if target==constants.OrderStatusCanceled&&errors.Is(err,ErrOrderCancelNotAllowed){return nil,ErrOrderStatusInvalid}
         if errors.Is(err,ErrOrderStatusInvalid){return nil,ErrOrderStatusInvalid}
 		return nil, ErrOrderUpdateFailed
 	}
@@ -547,6 +584,11 @@ func (s *OrderService) cancelSingleOrderInTx(tx *gorm.DB, order *models.Order, t
 		return ErrOrderNotFound
 	}
 	orderRepo := s.orderRepo.WithTx(tx)
+    requested:=order
+    current,err:=lockPendingOrderCancellation(orderRepo,order)
+    if err!=nil{return err}
+    if len(current.Children)>0||target!=constants.OrderStatusCanceled{return ErrOrderCancelNotAllowed}
+    order=current
 	productRepo := s.productRepo.WithTx(tx)
 	var productSKURepo repository.ProductSKURepository
 	if s.productSKURepo != nil {
@@ -580,6 +622,7 @@ func (s *OrderService) cancelSingleOrderInTx(tx *gorm.DB, order *models.Order, t
 			return err
 		}
 	}
+    *requested=*order
 	return nil
 }
 
@@ -606,6 +649,10 @@ func (s *OrderService) CancelExpiredOrder(orderID uint) (*models.Order, error) {
 		return order, nil
 	}
 	if err := s.cancelOrderWithChildren(order, true); err != nil {
+        if errors.Is(err,ErrOrderCancelNotAllowed){
+            current,lookupErr:=s.orderRepo.GetByID(order.ID)
+            if lookupErr==nil&&current!=nil&&current.Status!=constants.OrderStatusPendingPayment{return current,nil}
+        }
 		return nil, err
 	}
 	if s.affiliateSvc != nil {
