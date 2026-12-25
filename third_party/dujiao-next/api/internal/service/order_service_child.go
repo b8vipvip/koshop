@@ -147,9 +147,11 @@ func (s *OrderService) cancelOrderWithChildrenScope(order *models.Order, rollbac
 				return err
 			}
 		}
-		return nil
-	})
-	if err != nil {
+        if order.ParentID!=nil{if _,err:=syncParentStatus(orderRepo,*order.ParentID,now);err!=nil{return err}}
+        if err:=s.stageCancellationCallback(tx,order,now);err!=nil{return err}
+        return nil
+    })
+    if err != nil {
 		return err
 	}
 	order.Status = constants.OrderStatusCanceled
@@ -160,8 +162,9 @@ func (s *OrderService) cancelOrderWithChildrenScope(order *models.Order, rollbac
 		order.Children[i].CanceledAt = &now
 		order.Children[i].UpdatedAt = now
 	}
-	*requested=*order
-	return nil
+    *requested=*order
+    s.enqueueCancellationCallback(order)
+    return nil
 }
 
 // CancelOrder 用户取消订单
@@ -468,6 +471,7 @@ func (s *OrderService) UpdateOrderStatus(orderID uint, targetStatus string) (*mo
         if errors.Is(err,ErrOrderStatusInvalid){return nil,ErrOrderStatusInvalid}
 		return nil, ErrOrderUpdateFailed
 	}
+    if target==constants.OrderStatusCanceled{s.enqueueCancellationCallback(order)}
 	if target == constants.OrderStatusPaid && s.affiliateSvc != nil {
 		if err := s.affiliateSvc.HandleOrderPaid(order.ID); err != nil {
 			logger.Warnw("affiliate_handle_order_paid_failed",
@@ -638,8 +642,12 @@ func (s *OrderService) cancelSingleOrderInTx(tx *gorm.DB, order *models.Order, t
 			return err
 		}
 	}
+    eventAt:=time.Now()
+    if canceledAt,ok:=updates["canceled_at"].(time.Time);ok{eventAt=canceledAt}
+    if order.ParentID!=nil{if _,err:=syncParentStatus(orderRepo,*order.ParentID,eventAt);err!=nil{return err}}
+    if err:=s.stageCancellationCallback(tx,order,eventAt);err!=nil{return err}
     *requested=*order
-	return nil
+    return nil
 }
 
 // CancelExpiredOrder 超时取消订单
@@ -717,4 +725,21 @@ func isTransitionAllowed(current, target string) bool {
 		return false
 	}
 	return nexts[target]
+}
+
+
+// The root, child and event are transactionally consistent. Queue work is
+// scheduled only after commit; the durable scanner recovers a crashed enqueue.
+func(s *OrderService)stageCancellationCallback(tx *gorm.DB,order *models.Order,now time.Time)error{
+    if s.downstreamCallbackSvc==nil{return nil}
+    if err:=s.downstreamCallbackSvc.StageOrderCallbackInTx(tx,order.ID,now);err!=nil{return err}
+    for _,child:=range order.Children{if err:=s.downstreamCallbackSvc.StageOrderCallbackInTx(tx,child.ID,now);err!=nil{return err}}
+    if order.ParentID!=nil{return s.downstreamCallbackSvc.StageOrderCallbackInTx(tx,*order.ParentID,now)}
+    return nil
+}
+func(s *OrderService)enqueueCancellationCallback(order *models.Order){
+    if s.downstreamCallbackSvc==nil{return}
+    s.downstreamCallbackSvc.EnqueueCallback(order.ID)
+    for _,child:=range order.Children{s.downstreamCallbackSvc.EnqueueCallback(child.ID)}
+    if order.ParentID!=nil{s.downstreamCallbackSvc.EnqueueCallback(*order.ParentID)}
 }
