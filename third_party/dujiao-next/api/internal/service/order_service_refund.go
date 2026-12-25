@@ -49,6 +49,7 @@ type AdminOrderRefundItem struct {
 
 // OrderRefundService 订单退款服务（手动退款）
 type OrderRefundService struct {
+    downstreamCallbackSvc *DownstreamCallbackService
 	orderRepo             repository.OrderRepository
 	userRepo              repository.UserRepository
 	orderRefundRecordRepo repository.OrderRefundRecordRepository
@@ -85,6 +86,8 @@ func (s *OrderRefundService) ResolveOrderStatusEmailRefundDetails(order *models.
 	}
 	return fallback, nil
 }
+
+func (s *OrderRefundService) SetDownstreamCallbackService(svc *DownstreamCallbackService) {s.downstreamCallbackSvc=svc}
 
 // NewOrderRefundService 创建订单退款服务
 func NewOrderRefundService(
@@ -227,6 +230,7 @@ func (s *OrderRefundService) AdminManualRefund(input AdminManualRefundInput) (*m
     if metaErr!=nil{return nil,nil,metaErr}
 	var createdRecord *models.OrderRefundRecord
 
+    var callbackOrders []uint
 	cfg := DefaultOrderRefundConfig()
 	if s.settingService != nil {
 		cfgLoaded, cfgErr := s.settingService.GetOrderRefundConfig()
@@ -314,12 +318,16 @@ func (s *OrderRefundService) AdminManualRefund(input AdminManualRefundInput) (*m
 		if err != nil {
 			return err
 		}
+        stagedOrders,stageErr:=stageAdminRefundCallbacks(s.downstreamCallbackSvc,tx,s.orderRepo.WithTx(tx),family,now)
+        if stageErr!=nil{return stageErr}
+        callbackOrders=stagedOrders
 		createdRecord = record
 		return nil
 	}); err != nil {
 		return nil, nil, err
 	}
 
+    enqueueAdminRefundCallbacks(s.downstreamCallbackSvc,callbackOrders)
 	order, err := s.orderRepo.GetByID(input.OrderID)
 	if err != nil {
 		return nil, nil, ErrOrderFetchFailed

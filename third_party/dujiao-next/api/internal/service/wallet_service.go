@@ -19,6 +19,7 @@ const (
 
 // WalletService 钱包服务
 type WalletService struct {
+    downstreamCallbackSvc *DownstreamCallbackService
 	walletRepo       repository.WalletRepository
 	orderRepo        repository.OrderRepository
 	refundRecordRepo repository.OrderRefundRecordRepository
@@ -62,6 +63,8 @@ type AdminRefundToWalletInput struct {
 	Amount  models.Money
 	Remark  string
 }
+
+func (s *WalletService) SetDownstreamCallbackService(svc *DownstreamCallbackService) {s.downstreamCallbackSvc=svc}
 
 // NewWalletService 创建钱包服务
 func NewWalletService(
@@ -219,6 +222,7 @@ func (s *WalletService) AdminRefundToWallet(input AdminRefundToWalletInput) (*mo
 	var txnResult *models.WalletTransaction
 	var refundRecordResult *models.OrderRefundRecord
 
+    var callbackOrders []uint
 	cfg := DefaultOrderRefundConfig()
 	if s.settingService != nil {
 		cfgLoaded, cfgErr := s.settingService.GetOrderRefundConfig()
@@ -348,6 +352,9 @@ func (s *WalletService) AdminRefundToWallet(input AdminRefundToWalletInput) (*mo
 		}
         bindAdminRefundRecord(record,meta,&txn.ID)
         if err:=s.refundRecordRepo.WithTx(tx).Create(record);err!=nil{return refundRecordStorageError(err,meta)}
+        stagedOrders,stageErr:=stageAdminRefundCallbacks(s.downstreamCallbackSvc,tx,s.orderRepo.WithTx(tx),family,now)
+        if stageErr!=nil{return stageErr}
+        callbackOrders=stagedOrders
 		txnResult = txn
 		refundRecordResult = record
 		return nil
@@ -355,6 +362,7 @@ func (s *WalletService) AdminRefundToWallet(input AdminRefundToWalletInput) (*mo
 		return nil, nil, nil, err
 	}
 
+    enqueueAdminRefundCallbacks(s.downstreamCallbackSvc,callbackOrders)
 	order, err := s.orderRepo.GetByID(input.OrderID)
 	if err != nil {
 		return nil, nil, nil, ErrOrderFetchFailed
