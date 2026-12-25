@@ -44,7 +44,7 @@ function composerFixture(){
  const watch=(target,fn)=>{if(typeof target!=='object')return;const list=listeners.get(target)??[];list.push(fn);listeners.set(target,list)}
  const deps={ref,watch,onBeforeUnmount:()=>{},defineProps:()=>({draft:''}),defineEmits:()=> (event,...args)=>emitted.push({event,args}),defineExpose:()=>{},
    window:{setTimeout:()=>1},setTimeout:()=>1,clearTimeout:()=>{},MessageSquare:{},Smile:{},Plus:{},Camera:{},Image:{},ShoppingBag:{},ClipboardList:{},Video:{}}
- const result=new Function(...Object.keys(deps),stripTypeScriptTypes(src)+';return {send,replace,text}')(...Object.values(deps))
+ const result=new Function(...Object.keys(deps),stripTypeScriptTypes(src)+';return {send,replace,text,isComposing:typeof isComposing!=="undefined"?isComposing:{value:false},handleEnter:typeof handleEnter!=="undefined"?handleEnter:event=>{event.preventDefault();send()}}')(...Object.values(deps))
  return {...result,emitted}
 }
 test('actual composer A-to-B-to-A edit is not erased by old direct acknowledgement',()=>{
@@ -93,4 +93,27 @@ test('confirmed receipt retains durable send token when authoritative draft reti
  assert.equal(f.messages.length,1,'Committed receipt may still be shown')
  await f.reconcilePendingSends('chat')
  assert.deepEqual(f.clears,[],'Failed draft persistence fence survives subsequent status polls')
+})
+
+test('seller composer never sends stale text or prevents IME candidate confirmation',()=>{
+ const c=composerFixture();c.replace('previous committed input')
+ const enter=({isComposing=false,keyCode=13}={})=>{
+   let prevented=false;c.handleEnter({isComposing,keyCode,preventDefault(){prevented=true}});return prevented
+ }
+ assert.equal(enter({isComposing:true}),false,'Native IME Enter must not be prevented')
+ assert.equal(c.emitted.filter(e=>e.event==='send').length,0)
+ assert.equal(enter({keyCode:229}),false,'Browser IME compatibility event must not send')
+ c.isComposing.value=true
+ assert.equal(enter(),false,'Tracked composition must cover browsers without an event flag')
+ c.send()
+ assert.equal(c.emitted.filter(e=>e.event==='send').length,0,'Submit/button must not send while composition is active')
+ c.isComposing.value=false;c.replace('最终中文消息')
+ assert.equal(enter(),true)
+ assert.equal(c.emitted.filter(e=>e.event==='send').length,1)
+ assert.equal(c.emitted.find(e=>e.event==='send').args[0],'最终中文消息')
+ const source=readFileSync(new URL('../src/components/ChatComposer.vue',import.meta.url),'utf8')
+ assert.match(source,/@compositionstart="isComposing=true"/)
+ assert.match(source,/@compositionend="isComposing=false"/)
+ assert.match(source,/@keydown.enter.exact="handleEnter"/)
+ assert.doesNotMatch(source,/@keydown.enter.exact.prevent="send"/)
 })
