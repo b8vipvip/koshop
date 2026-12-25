@@ -27,10 +27,11 @@ test('seller view binding rejects a stale tab with a different cookie before dis
     res.writeHead(200,{'content-type':'application/json'})
     res.end(JSON.stringify({status_code:0,data:{today_orders:1,id:7}}))
   })
-  const upstreamPort=await listen(upstream),reserve=http.createServer(),port=await listen(reserve)
-  reserve.close();await once(reserve,'close')
+  const upstreamPort=await listen(upstream)
+  let port
+  
   const child=spawn(process.execPath,[fileURLToPath(new URL('../server/server.mjs',import.meta.url))],{
-    env:{HOST:'127.0.0.1',PORT:String(port),DUJIAO_API_BASE:'http://127.0.0.1:'+upstreamPort,SELLER_SESSION_FILE:sessionFile,
+    env:{HOST:'127.0.0.1',PORT:'0',DUJIAO_API_BASE:'http://127.0.0.1:'+upstreamPort,SELLER_SESSION_FILE:sessionFile,
       QUICK_REPLIES_FILE:path.join(dir,'replies.json'),NO_PROXY:'127.0.0.1'},
     stdio:['ignore','pipe','pipe']
   })
@@ -43,7 +44,7 @@ test('seller view binding rejects a stale tab with a different cookie before dis
   })
   try{
     await Promise.race([
-      new Promise(resolve=>{let stdout='';child.stdout.setEncoding('utf8').on('data',s=>{stdout+=s;if(stdout.includes('Koshop seller BFF listening'))resolve()})}),
+      new Promise(resolve=>{let stdout='';child.stdout.setEncoding('utf8').on('data',s=>{stdout+=s;const bound=stdout.match(/Koshop seller BFF listening on http:\/\/127\.0\.0\.1:(\d+)\r?\n/);if(bound&&Number(bound[1])>0&&Number(bound[1])<=65535){port=Number(bound[1]);resolve()}})}),
       once(child,'exit').then(()=>{throw Error('Fixture BFF exited: '+stderr)}),
       new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Fixture BFF startup timeout')),5000)})
     ])
