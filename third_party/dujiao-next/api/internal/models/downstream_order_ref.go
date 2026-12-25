@@ -14,6 +14,12 @@ type DownstreamOrderRef struct {
 	TraceID            string     `gorm:"type:varchar(64);index" json:"trace_id"`
 	CallbackStatus     string     `gorm:"type:varchar(20);not null;default:'pending'" json:"callback_status"`
 	CallbackRetryCount int        `gorm:"not null;default:0" json:"callback_retry_count"`
+    CallbackRevision uint64 `gorm:"not null;default:0;index" json:"-"`
+    CallbackEventKey string `gorm:"type:varchar(64);not null;default:''" json:"-"`
+    CallbackLeaseToken string `gorm:"type:varchar(64);not null;default:''" json:"-"`
+    CallbackLeaseRevision uint64 `gorm:"not null;default:0" json:"-"`
+    CallbackLeaseUntil *time.Time `gorm:"index" json:"-"`
+    CallbackNextAt *time.Time `gorm:"index" json:"-"`
 	LastCallbackAt     *time.Time `json:"last_callback_at,omitempty"`
 	CreatedAt          time.Time  `gorm:"index" json:"created_at"`
 	UpdatedAt          time.Time  `gorm:"index" json:"updated_at"`
