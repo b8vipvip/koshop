@@ -478,13 +478,18 @@ func (s *PaymentService) markOrderPaid(tx *gorm.DB, order *models.Order, now tim
 			}
 			order.Status = parentStatus
 		}
-		return nil
+        return s.stagePaidCallbackInTx(tx,order.ID,now)
 	}
 
 	if err := consumeManualStockByItems(productRepo, productSKURepo, order.Items); err != nil {
 		return err
 	}
-	return nil
+    return s.stagePaidCallbackInTx(tx,order.ID,now)
+}
+
+func(s *PaymentService)stagePaidCallbackInTx(tx *gorm.DB,orderID uint,at time.Time)error{
+    if s.downstreamCallbackSvc==nil{return nil}
+    return s.downstreamCallbackSvc.StageOrderCallbackInTx(tx,orderID,at)
 }
 
 func (s *PaymentService) enqueueOrderPaidAsync(order *models.Order, payment *models.Payment, log *zap.SugaredLogger) {
