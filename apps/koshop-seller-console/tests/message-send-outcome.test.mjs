@@ -23,13 +23,14 @@ function fixture(fetchImpl, timedOut = false, keyFactory = null) {
   const beginOperation = () => operation
   const appended=[]
   const appendMessages = records => appended.push(...records)
-  const controls = new Function('route', 'readOnly', 'error', 'beginOperation', 'appendMessages', 'fetch',
+  const sellerPage={current:true}
+  const controls = new Function('isSellerPageCurrent','route', 'readOnly', 'error', 'beginOperation', 'appendMessages', 'fetch',
     'isUncertainMessageRequest', 'uncertainMessageRequestText', 'getOrCreateIdempotencyKey', 'reconcilePendingSends', 'clearIdempotencyKey', 'isCommittedSellerMessage',
     'let readViewGeneration=0;'+outputText + '; return {send,advanceView(){readViewGeneration++}}')(
-    route, readOnly,error, beginOperation, appendMessages, fetchImpl,
+    ()=>sellerPage.current, route, readOnly,error, beginOperation, appendMessages, fetchImpl,
     isUncertainMessageRequest, uncertainMessageRequestText, durableKey, () => {}, (id, action, payload, requestId) => clearIdempotencyKey(id, action, payload, requestId, storage), isCommittedSellerMessage,
   )
-  return { ...controls, route, readOnly,error, outcomes,appended }
+  return { ...controls, sellerPage, route, readOnly,error, outcomes,appended }
 }
 
 test('a client timeout retains the draft and clearly warns that send outcome is unknown', async () => {
@@ -190,4 +191,16 @@ test('status-only pending identity blocks new dispatch and retains the original 
  assert.equal(calls,0)
  assert.deepEqual(view.outcomes,[false])
  assert.match(view.error.value,/系统时间发生回退/)
+})
+
+
+test('a same-route account switch after response dispatch cannot append or clear the new seller composer',async()=>{
+ let finish
+ const view=fixture(()=>new Promise(resolve=>{finish=resolve}))
+ const sending=view.send('old seller reply',success=>view.outcomes.push(success))
+ view.sellerPage.current=false
+ finish({status:200,ok:true,json:async()=>({ok:true,message:{id:7,sender:'seller',type:'text',content:'old seller reply'}})})
+ await sending
+ assert.deepEqual(view.outcomes,[false])
+ assert.deepEqual(view.appended,[])
 })

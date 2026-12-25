@@ -30,16 +30,17 @@ function fixture(action = 'text', draft = '旧回复', cleared = true) {
     draftsByConversation.value = setConversationDraft(draftsByConversation.value, id, value)
   }
   const appendMessages = messages => appended.push(...messages)
-  const names = ['route', 'readOnly', 'draftsByConversation', 'picker', 'choices', 'fetch',
+  const sellerPage={current:true}
+  const names = ['isSellerPageCurrent','route', 'readOnly', 'draftsByConversation', 'picker', 'choices', 'fetch',
     'listPendingIdempotencyKeys', 'clearIdempotencyKeyByRequestId', 'getConversationDraft', 'saveDraft', 'appendMessages', 'isCommittedSellerMessage','error']
   const controls = new Function(...names, 'let readViewGeneration=0;'+implementation + '; return {reconcile:reconcilePendingSends,advanceView(){readViewGeneration++}}')(
-    route, readOnly, draftsByConversation, picker, choices, fetch, listPendingIdempotencyKeys,
+    ()=>sellerPage.current, route, readOnly, draftsByConversation, picker, choices, fetch, listPendingIdempotencyKeys,
     clearIdempotencyKeyByRequestId, getConversationDraft, saveDraft, appendMessages, isCommittedSellerMessage,error,
   )
   const finish = (message = { id: 1, sender: 'seller', type: 'text', content: '旧回复' }) => {
     respond({ ok: true, json: async () => ({ ok: true, status: 'committed', message }) })
   }
-  return { ...controls, route, readOnly, picker, choices, appended, removals, finish, saveDraft,error,finishArchived:()=>respond({ok:true,json:async()=>({ok:true,status:'archived',messageId:'7'})}),
+  return { ...controls, sellerPage, route, readOnly, picker, choices, appended, removals, finish, saveDraft,error,finishArchived:()=>respond({ok:true,json:async()=>({ok:true,status:'archived',messageId:'7'})}),
     draft: id => getConversationDraft(draftsByConversation.value, id) }
 }
 
@@ -147,4 +148,13 @@ test('archived receipt status retains the original pending ID and draft without 
   assert.deepEqual(view.appended,[])
   assert.equal(view.draft('chat-a'),'旧回复')
   assert.match(view.error.value,/已归档.*未自动重发/)
+})
+
+
+test('late status from the old seller cannot apply to the replacement seller view',async()=>{
+ const view=fixture(),pending=view.reconcile('chat-a')
+ view.sellerPage.current=false
+ view.finish();await pending
+ assert.deepEqual(view.appended,[])
+ assert.equal(view.draft('chat-a'),'旧回复')
 })

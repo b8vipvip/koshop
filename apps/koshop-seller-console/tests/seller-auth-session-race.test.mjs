@@ -10,7 +10,7 @@ function authFixture(storage){
   const window={fetch:(url,init)=>new Promise((resolve,reject)=>calls.push({url,init,resolve,reject})),localStorage:storage,addEventListener:(type,fn)=>{listeners[type]=fn}}
   const location={pathname:'/',origin:'https://seller.fixture.invalid'}
   const auth=new Function('ref','navigate','window','location',code+
-    ';return {currentUser,authReady,authMessage,logoutPending:typeof logoutPending==="undefined"?{value:false}:logoutPending,logoutError:typeof logoutError==="undefined"?{value:""}:logoutError,checkAuth,logout,captureSellerLoginAttempt:typeof captureSellerLoginAttempt==="function"?captureSellerLoginAttempt:()=>()=>true,confirmSellerLogin:typeof confirmSellerLogin==="function"?confirmSellerLogin:async(user,binding)=>{acceptLogin(user,binding);return checkAuth()},accept:typeof acceptLogin==="function"?acceptLogin:user=>{currentUser.value=user}}')(
+    ';return {currentUser,authReady,authMessage,sellerPageGeneration,logoutPending:typeof logoutPending==="undefined"?{value:false}:logoutPending,logoutError:typeof logoutError==="undefined"?{value:""}:logoutError,checkAuth,logout,captureSellerLoginAttempt:typeof captureSellerLoginAttempt==="function"?captureSellerLoginAttempt:()=>()=>true,confirmSellerLogin:typeof confirmSellerLogin==="function"?confirmSellerLogin:async(user,binding)=>{acceptLogin(user,binding);return checkAuth()},accept:typeof acceptLogin==="function"?acceptLogin:user=>{currentUser.value=user}}')(
     value=>({value}),path=>{navigation.push(path);location.pathname=path},window,location)
   return {...auth,window,location,calls,navigation,storageEvent:key=>listeners.storage?.({key})}
 }
@@ -317,4 +317,23 @@ test('seller auth and legacy protected requests reject redirects while unrelated
  f.calls[1].resolve(response(200,null));await logout
  const remote=f.window.fetch('https://outside.invalid/example',{redirect:'follow',credentials:'omit'})
  assert.equal(f.calls[2].init.redirect,'follow');f.calls[2].resolve(response(200,null));await remote
+})
+
+
+test('protected page ownership advances even when the same seller logs in again',()=>{
+ const f=authFixture()
+ f.accept({username:'A'})
+ const before=f.sellerPageGeneration.value
+ const orig=f.captureSellerLoginAttempt()
+ f.accept({username:'B'});f.accept({username:'A'})
+ assert.ok(f.sellerPageGeneration.value>before)
+ assert.equal(orig(),false)
+ const relogin=f.sellerPageGeneration.value
+ f.accept({username:'A'})
+ assert.ok(f.sellerPageGeneration.value>relogin)
+ const app=readFileSync(new URL('../src/App.vue',import.meta.url),'utf8')
+ const detail=readFileSync(new URL('../src/pages/MessageDetailPage.vue',import.meta.url),'utf8')
+ assert.match(app,/:key="route.path === '\/login' \? 'login' : sellerPageGeneration"/)
+ assert.match(detail,/isSellerPageCurrent = \(\) => currentSellerSession\(\) && currentUser.value\?\.username === pageSeller/)
+ assert.match(detail,/bindSellerPendingRequests\(pageSeller, isSellerPageCurrent\)/)
 })
