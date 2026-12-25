@@ -159,66 +159,49 @@ func (s *AffiliateService) BatchUpdateAffiliateProfileStatus(profileIDs []uint, 
 
 // OpenAffiliate 为用户开通推广返利
 func (s *AffiliateService) OpenAffiliate(userID uint) (*models.AffiliateProfile, error) {
-	if userID == 0 {
-		return nil, ErrUserDisabled
-	}
-	if s.repo == nil || s.userRepo == nil {
-		return nil, ErrNotFound
-	}
-	setting, err := s.settingService.GetAffiliateSetting()
-	if err != nil {
-		return nil, err
-	}
-	if !setting.Enabled {
-		return nil, ErrAffiliateDisabled
-	}
-
-	user, err := s.userRepo.GetByID(userID)
-	if err != nil {
-		return nil, err
-	}
-	if user == nil {
-		return nil, ErrNotFound
-	}
-	if strings.TrimSpace(user.Status) == constants.UserStatusDisabled {
-		return nil, ErrUserDisabled
-	}
-
-	existing, err := s.repo.GetProfileByUserID(userID)
-	if err != nil {
-		return nil, err
-	}
-	if existing != nil {
-		return existing, nil
-	}
-
-	const maxRetry = 8
-	for i := 0; i < maxRetry; i++ {
-		code, genErr := generateAffiliateCode()
-		if genErr != nil {
-			return nil, genErr
-		}
-		profile := &models.AffiliateProfile{
-			UserID:        userID,
-			AffiliateCode: code,
-			Status:        constants.AffiliateProfileStatusActive,
-		}
-		if err := s.repo.CreateProfile(profile); err != nil {
-			if isUniqueViolation(err) {
-				continue
-			}
-			return nil, err
-		}
-		created, err := s.repo.GetProfileByID(profile.ID)
-		if err != nil {
-			return nil, err
-		}
-		if created != nil {
-			return created, nil
-		}
-		return profile, nil
-	}
-	return nil, ErrAffiliateCodeInvalid
+    return s.openAffiliate(userID,nil)
+}
+func(s *AffiliateService)OpenChannelAffiliate(userID uint,scope *ChannelMutationScope)(*models.AffiliateProfile,error){
+    if scope==nil{return nil,ErrChannelMutationAuthority}
+    return s.openAffiliate(userID,scope)
+}
+func(s *AffiliateService)openAffiliate(userID uint,scope *ChannelMutationScope)(*models.AffiliateProfile,error){
+    if userID==0{return nil,ErrUserDisabled}
+    if s.repo==nil||s.userRepo==nil{return nil,ErrNotFound}
+    setting,err:=s.settingService.GetAffiliateSetting()
+    if err!=nil{return nil,err}
+    if !setting.Enabled{return nil,ErrAffiliateDisabled}
+    var result *models.AffiliateProfile
+    err=s.repo.Transaction(func(tx *gorm.DB)error{
+        if scope!=nil{if err:=guardChannelMutationTx(tx,scope,userID);err!=nil{return err}}
+        var user models.User
+        err:=tx.Clauses(clause.Locking{Strength:"UPDATE"}).Where("id = ?",userID).Take(&user).Error
+        if errors.Is(err,gorm.ErrRecordNotFound){return ErrNotFound}
+        if err!=nil{return err}
+        if strings.TrimSpace(user.Status)!=constants.UserStatusActive{return ErrUserDisabled}
+        repoTx:=s.repo.WithTx(tx)
+        existing,err:=repoTx.GetProfileByUserID(userID)
+        if err!=nil{return err}
+        if existing!=nil{result=existing;return nil}
+        for i:=0;i<8;i++{
+            code,err:=generateAffiliateCode();if err!=nil{return err}
+            profile:=&models.AffiliateProfile{UserID:userID,AffiliateCode:code,Status:constants.AffiliateProfileStatusActive}
+            // A collision on the random code does not poison the transaction.
+            // An overlapping open for the same user returns the existing row.
+            created:=tx.Clauses(clause.OnConflict{DoNothing:true}).Create(profile)
+            if created.Error!=nil{return created.Error}
+            if created.RowsAffected==1{
+                result,err=repoTx.GetProfileByID(profile.ID);if err!=nil{return err}
+                if result==nil{return ErrNotFound};return nil
+            }
+            result,err=repoTx.GetProfileByUserID(userID)
+            if err!=nil{return err}
+            if result!=nil{return nil}
+        }
+        return ErrAffiliateCodeInvalid
+    })
+    if err!=nil{return nil,err}
+    return result,nil
 }
 
 // ResolveOrderAffiliateSnapshot 解析下单归因快照（最近30天最后一次有效点击优先）
