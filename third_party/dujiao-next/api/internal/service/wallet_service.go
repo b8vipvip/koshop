@@ -225,14 +225,9 @@ func (s *WalletService) AdminRefundToWallet(input AdminRefundToWalletInput) (*mo
 	}
 
 	if err := s.walletRepo.Transaction(func(tx *gorm.DB) error {
-		locked, err := s.orderRepo.WithTx(tx).GetByIDForUpdate(input.OrderID)
-		if err != nil {
-			return err
-		}
-		if locked == nil {
-			return ErrOrderNotFound
-		}
-		order := *locked
+		family,err:=lockOrderRefundFamily(s.orderRepo.WithTx(tx),input.OrderID)
+        if err!=nil{return err}
+        order:=*family.target
 		if order.UserID == 0 {
 			return ErrWalletNotSupportedForGuest
 		}
@@ -247,7 +242,8 @@ func (s *WalletService) AdminRefundToWallet(input AdminRefundToWalletInput) (*mo
 		}
 		refundedBefore := order.RefundedAmount.Decimal.Round(2)
 		refundable := order.TotalAmount.Decimal.Sub(refundedBefore).Round(2)
-		if amount.GreaterThan(refundable) {
+        familyRemaining:=family.root.TotalAmount.Decimal.Round(2).Sub(family.refunded).Round(2)
+        if amount.GreaterThan(familyRemaining)||amount.GreaterThan(refundable)||order.Status==constants.OrderStatusRefunded||family.root.Status==constants.OrderStatusRefunded {
 			return ErrWalletRefundExceeded
 		}
 
@@ -270,7 +266,8 @@ func (s *WalletService) AdminRefundToWallet(input AdminRefundToWalletInput) (*mo
 			"refunded_amount": models.NewMoneyFromDecimal(newRefunded),
 			"updated_at":      now,
 		}
-		markRefunded := newRefunded.GreaterThanOrEqual(order.TotalAmount.Decimal.Round(2))
+		familyFull:=family.refunded.Add(amount).Round(2).GreaterThanOrEqual(family.root.TotalAmount.Decimal.Round(2))
+        markRefunded := familyFull||newRefunded.GreaterThanOrEqual(order.TotalAmount.Decimal.Round(2))
 		if markRefunded {
 			updates["status"] = constants.OrderStatusRefunded
 		} else {
@@ -289,10 +286,12 @@ func (s *WalletService) AdminRefundToWallet(input AdminRefundToWalletInput) (*mo
 			}
 		}
 		if order.ParentID != nil {
-			if _, err := syncParentStatus(s.orderRepo.WithTx(tx), *order.ParentID, now); err != nil {
-				return ErrOrderUpdateFailed
-			}
-		}
+            if familyFull{
+                repo:=s.orderRepo.WithTx(tx)
+                if err:=repo.UpdateStatus(family.root.ID,constants.OrderStatusRefunded,map[string]interface{}{"updated_at":now});err!=nil{return ErrOrderUpdateFailed}
+                if err:=applyParentRefundChildStatusUpdates(repo,family.root.ID,constants.OrderStatusRefunded,now);err!=nil{return ErrOrderUpdateFailed}
+            }else if _,err:=syncParentStatus(s.orderRepo.WithTx(tx),*order.ParentID,now);err!=nil{return ErrOrderUpdateFailed}
+        }
 		if s.affiliateSvc != nil {
 			if err := s.affiliateSvc.HandleOrderRefundedTx(
 				tx,

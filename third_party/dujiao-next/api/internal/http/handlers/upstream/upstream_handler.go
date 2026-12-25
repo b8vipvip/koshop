@@ -793,7 +793,7 @@ func (h *Handler) HandleCallback(c *gin.Context) {
 	}
 
 	upstreamStatus := mapCallbackStatus(payload.Status)
-	if err := h.ProcurementOrderService.HandleUpstreamCallback(procOrder.ID, upstreamStatus, uf); err != nil {
+	if err := h.ProcurementOrderService.HandleAuthorizedUpstreamCallback(procOrder, conn, upstreamStatus, uf); err != nil {
 		logger.Warnw("upstream_callback_handle_failed",
 			"procurement_order_id", procOrder.ID,
 			"upstream_status", upstreamStatus,
