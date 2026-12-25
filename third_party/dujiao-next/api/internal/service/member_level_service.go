@@ -315,6 +315,25 @@ func (s *MemberLevelService) OnOrderPaid(userID uint, amount decimal.Decimal) er
 	return s.CheckAndUpgrade(userID)
 }
 
+// Payment accounting must use the same transaction as the newly accepted
+// order/recharge transition. No provider or queue operations occur here.
+func(s *MemberLevelService) OnOrderPaidInTx(tx *gorm.DB,userID uint,amount decimal.Decimal)error{
+    if s==nil||userID==0||!amount.IsPositive(){return nil}
+    if tx==nil||s.levelRepo==nil{return ErrOrderUpdateFailed}
+    scoped:=*s
+    scoped.userRepo=repository.NewUserRepository(tx)
+    scoped.levelRepo=s.levelRepo.WithTx(tx)
+    return scoped.OnOrderPaid(userID,amount)
+}
+func(s *MemberLevelService) OnRechargeCompletedInTx(tx *gorm.DB,userID uint,amount decimal.Decimal)error{
+    if s==nil||userID==0||!amount.IsPositive(){return nil}
+    if tx==nil||s.levelRepo==nil{return ErrPaymentUpdateFailed}
+    scoped:=*s
+    scoped.userRepo=repository.NewUserRepository(tx)
+    scoped.levelRepo=s.levelRepo.WithTx(tx)
+    return scoped.OnRechargeCompleted(userID,amount)
+}
+
 // AssignDefaultLevel 为新用户分配默认等级
 func (s *MemberLevelService) AssignDefaultLevel(userID uint) error {
 	defaultLevel, err := s.levelRepo.GetDefault()
