@@ -128,6 +128,18 @@ export const getAffiliateCode = () => readAttribution()?.code || ''
 
 export const getAffiliateVisitorKey = () => readAttribution() ? readVisitorKey() : ''
 
+// A different browser tab can replace either storage record between reads.
+// Checkout never combines a stale code with a replacement visitor identity.
+export const getAffiliateAttributionSnapshot = () => {
+    const empty = { code: '', visitorKey: '' }
+    const first = readAttribution()
+    if (!first) return empty
+    const visitorKey = readVisitorKey()
+    const second = readAttribution()
+    if (!second || first.code !== second.code || first.expires_at !== second.expires_at || visitorKey !== readVisitorKey()) return empty
+    return { code: first.code, visitorKey }
+}
+
 export const captureAffiliateFromRoute = async (route: RouteLocationNormalizedLoaded | RouteLocationNormalized) => {
     try {
         const code = resolveQueryCode(route)
@@ -138,6 +150,8 @@ export const captureAffiliateFromRoute = async (route: RouteLocationNormalizedLo
         if (!writeAttribution(code)) return
         const visitorKey = ensureVisitorKey()
         if (!visitorKey) return
+        const current = getAffiliateAttributionSnapshot()
+        if (current.code !== code || current.visitorKey !== visitorKey) return
         await affiliateAPI.trackClick({
             affiliate_code: code,
             visitor_key: visitorKey,
