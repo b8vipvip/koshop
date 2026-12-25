@@ -215,7 +215,8 @@ func(s *AffiliateService)openAffiliate(userID uint,scope *ChannelMutationScope)(
 // ResolveOrderAffiliateSnapshot 解析下单归因快照（最近30天最后一次有效点击优先）
 func (s *AffiliateService) ResolveOrderAffiliateSnapshot(userID uint, rawCode, rawVisitorKey string) (*uint, string, error) {
 	code := normalizeAffiliateCode(rawCode)
-	visitorKey := strings.TrimSpace(rawVisitorKey)
+	visitorKey,validVisitor := normalizeAffiliateVisitorKey(rawVisitorKey)
+    if !validVisitor{visitorKey=""}
 	if s.repo == nil {
 		return nil, "", nil
 	}
@@ -229,7 +230,8 @@ func (s *AffiliateService) ResolveOrderAffiliateSnapshot(userID uint, rawCode, r
 	}
 
 	if visitorKey != "" {
-		profile, err := s.repo.GetLatestActiveProfileByVisitorKey(visitorKey, time.Now().Add(-affiliateAttributionWindow))
+        now:=time.Now()
+		profile, err := s.repo.GetLatestActiveProfileByVisitorKey(visitorKey, now.Add(-affiliateAttributionWindow),now)
 		if err != nil {
 			return nil, "", err
 		}
@@ -263,49 +265,35 @@ func (s *AffiliateService) ResolveOrderAffiliateSnapshot(userID uint, rawCode, r
 
 // TrackClick 记录推广点击
 func (s *AffiliateService) TrackClick(input AffiliateTrackClickInput) error {
-	if s.repo == nil {
-		return nil
-	}
-	code := normalizeAffiliateCode(input.AffiliateCode)
-	if code == "" {
-		return nil
-	}
-	setting, err := s.settingService.GetAffiliateSetting()
-	if err != nil {
-		return err
-	}
-	if !setting.Enabled {
-		return nil
-	}
-	profile, err := s.repo.GetProfileByCode(code)
-	if err != nil {
-		return err
-	}
-	if profile == nil || strings.TrimSpace(profile.Status) != constants.AffiliateProfileStatusActive {
-		return nil
-	}
-	visitorKey := strings.TrimSpace(input.VisitorKey)
-	landingPath := strings.TrimSpace(input.LandingPath)
-	if visitorKey != "" {
-		duplicated, err := s.repo.HasRecentClick(profile.ID, visitorKey, landingPath, time.Now().Add(-affiliateClickDedupeWindow))
-		if err != nil {
-			return err
-		}
-		if duplicated {
-			return nil
-		}
-	}
-
-	click := &models.AffiliateClick{
-		AffiliateProfileID: profile.ID,
-		VisitorKey:         visitorKey,
-		LandingPath:        landingPath,
-		Referrer:           strings.TrimSpace(input.Referrer),
-		ClientIP:           strings.TrimSpace(input.ClientIP),
-		UserAgent:          strings.TrimSpace(input.UserAgent),
-		CreatedAt:          time.Now(),
-	}
-	return s.repo.CreateClick(click)
+    if s.repo==nil{return nil}
+    code:=normalizeAffiliateCode(input.AffiliateCode)
+    if code==""{return nil}
+    input,ok:=normalizeAffiliateClickInput(input)
+    if !ok{return nil}
+    initial,err:=s.settingService.GetAffiliateSetting()
+    if err!=nil{return err}
+    if !initial.Enabled{return nil}
+    return s.repo.Transaction(func(tx *gorm.DB)error{
+        // Tracking is optional and must not wait indefinitely for a lock.
+        if tx.Dialector.Name()=="postgres"{if err:=tx.Exec("SET LOCAL lock_timeout = '2s'").Error;err!=nil{return err}}
+        var profile models.AffiliateProfile
+        err:=tx.Clauses(clause.Locking{Strength:"SHARE"}).Where("affiliate_code = ?",code).Take(&profile).Error
+        if errors.Is(err,gorm.ErrRecordNotFound){return nil}
+        if err!=nil{return err}
+        if strings.TrimSpace(profile.Status)!=constants.AffiliateProfileStatusActive{return nil}
+        setting,err:=s.settingService.getAffiliateSettingForMutation(tx)
+        if err!=nil{return err}
+        if !setting.Enabled{return nil}
+        repo:=s.repo.WithTx(tx)
+        if err:=lockAffiliateClickDedupe(tx,profile.ID,input.VisitorKey);err!=nil{return err}
+        now:=time.Now()
+        if input.VisitorKey!=""{
+            duplicate,err:=repo.HasRecentClick(profile.ID,input.VisitorKey,input.LandingPath,now.Add(-affiliateClickDedupeWindow),now)
+            if err!=nil{return err}
+            if duplicate{return nil}
+        }
+        return repo.CreateClick(&models.AffiliateClick{AffiliateProfileID:profile.ID,VisitorKey:input.VisitorKey,LandingPath:input.LandingPath,Referrer:input.Referrer,ClientIP:input.ClientIP,UserAgent:input.UserAgent,CreatedAt:now})
+    })
 }
 
 // HandleOrderPaid 处理订单支付成功后的佣金生成

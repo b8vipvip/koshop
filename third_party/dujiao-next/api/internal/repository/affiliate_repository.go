@@ -26,8 +26,8 @@ type AffiliateRepository interface {
 	ListProfiles(filter AffiliateProfileListFilter) ([]models.AffiliateProfile, int64, error)
 
 	CreateClick(click *models.AffiliateClick) error
-	HasRecentClick(profileID uint, visitorKey, landingPath string, since time.Time) (bool, error)
-	GetLatestActiveProfileByVisitorKey(visitorKey string, since time.Time) (*models.AffiliateProfile, error)
+	HasRecentClick(profileID uint, visitorKey, landingPath string, since,until time.Time) (bool, error)
+	GetLatestActiveProfileByVisitorKey(visitorKey string, since,until time.Time) (*models.AffiliateProfile, error)
 	CountClicksByProfile(profileID uint) (int64, error)
 
 	GetCommissionByOrderAndProfile(orderID, profileID uint, commissionType string) (*models.AffiliateCommission, error)
@@ -188,28 +188,27 @@ func (r *GormAffiliateRepository) CreateClick(click *models.AffiliateClick) erro
 }
 
 // HasRecentClick 查询是否存在近期重复点击记录
-func (r *GormAffiliateRepository) HasRecentClick(profileID uint, visitorKey, landingPath string, since time.Time) (bool, error) {
+func (r *GormAffiliateRepository) HasRecentClick(profileID uint, visitorKey, landingPath string, since,until time.Time) (bool, error) {
 	if profileID == 0 || strings.TrimSpace(visitorKey) == "" {
 		return false, nil
 	}
 	query := r.db.Model(&models.AffiliateClick{}).
-		Where("affiliate_profile_id = ? AND visitor_key = ? AND created_at >= ?",
+		Where("affiliate_profile_id = ? AND visitor_key = ? AND created_at >= ? AND created_at <= ?",
 			profileID,
 			strings.TrimSpace(visitorKey),
-			since,
+			since,until,
 		)
 	if path := strings.TrimSpace(landingPath); path != "" {
 		query = query.Where("landing_path = ?", path)
 	}
-	var total int64
-	if err := query.Count(&total).Error; err != nil {
-		return false, err
-	}
-	return total > 0, nil
+    var match struct{ID uint}
+    result:=query.Select("id").Limit(1).Find(&match)
+    if result.Error!=nil{return false,result.Error}
+    return result.RowsAffected>0,nil
 }
 
 // GetLatestActiveProfileByVisitorKey 查询访客最近一次有效点击对应的推广用户
-func (r *GormAffiliateRepository) GetLatestActiveProfileByVisitorKey(visitorKey string, since time.Time) (*models.AffiliateProfile, error) {
+func (r *GormAffiliateRepository) GetLatestActiveProfileByVisitorKey(visitorKey string, since,until time.Time) (*models.AffiliateProfile, error) {
 	key := strings.TrimSpace(visitorKey)
 	if key == "" {
 		return nil, nil
@@ -218,9 +217,9 @@ func (r *GormAffiliateRepository) GetLatestActiveProfileByVisitorKey(visitorKey 
 	var profile models.AffiliateProfile
 	err := r.db.Model(&models.AffiliateProfile{}).
 		Joins("JOIN affiliate_clicks ac ON ac.affiliate_profile_id = affiliate_profiles.id").
-		Where("ac.visitor_key = ? AND ac.created_at >= ? AND affiliate_profiles.status = ?",
+		Where("ac.visitor_key = ? AND ac.created_at >= ? AND ac.created_at <= ? AND affiliate_profiles.status = ?",
 			key,
-			since,
+			since,until,
 			constants.AffiliateProfileStatusActive,
 		).
 		Order("ac.created_at DESC, ac.id DESC").
