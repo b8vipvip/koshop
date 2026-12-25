@@ -18,12 +18,14 @@ import (
 type AdminRefundOrderToWalletRequest struct {
 	Amount string `json:"amount" binding:"required"`
 	Remark string `json:"remark"`
+    RequestID string `json:"request_id,omitempty"`
 }
 
 // AdminManualRefundOrderRequest 管理端手动退款请求（不处理钱包/支付渠道）
 type AdminManualRefundOrderRequest struct {
 	Amount string `json:"amount" binding:"required"`
 	Remark string `json:"remark"`
+    RequestID string `json:"request_id,omitempty"`
 }
 
 // GetAdminOrderRefunds 获取管理端退款记录列表
@@ -89,6 +91,12 @@ func (h *Handler) AdminRefundOrderToWallet(c *gin.Context) {
 		shared.RespondBindError(c, err)
 		return
 	}
+    var adminID uint
+    if strings.TrimSpace(req.RequestID)!=""{
+        var ok bool
+        adminID,ok=shared.GetAdminID(c)
+        if !ok{return}
+    }
 	amount, err := h.OrderRefundService.ParseRefundAmount(req.Amount)
 	if err != nil {
 		shared.RespondError(c, response.CodeBadRequest, "error.bad_request", err)
@@ -96,6 +104,7 @@ func (h *Handler) AdminRefundOrderToWallet(c *gin.Context) {
 	}
 	order, txn, refundRecord, err := h.WalletService.AdminRefundToWallet(service.AdminRefundToWalletInput{
 		OrderID: orderID,
+        AdminID:adminID,RequestID:req.RequestID,
 		Amount:  amount,
 		Remark:  req.Remark,
 	})
@@ -107,16 +116,19 @@ func (h *Handler) AdminRefundOrderToWallet(c *gin.Context) {
 			shared.RespondError(c, response.CodeBadRequest, "error.order_status_invalid", nil)
 		case errors.Is(err, service.ErrOrderRefundExpired):
 			shared.RespondError(c, response.CodeBadRequest, "error.order_refund_expired", nil)
-		case errors.Is(err, service.ErrWalletInvalidAmount), errors.Is(err, service.ErrWalletRefundExceeded), errors.Is(err, service.ErrWalletNotSupportedForGuest):
+		case errors.Is(err, service.ErrAdminRefundRequestInvalid),errors.Is(err,service.ErrAdminRefundRequestConflict),errors.Is(err, service.ErrWalletInvalidAmount), errors.Is(err, service.ErrWalletRefundExceeded), errors.Is(err, service.ErrWalletNotSupportedForGuest):
 			shared.RespondError(c, response.CodeBadRequest, "error.bad_request", nil)
 		default:
 			shared.RespondError(c, response.CodeInternal, "error.order_update_failed", err)
 		}
 		return
 	}
-	h.enqueueOrderRefundStatusEmail(order, refundRecord)
+	if refundRecord!=nil&&!refundRecord.RequestReplay{h.enqueueOrderRefundStatusEmail(order,refundRecord)}
 
 	response.Success(c, gin.H{
+        "refund_record_id":refundRecord.ID,
+        "request_id":req.RequestID,
+        "replayed":refundRecord.RequestReplay,
 		"order":       order,
 		"transaction": txn,
 	})
@@ -134,6 +146,12 @@ func (h *Handler) AdminManualRefundOrder(c *gin.Context) {
 		shared.RespondBindError(c, err)
 		return
 	}
+    var adminID uint
+    if strings.TrimSpace(req.RequestID)!=""{
+        var ok bool
+        adminID,ok=shared.GetAdminID(c)
+        if !ok{return}
+    }
 	amount, err := h.OrderRefundService.ParseRefundAmount(req.Amount)
 	if err != nil {
 		shared.RespondError(c, response.CodeBadRequest, "error.bad_request", err)
@@ -141,6 +159,7 @@ func (h *Handler) AdminManualRefundOrder(c *gin.Context) {
 	}
 	order, refundRecord, err := h.OrderRefundService.AdminManualRefund(service.AdminManualRefundInput{
 		OrderID: orderID,
+        AdminID:adminID,RequestID:req.RequestID,
 		Amount:  amount,
 		Remark:  req.Remark,
 	})
@@ -152,16 +171,19 @@ func (h *Handler) AdminManualRefundOrder(c *gin.Context) {
 			shared.RespondError(c, response.CodeBadRequest, "error.order_status_invalid", nil)
 		case errors.Is(err, service.ErrOrderRefundExpired):
 			shared.RespondError(c, response.CodeBadRequest, "error.order_refund_expired", nil)
-		case errors.Is(err, service.ErrWalletInvalidAmount), errors.Is(err, service.ErrWalletRefundExceeded):
+		case errors.Is(err, service.ErrAdminRefundRequestInvalid),errors.Is(err,service.ErrAdminRefundRequestConflict),errors.Is(err, service.ErrWalletInvalidAmount), errors.Is(err, service.ErrWalletRefundExceeded):
 			shared.RespondError(c, response.CodeBadRequest, "error.bad_request", nil)
 		default:
 			shared.RespondError(c, response.CodeInternal, "error.order_update_failed", err)
 		}
 		return
 	}
-	h.enqueueOrderRefundStatusEmail(order, refundRecord)
+	if refundRecord!=nil&&!refundRecord.RequestReplay{h.enqueueOrderRefundStatusEmail(order,refundRecord)}
 
 	response.Success(c, gin.H{
+        "refund_record_id":refundRecord.ID,
+        "request_id":req.RequestID,
+        "replayed":refundRecord.RequestReplay,
 		"order": order,
 	})
 }
