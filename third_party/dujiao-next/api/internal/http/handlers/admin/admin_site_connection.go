@@ -92,6 +92,7 @@ func (h *Handler) UpdateSiteConnection(c *gin.Context) {
 			shared.RespondError(c, response.CodeNotFound, "error.connection_not_found", nil)
 			return
 		}
+		if errors.Is(err,service.ErrConnectionChanged){shared.RespondError(c,409,"error.connection_update_failed",nil);return}
 		shared.RespondError(c, response.CodeInternal, "error.connection_update_failed", err)
 		return
 	}
@@ -133,6 +134,7 @@ func (h *Handler) PingSiteConnection(c *gin.Context) {
 			shared.RespondError(c, response.CodeNotFound, "error.connection_not_found", nil)
 			return
 		}
+		if errors.Is(err,service.ErrConnectionChanged){shared.RespondError(c,409,"error.connection_update_failed",nil);return}
 		shared.RespondErrorWithMsg(c, response.CodeInternal, err.Error(), err)
 		return
 	}
@@ -181,10 +183,12 @@ func (h *Handler) UpdateSiteConnectionStatus(c *gin.Context) {
 	}
 
 	if err := h.SiteConnectionService.SetStatus(id, req.Status); err != nil {
+        if errors.Is(err,service.ErrConnectionInvalid){shared.RespondError(c,response.CodeBadRequest,"error.connection_invalid",nil);return}
 		if errors.Is(err, service.ErrConnectionNotFound) {
 			shared.RespondError(c, response.CodeNotFound, "error.connection_not_found", nil)
 			return
 		}
+		if errors.Is(err,service.ErrConnectionChanged){shared.RespondError(c,409,"error.connection_update_failed",nil);return}
 		shared.RespondError(c, response.CodeInternal, "error.connection_update_failed", err)
 		return
 	}
