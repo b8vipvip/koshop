@@ -268,7 +268,7 @@ func (r *GormPaymentRepository) GetByIDForUpdate(id uint) (*models.Payment, erro
 // expired pending rows until an authoritative terminal transition resolves them.
 func (r *GormPaymentRepository) ListUnsettledAttempts(orderID uint)([]models.Payment,error){
     var rows []models.Payment
-    err:=r.db.Where("order_id = ? AND status IN ?",orderID,[]string{constants.PaymentStatusInitiated,constants.PaymentStatusPending}).Order("id desc").Limit(2).Find(&rows).Error
+    err:=r.db.Where("order_id = ? AND (reconciliation_required = ? OR status IN ?)",orderID,true,[]string{constants.PaymentStatusInitiated,constants.PaymentStatusPending}).Order("id desc").Limit(2).Find(&rows).Error
     return rows,err
 }
 
