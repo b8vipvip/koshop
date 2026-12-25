@@ -35,8 +35,8 @@ test('message detail binds the composer to the active conversation draft', () =>
   const page = readFileSync(new URL('../src/pages/MessageDetailPage.vue', import.meta.url), 'utf8')
   assert.ok(page.includes(':key="String(route.chatId || \'\')"'))
   assert.ok(page.includes(':draft="currentDraft"'))
-  assert.ok(page.includes('@draft-change="saveDraft(route.chatId, $event)"'))
-  assert.ok(page.includes('const currentDraft = computed(() => getConversationDraft('))
+  assert.ok(page.includes('@draft-change="saveComposerDraft"'))
+  assert.ok(page.includes('const currentDraft = computed(() => composerAvailable.value?getConversationDraft('))
 })
 
 
@@ -122,17 +122,22 @@ test('verified immutable scopes are disjoint even for the same displayed seller 
  assert.deepEqual([...storage.values],before)
 })
 
-function actualDraftBindingFixture(storage,scope='b'.repeat(64),indexedDB=fixtureDraftIndexedDB()){
+function actualDraftBindingFixture(storage,scope='b'.repeat(64),indexedDB=fixtureDraftIndexedDB(),requireRead=false){
  const source=readFileSync(new URL('../src/pages/MessageDetailPage.vue',import.meta.url),'utf8')
  const slice=(start,end)=>source.slice(source.indexOf(start),source.indexOf(end))
- const script=stripTypeScriptTypes(slice('const pageSeller =','const keyword =')+slice('async function flushDraftWrites(','async function settleSellerTextDraft('))
- const owner={scope,requests:{}},state={current:true,owner:null}
+ const script=stripTypeScriptTypes('let readViewGeneration=0;'+slice('const pageSeller =','const keyword =')+slice('async function flushDraftWrites(','async function settleSellerTextDraft(')+slice('async function load(force','async function pollNewer('))
+ const owner={scope,requests:{}},state={current:true,owner:null,read:null,sends:[],uploads:[]}
  let resolve
  const waiting=new Promise(done=>resolve=done)
  const auth={current:()=>state.owner,get:()=>waiting,rejectResponse:()=>{state.owner=null;return true}}
- const deps={currentUser:{value:{username:'same-seller'}},captureSellerLoginAttempt:()=>()=>state.current,
+ const route={value:{chatId:'same'}}
+ const deps={conversationLoader:{load:id=>state.read(id)},nearBottom:()=>true,conversation:{value:{}},messages:{value:[]},mergeMessages:(_old,list)=>list,
+   hasOlder:{value:false},lastMessageId:{value:0},oldestFetchedMessageId:null,initialLoaded:{value:false},error:{value:''},presentTail:()=>{},
+   isSellerConversationReadDenied:status=>[401,403,404].includes(status),closeDeniedRead:()=>state.close(),
+   send:(text,done)=>{state.sends.push(text);done(true)},upload:(file,done)=>{state.uploads.push(file);done()},
+   currentUser:{value:{username:'same-seller'}},captureSellerLoginAttempt:()=>()=>state.current,
    createSellerVerifiedPendingIdentity:()=>auth,ref:value=>({value}),computed:fn=>({get value(){return fn()}}),readOnly:{value:false},
-   route:{value:{chatId:'same'}},getConversationDraft,setConversationDraft,validVerifiedDraftScope,
+   route,getConversationDraft,setConversationDraft,validVerifiedDraftScope,
    loadConversationDrafts:(_storage,scope)=>loadConversationDrafts(storage,scope),
    persistConversationDrafts:(drafts,_storage,scope)=>persistConversationDrafts(drafts,storage,scope),
    loadVerifiedDraftsAtomic:(scope,opts)=>loadVerifiedDraftsAtomic(scope,{...opts,indexedDB,storage}),
@@ -143,8 +148,16 @@ function actualDraftBindingFixture(storage,scope='b'.repeat(64),indexedDB=fixtur
  const view=new Function(...Object.keys(deps),script+`;return {currentDraft,draftsByConversation,pendingIdentity,saveDraft,currentDraftConflict,resolveDraftConflict,
    ensureDraftOwner:typeof ensureDraftOwner==='function'?ensureDraftOwner:async()=>{},
    draftAvailable:typeof draftAvailable!=='undefined'?draftAvailable:{value:true},
-   draftScopeNotice:typeof draftScopeNotice!=='undefined'?draftScopeNotice:{value:''}}`)(...Object.values(deps))
- return {...view,state,indexedDB,authorize(){state.owner=owner;resolve(owner)},owner}
+   draftScopeNotice:typeof draftScopeNotice!=='undefined'?draftScopeNotice:{value:''},
+   authorizedDraftChat:typeof authorizedDraftChat!=='undefined'?authorizedDraftChat:{value:''},
+   composerAvailable:typeof composerAvailable!=='undefined'?composerAvailable:draftAvailable,
+   saveComposerDraft:typeof saveComposerDraft!=='undefined'?saveComposerDraft:value=>saveDraft(route.value.chatId,value),
+   sendAuthorized:typeof sendAuthorized!=='undefined'?sendAuthorized:send,
+   uploadAuthorized:typeof uploadAuthorized!=='undefined'?uploadAuthorized:upload,
+   load,changeGeneration:()=>readViewGeneration++}`)(...Object.values(deps))
+ state.close=()=>{view.authorizedDraftChat.value='';view.changeGeneration()}
+ return {...view,state,indexedDB,authorize(){state.owner=owner;resolve(owner);if(!requireRead)view.authorizedDraftChat.value=route.value.chatId},
+   navigate(id){view.authorizedDraftChat.value='';route.value.chatId=id;view.changeGeneration()},owner}
 }
 test('actual seller page cannot reveal same-name legacy draft before exact authority and only persists verified scope',async()=>{
  const storage=new DraftStorage(),a='a'.repeat(64),b='b'.repeat(64)
@@ -239,5 +252,48 @@ test('an edit during conflict resolution survives and revoked owner cannot show 
  assert.equal(b.pendingIdentity.rejectResponse({status:409},b.owner),true)
  release2();assert.equal(await overwrite,false)
  assert.equal(b.currentDraftConflict.value,undefined);assert.equal(b.currentDraft.value,'')
+ assert.equal((await loadVerifiedDraftsAtomic(scope,{indexedDB,storage})).get('same'),'A')
+})
+
+test('verified seller identity alone never reveals or edits a revoked conversation draft before exact authorized read',async()=>{
+ const storage=new DraftStorage(),scope='b'.repeat(64),indexedDB=fixtureDraftIndexedDB()
+ persistVerifiedConversationDrafts(setConversationDraft(new Map(),'same','previously permitted sensitive draft'),scope,storage)
+ const view=actualDraftBindingFixture(storage,scope,indexedDB,true),ready=view.ensureDraftOwner()
+ view.authorize();await ready
+ assert.equal(view.draftAvailable.value,true,'Seller principal is verified independently')
+ assert.equal(view.currentDraft.value,'','Conversation read must be authorized before rendering a previously accessible draft')
+ assert.equal(view.composerAvailable.value,false)
+ assert.equal(await view.saveComposerDraft('unverified input'),false)
+ const outcomes=[];view.sendAuthorized('unverified message',result=>outcomes.push(result));view.uploadAuthorized({},()=>outcomes.push('done'))
+ assert.deepEqual(outcomes,[false,'done']);assert.deepEqual(view.state.sends,[]);assert.deepEqual(view.state.uploads,[])
+ const result=id=>({chatId:id,conversation:{id},messages:[],messagePagination:{hasOlder:false,nextBeforeId:null,nextAfterId:0}})
+ view.state.read=async()=>{throw Object.assign(new Error('forbidden'),{status:403})}
+ await view.load(true);assert.equal(view.currentDraft.value,'')
+ view.state.read=async()=>result('other')
+ await view.load(true);assert.equal(view.currentDraft.value,'','A mismatched read is not an authority grant')
+ view.state.read=async()=>result('same')
+ await view.load(true);assert.equal(view.currentDraft.value,'previously permitted sensitive draft')
+ assert.equal(view.composerAvailable.value,true)
+ let resolve
+ view.navigate('other');view.state.read=()=>new Promise(done=>resolve=done);const late=view.load(true)
+ view.navigate('same');resolve(result('other'));await late
+ assert.equal(view.currentDraft.value,'','A delayed prior route cannot reauthorize the current draft')
+ view.state.read=async()=>result('same')
+ await view.load(true);assert.equal(view.currentDraft.value,'previously permitted sensitive draft')
+ view.state.read=async()=>{throw Object.assign(new Error('forbidden'),{status:403})}
+ await view.load(true);assert.equal(view.currentDraft.value,'');assert.equal(view.composerAvailable.value,false)
+ assert.equal((await loadVerifiedDraftsAtomic(scope,{indexedDB,storage})).get('same'),'previously permitted sensitive draft','Denied read never destroys stored draft')
+})
+test('a conflict choice in flight cannot overwrite after conversation permission is denied',async()=>{
+ const storage=new DraftStorage(),scope='b'.repeat(64),indexedDB=fixtureDraftIndexedDB()
+ const a=actualDraftBindingFixture(storage,scope,indexedDB),b=actualDraftBindingFixture(storage,scope,indexedDB)
+ for(const view of [a,b]){const ready=view.ensureDraftOwner();view.authorize();await ready}
+ await a.saveComposerDraft('A');await b.saveComposerDraft('B')
+ assert.equal(b.currentDraftConflict.value,'A')
+ const release=indexedDB.hold(),decision=b.resolveDraftConflict('overwrite')
+ b.state.read=async()=>{throw Object.assign(new Error('denied'),{status:403})}
+ await b.load(true)
+ release();assert.equal(await decision,false)
+ assert.equal(b.currentDraft.value,'');assert.equal(b.currentDraftConflict.value,undefined)
  assert.equal((await loadVerifiedDraftsAtomic(scope,{indexedDB,storage})).get('same'),'A')
 })
