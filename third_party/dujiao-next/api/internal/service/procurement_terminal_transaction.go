@@ -85,6 +85,7 @@ func (s *ProcurementOrderService) applyProcurementCallback(id uint,raw string,uf
             if order.Status==constants.OrderStatusFulfilling{
                 if err:=orderRepo.UpdateStatus(order.ID,constants.OrderStatusPaid,map[string]interface{}{"updated_at":now});err!=nil{return err}
                 if parent!=nil{if _,err:=syncParentStatus(orderRepo,parent.ID,now);err!=nil{return err}}
+                if err:=s.stageProcurementLocalCallback(tx,order,parent,now);err!=nil{return err}
             }
             result.canceled=true;change=result;return nil
         }
@@ -121,10 +122,20 @@ func (s *ProcurementOrderService) applyProcurementCallback(id uint,raw string,uf
         if parent!=nil{
             result.parentStatus,err=syncParentStatus(orderRepo,parent.ID,now);if err!=nil{return err}
         }
+        if err:=s.stageProcurementLocalCallback(tx,order,parent,now);err!=nil{return err}
         result.delivered=!alreadyLocal||!found
         change=result
         return nil
     })
     if err!=nil{return nil,err}
     return change,nil
+}
+
+// Persist the callback snapshot in the same transaction as the local delivery
+// or retryable cancellation state. No transport is used before commit.
+func(s *ProcurementOrderService)stageProcurementLocalCallback(tx *gorm.DB,order,parent *models.Order,now time.Time)error{
+    if s.downstreamCallbackSvc==nil{return nil}
+    if err:=s.downstreamCallbackSvc.StageOrderCallbackInTx(tx,order.ID,now);err!=nil{return err}
+    if parent!=nil{return s.downstreamCallbackSvc.StageOrderCallbackInTx(tx,parent.ID,now)}
+    return nil
 }
