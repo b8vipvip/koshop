@@ -304,6 +304,7 @@ func (s *OrderService) UpdateOrderStatus(orderID uint, targetStatus string) (*mo
 					}
 				}
                 if err:=s.memberLevelService.OnOrderPaidInTx(tx,order.UserID,order.TotalAmount.Decimal);err!=nil{return err}
+                if err:=s.affiliateSvc.HandleOrderPaidInTx(tx,order);err!=nil{return err}
                 staged,err:=s.stageAdminStatusTransition(tx,order,now)
                 if err!=nil{return err}
                 callbackOrders=staged
@@ -328,14 +329,6 @@ func (s *OrderService) UpdateOrderStatus(orderID uint, targetStatus string) (*mo
 						"order_id", order.ID,
 						"target_order_id", order.ID,
 						"status", constants.OrderStatusPaid,
-						"error", err,
-					)
-				}
-			}
-			if s.affiliateSvc != nil {
-				if err := s.affiliateSvc.HandleOrderPaid(order.ID); err != nil {
-					logger.Warnw("affiliate_handle_order_paid_failed",
-						"order_id", order.ID,
 						"error", err,
 					)
 				}
@@ -463,6 +456,7 @@ func (s *OrderService) UpdateOrderStatus(orderID uint, targetStatus string) (*mo
             if err:=s.memberLevelService.OnOrderPaidInTx(tx,order.UserID,order.TotalAmount.Decimal);err!=nil{return err}
             staged,err:=s.stageAdminStatusTransition(tx,order,now)
             if err!=nil{return err}
+            if err:=s.affiliateSvc.HandleOrderPaidInTx(tx,order);err!=nil{return err}
             callbackOrders=staged
             return nil
 		})
@@ -486,14 +480,6 @@ func (s *OrderService) UpdateOrderStatus(orderID uint, targetStatus string) (*mo
 		return nil, ErrOrderUpdateFailed
 	}
     if target==constants.OrderStatusCanceled{s.enqueueCancellationCallback(order)}else{s.enqueueAdminStatusCallbacks(callbackOrders)}
-	if target == constants.OrderStatusPaid && s.affiliateSvc != nil {
-		if err := s.affiliateSvc.HandleOrderPaid(order.ID); err != nil {
-			logger.Warnw("affiliate_handle_order_paid_failed",
-				"order_id", order.ID,
-				"error", err,
-			)
-		}
-	}
 	if target == constants.OrderStatusCanceled && s.affiliateSvc != nil {
 		if err := s.affiliateSvc.HandleOrderCanceled(order.ID, "order_canceled_by_admin"); err != nil {
 			logger.Warnw("affiliate_handle_order_canceled_failed",
