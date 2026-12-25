@@ -103,6 +103,7 @@ func (s *SettingService) GetByKey(key string) (models.JSON, error) {
 
 // Update 设置值
 func (s *SettingService) Update(key string, value map[string]interface{}) (models.JSON, error) {
+    if key==constants.SettingKeyAffiliateConfig{if err:=validateAffiliateFinancialSettingJSON(models.JSON(value));err!=nil{return nil,err}}
 	normalized := normalizeSettingValueByKey(key, value)
 
 	setting, err := s.repo.Upsert(key, normalized)
