@@ -353,8 +353,26 @@ func (s *PaymentService) applyPaymentUpdate(payment *models.Payment,order *model
         if locked==nil||locked.OrderID!=lockedOrder.ID{return ErrPaymentNotFound}
         if err:=validateLockedCallback(locked,lockedOrder.OrderNo,input);err!=nil{return err}
         output=locked
+        if locked.ReconciliationRequired{return nil}
         if locked.Status==constants.PaymentStatusSuccess||locked.Status==status||((locked.Status==constants.PaymentStatusFailed||locked.Status==constants.PaymentStatusExpired)&&status!=constants.PaymentStatusSuccess){
             return mergeCurrentCallbackMetadata(repo,locked,input,now)
+        }
+        if status==constants.PaymentStatusSuccess && lockedOrder.Status==constants.OrderStatusPendingPayment && !callbackFundsCurrentOrder(locked,lockedOrder){
+            // Verified provider success is durable evidence, but not proof
+            // that current order funding is complete. A previous wallet
+            // refund can make the old online share insufficient. Retain the
+            // reservation explicitly for reconciliation, never mark paid or
+            // create a fresh charge; keep the observed receipt for review.
+            locked.ReconciliationRequired=true
+            locked.ReconciliationReason="order_funding_mismatch"
+            locked.Status=constants.PaymentStatusPending
+            locked.CallbackAt=&now
+            locked.UpdatedAt=now
+            if input.ProviderRef!=""{locked.ProviderRef=input.ProviderRef}
+            if input.Payload!=nil{locked.ProviderPayload=input.Payload}
+            if err:=repo.Update(locked);err!=nil{return ErrPaymentUpdateFailed}
+            paymentLogger().Warnw("payment_order_funding_requires_reconciliation","payment_id",locked.ID,"order_id",lockedOrder.ID)
+            return nil
         }
         setCallbackTransition(locked,status,input,now)
         if err:=repo.Update(locked);err!=nil{return ErrPaymentUpdateFailed}
@@ -377,6 +395,23 @@ func (s *PaymentService) applyPaymentUpdate(payment *models.Payment,order *model
     })
     if err!=nil{return nil,false,err}
     return output,orderPaid,nil
+}
+
+// New online attempts retain their immutable order-currency net share even
+// when the provider converts the gateway amount. Legacy normal pending
+// callbacks retain their historical behavior; late success after a failed
+// or expired legacy attempt is accepted only with exact same-currency
+// funding evidence, because its earlier wallet share may have been released.
+func callbackFundsCurrentOrder(payment *models.Payment,order *models.Order)bool{
+    wallet:=order.WalletPaidAmount.Decimal.Round(2)
+    total:=order.TotalAmount.Decimal.Round(2)
+    if payment.OrderNetCurrency!=""{
+        return strings.EqualFold(payment.OrderNetCurrency,order.Currency)&&payment.OrderNetAmount.Decimal.Add(wallet).Round(2).Equal(total)
+    }
+    if payment.Status!=constants.PaymentStatusFailed&&payment.Status!=constants.PaymentStatusExpired{return true}
+    if !strings.EqualFold(payment.Currency,order.Currency){return false}
+    net:=payment.Amount.Decimal.Sub(payment.FeeAmount.Decimal)
+    return net.GreaterThanOrEqual(decimal.Zero)&&net.Add(wallet).Round(2).Equal(total)
 }
 
 // markOrderPaid 在事务内将订单更新为已支付并处理库存
