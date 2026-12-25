@@ -371,13 +371,19 @@ func (h *Handler) CreatePayment(c *gin.Context) {
 		return
 	}
 
-	userID, err := h.provisionTelegramChannelUserID(service.TelegramChannelIdentityInput{ChannelUserID: channelUserID})
+    credentialValue,_:=c.Get(service.ChannelCredentialContextKey)
+    credential,_:=credentialValue.(*service.ChannelCredentialProof)
+    if err:=h.ChannelClientService.ValidateChannelCredential(credential);err!=nil{
+        respondChannelMutationAuthorityError(c,err);return
+    }
+    subject,identity,err:=h.provisionTelegramChannelUser(service.TelegramChannelIdentityInput{ChannelUserID:channelUserID})
 	if err != nil {
 		logger.Errorw("channel_payment_resolve_user", "channel_user_id", channelUserID, "error", err)
 		respondChannelIdentityServiceError(c, err)
 		return
 	}
 
+    userID:=subject.ID
 	if _, err := h.OrderService.GetOrderByUser(req.OrderID, userID); err != nil {
 		if errors.Is(err, service.ErrOrderNotFound) {
 			respondChannelError(c, 404, response.CodeNotFound, "order_not_found", "error.order_not_found", nil)
@@ -387,19 +393,25 @@ func (h *Handler) CreatePayment(c *gin.Context) {
 		return
 	}
 
-	result, err := h.PaymentService.CreatePayment(service.CreatePaymentInput{
+    scope:=service.NewChannelMutationScope(credential,subject,identity)
+	result, err := h.PaymentService.CreateChannelPayment(service.CreatePaymentInput{
 		OrderID:    req.OrderID,
 		ChannelID:  req.ChannelID,
 		UseBalance: req.UseBalance,
 		ClientIP:   c.ClientIP(),
 		Context:    c.Request.Context(),
-	})
+	},scope)
 	if err != nil {
+        if errors.Is(err,service.ErrChannelMutationAuthority){respondChannelMutationAuthorityError(c,err);return}
 		logger.Errorw("channel_order_create_payment", "order_id", req.OrderID, "error", err)
 		respondChannelPaymentCreateError(c, err)
 		return
 	}
 
+    if err:=h.ChannelClientService.ValidateChannelCredential(credential);err!=nil{
+        respondChannelMutationAuthorityError(c,err);return
+    }
+    if !h.ensureChannelOwner(c,subject,identity){return}
 	resp := gin.H{
 		"order_paid":         result.OrderPaid,
 		"wallet_paid_amount": result.WalletPaidAmount.StringFixed(2),

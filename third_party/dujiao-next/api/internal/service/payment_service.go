@@ -111,6 +111,15 @@ type CreatePaymentInput struct {
 	ReturnBusinessNo string
 	ReturnGuest      bool
 	DownstreamScope *DownstreamOrderScope // internal, already signature-authenticated
+    channelScope *ChannelMutationScope
+}
+
+// CreateChannelPayment authorizes the wallet/provider reservation against the
+// current channel binding, credential and exact order owner in one transaction.
+func (s *PaymentService) CreateChannelPayment(input CreatePaymentInput,scope *ChannelMutationScope)(*CreatePaymentResult,error){
+    if scope==nil||input.DownstreamScope!=nil{return nil,ErrChannelMutationAuthority}
+    input.channelScope=scope
+    return s.CreatePayment(input)
 }
 
 // CreatePaymentResult 创建支付结果
@@ -245,6 +254,10 @@ func (s *PaymentService) CreatePayment(input CreatePaymentInput) (*CreatePayment
 		if lockedOrder.ParentID != nil {
 			return ErrPaymentInvalid
 		}
+        if input.channelScope!=nil{
+            if lockedOrder.UserID==0||lockedOrder.UserID!=input.channelScope.user.ID{return ErrChannelMutationAuthority}
+            if err:=guardChannelMutationTx(tx,input.channelScope,lockedOrder.UserID);err!=nil{return err}
+        }
         if input.DownstreamScope != nil {
             // Upstream orders are wallet-only. Revalidate the authenticated
             // account, exact live credential and durable order reference
