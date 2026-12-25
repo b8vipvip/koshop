@@ -14,7 +14,7 @@ function fixture({storageMode='normal',now=1000,referrer='https://example.invali
  }
  const source=readFileSync(new URL('../src/utils/affiliate.ts',import.meta.url),'utf8').replace(/^import .*$/gm,'').replace(/export const /g,'const ')
  const scope={window:{},document:{referrer},localStorage:storage,crypto:cryptoApi,navigator:{},affiliateAPI:{trackClick:async payload=>{calls.push(payload)}},useAppStore:()=>({getServerTime:()=>now})}
- const api=new Function(...Object.keys(scope),stripTypeScriptTypes(source)+'\nreturn {getAffiliateCode,getAffiliateVisitorKey,clearAffiliateCode,captureAffiliateFromRoute}')(...Object.values(scope))
+ const api=new Function(...Object.keys(scope),stripTypeScriptTypes(source)+'\nreturn {getAffiliateCode,getAffiliateVisitorKey,clearAffiliateCode,captureAffiliateFromRoute,getAffiliateAttributionSnapshot:typeof getAffiliateAttributionSnapshot==="function"?getAffiliateAttributionSnapshot:undefined}')(...Object.values(scope))
  return {...api,memory,calls,storage}
 }
 const route={query:{aff:'ABCD1234'},path:'/me/orders/order-fixture-secret',fullPath:'/me/orders/order-fixture-secret?token=fixture-query-secret#fragment',matched:[{path:'/me/orders/:orderNo'}]}
@@ -117,4 +117,28 @@ test('a corrupt far-future expiration is not a permanent tracking authorization'
  const f=fixture({seed:{[CODE_KEY]:JSON.stringify({code:'ABCD1234',expires_at:1e15}),[VISITOR_KEY]:'legacy-fixture'}})
  assert.equal(f.getAffiliateCode(),'')
  assert.equal(f.getAffiliateVisitorKey(),'')
+})
+
+
+test('one checkout snapshot cannot pair a code from one tab with the visitor of another',()=>{
+ const f=fixture({seed:{[CODE_KEY]:JSON.stringify({code:'ABCD1234',expires_at:2000}),[VISITOR_KEY]:'visitor-a'}})
+ const get=f.storage.getItem
+ let switched=false
+ f.storage.getItem=key=>{
+   const value=get(key)
+   if(key===CODE_KEY&&!switched){
+     switched=true
+     f.memory.set(CODE_KEY,JSON.stringify({code:'OTHER123',expires_at:3000}))
+     f.memory.set(VISITOR_KEY,'visitor-b')
+   }
+   return value
+ }
+ const snapshot=f.getAffiliateAttributionSnapshot?.()??{code:f.getAffiliateCode(),visitorKey:f.getAffiliateVisitorKey()}
+ assert.deepEqual(snapshot,{code:'',visitorKey:''})
+ assert.deepEqual(f.getAffiliateAttributionSnapshot?.(),{code:'OTHER123',visitorKey:'visitor-b'})
+})
+
+test('stable referral snapshot returns the exact active pair',()=>{
+ const f=fixture({seed:{[CODE_KEY]:JSON.stringify({code:'ABCD1234',expires_at:2000}),[VISITOR_KEY]:'visitor-a'}})
+ assert.deepEqual(f.getAffiliateAttributionSnapshot?.(),{code:'ABCD1234',visitorKey:'visitor-a'})
 })
