@@ -295,7 +295,8 @@ async function sendCard(item: any) {
   try {
     pendingOwner = pendingIdentity.current() ?? await pendingIdentity.get()
     if (!isCurrent() || operation.controller.signal.aborted) return
-    requestId = pendingOwner.requests.getOrCreateIdempotencyKey(id, 'card', requestPayload)
+    requestId = await pendingOwner.requests.getOrCreateIdempotencyKey(id, 'card', requestPayload, undefined, undefined, () => isCurrent() && !operation.controller.signal.aborted, operation.controller.signal)
+    if (!isCurrent() || operation.controller.signal.aborted) return
     const requestBody = { ...requestPayload, requestId }
     const response = await fetch(`/api/koshop-seller/messages/conversations/${id}/cards`, {
       method: 'POST',
@@ -320,7 +321,7 @@ async function sendCard(item: any) {
       responseParsed = false
       throw new Error('发送结果尚未确认')
     }
-    pendingOwner?.requests.clearIdempotencyKey(id, 'card', requestPayload, requestId)
+    await pendingOwner?.requests.clearIdempotencyKey(id, 'card', requestPayload, requestId)
     if (isCurrent()) {
       const newerPicker=choicesSequence!==pickerOwner
       if (!newerPicker) {
@@ -340,7 +341,7 @@ async function sendCard(item: any) {
     const blockedBeforeSend = statusRequired || (!requestId && ['IDEMPOTENCY_STORAGE_UNAVAILABLE','IDEMPOTENCY_SCOPE_UNAVAILABLE'].includes(e?.code))
     const uncertain = !blockedBeforeSend && isUncertainMessageRequest({ timedOut: operation.timedOut(), status: responseStatus, responseParsed, errorName: e?.name })
     if (!uncertain && e?.name !== 'AbortError') {
-      if (requestId) pendingOwner?.requests.clearIdempotencyKey(id, 'card', requestPayload, requestId)
+      if (requestId) await pendingOwner?.requests.clearIdempotencyKey(id, 'card', requestPayload, requestId)
     }
     if (isCurrent()) {
       if (uncertain) {
@@ -575,7 +576,8 @@ async function send(content: string, complete: (success: boolean) => void = () =
   try {
     pendingOwner = pendingIdentity.current() ?? await pendingIdentity.get()
     if (!isCurrent() || operation.controller.signal.aborted) {complete(false);return}
-    requestId = pendingOwner.requests.getOrCreateIdempotencyKey(id, 'text', requestPayload)
+    requestId = await pendingOwner.requests.getOrCreateIdempotencyKey(id, 'text', requestPayload, undefined, undefined, () => isCurrent() && !operation.controller.signal.aborted, operation.controller.signal)
+    if (!isCurrent() || operation.controller.signal.aborted) {complete(false);return}
     const response = await fetch(`/api/koshop-seller/messages/conversations/${id}/messages`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-koshop-seller-pending-scope': pendingOwner.scope },
@@ -599,7 +601,7 @@ async function send(content: string, complete: (success: boolean) => void = () =
       responseParsed = false
       throw new Error('发送结果尚未确认')
     }
-    pendingOwner?.requests.clearIdempotencyKey(id, 'text', requestPayload, requestId)
+    await pendingOwner?.requests.clearIdempotencyKey(id, 'text', requestPayload, requestId)
     if (isCurrent()) {
       complete(true)
       if (data.message) appendMessages([data.message], true, false)
@@ -609,7 +611,7 @@ async function send(content: string, complete: (success: boolean) => void = () =
     const statusRequired = !requestId && e?.code === 'IDEMPOTENCY_STATUS_REQUIRED'
     const blockedBeforeSend = statusRequired || (!requestId && ['IDEMPOTENCY_STORAGE_UNAVAILABLE','IDEMPOTENCY_SCOPE_UNAVAILABLE'].includes(e?.code))
     const uncertain = !blockedBeforeSend && isUncertainMessageRequest({ timedOut: operation.timedOut(), status: responseStatus, responseParsed, errorName: e?.name })
-    if (!uncertain && e?.name !== 'AbortError' && requestId) pendingOwner?.requests.clearIdempotencyKey(id, 'text', requestPayload, requestId)
+    if (!uncertain && e?.name !== 'AbortError' && requestId) await pendingOwner?.requests.clearIdempotencyKey(id, 'text', requestPayload, requestId)
     if (isCurrent()) {
       if (uncertain) {
         error.value = uncertainMessageRequestText('发送')
@@ -660,7 +662,8 @@ async function upload(file: File, done: () => void) {
     }
     pendingOwner = pendingIdentity.current() ?? await pendingIdentity.get()
     if (!isCurrent() || operation.controller.signal.aborted) return
-    requestId = pendingOwner.requests.getOrCreateIdempotencyKey(id, 'media', requestPayload)
+    requestId = await pendingOwner.requests.getOrCreateIdempotencyKey(id, 'media', requestPayload, undefined, undefined, () => isCurrent() && !operation.controller.signal.aborted, operation.controller.signal)
+    if (!isCurrent() || operation.controller.signal.aborted) return
     const form = new FormData()
     form.append('file', uploadFile, file.name)
     form.append('type', type)
@@ -691,7 +694,7 @@ async function upload(file: File, done: () => void) {
       responseParsed = false
       throw new Error('发送结果尚未确认')
     }
-    pendingOwner?.requests.clearIdempotencyKey(id, 'media', { type, name: file.name, size: file.size, lastModified: file.lastModified }, requestId)
+    await pendingOwner?.requests.clearIdempotencyKey(id, 'media', { type, name: file.name, size: file.size, lastModified: file.lastModified }, requestId)
     if (isCurrent()) {
       if (error.value === '正在上传...') error.value = ''
       appendMessages([data.message], true, false)
@@ -711,7 +714,7 @@ async function upload(file: File, done: () => void) {
     const blockedBeforeSend = statusRequired || (!requestId && ['IDEMPOTENCY_STORAGE_UNAVAILABLE','IDEMPOTENCY_SCOPE_UNAVAILABLE'].includes(e?.code))
     const uncertain = !blockedBeforeSend && isUncertainMessageRequest({ timedOut: operation.timedOut(), status: responseStatus, responseParsed, errorName: e?.name })
     if (!uncertain && e?.name !== 'AbortError' && requestId) {
-      pendingOwner?.requests.clearIdempotencyKey(id, 'media', {
+      await pendingOwner?.requests.clearIdempotencyKey(id, 'media', {
         type: isVideo(file) ? 'video' : 'image', name: file.name, size: file.size, lastModified: file.lastModified
       }, requestId)
     }
