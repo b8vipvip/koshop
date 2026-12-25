@@ -52,6 +52,7 @@ type UserRepository interface {
 	ReplaceRecoveryCodesIfCurrent(userID uint, expectedJSON string, enabledAt time.Time, tokenVersion uint64, replacementJSON string) (bool, error)
 	ClearTOTP(userID uint) error
 	ClearTOTPIfCurrent(id uint, version uint64, enabledAt time.Time, secret string) (bool,error)
+	ResetTOTPByAdminIfCurrent(operatorID uint, operatorVersion uint64, before *models.User) (bool,error)
 }
 
 // GormUserRepository GORM 实现
