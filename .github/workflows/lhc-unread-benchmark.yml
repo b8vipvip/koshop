@@ -8,6 +8,10 @@ on:
       - 'scripts/run-chat-unread-benchmark.mjs'
       - 'scripts/run-chat-unread-full-benchmark.mjs'
       - 'scripts/run-chat-unread-scoped-benchmark.mjs'
+      - 'scripts/benchmark-seller-http.mjs'
+      - 'scripts/benchmark-seller-bff-http.php'
+      - 'scripts/run-seller-bff-http-sql-benchmark.mjs'
+      - 'scripts/test-seller-bff-http-sql-benchmark.mjs'
       - 'third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/operator-access.php'
       - 'third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/unread-query-plan.php'
       - 'third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/unread-cache.php'
@@ -152,5 +156,13 @@ jobs:
           for clients in 4 8 16; do
             node scripts/run-chat-unread-scoped-benchmark.mjs --clients="$clients" --iterations=2 --dataset-chats="$BENCH_DATASET_CHATS"
           done
+      - name: Paired seller polls through actual BFF and scoped MariaDB fixture (8/16 sessions)
+        env:
+          KOSHOP_BENCH_HTTP_FIXTURE: '1'
+        run: |
+          php -l scripts/benchmark-seller-bff-http.php
+          node scripts/run-seller-bff-http-sql-benchmark.mjs --isolated-ci-fixture
+
       - name: Verify production cache invalidation, TTL, lock fallback and missing-schema fallback
         run: php scripts/benchmark-chat-unread.php verify-cache
+

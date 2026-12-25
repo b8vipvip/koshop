@@ -34,7 +34,9 @@ export function validateSellerHttpConfig(raw) {
   const cookies = raw.sessionCookies
   if (!Array.isArray(cookies) || cookies.length !== sessionCount || cookies.some(x=>typeof x!=='string'||!cookiePattern.test(x))
       || new Set(cookies).size !== sessionCount) throw invalid()
+  if (raw.pairedPolls !== undefined && typeof raw.pairedPolls !== 'boolean') throw invalid()
   return {
+    pairedPolls: raw.pairedPolls === true,
     origin: url.origin, operatorDeclaredSourceCommit: raw.sourceCommit,
     cookies: [...cookies],
     iterations: intRange(raw.iterations,4,2,12),
@@ -95,7 +97,7 @@ function validEnvelope(body,kind) {
   return Array.isArray(body.items)&&body.items.length<=100
     && body.items.every(x=>x&&typeof x==='object'&&!Array.isArray(x)&&((Number.isSafeInteger(x.id)&&x.id>0)||(typeof x.id==='string'&&/^[1-9][0-9]*$/.test(x.id))))
 }
-async function request(config,cookie,kind,fetcher,clock) {
+async function request(config,cookie,kind,fetcher,clock,verify) {
   const started=clock()
   const signal=AbortSignal.timeout(config.timeoutMs)
   const route=kind==='auth'?'/api/koshop-seller/auth/me':endpoints[kind]
@@ -110,6 +112,7 @@ async function request(config,cookie,kind,fetcher,clock) {
     } else {
       const raw=await responseJson(response,kind==='auth'?32768:maxBodyBytes)
       if(!validEnvelope(raw,kind)||(kind==='auth'&&raw.sessionBinding!==bindingFor(cookie)))error='invalid_response'
+      else if(kind!=='auth' && verify && verify({cookie,kind,body:raw})!==true)error='semantic_mismatch'
     }
   } catch (e) {
     error=signal.aborted?'timeout':e?.message==='response_too_large'?'response_too_large':
@@ -124,7 +127,7 @@ function stats(records) {
   for(const record of records)if(record.error)errors[record.error]=(errors[record.error]||0)+1
   return {attempted:records.length,succeeded:values.length,errors,p50Ms:percentile(.5),p95Ms:percentile(.95),p99Ms:percentile(.99)}
 }
-export async function runSellerHttpBenchmark(config,{fetcher=fetch, clock=()=>performance.now(), sleep=delay}={}) {
+export async function runSellerHttpBenchmark(config,{fetcher=fetch, clock=()=>performance.now(), sleep=delay,verify}={}) {
   // No login, write, order, send or read-cursor mutation is performed. Existing
   // authenticated session TTL may refresh as in a normal read-only poll.
   const startedAt=new Date().toISOString()
@@ -133,7 +136,7 @@ export async function runSellerHttpBenchmark(config,{fetcher=fetch, clock=()=>pe
     schema:'koshop-seller-http-benchmark-v1',
     operatorDeclaredSourceCommit:config.operatorDeclaredSourceCommit,
     startedAt, sessions:sessionCount, iterations:config.iterations,
-    intervalMs:config.intervalMs, timeoutMs:config.timeoutMs, p95BudgetMs:budgetMs,
+    pairedPolls:config.pairedPolls===true, intervalMs:config.intervalMs, timeoutMs:config.timeoutMs, p95BudgetMs:budgetMs,
     authPreflight:stats(preflight), scenarios:[], completed:false, passed:false,
     limitations:['HTTP timings only; separately collect server SQL counts, cache refreshes, lock waits and database/runtime evidence.','No conversation data, session identifiers or credentials are included.'],
   }
@@ -144,10 +147,11 @@ export async function runSellerHttpBenchmark(config,{fetcher=fetch, clock=()=>pe
     let interrupted=false
     for(let round=0;round<config.iterations;round++){
       const started=clock()
-      for(const kind of ['unread','conversations']){
-        const batch=await Promise.all(selected.map(cookie=>request(config,cookie,kind,fetcher,clock)))
-        records[kind].push(...batch)
-        if(batch.some(x=>x.error)){interrupted=true;break}
+      const groups=config.pairedPolls?[['unread','conversations']]:[['unread'],['conversations']]
+      for(const kinds of groups){
+        const batches=await Promise.all(kinds.map(kind=>Promise.all(selected.map(cookie=>request(config,cookie,kind,fetcher,clock,verify)))))
+        for(let i=0;i<kinds.length;i++)records[kinds[i]].push(...batches[i])
+        if(batches.some(batch=>batch.some(x=>x.error))){interrupted=true;break}
       }
       if(interrupted)break
       if(round+1<config.iterations)await sleep(Math.max(0,config.intervalMs-(clock()-started)))
@@ -179,3 +183,4 @@ async function main() {
   }
 }
 if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url))await main()
+
