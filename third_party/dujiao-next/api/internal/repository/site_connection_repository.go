@@ -1,6 +1,9 @@
 package repository
 
 import (
+	"time"
+	"github.com/dujiao-next/internal/constants"
+	"gorm.io/gorm/logger"
 	"errors"
 
 	"github.com/dujiao-next/internal/models"
@@ -13,7 +16,8 @@ type SiteConnectionRepository interface {
 	GetByID(id uint) (*models.SiteConnection, error)
 	GetByApiKey(apiKey string) (*models.SiteConnection, error)
 	Create(conn *models.SiteConnection) error
-	Update(conn *models.SiteConnection) error
+	UpdateIfCurrent(before,next *models.SiteConnection)(bool,error)
+	RecordPingIfCurrent(before *models.SiteConnection,startedAt time.Time,success bool)(bool,error)
 	Delete(id uint) error
 	List(filter SiteConnectionListFilter) ([]models.SiteConnection, int64, error)
 	ListActive() ([]models.SiteConnection, error)
@@ -64,9 +68,38 @@ func (r *GormSiteConnectionRepository) Create(conn *models.SiteConnection) error
 	return r.db.Create(conn).Error
 }
 
-// Update 更新连接
-func (r *GormSiteConnectionRepository) Update(conn *models.SiteConnection) error {
-	return r.db.Save(conn).Error
+func (r *GormSiteConnectionRepository) connectionSnapshot(before *models.SiteConnection)*gorm.DB{
+    return r.db.Session(&gorm.Session{Logger:logger.Default.LogMode(logger.Silent)}).Model(&models.SiteConnection{}).
+        Where("id = ? AND base_url = ? AND api_key = ? AND api_secret = ? AND protocol = ? AND status = ? AND updated_at = ?",before.ID,before.BaseURL,before.ApiKey,before.ApiSecret,before.Protocol,before.Status,before.UpdatedAt)
+}
+
+// Persist only an edited current generation; telemetry is not part of an
+// administrator's stale form and can never be overwritten by full Save.
+func (r *GormSiteConnectionRepository) UpdateIfCurrent(before,next *models.SiteConnection)(bool,error){
+    if before==nil||next==nil||before.ID==0||before.ID!=next.ID{return false,errors.New("invalid site connection snapshot")}
+    fields:=map[string]interface{}{
+        "name":next.Name,"base_url":next.BaseURL,"api_key":next.ApiKey,"api_secret":next.ApiSecret,
+        "protocol":next.Protocol,"callback_url":next.CallbackURL,"status":next.Status,"retry_max":next.RetryMax,
+        "retry_intervals":next.RetryIntervals,"exchange_rate":next.ExchangeRate,"price_markup_percent":next.PriceMarkupPercent,
+        "price_rounding_mode":next.PriceRoundingMode,"auto_sync_price":next.AutoSyncPrice,
+    }
+    if before.BaseURL!=next.BaseURL||before.ApiKey!=next.ApiKey||before.ApiSecret!=next.ApiSecret||before.Protocol!=next.Protocol{
+        fields["last_ping_at"]=nil;fields["last_ping_ok"]=false
+        if before.Status==constants.ConnectionStatusActive {fields["status"]=constants.ConnectionStatusPending}
+    }
+    result:=r.connectionSnapshot(before).Updates(fields)
+    return result.RowsAffected==1,result.Error
+}
+
+// The request-start timestamp orders concurrent pings. An old successful
+// ping cannot activate a replacement or retired connection and an old failed
+// ping cannot replace a later observation.
+func (r *GormSiteConnectionRepository) RecordPingIfCurrent(before *models.SiteConnection,startedAt time.Time,success bool)(bool,error){
+    if before==nil||before.ID==0||startedAt.IsZero(){return false,errors.New("invalid ping snapshot")}
+    fields:=map[string]interface{}{"last_ping_at":startedAt,"last_ping_ok":success}
+    if success&&before.Status==constants.ConnectionStatusPending{fields["status"]=constants.ConnectionStatusActive}
+    result:=r.connectionSnapshot(before).Where("(last_ping_at IS NULL OR last_ping_at < ?)",startedAt).UpdateColumns(fields)
+    return result.RowsAffected==1,result.Error
 }
 
 // Delete 软删除连接
