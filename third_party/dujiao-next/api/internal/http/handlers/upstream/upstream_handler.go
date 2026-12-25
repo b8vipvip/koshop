@@ -717,72 +717,70 @@ func (h *Handler) HandleCallback(c *gin.Context) {
 		return
 	}
 
-	// 根据 api_key 查找对应的站点连接
-	conn, err := h.SiteConnectionRepo.GetByApiKey(apiKey)
-	if err != nil {
-		logger.Errorw("upstream_callback_lookup_connection_failed", "api_key", apiKey, "error", err)
-		c.JSON(http.StatusOK, gin.H{"ok": false, "message": "internal error"})
-		return
-	}
-	if conn == nil || conn.Status != "active" {
-		c.JSON(http.StatusOK, gin.H{"ok": false, "message": "invalid api key"})
-		return
-	}
+	// Bound the untrusted envelope before decoding it. Select the connection
+    // from the persisted procurement reference, not from an ambiguous API-key
+    // lookup. Unauthenticated callers receive the same authority rejection for
+    // unknown orders, different connections and mismatched upstream identities.
+    if c.Request.Body == nil {
+        c.JSON(http.StatusOK, gin.H{"ok":false,"message":"invalid request body"})
+        return
+    }
+    c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 10<<20)
+    body, err := io.ReadAll(c.Request.Body)
+    if err != nil {
+        c.JSON(http.StatusOK, gin.H{"ok":false,"message":"invalid request body"})
+        return
+    }
+    var payload callbackPayload
+    if err := json.Unmarshal(body, &payload); err != nil {
+        c.JSON(http.StatusOK, gin.H{"ok":false,"message":"invalid request body"})
+        return
+    }
+    if payload.DownstreamOrderNo == "" || payload.Status == "" ||
+        h.ProcurementOrderService == nil || h.SiteConnectionRepo == nil || h.SiteConnectionService == nil {
+        c.JSON(http.StatusOK, gin.H{"ok":false,"message":"invalid callback authority"})
+        return
+    }
+    rejectAuthority := func() {
+        c.JSON(http.StatusOK, gin.H{"ok":false,"message":"invalid callback authority"})
+    }
+    procOrder, err := h.ProcurementOrderService.GetByLocalOrderNo(payload.DownstreamOrderNo)
+    if err != nil || !callbackMatchesProcurement(procOrder, payload) {
+        rejectAuthority()
+        return
+    }
+    conn, err := h.SiteConnectionRepo.GetByID(procOrder.ConnectionID)
+    if err != nil || conn == nil || conn.ID != procOrder.ConnectionID ||
+        conn.Status != constants.ConnectionStatusActive || conn.ApiKey != apiKey {
+        rejectAuthority()
+        return
+    }
+    // A decryption failure is never permission to interpret stored ciphertext
+    // as a signing secret.
+    apiSecret, err := h.SiteConnectionService.DecryptSecret(conn.ApiSecret)
+    if err != nil || apiSecret == "" ||
+        !upstreamadapter.Verify(apiSecret, "POST", "/api/v1/upstream/callback", signature, timestamp, body) {
+        rejectAuthority()
+        return
+    }
+    // Verify that both authorities are still the same at dispatch. The
+    // business transaction's terminal-state/lock boundary is audited separately.
+    current, err := h.SiteConnectionRepo.GetByID(conn.ID)
+    if err != nil || current == nil || current.Status != constants.ConnectionStatusActive ||
+        current.ID != conn.ID || current.ApiKey != conn.ApiKey || current.ApiSecret != conn.ApiSecret ||
+        current.Protocol != conn.Protocol || current.BaseURL != conn.BaseURL {
+        rejectAuthority()
+        return
+    }
+    currentOrder, err := h.ProcurementOrderService.GetByLocalOrderNo(payload.DownstreamOrderNo)
+    if err != nil || !callbackMatchesProcurement(currentOrder, payload) ||
+        currentOrder.ID != procOrder.ID || currentOrder.ConnectionID != conn.ID ||
+        currentOrder.LocalOrderID != procOrder.LocalOrderID {
+        rejectAuthority()
+        return
+    }
 
-	// 读取 body 用于签名验证
-	var body []byte
-	if c.Request.Body != nil {
-		body, err = io.ReadAll(c.Request.Body)
-		if err != nil {
-			c.JSON(http.StatusOK, gin.H{"ok": false, "message": "failed to read request body"})
-			return
-		}
-		c.Request.Body = io.NopCloser(&bodyBuf{data: body})
-	}
-
-	// 解密 api_secret 并验证签名
-	apiSecret := conn.ApiSecret
-	if h.SiteConnectionService != nil {
-		if decrypted, decErr := h.SiteConnectionService.DecryptSecret(apiSecret); decErr == nil {
-			apiSecret = decrypted
-		}
-	}
-
-	if !upstreamadapter.Verify(apiSecret, "POST", "/api/v1/upstream/callback", signature, timestamp, body) {
-		logger.Warnw("upstream_callback_signature_invalid", "api_key", apiKey)
-		c.JSON(http.StatusOK, gin.H{"ok": false, "message": "signature verification failed"})
-		return
-	}
-
-	// ---- 解析 payload ----
-	var payload callbackPayload
-	if err := c.ShouldBindJSON(&payload); err != nil {
-		c.JSON(http.StatusOK, gin.H{"ok": false, "message": "invalid request body"})
-		return
-	}
-
-	if payload.DownstreamOrderNo == "" || payload.Status == "" {
-		c.JSON(http.StatusOK, gin.H{"ok": false, "message": "missing required fields"})
-		return
-	}
-
-	if h.ProcurementOrderService == nil {
-		c.JSON(http.StatusOK, gin.H{"ok": false, "message": "service not available"})
-		return
-	}
-
-	// 根据 downstream_order_no（即本站的 local_order_no）查找对应的采购单
-	procOrder, err := h.ProcurementOrderService.GetByLocalOrderNo(payload.DownstreamOrderNo)
-	if err != nil || procOrder == nil {
-		logger.Warnw("upstream_callback_procurement_not_found",
-			"downstream_order_no", payload.DownstreamOrderNo,
-			"upstream_order_id", payload.OrderID,
-		)
-		c.JSON(http.StatusOK, gin.H{"ok": false, "message": "procurement order not found"})
-		return
-	}
-
-	// 转换状态并处理回调
+    // 转换状态并处理回调
 	var uf *upstreamadapter.UpstreamFulfillment
 	if payload.Fulfillment != nil {
 		uf = &upstreamadapter.UpstreamFulfillment{
@@ -806,6 +804,19 @@ func (h *Handler) HandleCallback(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{"ok": true, "message": "received"})
+}
+
+// A callback cannot establish the remote identity of an unaccepted order.
+// A complete match is mandatory for every already recorded remote identifier.
+func callbackMatchesProcurement(order *models.ProcurementOrder, payload callbackPayload) bool {
+    if order == nil || order.ConnectionID == 0 || order.LocalOrderID == 0 ||
+        order.LocalOrderNo != payload.DownstreamOrderNo ||
+        (order.UpstreamOrderID == 0 && order.UpstreamOrderNo == "") {
+        return false
+    }
+    if order.UpstreamOrderID != 0 && order.UpstreamOrderID != payload.OrderID { return false }
+    if order.UpstreamOrderNo != "" && order.UpstreamOrderNo != payload.OrderNo { return false }
+    return true
 }
 
 // bodyBuf 用于重置 body
