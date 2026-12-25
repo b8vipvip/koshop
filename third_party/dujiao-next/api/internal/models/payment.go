@@ -19,6 +19,10 @@ type Payment struct {
 	FixedFee        Money          `gorm:"type:decimal(6,2);not null;default:0" json:"fixed_fee"`   // 固定手续费
 	FeeAmount       Money          `gorm:"type:decimal(20,2);not null;default:0" json:"fee_amount"` // 手续费金额
 	Currency        string         `gorm:"not null" json:"currency"`                                // 币种
+    OrderNetAmount Money `gorm:"type:decimal(20,2);not null;default:0" json:"-"`
+    OrderNetCurrency string `gorm:"type:varchar(16);not null;default:''" json:"-"`
+    ReconciliationRequired bool `gorm:"not null;default:false;index" json:"reconciliation_required,omitempty"`
+    ReconciliationReason string `gorm:"type:varchar(80);not null;default:''" json:"reconciliation_reason,omitempty"`
 	Status          string         `gorm:"index;not null" json:"status"`                            // 支付状态
 	ProviderRef     string         `gorm:"index" json:"provider_ref"`                               // 第三方流水号
 	GatewayOrderNo  string         `gorm:"index;size:64" json:"gateway_order_no"`                   // 网关侧订单号
