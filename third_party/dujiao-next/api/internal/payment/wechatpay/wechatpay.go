@@ -473,6 +473,10 @@ func parseAPIResult(result *core.APIResult) (map[string]interface{}, error) {
 }
 
 func parseQueryResult(raw map[string]interface{}, fallbackOrderNo string) (*QueryResult, error) {
+    // A response without the exact queried identity is not proof for this
+    // payment. Never fill a missing or mismatched provider identity locally.
+    orderNo:=strings.TrimSpace(readString(raw,"out_trade_no"))
+    if orderNo==""||orderNo!=strings.TrimSpace(fallbackOrderNo){return nil,fmt.Errorf("%w: queried order identity mismatch",ErrResponseInvalid)}
 	status, ok := ToPaymentStatus(readString(raw, "trade_state"))
 	if !ok {
 		return nil, fmt.Errorf("%w: unsupported trade_state", ErrResponseInvalid)
@@ -482,7 +486,7 @@ func parseQueryResult(raw map[string]interface{}, fallbackOrderNo string) (*Quer
 		amount = fenToAmountString(amountFen)
 	}
 	return &QueryResult{
-		OrderNo:       pickFirstNonEmpty(readString(raw, "out_trade_no"), strings.TrimSpace(fallbackOrderNo)),
+		OrderNo:       orderNo,
 		TransactionID: readString(raw, "transaction_id"),
 		Status:        status,
 		Amount:        amount,

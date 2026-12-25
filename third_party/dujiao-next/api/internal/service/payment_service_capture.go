@@ -39,9 +39,9 @@ func (s *PaymentService) CapturePayment(input CapturePaymentInput) (*models.Paym
 	if providerType != constants.PaymentProviderOfficial {
 		return nil, ErrPaymentProviderNotSupported
 	}
-	if strings.TrimSpace(payment.ProviderRef) == "" {
-		return nil, ErrPaymentInvalid
-	}
+    if _, err := captureReference(payment,channel); err != nil {
+        return nil, err
+    }
 
 	// 统一通过 Registry 路由。Registry.Lookup 会返回 channel 对应的 adapter,
 	// 如果 adapter 不实现 Capturer,type assertion 失败,返回 ErrPaymentProviderNotSupported。
@@ -84,10 +84,13 @@ func (s *PaymentService) captureViaRegistry(input CapturePaymentInput, payment *
 	ctx, cancel := detachOutboundRequestContext(input.Context)
 	defer cancel()
 
-	queryResult, err := capturer.QueryPayment(ctx, channel.ConfigJSON, payment.ProviderRef)
+    reference, err := captureReference(payment,channel)
+    if err != nil { return nil,err }
+	queryResult, err := capturer.QueryPayment(ctx, channel.ConfigJSON, reference)
 	if err != nil {
 		return nil, mapProviderErrorToService(err)
 	}
+    if queryResult == nil { return nil,ErrPaymentGatewayResponseInvalid }
 
 	payload := models.JSON{}
 	if queryResult.Payload != nil {
@@ -95,7 +98,7 @@ func (s *PaymentService) captureViaRegistry(input CapturePaymentInput, payment *
 	}
 	status := strings.TrimSpace(queryResult.Status)
 	if status == "" {
-		status = constants.PaymentStatusPending
+		return nil,ErrPaymentGatewayResponseInvalid
 	}
 
 	callbackInput := PaymentCallbackInput{
@@ -109,6 +112,38 @@ func (s *PaymentService) captureViaRegistry(input CapturePaymentInput, payment *
 		Payload:     payload,
 	}
 	return s.HandleCallback(callbackInput)
+}
+
+// captureReference separates the reserved local/merchant identifier from a
+// durable provider receipt. WeChat explicitly supports a read-only lookup by
+// merchant order number; PayPal's QueryPayment performs an actual capture,
+// so an unresolved local placeholder must never reach it.
+func captureReference(payment *models.Payment,channel *models.PaymentChannel)(string,error){
+    if payment==nil||channel==nil||payment.ChannelID!=channel.ID||
+        !strings.EqualFold(strings.TrimSpace(payment.ProviderType),strings.TrimSpace(channel.ProviderType))||
+        !strings.EqualFold(strings.TrimSpace(payment.ChannelType),strings.TrimSpace(channel.ChannelType)){
+        return "",ErrPaymentChannelConfigInvalid
+    }
+    ref:=strings.TrimSpace(payment.ProviderRef)
+    gateway:=strings.TrimSpace(payment.GatewayOrderNo)
+    channelType:=strings.ToLower(strings.TrimSpace(channel.ChannelType))
+    if channelType==constants.PaymentChannelTypeWechat{
+        if gateway!=""{return gateway,nil}
+        // Older completed creation receipts used provider_ref as the
+        // merchant number. No such fallback for an unprepared attempt.
+        if payment.Status!=constants.PaymentStatusInitiated&&ref!=""{return ref,nil}
+        return "",ErrPaymentInProgress
+    }
+    if payment.Status==constants.PaymentStatusInitiated||ref==""||(gateway!=""&&ref==gateway){
+        return "",ErrPaymentInProgress
+    }
+    if channelType==constants.PaymentChannelTypePaypal&&payment.Status!=constants.PaymentStatusPending{
+        return "",ErrPaymentStatusInvalid
+    }
+    if channelType==constants.PaymentChannelTypeStripe&&!strings.HasPrefix(ref,"cs_")&&!strings.HasPrefix(ref,"pi_"){
+        return "",ErrPaymentInProgress
+    }
+    return ref,nil
 }
 
 // mapProviderErrorToService 把 provider.ErrXxx 转换为 service 层的 ErrPaymentXxx。
