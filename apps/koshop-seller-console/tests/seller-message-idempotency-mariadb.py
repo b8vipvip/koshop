@@ -115,3 +115,6 @@ if __name__ == "__main__":
     run_lost_response_after_commit(47)
     assert result(spawn(".", "authorization", "A", 200)) == {"authorized": True}
     print("MariaDB locked seller ownership: denied transferred send, authorized send, denied closed/transferred replay")
+
+    assert result(spawn(".", "retention", "R", 0)) == {"retained": True, "seller": 1, "buyer": 1}
+    print("MariaDB aged seller/buyer identity: unrelated sends retain both committed receipts, no duplicate physical messages")

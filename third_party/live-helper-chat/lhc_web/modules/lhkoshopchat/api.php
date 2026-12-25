@@ -599,17 +599,10 @@ function koshopExecuteIdempotentSellerReply($chatId, $kind, $requestId, $payload
         throw new KoshopIdempotencyException(503, '客服发送事务状态异常，请稍后重试。');
     }
 
-    // Keep only a bounded tail of expired keys. The indexed delete is capped so
-    // old idempotency rows cannot turn a normal send into a large cleanup job.
-    if ($driver === 'mysql') {
-        try {
-            $cleanup = $db->prepare('DELETE FROM lh_koshop_message_idempotency WHERE created_at < ? ORDER BY created_at ASC LIMIT 100');
-            $cleanup->execute(array(time() - 2592000));
-        } catch (Throwable $cleanupError) {
-            // The following insert reports a missing migration as a controlled 503.
-        }
-    }
-
+    // Age is not evidence that a committed or uncertain request can safely
+    // be forgotten: client and server clocks can be skewed independently.
+    // Never delete an identity as a side effect of another send. A separate
+    // approved retention/compaction plan must retain the unique identity fence.
 
     try {
         if ($db->beginTransaction() !== true || !$db->inTransaction()) {
