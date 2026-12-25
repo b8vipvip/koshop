@@ -1,3 +1,6 @@
+import {loadVerifiedDraftsAtomic,editVerifiedDraftAtomic} from '../src/utils/verified-conversation-draft-store.mjs'
+import {fixtureDraftIndexedDB} from './fixture-draft-indexeddb.mjs'
+import {createSellerTextDraftReceipts} from '../src/utils/seller-text-draft-receipts.mjs'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { readFileSync } from 'node:fs'
@@ -122,8 +125,8 @@ test('verified immutable scopes are disjoint even for the same displayed seller 
 function actualDraftBindingFixture(storage,scope='b'.repeat(64)){
  const source=readFileSync(new URL('../src/pages/MessageDetailPage.vue',import.meta.url),'utf8')
  const slice=(start,end)=>source.slice(source.indexOf(start),source.indexOf(end))
- const script=stripTypeScriptTypes(slice('const pageSeller =','const keyword =')+slice('function saveDraft(','function settleSellerTextDraft('))
- const owner={scope,requests:{}},state={current:true,owner:null}
+ const script=stripTypeScriptTypes(slice('const pageSeller =','const keyword =')+slice('async function flushDraftWrites(','async function settleSellerTextDraft('))
+ const owner={scope,requests:{}},state={current:true,owner:null},indexedDB=fixtureDraftIndexedDB()
  let resolve
  const waiting=new Promise(done=>resolve=done)
  const auth={current:()=>state.owner,get:()=>waiting,rejectResponse:()=>{state.owner=null;return true}}
@@ -132,16 +135,16 @@ function actualDraftBindingFixture(storage,scope='b'.repeat(64)){
    route:{value:{chatId:'same'}},getConversationDraft,setConversationDraft,validVerifiedDraftScope,
    loadConversationDrafts:(_storage,scope)=>loadConversationDrafts(storage,scope),
    persistConversationDrafts:(drafts,_storage,scope)=>persistConversationDrafts(drafts,storage,scope),
-   loadVerifiedConversationDrafts:scope=>loadVerifiedConversationDrafts(scope,storage),
-   persistVerifiedConversationDrafts:(drafts,scope)=>persistVerifiedConversationDrafts(drafts,scope,storage),
+   loadVerifiedDraftsAtomic:(scope,opts)=>loadVerifiedDraftsAtomic(scope,{...opts,indexedDB,storage}),
+   editVerifiedDraftAtomic:(scope,id,value,opts)=>editVerifiedDraftAtomic(scope,id,value,{...opts,indexedDB,storage}),
    hasUnverifiedConversationDrafts:name=>hasUnverifiedConversationDrafts(name,storage),
-   sellerTextDrafts:{edit(){}}
+   sellerTextDrafts:createSellerTextDraftReceipts()
  }
  const view=new Function(...Object.keys(deps),script+`;return {currentDraft,draftsByConversation,pendingIdentity,saveDraft,
    ensureDraftOwner:typeof ensureDraftOwner==='function'?ensureDraftOwner:async()=>{},
    draftAvailable:typeof draftAvailable!=='undefined'?draftAvailable:{value:true},
    draftScopeNotice:typeof draftScopeNotice!=='undefined'?draftScopeNotice:{value:''}}`)(...Object.values(deps))
- return {...view,state,authorize(){state.owner=owner;resolve(owner)},owner}
+ return {...view,state,indexedDB,authorize(){state.owner=owner;resolve(owner)},owner}
 }
 test('actual seller page cannot reveal same-name legacy draft before exact authority and only persists verified scope',async()=>{
  const storage=new DraftStorage(),a='a'.repeat(64),b='b'.repeat(64)
@@ -152,21 +155,22 @@ test('actual seller page cannot reveal same-name legacy draft before exact autho
  const view=actualDraftBindingFixture(storage,b)
  assert.equal(view.currentDraft.value,'','No username-based draft may be rendered before authority')
  assert.equal(view.draftAvailable.value,false)
- view.saveDraft('same','unverified input')
+ await view.saveDraft('same','unverified input')
  assert.equal(getConversationDraft(loadVerifiedConversationDrafts(b,storage),'same'),'principal B draft')
  const pending=view.ensureDraftOwner();view.authorize();await pending
  assert.equal(view.draftAvailable.value,true)
  assert.equal(view.currentDraft.value,'principal B draft')
  assert.match(view.draftScopeNotice.value,/旧版草稿.*保留/)
- view.saveDraft('same','B edit')
- assert.equal(getConversationDraft(loadVerifiedConversationDrafts(b,storage),'same'),'B edit')
+ await view.saveDraft('same','B edit')
+ assert.equal(getConversationDraft(await loadVerifiedDraftsAtomic(b,{indexedDB:view.indexedDB,storage}),'same'),'B edit')
+ assert.equal(getConversationDraft(loadVerifiedConversationDrafts(b,storage),'same'),'principal B draft','Verified v2 is a preserved migration shadow')
  assert.equal(getConversationDraft(loadVerifiedConversationDrafts(a,storage),'same'),'principal A draft')
  assert.ok(storage.getItem('koshop:seller-conversation-drafts:v1:same-seller').includes('previous same-name seller'))
  assert.equal(view.pendingIdentity.rejectResponse({status:409},view.owner),true)
  assert.equal(view.currentDraft.value,'')
  assert.equal(view.draftAvailable.value,false)
- view.saveDraft('same','stale input')
- assert.equal(getConversationDraft(loadVerifiedConversationDrafts(b,storage),'same'),'B edit')
+ await view.saveDraft('same','stale input')
+ assert.equal(getConversationDraft(await loadVerifiedDraftsAtomic(b,{indexedDB:view.indexedDB,storage}),'same'),'B edit')
 })
 test('delayed draft identity response after account replacement never loads or persists old data',async()=>{
  const storage=new DraftStorage(),scope='b'.repeat(64)
@@ -174,6 +178,29 @@ test('delayed draft identity response after account replacement never loads or p
  const view=actualDraftBindingFixture(storage,scope),pending=view.ensureDraftOwner()
  view.state.current=false;view.authorize();await pending
  assert.equal(view.currentDraft.value,'');assert.equal(view.draftAvailable.value,false)
- view.saveDraft('same','stale edit')
+ await view.saveDraft('same','stale edit')
  assert.equal(getConversationDraft(loadVerifiedConversationDrafts(scope,storage),'same'),'private old account fixture')
+})
+
+test('actual page coalesces rapid edits and persists distinct chat changes against latest transaction',async()=>{
+ const storage=new DraftStorage(),scope='b'.repeat(64)
+ const view=actualDraftBindingFixture(storage,scope),ready=view.ensureDraftOwner();view.authorize();await ready
+ const release=view.indexedDB.hold()
+ const first=view.saveDraft('same','first A')
+ const newer=view.saveDraft('same','latest A')
+ const other=view.saveDraft('other-chat','new B')
+ release();await Promise.all([first,newer,other])
+ const durable=await loadVerifiedDraftsAtomic(scope,{indexedDB:view.indexedDB,storage})
+ assert.equal(durable.get('same'),'latest A')
+ assert.equal(durable.get('other-chat'),'new B')
+})
+test('queued seller draft write is rejected after authority reset without touching verified old data',async()=>{
+ const storage=new DraftStorage(),scope='b'.repeat(64)
+ persistVerifiedConversationDrafts(setConversationDraft(new Map(),'same','old verified'),scope,storage)
+ const view=actualDraftBindingFixture(storage,scope),ready=view.ensureDraftOwner();view.authorize();await ready
+ const release=view.indexedDB.hold(),write=view.saveDraft('same','unverified later input')
+ assert.equal(view.pendingIdentity.rejectResponse({status:409},view.owner),true)
+ release();assert.equal(await write,false)
+ assert.equal((await loadVerifiedDraftsAtomic(scope,{indexedDB:view.indexedDB,storage})).get('same'),'old verified')
+ assert.equal(view.currentDraft.value,'')
 })

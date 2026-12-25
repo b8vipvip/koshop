@@ -73,7 +73,8 @@ import { formatBeijingDateTime } from '../utils/time'
 import { createConversationLoader, validateSellerMessagePage, isSellerConversationReadDenied } from '../utils/conversation-loader.mjs'
 import { mergeMessages, latestMessageId } from '../utils/message-history.mjs'
 import { resolveChatAction } from '../utils/chatActionPolicy.mjs'
-import { getConversationDraft, loadVerifiedConversationDrafts, persistVerifiedConversationDrafts, validVerifiedDraftScope, hasUnverifiedConversationDrafts, setConversationDraft } from '../utils/conversation-drafts.mjs'
+import { loadVerifiedDraftsAtomic, editVerifiedDraftAtomic } from '../utils/verified-conversation-draft-store.mjs'
+import { getConversationDraft, validVerifiedDraftScope, hasUnverifiedConversationDrafts, setConversationDraft } from '../utils/conversation-drafts.mjs'
 import { currentUser, captureSellerLoginAttempt } from '../auth'
 import { captureSellerArchivedCandidate, sameSellerArchivedCandidate, rememberSellerArchivedCandidate, releaseSellerArchivedPending, sellerArchivedPreviewQuery, sellerArchivedPreviewMessage, type SellerArchivedCandidate } from '../utils/seller-archived-pending-resolution.mjs'
 import { createSellerTextDraftReceipts } from '../utils/seller-text-draft-receipts.mjs'
@@ -114,30 +115,46 @@ const draftsByConversation = ref(new Map<string,string>())
 const draftScopeReady=ref(false)
 const draftScopeNotice=ref('正在确认卖家身份以加载草稿…')
 let verifiedDraftOwner:VerifiedSellerPendingOwner|undefined
+let draftBindingGeneration=0
+let draftBinding:{owner:VerifiedSellerPendingOwner;promise:Promise<boolean>}|null=null
+type DraftWrite={owner:VerifiedSellerPendingOwner;chatId:string;content:string;revision:number;resolve:(saved:boolean)=>void}
+const draftWrites=new Map<string,DraftWrite>()
+let draftWriteActive=false
 const draftAvailable=computed(()=>draftScopeReady.value&&isSellerPageCurrent()&&pendingAuthority.current()===verifiedDraftOwner)
 const currentDraft = computed(() => getConversationDraft(draftsByConversation.value, route.value.chatId))
 
 function resetDraftOwner(){
+  draftBindingGeneration++;draftBinding=null
   verifiedDraftOwner=undefined;draftScopeReady.value=false
   // Do not erase either prior verified or unverified legacy drafts from disk.
   draftsByConversation.value=new Map()
   draftScopeNotice.value='卖家身份尚未确认，请重新加载；旧草稿已保留。'
 }
-function bindDraftOwner(owner:VerifiedSellerPendingOwner){
-  if(!isSellerPageCurrent()||pendingAuthority.current()!==owner||!validVerifiedDraftScope(owner.scope))return false
+async function bindDraftOwner(owner:VerifiedSellerPendingOwner){
+  const generation=draftBindingGeneration
+  const current=()=>generation===draftBindingGeneration&&isSellerPageCurrent()&&pendingAuthority.current()===owner
+  if(!current()||!validVerifiedDraftScope(owner.scope))return false
   if(verifiedDraftOwner===owner&&draftScopeReady.value)return true
-  verifiedDraftOwner=owner
-  draftsByConversation.value=loadVerifiedConversationDrafts(owner.scope)
-  draftScopeReady.value=true
-  draftScopeNotice.value=hasUnverifiedConversationDrafts(String(pageSeller||''))
-    ?'旧版草稿未记录可核实的卖家身份，已保留且不会自动载入。': ''
-  return true
+  if(draftBinding?.owner===owner)return draftBinding.promise
+  const promise=(async()=>{
+    const drafts=await loadVerifiedDraftsAtomic(owner.scope,{isCurrent:current})
+    if(!current())return false
+    verifiedDraftOwner=owner
+    draftsByConversation.value=drafts
+    sellerTextDrafts.loaded()
+    draftScopeReady.value=true
+    draftScopeNotice.value=hasUnverifiedConversationDrafts(String(pageSeller||''))
+      ?'旧版草稿未记录可核实的卖家身份，已保留且不会自动载入。':''
+    return true
+  })()
+  draftBinding={owner,promise}
+  try{return await promise}finally{if(draftBinding?.promise===promise)draftBinding=null}
 }
 const pendingIdentity={
-  current:pendingAuthority.current,
+  current:()=>draftScopeReady.value&&verifiedDraftOwner===pendingAuthority.current()?verifiedDraftOwner:undefined,
   async get(){
     const owner=await pendingAuthority.get()
-    if(!bindDraftOwner(owner))throw Object.assign(new Error('无法确认当前卖家草稿身份；本次未发送。'),{code:'IDEMPOTENCY_SCOPE_UNAVAILABLE'})
+    if(!await bindDraftOwner(owner))throw Object.assign(new Error('无法确认当前卖家草稿身份；本次未发送。'),{code:'IDEMPOTENCY_SCOPE_UNAVAILABLE'})
     return owner
   },
   rejectResponse(response:Response,owner:VerifiedSellerPendingOwner){
@@ -207,22 +224,63 @@ function beginOperation(timeoutMs: number) {
   }
 }
 
-function saveDraft(chatId: string | number | null | undefined, value: string) {
-  if (chatId === undefined || chatId === null || String(chatId) === '') return
+async function flushDraftWrites(){
+  if(draftWriteActive)return
+  draftWriteActive=true
+  try{
+    while(draftWrites.size){
+      const key=draftWrites.keys().next().value!
+      const write=draftWrites.get(key)!
+      draftWrites.delete(key)
+      const current=()=>isSellerPageCurrent()&&verifiedDraftOwner===write.owner&&pendingAuthority.current()===write.owner
+      try{
+        if(!current()){write.resolve(false);continue}
+        await editVerifiedDraftAtomic(write.owner.scope,write.chatId,write.content,{isCurrent:current})
+        if(current())sellerTextDrafts.markPersisted(write.chatId,write.revision)
+        write.resolve(true)
+      }catch{
+        if(current())draftScopeNotice.value='无法持久保存当前草稿，请检查浏览器存储；当前输入仅保留在页面中。'
+        write.resolve(false)
+      }
+    }
+  }finally{draftWriteActive=false}
+}
+function saveDraft(chatId: string | number | null | undefined, value: string):Promise<boolean> {
+  if (chatId === undefined || chatId === null || String(chatId) === '') return Promise.resolve(false)
   const owner=verifiedDraftOwner
   if(!owner||!isSellerPageCurrent()||pendingAuthority.current()!==owner||!draftScopeReady.value){
     if(isSellerPageCurrent()&&owner&&pendingAuthority.current()!==owner)resetDraftOwner()
-    return
+    return Promise.resolve(false)
   }
   sellerTextDrafts.edit(chatId)
-  draftsByConversation.value = setConversationDraft(draftsByConversation.value, chatId, value)
-  if(!persistVerifiedConversationDrafts(draftsByConversation.value,owner.scope))
-    draftScopeNotice.value='无法持久保存当前草稿，请检查浏览器存储；当前输入仅保留在页面中。'
+  draftsByConversation.value=setConversationDraft(draftsByConversation.value,chatId,value)
+  const key=owner.scope+':'+String(chatId)
+  return new Promise(resolve=>{
+    // Coalesce input without writing stale whole maps. The count of
+    // waiting edits is bounded and different chats modify only their row.
+    draftWrites.get(key)?.resolve(false)
+    draftWrites.delete(key)
+    if(draftWrites.size>=100){
+      draftScopeNotice.value='草稿保存积压，请稍后重试；当前输入仅保留在页面中。'
+      resolve(false);return
+    }
+    draftWrites.set(key,{owner,chatId:String(chatId),content:value,revision:sellerTextDrafts.revision(chatId),resolve})
+    void flushDraftWrites()
+  })
 }
-
-function settleSellerTextDraft(chatId:string|number,scope:string,requestId:string,content:string){
+async function settleSellerTextDraft(chatId:string|number,scope:string,requestId:string,content:string){
+  if(sellerTextDrafts.hasPersistenceFence(chatId,scope,requestId)){
+    const recovered=await saveDraft(chatId,getConversationDraft(draftsByConversation.value,chatId))
+    if(recovered===false)return 'retain-token'
+    sellerTextDrafts.clearPersistenceFence(chatId,scope,requestId)
+  }
   const decision=sellerTextDrafts.settle(chatId,scope,requestId,content,getConversationDraft(draftsByConversation.value,chatId))
-  if(decision==='clear-draft')saveDraft(chatId,'')
+  if(decision==='clear-draft'||decision==='clear-token'&&sellerTextDrafts.needsPersistence(chatId)){
+    const saved=await saveDraft(chatId,decision==='clear-draft'?'':getConversationDraft(draftsByConversation.value,chatId))
+    // The confirmed receipt must not release its durable send ID while the
+    // old unsent draft may still be present on disk after storage failure.
+    if(saved===false){sellerTextDrafts.markPersistenceFence(chatId,scope,requestId);return 'retain-token'}
+  }
   return decision
 }
 
@@ -701,10 +759,15 @@ async function send(content: string, complete: (success: boolean) => void = () =
       throw new Error('发送结果尚未确认')
     }
     // Settle the captured draft before releasing its durable send number.
-    if(isSellerPageCurrent()&&pendingIdentity.current()===pendingOwner)
-      settleSellerTextDraft(id,pendingOwner.scope,requestId,data.message.content)
-    const cleared = await pendingOwner?.requests.clearIdempotencyKey(id, 'text', requestPayload, requestId)
-    if(isCurrent()&&pendingIdentity.current()===pendingOwner)recordSellerCleanupResult(pendingCleanup.value,requestId,cleared)
+    let retain=true
+    if(isSellerPageCurrent()&&pendingIdentity.current()===pendingOwner){
+      const decision=await settleSellerTextDraft(id,pendingOwner.scope,requestId,data.message.content)
+      retain=decision==='retain-token'||decision==='mismatch'
+    }
+    if(!retain){
+      const cleared = await pendingOwner?.requests.clearIdempotencyKey(id, 'text', requestPayload, requestId)
+      if(isCurrent()&&pendingIdentity.current()===pendingOwner)recordSellerCleanupResult(pendingCleanup.value,requestId,cleared)
+    }else if(isCurrent())pendingSendNotice.value='发送已经确认，但草稿尚未确认保存；保留原凭证，未自动重发。'
     if (isCurrent()&&pendingIdentity.current()===pendingOwner) {
       complete(true)
       if (data.message) appendMessages([data.message], true, false)
@@ -927,7 +990,7 @@ async function reconcilePendingSends(chatId: string | number, attempts = 1, back
             // the bound request helper independently checks the captured lease.
             let retain=false
             if(record.action==='text'&&isSellerPageCurrent()&&pendingIdentity.current()===owner){
-              const decision=settleSellerTextDraft(id,owner.scope,record.requestId,data.message.content)
+              const decision=await settleSellerTextDraft(id,owner.scope,record.requestId,data.message.content)
               if(decision==='mismatch'){
                 if(ownsPendingView())pendingSendNotice.value='旧发送回执正文与原请求不匹配；保留发送凭证，未重发。'
                 break

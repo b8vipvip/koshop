@@ -1,7 +1,10 @@
 // Per-page, per-chat draft ownership. Never persist the message text in a
 // second store. Durable request IDs remain authoritative for unknown outcomes.
 export function createSellerTextDraftReceipts(){
-  const revisions=new Map(),owners=new Map(),confirmed=new Map()
+  const revisions=new Map(),owners=new Map(),confirmed=new Map(),persistenceFences=new Set()
+  let persistenceOverflow=false,dirtyOverflow=false
+  const dirty=new Set()
+  const fenceKey=(id,scope,requestId)=>JSON.stringify([String(id),scope,requestId])
   let sequence=0
   const key=id=>String(id)
   const put=(map,id,value)=>{
@@ -15,8 +18,22 @@ export function createSellerTextDraftReceipts(){
   }
   return {
     revision,
-    edit(id){put(revisions,key(id),++sequence)},
+    edit(id){
+      const chat=key(id);put(revisions,chat,++sequence)
+      if(dirty.size<256||dirty.has(chat))dirty.add(chat)
+      else dirtyOverflow=true
+    },
+    loaded(){dirty.clear();dirtyOverflow=false},
+    markPersisted(id,rev){if(revision(id)===rev)dirty.delete(key(id))},
+    needsPersistence(id){return dirtyOverflow||dirty.has(key(id))},
     notConfirmed(id,rev){return confirmed.get(key(id))!==rev},
+    markPersistenceFence(id,scope,requestId){
+      const key=fenceKey(id,scope,requestId)
+      if(persistenceFences.size<256||persistenceFences.has(key))persistenceFences.add(key)
+      else persistenceOverflow=true
+    },
+    hasPersistenceFence(id,scope,requestId){return persistenceOverflow||persistenceFences.has(fenceKey(id,scope,requestId))},
+    clearPersistenceFence(id,scope,requestId){persistenceFences.delete(fenceKey(id,scope,requestId))},
     remember(id,scope,requestId,rev,content){
       if(confirmed.get(key(id))===rev)return false
       put(owners,key(id),{scope,requestId,revision:rev,content});return true
