@@ -85,6 +85,22 @@ Measure the added read queries in the real 8/16-session HTTP/BFF acceptance and
 retain that gate until verified; an isolated loopback test does not establish
 production performance.
 
+The BFF additionally exposes authenticated `GET /api/koshop-seller/messages/pending-scope`.
+It returns a non-credential opaque namespace derived from the current exact
+Dujiao Admin ID and session-bound LHC operator ID, not the username or browser
+input. A future/current matching client supplies the namespace as
+`x-koshop-seller-pending-scope` on text/card/media writes and send-status
+queries. A mismatched namespace returns 409 before dispatch (or before
+releasing a delayed read); already dispatched writes retain their true result.
+The header is not passed to LHC and is not authentication. Existing clients
+without it retain the normal authorization contract during controlled rollout.
+Verify the server endpoint first, then deploy its matching client and check
+same-name different Admin IDs, same-account re-login and operator remap; a
+rollback must not let a new client allocate a fallback username identity.
+Never reassign a prior username-only/unknown pending record without proved
+origin or automatically clear/retry it. This change alone does not migrate
+browser storage, modify DB schema, or establish production acceptance.
+
 Quick-reply list, export and import-preview reads also recheck live Dujiao
 authority before returning data. A quick-reply mutation rechecks after its
 storage queue wait and before atomic replacement (after temporary-file fsync),
