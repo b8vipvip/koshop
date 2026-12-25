@@ -327,7 +327,9 @@ jobs:
 
       - name: Test admin order refund lifecycle scope
         working-directory: third_party/dujiao-next/admin
-        run: node tests/order-refund-scope.cjs
+        run: |
+          node tests/order-refund-scope.cjs
+          node tests/order-refund-budget.cjs
 
       - name: Build admin console
         working-directory: third_party/dujiao-next/admin

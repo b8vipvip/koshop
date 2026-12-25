@@ -166,6 +166,7 @@ export interface AdminOrder {
   wallet_paid_amount: number
   online_paid_amount: number
   refunded_amount: number
+  refundable_amount?: number | string
   coupon_id?: number
   coupon_code?: string
   promotion_id?: number
