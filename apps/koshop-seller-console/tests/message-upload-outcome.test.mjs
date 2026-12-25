@@ -22,11 +22,13 @@ function fixture(fetchImpl, timedOut = false,compressImpl = async file => file) 
   const beginOperation = () => operation
   const appended=[]
   const appendMessages = records=>appended.push(...records)
-  const sellerPage={current:true}
-  const controls = new Function('isSellerPageCurrent','route', 'readOnly', 'error', 'beginOperation', 'appendMessages', 'fetch',
+  const sellerPage={current:true},pendingSendNotice={value:''}
+  const pendingOwner={scope:'a'.repeat(64),requests:{getOrCreateIdempotencyKey:durableKey,clearIdempotencyKey:(id,action,payload,requestId)=>clearIdempotencyKey(id,action,payload,requestId,storage)}}
+  const pendingIdentity={current:()=>pendingOwner,rejectResponse:()=>false}
+  const controls = new Function('pendingIdentity','pendingSendNotice','isSellerPageCurrent','route', 'readOnly', 'error', 'beginOperation', 'appendMessages', 'fetch',
     'isUncertainMessageRequest', 'uncertainMessageRequestText', 'getOrCreateIdempotencyKey', 'clearIdempotencyKey', 'isImage', 'isVideo',
     'compressImage', 'getVideoThumbnail', 'FormData', 'reconcilePendingSends', 'isCommittedSellerMessage', 'let readViewGeneration=0;'+outputText + '; return {upload,advanceView(){readViewGeneration++}}')(
-    ()=>sellerPage.current, route, readOnly,error, beginOperation, appendMessages, fetchImpl,
+    pendingIdentity,pendingSendNotice,()=>sellerPage.current, route, readOnly,error, beginOperation, appendMessages, fetchImpl,
     isUncertainMessageRequest, uncertainMessageRequestText, durableKey, (id, action, payload, requestId) => clearIdempotencyKey(id, action, payload, requestId, storage),
     file => file.name.endsWith('.png'), () => false,
     compressImpl, async () => null, class FormDataFixture { constructor() { this.values = new Map() } append(key, value) { this.values.set(key, value) } get(key) { return this.values.get(key) } }, () => {}, isCommittedSellerMessage,
@@ -206,4 +208,16 @@ test('seller switch during media preparation never dispatches the old file',asyn
  view.sellerPage.current=false;resolve(file);await pending
  assert.equal(requests,0);assert.equal(done,1)
  assert.equal(view.storage.values.size,0)
+})
+
+
+test('seller media physical request carries verified pending scope without changing multipart body',async()=>{
+ let calls=0
+ const view=fixture(async(_url,init)=>{
+  calls++;assert.equal(init.headers['x-koshop-seller-pending-scope'],'a'.repeat(64))
+  assert.ok(init.body.get('requestId'))
+  return {ok:false,status:409,json:async()=>({ok:false,message:'synthetic uncertain'})}
+ })
+ await view.upload({name:'synthetic.png',size:5,lastModified:1},()=>{})
+ assert.equal(calls,1)
 })

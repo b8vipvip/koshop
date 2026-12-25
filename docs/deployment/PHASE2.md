@@ -88,7 +88,7 @@ production performance.
 The BFF additionally exposes authenticated `GET /api/koshop-seller/messages/pending-scope`.
 It returns a non-credential opaque namespace derived from the current exact
 Dujiao Admin ID and session-bound LHC operator ID, not the username or browser
-input. A future/current matching client supplies the namespace as
+input. The matching seller client obtains this live namespace before allocating or querying pending IDs and supplies it as
 `x-koshop-seller-pending-scope` on text/card/media writes and send-status
 queries. A mismatched namespace returns 409 before dispatch (or before
 releasing a delayed read); already dispatched writes retain their true result.
@@ -97,9 +97,14 @@ without it retain the normal authorization contract during controlled rollout.
 Verify the server endpoint first, then deploy its matching client and check
 same-name different Admin IDs, same-account re-login and operator remap; a
 rollback must not let a new client allocate a fallback username identity.
-Never reassign a prior username-only/unknown pending record without proved
-origin or automatically clear/retry it. This change alone does not migrate
-browser storage, modify DB schema, or establish production acceptance.
+The client uses a separate v3 storage namespace; old v1/v2 identity records
+are not claimed, deleted or queried under an unproved stable owner, and a
+matching prior username-only record (including another old name) prevents
+automatic replacement. A scope mismatch freezes the page's pending identity,
+preserves old IDs, and requires refresh/re-login; no silent username fallback
+if the BFF route is missing. Stop stale clients using the old namespace before
+switching or rolling back. This introduces no database schema change; historical
+ownership/manual resolution, actual seller acceptance and performance remain gates.
 
 Quick-reply list, export and import-preview reads also recheck live Dujiao
 authority before returning data. A quick-reply mutation rechecks after its

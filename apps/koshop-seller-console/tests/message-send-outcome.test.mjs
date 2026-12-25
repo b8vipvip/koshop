@@ -1,3 +1,4 @@
+import { createSellerVerifiedPendingIdentity } from '../src/utils/seller-verified-pending-identity.mjs'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
@@ -5,7 +6,7 @@ import ts from 'typescript'
 import { clearIdempotencyKey, getOrCreateIdempotencyKey, isUncertainMessageRequest, uncertainMessageRequestText } from '../src/utils/message-request-outcome.mjs'
 import { isCommittedSellerMessage } from '../src/utils/seller-send-ack.mjs'
 
-function fixture(fetchImpl, timedOut = false, keyFactory = null) {
+function fixture(fetchImpl, timedOut = false, keyFactory = null, identityFactory = null) {
   const source = readFileSync(new URL('../src/pages/MessageDetailPage.vue', import.meta.url), 'utf8')
   const start = source.indexOf('async function send(')
   const end = source.indexOf('async function upload(', start)
@@ -23,14 +24,16 @@ function fixture(fetchImpl, timedOut = false, keyFactory = null) {
   const beginOperation = () => operation
   const appended=[]
   const appendMessages = records => appended.push(...records)
-  const sellerPage={current:true}
-  const controls = new Function('isSellerPageCurrent','route', 'readOnly', 'error', 'beginOperation', 'appendMessages', 'fetch',
+  const sellerPage={current:true},pendingSendNotice={value:''}
+  const owner={scope:'a'.repeat(64),requests:{getOrCreateIdempotencyKey:durableKey,clearIdempotencyKey:(id,action,payload,requestId)=>clearIdempotencyKey(id,action,payload,requestId,storage)}}
+  const pendingIdentity=identityFactory?identityFactory(storage,()=>sellerPage.current):{current:()=>owner,rejectResponse:()=>false}
+  const controls = new Function('pendingIdentity','pendingSendNotice','isSellerPageCurrent','route', 'readOnly', 'error', 'beginOperation', 'appendMessages', 'fetch',
     'isUncertainMessageRequest', 'uncertainMessageRequestText', 'getOrCreateIdempotencyKey', 'reconcilePendingSends', 'clearIdempotencyKey', 'isCommittedSellerMessage',
     'let readViewGeneration=0;'+outputText + '; return {send,advanceView(){readViewGeneration++}}')(
-    ()=>sellerPage.current, route, readOnly,error, beginOperation, appendMessages, fetchImpl,
+    pendingIdentity,pendingSendNotice,()=>sellerPage.current, route, readOnly,error, beginOperation, appendMessages, fetchImpl,
     isUncertainMessageRequest, uncertainMessageRequestText, durableKey, () => {}, (id, action, payload, requestId) => clearIdempotencyKey(id, action, payload, requestId, storage), isCommittedSellerMessage,
   )
-  return { ...controls, sellerPage, route, readOnly,error, outcomes,appended }
+  return { ...controls, sellerPage,pendingSendNotice,pendingIdentity,storage, route, readOnly,error, outcomes,appended }
 }
 
 test('a client timeout retains the draft and clearly warns that send outcome is unknown', async () => {
@@ -203,4 +206,43 @@ test('a same-route account switch after response dispatch cannot append or clear
  await sending
  assert.deepEqual(view.outcomes,[false])
  assert.deepEqual(view.appended,[])
+})
+
+
+test('actual text path waits for verified server scope and passes the exact proof before allocation/dispatch',async()=>{
+ let release,requests=0
+ const view=fixture(async (_url,init)=>{
+  requests++
+  assert.equal(init.headers['x-koshop-seller-pending-scope'],'b'.repeat(64))
+  return {ok:true,status:200,json:async()=>({ok:true,message:{id:9,type:'text',sender:'seller',content:'synthetic'}})}
+ },false,null,(storage,current)=>createSellerVerifiedPendingIdentity(current,()=>new Promise(resolve=>{release=resolve}),storage,'synthetic-tab'))
+ const send=view.send('synthetic',success=>view.outcomes.push(success))
+ assert.equal(requests,0);assert.equal(view.storage.values.size,0)
+ release({ok:true,json:async()=>({ok:true,scope:'b'.repeat(64)})});await send
+ assert.equal(requests,1);assert.deepEqual(view.outcomes,[true]);assert.equal(view.storage.values.size,0)
+})
+
+test('missing scope API or account switch during cold verification never allocates a username fallback or sends',async()=>{
+ for(const switched of [false,true]){
+  let release,requests=0
+  const view=fixture(async()=>{requests++;throw Error('unexpected dispatch')},false,null,(storage,current)=>createSellerVerifiedPendingIdentity(current,()=>new Promise(resolve=>{release=resolve}),storage,'synthetic-tab'))
+  const pending=view.send('synthetic',ok=>view.outcomes.push(ok))
+  if(switched)view.sellerPage.current=false
+  release({ok:switched,json:async()=>({ok:switched,scope:switched?'b'.repeat(64):undefined})});await pending
+  assert.equal(requests,0);assert.equal(view.storage.values.size,0);assert.deepEqual(view.outcomes,[false])
+ }
+})
+
+test('scope mismatch from actual BFF response retains exact durable old ID and prevents implicit replacement',async()=>{
+ let calls=0
+ const view=fixture(async(_url,init)=>{
+  calls++;assert.equal(init.headers['x-koshop-seller-pending-scope'],'b'.repeat(64))
+  return {ok:false,status:409,headers:new Headers({'x-koshop-seller-pending-scope-changed':'1'}),json:async()=>({ok:false,message:'identity changed'})}
+ },false,null,(storage,current)=>createSellerVerifiedPendingIdentity(current,async()=>({ok:true,json:async()=>({ok:true,scope:'b'.repeat(64)})}),storage,'synthetic-tab'))
+ await view.send('synthetic',ok=>view.outcomes.push(ok))
+ const snapshot=new Map(view.storage.values)
+ assert.equal(snapshot.size,1)
+ assert.match(view.pendingSendNotice.value,/发送身份已变更/)
+ await view.send('synthetic',ok=>view.outcomes.push(ok))
+ assert.equal(calls,1);assert.deepEqual(view.storage.values,snapshot);assert.deepEqual(view.outcomes,[false,false])
 })

@@ -334,6 +334,6 @@ test('protected page ownership advances even when the same seller logs in again'
  const app=readFileSync(new URL('../src/App.vue',import.meta.url),'utf8')
  const detail=readFileSync(new URL('../src/pages/MessageDetailPage.vue',import.meta.url),'utf8')
  assert.match(app,/:key="route.path === '\/login' \? 'login' : sellerPageGeneration"/)
- assert.match(detail,/isSellerPageCurrent = \(\) => currentSellerSession\(\) && currentUser.value\?\.username === pageSeller/)
- assert.match(detail,/bindSellerPendingRequests\(pageSeller, isSellerPageCurrent\)/)
+ assert.match(detail,/isSellerPageCurrent = \(\) => typeof pageSeller === 'string' && Boolean\(pageSeller.trim\(\)\) && currentSellerSession\(\) && currentUser.value\?\.username === pageSeller/)
+ assert.match(detail,/createSellerVerifiedPendingIdentity\(isSellerPageCurrent\)/)
 })

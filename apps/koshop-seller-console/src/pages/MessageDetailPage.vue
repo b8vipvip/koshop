@@ -61,7 +61,8 @@ import { resolveChatAction } from '../utils/chatActionPolicy.mjs'
 import { getConversationDraft, loadConversationDrafts, persistConversationDrafts, setConversationDraft } from '../utils/conversation-drafts.mjs'
 import { currentUser, captureSellerLoginAttempt } from '../auth'
 import { createSellerPendingStatusSweep } from '../utils/seller-pending-status-sweep.mjs'
-import { bindSellerPendingRequests, isUncertainMessageRequest, uncertainMessageRequestText } from '../utils/message-request-outcome.mjs'
+import { createSellerVerifiedPendingIdentity, type VerifiedSellerPendingOwner } from '../utils/seller-verified-pending-identity.mjs'
+import { isUncertainMessageRequest, uncertainMessageRequestText } from '../utils/message-request-outcome.mjs'
 import { compressImage, getVideoThumbnail, isImage, isVideo } from '../utils/chatMedia'
 import { isCommittedSellerMessage } from '../utils/seller-send-ack.mjs'
 import TopBar from '../components/TopBar.vue'
@@ -89,9 +90,8 @@ const cardSendOwners = ref(new Map<string, symbol>())
 const sendingCard = computed(() => cardSendOwners.value.has(String(route.value.chatId || '')))
 const pageSeller = currentUser.value?.username
 const currentSellerSession = captureSellerLoginAttempt()
-const isSellerPageCurrent = () => currentSellerSession() && currentUser.value?.username === pageSeller
-const { getOrCreateIdempotencyKey, clearIdempotencyKey, listPendingIdempotencyKeys, clearIdempotencyKeyByRequestId } =
-  bindSellerPendingRequests(pageSeller, isSellerPageCurrent)
+const isSellerPageCurrent = () => typeof pageSeller === 'string' && Boolean(pageSeller.trim()) && currentSellerSession() && currentUser.value?.username === pageSeller
+const pendingIdentity = createSellerVerifiedPendingIdentity(isSellerPageCurrent)
 const draftScope = String(pageSeller || 'unknown')
 const draftsByConversation = ref(loadConversationDrafts(undefined, draftScope))
 const currentDraft = computed(() => getConversationDraft(draftsByConversation.value, route.value.chatId))
@@ -290,17 +290,24 @@ async function sendCard(item: any) {
       }
   const requestPayload = payload
   let requestId = ''
+  let pendingOwner: VerifiedSellerPendingOwner | undefined
 
   try {
-    requestId = getOrCreateIdempotencyKey(id, 'card', requestPayload)
+    pendingOwner = pendingIdentity.current() ?? await pendingIdentity.get()
+    if (!isCurrent() || operation.controller.signal.aborted) return
+    requestId = pendingOwner.requests.getOrCreateIdempotencyKey(id, 'card', requestPayload)
     const requestBody = { ...requestPayload, requestId }
     const response = await fetch(`/api/koshop-seller/messages/conversations/${id}/cards`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', 'x-koshop-seller-pending-scope': pendingOwner.scope },
       body: JSON.stringify(requestBody),
       signal: operation.controller.signal,
     })
     responseStatus = response.status
+    if(pendingIdentity.rejectResponse(response,pendingOwner)){
+      if(isCurrent())pendingSendNotice.value='卖家发送身份已变更，请刷新卖家页面或重新登录；未自动重发。'
+      throw new Error('卖家发送身份已变更；未自动重发。')
+    }
     const data = await response.json().then(value => { if (value && typeof value === 'object' && !Array.isArray(value) && typeof value.ok === 'boolean') return value; responseParsed = false; return {} }).catch(() => { responseParsed = false; return {} })
     // HTTP rejection and business success conflict; neither proves the send failed.
     if (!response.ok && data.ok === true) {
@@ -313,7 +320,7 @@ async function sendCard(item: any) {
       responseParsed = false
       throw new Error('发送结果尚未确认')
     }
-    clearIdempotencyKey(id, 'card', requestPayload, requestId)
+    pendingOwner?.requests.clearIdempotencyKey(id, 'card', requestPayload, requestId)
     if (isCurrent()) {
       const newerPicker=choicesSequence!==pickerOwner
       if (!newerPicker) {
@@ -330,10 +337,10 @@ async function sendCard(item: any) {
     }
   } catch (e: any) {
     const statusRequired = !requestId && e?.code === 'IDEMPOTENCY_STATUS_REQUIRED'
-    const blockedBeforeSend = statusRequired || (!requestId && e?.code === 'IDEMPOTENCY_STORAGE_UNAVAILABLE')
+    const blockedBeforeSend = statusRequired || (!requestId && ['IDEMPOTENCY_STORAGE_UNAVAILABLE','IDEMPOTENCY_SCOPE_UNAVAILABLE'].includes(e?.code))
     const uncertain = !blockedBeforeSend && isUncertainMessageRequest({ timedOut: operation.timedOut(), status: responseStatus, responseParsed, errorName: e?.name })
     if (!uncertain && e?.name !== 'AbortError') {
-      if (requestId) clearIdempotencyKey(id, 'card', requestPayload, requestId)
+      if (requestId) pendingOwner?.requests.clearIdempotencyKey(id, 'card', requestPayload, requestId)
     }
     if (isCurrent()) {
       if (uncertain) {
@@ -564,15 +571,22 @@ async function send(content: string, complete: (success: boolean) => void = () =
   let responseParsed = true
   const requestPayload = { content }
   let requestId = ''
+  let pendingOwner: VerifiedSellerPendingOwner | undefined
   try {
-    requestId = getOrCreateIdempotencyKey(id, 'text', requestPayload)
+    pendingOwner = pendingIdentity.current() ?? await pendingIdentity.get()
+    if (!isCurrent() || operation.controller.signal.aborted) {complete(false);return}
+    requestId = pendingOwner.requests.getOrCreateIdempotencyKey(id, 'text', requestPayload)
     const response = await fetch(`/api/koshop-seller/messages/conversations/${id}/messages`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', 'x-koshop-seller-pending-scope': pendingOwner.scope },
       body: JSON.stringify({ ...requestPayload, requestId }),
       signal: operation.controller.signal,
     })
     responseStatus = response.status
+    if(pendingIdentity.rejectResponse(response,pendingOwner)){
+      if(isCurrent())pendingSendNotice.value='卖家发送身份已变更，请刷新卖家页面或重新登录；未自动重发。'
+      throw new Error('卖家发送身份已变更；未自动重发。')
+    }
     const data = await response.json().then(value => { if (value && typeof value === 'object' && !Array.isArray(value) && typeof value.ok === 'boolean') return value; responseParsed = false; return {} }).catch(() => { responseParsed = false; return {} })
     // HTTP rejection and business success conflict; neither proves the send failed.
     if (!response.ok && data.ok === true) {
@@ -585,7 +599,7 @@ async function send(content: string, complete: (success: boolean) => void = () =
       responseParsed = false
       throw new Error('发送结果尚未确认')
     }
-    clearIdempotencyKey(id, 'text', requestPayload, requestId)
+    pendingOwner?.requests.clearIdempotencyKey(id, 'text', requestPayload, requestId)
     if (isCurrent()) {
       complete(true)
       if (data.message) appendMessages([data.message], true, false)
@@ -593,9 +607,9 @@ async function send(content: string, complete: (success: boolean) => void = () =
   } catch (e: any) {
     complete(false)
     const statusRequired = !requestId && e?.code === 'IDEMPOTENCY_STATUS_REQUIRED'
-    const blockedBeforeSend = statusRequired || (!requestId && e?.code === 'IDEMPOTENCY_STORAGE_UNAVAILABLE')
+    const blockedBeforeSend = statusRequired || (!requestId && ['IDEMPOTENCY_STORAGE_UNAVAILABLE','IDEMPOTENCY_SCOPE_UNAVAILABLE'].includes(e?.code))
     const uncertain = !blockedBeforeSend && isUncertainMessageRequest({ timedOut: operation.timedOut(), status: responseStatus, responseParsed, errorName: e?.name })
-    if (!uncertain && e?.name !== 'AbortError' && requestId) clearIdempotencyKey(id, 'text', requestPayload, requestId)
+    if (!uncertain && e?.name !== 'AbortError' && requestId) pendingOwner?.requests.clearIdempotencyKey(id, 'text', requestPayload, requestId)
     if (isCurrent()) {
       if (uncertain) {
         error.value = uncertainMessageRequestText('发送')
@@ -629,6 +643,7 @@ async function upload(file: File, done: () => void) {
   let responseParsed = true
   let uploadAction = '上传'
   let requestId = ''
+  let pendingOwner: VerifiedSellerPendingOwner | undefined
   let dispatched = false
 
   try {
@@ -643,7 +658,9 @@ async function upload(file: File, done: () => void) {
       if (isCurrent() && operation.timedOut()) error.value = '上传准备超时，文件尚未提交，请重新选择文件。'
       return
     }
-    requestId = getOrCreateIdempotencyKey(id, 'media', requestPayload)
+    pendingOwner = pendingIdentity.current() ?? await pendingIdentity.get()
+    if (!isCurrent() || operation.controller.signal.aborted) return
+    requestId = pendingOwner.requests.getOrCreateIdempotencyKey(id, 'media', requestPayload)
     const form = new FormData()
     form.append('file', uploadFile, file.name)
     form.append('type', type)
@@ -653,10 +670,15 @@ async function upload(file: File, done: () => void) {
     dispatched = true
     const response = await fetch(`/api/koshop-seller/messages/conversations/${id}/upload`, {
       method: 'POST',
+      headers: { 'x-koshop-seller-pending-scope': pendingOwner.scope },
       body: form,
       signal: operation.controller.signal,
     })
     responseStatus = response.status
+    if(pendingIdentity.rejectResponse(response,pendingOwner)){
+      if(isCurrent())pendingSendNotice.value='卖家发送身份已变更，请刷新卖家页面或重新登录；未自动重发。'
+      throw new Error('卖家发送身份已变更；未自动重发。')
+    }
     const data = await response.json().then(value => { if (value && typeof value === 'object' && !Array.isArray(value) && typeof value.ok === 'boolean') return value; responseParsed = false; return {} }).catch(() => { responseParsed = false; return {} })
     // HTTP rejection and business success conflict; neither proves the send failed.
     if (!response.ok && data.ok === true) {
@@ -669,7 +691,7 @@ async function upload(file: File, done: () => void) {
       responseParsed = false
       throw new Error('发送结果尚未确认')
     }
-    clearIdempotencyKey(id, 'media', { type, name: file.name, size: file.size, lastModified: file.lastModified }, requestId)
+    pendingOwner?.requests.clearIdempotencyKey(id, 'media', { type, name: file.name, size: file.size, lastModified: file.lastModified }, requestId)
     if (isCurrent()) {
       if (error.value === '正在上传...') error.value = ''
       appendMessages([data.message], true, false)
@@ -686,10 +708,10 @@ async function upload(file: File, done: () => void) {
       return
     }
     const statusRequired = !requestId && e?.code === 'IDEMPOTENCY_STATUS_REQUIRED'
-    const blockedBeforeSend = statusRequired || (!requestId && e?.code === 'IDEMPOTENCY_STORAGE_UNAVAILABLE')
+    const blockedBeforeSend = statusRequired || (!requestId && ['IDEMPOTENCY_STORAGE_UNAVAILABLE','IDEMPOTENCY_SCOPE_UNAVAILABLE'].includes(e?.code))
     const uncertain = !blockedBeforeSend && isUncertainMessageRequest({ timedOut: operation.timedOut(), status: responseStatus, responseParsed, errorName: e?.name })
     if (!uncertain && e?.name !== 'AbortError' && requestId) {
-      clearIdempotencyKey(id, 'media', {
+      pendingOwner?.requests.clearIdempotencyKey(id, 'media', {
         type: isVideo(file) ? 'video' : 'image', name: file.name, size: file.size, lastModified: file.lastModified
       }, requestId)
     }
@@ -760,7 +782,9 @@ async function reconcilePendingSends(chatId: string | number, attempts = 1, back
   const sweep = pendingStatusSweep.begin(`${viewOwner}:${id}`, background)
   if (!sweep) return
   try {
-    const pending = sweep.select(listPendingIdempotencyKeys(id))
+    const owner = pendingIdentity.current() ?? await pendingIdentity.get()
+    if(!isCurrent() || sweep.remaining()<1)return
+    const pending = sweep.select(owner.requests.listPendingIdempotencyKeys(id))
     for (const record of pending) {
       if (!isCurrent() || sweep.remaining()<1) return
       sweep.advance(record)
@@ -769,11 +793,16 @@ async function reconcilePendingSends(chatId: string | number, attempts = 1, back
         try {
           const query = new URLSearchParams({ kind: record.action, requestId: record.requestId })
           const response = await fetch(`/api/koshop-seller/messages/conversations/${encodeURIComponent(id)}/send-status?${query}`, {
+            headers: {'x-koshop-seller-pending-scope':owner.scope},
             signal: AbortSignal.timeout(Math.max(1,Math.floor(Math.min(5000,sweep.remaining())))),
           })
+          if(pendingIdentity.rejectResponse(response,owner)){
+            if(isCurrent())pendingSendNotice.value='卖家发送身份已变更，请刷新卖家页面或重新登录；未自动重发。'
+            return
+          }
           const data = await response.json().catch(() => ({}))
           if (response.ok && data?.ok === true && data.status === 'committed' && isCommittedSellerMessage(data.message, record.action)) {
-            const cleared = clearIdempotencyKeyByRequestId(id, record.action, record.requestId)
+            const cleared = owner.requests.clearIdempotencyKeyByRequestId(id, record.action, record.requestId)
             // A delayed status response may refer to an older send while the seller is
             // already composing another reply. Only clear the exact committed text.
             if (isCurrent() && cleared && record.action === 'text' && data.message.type === 'text'
@@ -800,8 +829,8 @@ async function reconcilePendingSends(chatId: string | number, attempts = 1, back
         }
       }
     }
-  } catch {
-    if(isCurrent()&&!pendingSendNotice.value)pendingSendNotice.value='无法读取待确认发送记录，请检查浏览器存储；未自动重发。'
+  } catch (e:any) {
+    if(isCurrent()&&!pendingSendNotice.value)pendingSendNotice.value=e?.code==='IDEMPOTENCY_SCOPE_UNAVAILABLE'?e.message:'无法读取待确认发送记录，请检查浏览器存储；未自动重发。'
   } finally { sweep.finish() }
 }
 
