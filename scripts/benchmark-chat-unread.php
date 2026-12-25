@@ -281,10 +281,34 @@ if ($mode === 'verify-cache') {
         $lockDb->query("SELECT RELEASE_LOCK('koshop_unread_count_refresh')")->fetchColumn();
     }
 
+    // Deterministically invalidate on a separate real MariaDB connection
+    // after the cache reader's initial SELECT, before its lock acquisition.
+    // The first connection still holds the lock so GET_LOCK returns 0.
+    $pdo->exec('UPDATE lh_koshop_unread_cache SET refreshed_at = ' . (time() - 3) . ' WHERE id = 1');
+    $held = $lockDb->query("SELECT GET_LOCK('koshop_unread_count_refresh', 0)");
+    if ((int)$held->fetchColumn() !== 1) throw new RuntimeException('Could not acquire invalidation-race lock');
+    $racingDb = new class($pdo,$lockDb) extends PDO {
+        public function __construct(private PDO $reader,private PDO $invalidator) {}
+        public function getAttribute(int $attribute): mixed { return $this->reader->getAttribute($attribute); }
+        public function prepare(string $query,array $options=[]): PDOStatement|false {
+            if (str_starts_with($query,'SELECT GET_LOCK') && !koshopInvalidateUnreadTotalCache($this->invalidator))
+                throw new RuntimeException('Could not invalidate race fixture');
+            return $this->reader->prepare($query,$options);
+        }
+    };
+    try {
+        $raceStats = array();
+        $race = koshopGetCachedUnreadTotal($racingDb,null,0,$raceStats);
+        if ($race !== null || !empty($raceStats['cache_hit']) || $raceStats['query_count'] !== 3)
+            throw new RuntimeException('Invalidated pre-lock snapshot returned as successful stale count');
+    } finally {
+        $lockDb->query("SELECT RELEASE_LOCK('koshop_unread_count_refresh')")->fetchColumn();
+    }
+
     // A database that has not applied DB_VERSION 356 must keep using the legacy scan.
     $pdo->exec('DROP TABLE lh_koshop_unread_cache');
     if (koshopGetCachedUnreadTotal($pdo) !== null) throw new RuntimeException('Missing cache table must return null for legacy fallback');
-    echo json_encode(array('cache_invalidation_after_message' => true, 'cache_invalidation_after_read' => true, 'ttl_expiry_refresh' => true, 'lock_stale_fallback' => true, 'missing_table_fallback' => true), JSON_THROW_ON_ERROR) . PHP_EOL;
+    echo json_encode(array('cache_invalidation_after_message' => true, 'cache_invalidation_after_read' => true, 'ttl_expiry_refresh' => true, 'lock_stale_fallback' => true, 'lock_invalidation_race' => true, 'missing_table_fallback' => true), JSON_THROW_ON_ERROR) . PHP_EOL;
     exit(0);
 }
 
@@ -608,3 +632,4 @@ for ($iteration = 0; $iteration < $iterations + $warmupIterations; $iteration++)
 }
 
 echo json_encode(array('worker' => $worker, 'results' => $results), JSON_THROW_ON_ERROR) . PHP_EOL;
+

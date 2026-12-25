@@ -126,27 +126,37 @@ function koshopGetCachedUnreadTotal(PDO $db, ?int $now = null, int $lockTimeoutS
         $now = $now ?? time();
 
         $read = $db->prepare('SELECT unread_count, refreshed_at, generation FROM lh_koshop_unread_cache WHERE id = 1');
-        $read->execute();
+        if (!$read || !$read->execute()) return null;
         $stats['query_count']++;
         $cached = $read->fetch(PDO::FETCH_ASSOC);
         if (!is_array($cached)) return null;
 
         $age = $now - (int)$cached['refreshed_at'];
         if ((int)$cached['refreshed_at'] > 0 && $age >= 0 && $age < 2) {
+            $count = koshopUnreadCountValue($cached['unread_count'] ?? null);
             $stats['cache_hit'] = true;
-            return (int)$cached['unread_count'];
+            return $count;
         }
 
         $lockName = 'koshop_unread_count_refresh';
         $lock = $db->prepare('SELECT GET_LOCK(?, ?)');
-        $lock->execute(array($lockName, max(0, $lockTimeoutSeconds)));
+        if (!$lock || !$lock->execute(array($lockName, max(0, $lockTimeoutSeconds)))) return null;
         $stats['query_count']++;
         if ((int)$lock->fetchColumn() !== 1) {
+            // Invalidation or a successful refresh may have happened while
+            // this caller waited. Never serve the pre-lock snapshot after an
+            // explicit message/read-cursor invalidation (generation changed,
+            // refreshed_at reset). The current row is the fallback authority.
+            if (!$read->execute()) return null;
+            $stats['query_count']++;
+            $cached = $read->fetch(PDO::FETCH_ASSOC);
+            if (!is_array($cached)) return null;
             $staleAge = ($fixedNow ?? time()) - (int)$cached['refreshed_at'];
             if ((int)$cached['refreshed_at'] > 0 && $staleAge >= 0 && $staleAge <= 10) {
+                $count = koshopUnreadCountValue($cached['unread_count'] ?? null);
                 $stats['cache_hit'] = true;
-                $stats['stale_fallback'] = true;
-                return (int)$cached['unread_count'];
+                $stats['stale_fallback'] = $staleAge >= 2;
+                return $count;
             }
             return null;
         }
@@ -155,7 +165,7 @@ function koshopGetCachedUnreadTotal(PDO $db, ?int $now = null, int $lockTimeoutS
             // A cursor update can invalidate the row while another process is
             // computing. Compare generation before publishing; retry once.
             for ($attempt = 0; $attempt < 2; $attempt++) {
-                $read->execute();
+                if (!$read->execute()) return null;
                 $stats['query_count']++;
                 $cached = $read->fetch(PDO::FETCH_ASSOC);
                 $checkNow = $fixedNow ?? time();
@@ -163,8 +173,9 @@ function koshopGetCachedUnreadTotal(PDO $db, ?int $now = null, int $lockTimeoutS
 
                 $age = $checkNow - (int)$cached['refreshed_at'];
                 if ((int)$cached['refreshed_at'] > 0 && $age >= 0 && $age < 2) {
+                    $count = koshopUnreadCountValue($cached['unread_count'] ?? null);
                     $stats['cache_hit'] = true;
-                    return (int)$cached['unread_count'];
+                    return $count;
                 }
 
                 $generation = (int)$cached['generation'];
@@ -195,3 +206,4 @@ function koshopGetCachedUnreadTotal(PDO $db, ?int $now = null, int $lockTimeoutS
         return null;
     }
 }
+
