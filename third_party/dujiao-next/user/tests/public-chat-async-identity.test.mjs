@@ -50,7 +50,7 @@ class FixtureFileReader extends EventTarget {
 }
 const fixtureHash=(file,signal)=>sha256PublicChatFile(file,signal,{createReader:()=>new FixtureFileReader()})
 
-function fixture({ firstSession = true, secondSession = true, compress = async f => f, hash = fixtureHash, reply, verifyReply, pendingRows = [], sharedStorage, initialBuyerId=101, guestSession, pendingError, pendingListError } = {}) {
+function fixture({ firstSession = true, secondSession = true, compress = async f => f, hash = fixtureHash, reply, verifyReply, pendingRows = [], sharedStorage, initialBuyerId=101, guestSession, pendingError, pendingListError, pendingAllocateGate, pendingAllocateResult } = {}) {
   const source = readFileSync(new URL('../src/components/CustomerChatOverlay.vue', import.meta.url), 'utf8')
   const script = source.split('<script setup lang="ts">')[1].split('</script>')[0]
     .replace(/^import .*$/gm, '')
@@ -88,8 +88,10 @@ function fixture({ firstSession = true, secondSession = true, compress = async f
     safePublicChatMediaURL,
     listPublicChatRetryWarnings, recordPublicChatRetryWarning, clearObservedPublicChatRetryWarnings, publicChatRetryWarningPrefix,
     getPendingPublicChatRequestAtomic: async (_s, chatId, kind, payload, _createId, options) => {
+      if(pendingAllocateGate)await pendingAllocateGate({chatId,kind,payload,allocated:allocated.length})
       if(options.signal.aborted||!options.isCurrent())throw Object.assign(Error('stale allocation'),{name:'AbortError'})
       if(pendingError)throw pendingError
+      if(pendingAllocateResult){const result=pendingAllocateResult({chatId,kind,payload,allocated:allocated.length,createId:_createId});if(result)return result}
       allocated.push({ chatId, kind, payload })
       return { key: 'fixture-' + chatId + '-' + kind, requestId: 'fixture-request-' + allocated.length }
     },
@@ -135,7 +137,7 @@ function fixture({ firstSession = true, secondSession = true, compress = async f
     },
   }
   const component = new Function(...Object.keys(deps), stripTypeScriptTypes(script) +
-    '\nreturn { tools, context, loadContext, session, draft, isComposing, sendingUpload, sendingCard, sending, messages, status, upload, send, sendCard, picker, choices, openPicker, loadMoreOrderChoices, nextOrderPickerPage, loadingOrderPickerPage, load, loadOlderMessages, hasOlderMessages, getCursor:()=>messageCursor, reconcilePendingRequests, more, emoji, open, show, close, start, uncertainTextSessionNotice, confirmUncertainTextRetry }')(...Object.values(deps))
+    '\nreturn { tools, context, loadContext, session, draft, onDraftInput, onCompositionEnd, appendEmoji, isComposing, sendingUpload, sendingCard, sending, messages, status, upload, send, sendCard, picker, choices, openPicker, loadMoreOrderChoices, nextOrderPickerPage, loadingOrderPickerPage, load, loadOlderMessages, hasOlderMessages, getCursor:()=>messageCursor, reconcilePendingRequests, more, emoji, open, show, close, start, uncertainTextSessionNotice, confirmUncertainTextRetry }')(...Object.values(deps))
   function switchAccount(id = 202) {
     auth.user = { id }
     auth.token = 'fixture-token-b'
@@ -1416,4 +1418,112 @@ test('unavailable authoritative pending state never falls back to a stale legacy
  const f=fixture({pendingRows:[{kind:'text',key:'old',requestId:'cleared-shadow-id'}],pendingListError:Error('temporary indexedDB outage'),reply:()=>({ok:true,status:'not_found'})})
  await f.reconcilePendingRequests()
  assert.deepEqual(f.calls,[])
+})
+
+const buyerTextMessage=(content,id=700)=>({id,sender:'buyer',type:'text',content})
+const editBuyerDraft=(view,value)=>view.onDraftInput({target:{value}})
+test('direct text acknowledgement cannot erase A-to-B-to-A newly edited draft',async()=>{
+ const receipt=deferred()
+ const f=fixture({reply:call=>call.action==='send'?receipt.promise:{ok:true,status:'not_found'}})
+ editBuyerDraft(f,'same text')
+ const sending=f.send();await waitForDispatch(f,'send')
+ editBuyerDraft(f,'different text');editBuyerDraft(f,'same text')
+ receipt.resolve({ok:true,message:buyerTextMessage('same text')})
+ await sending
+ assert.equal(f.draft.value,'same text','New revision belongs to buyer, not the old send')
+ assert.equal(f.cleared.length,1)
+ assert.equal(f.messages.value[0].content,'same text')
+})
+test('background exact committed text settles original unchanged uncertain draft before retry can send',async()=>{
+ const pendingRows=[];let committed=false
+ const f=fixture({pendingRows,reply:call=>{
+   if(call.action==='send')return {fixtureHttpStatus:504,ok:false,message:'uncertain fixture'}
+   return committed?{ok:true,status:'committed',message:buyerTextMessage('uncertain text')}:{ok:true,status:'not_found'}
+ }})
+ editBuyerDraft(f,'uncertain text')
+ await f.send()
+ assert.equal(f.draft.value,'uncertain text')
+ pendingRows.push({kind:'text',key:'fixture-1-text',requestId:'fixture-request-1'})
+ committed=true;await f.reconcilePendingRequests()
+ assert.equal(f.draft.value,'')
+ assert.equal(f.cleared.length,1)
+ await f.send()
+ assert.equal(f.calls.filter(call=>call.action==='send').length,1,'Confirmed same draft is not sent twice')
+})
+test('background receipt preserves a new same-content edit and rejects a mismatched text result',async()=>{
+ const pendingRows=[];let result='not_found'
+ const f=fixture({pendingRows,reply:call=>{
+   if(call.action==='send')return {fixtureHttpStatus:504,ok:false,message:'uncertain fixture'}
+   if(result==='not_found')return {ok:true,status:'not_found'}
+   return {ok:true,status:'committed',message:buyerTextMessage(result)}
+ }})
+ editBuyerDraft(f,'uncertain text')
+ await f.send();pendingRows.push({kind:'text',key:'fixture-1-text',requestId:'fixture-request-1'})
+ result='wrong text'
+ await f.reconcilePendingRequests()
+ assert.equal(f.cleared.length,0,'Receipt for incorrect text cannot consume the exact pending token')
+ assert.equal(f.messages.value.length,0)
+ editBuyerDraft(f,'other text');editBuyerDraft(f,'uncertain text')
+ result='uncertain text';await f.reconcilePendingRequests()
+ assert.equal(f.draft.value,'uncertain text','Newly edited identical text remains a new draft')
+ assert.equal(f.cleared.length,1)
+})
+test('retry waiting for pending storage cannot physically resend a background-confirmed revision',async()=>{
+ const pendingRows=[],gate=deferred(),entered=deferred();let committed=false
+ const f=fixture({pendingRows,pendingAllocateGate:async({allocated})=>{if(allocated){entered.resolve();await gate.promise}},reply:call=>{
+   if(call.action==='send')return {fixtureHttpStatus:504,ok:false,message:'uncertain fixture'}
+   return committed?{ok:true,status:'committed',message:buyerTextMessage('uncertain text')}:{ok:true,status:'not_found'}
+ }})
+ editBuyerDraft(f,'uncertain text')
+ await f.send();pendingRows.push({kind:'text',key:'fixture-1-text',requestId:'fixture-request-1'})
+ const retry=f.send();await entered.promise
+ committed=true;await f.reconcilePendingRequests();gate.resolve();await retry
+ assert.equal(f.calls.filter(call=>call.action==='send').length,1)
+ assert.equal(f.allocated.length,1,'Exact revision guard stops storage allocation after confirmed receipt')
+ assert.equal(f.draft.value,'')
+})
+test('closing and reopening same exact buyer chat preserves receipt ownership without erasing other account',async()=>{
+ const pendingRows=[];let committed=false
+ const f=fixture({pendingRows,reply:call=>{
+   if(call.action==='send')return {fixtureHttpStatus:504,ok:false,message:'uncertain fixture'}
+   return committed?{ok:true,status:'committed',message:buyerTextMessage('uncertain text')}:{ok:true,status:'not_found'}
+ }})
+ editBuyerDraft(f,'uncertain text')
+ await f.send();pendingRows.push({kind:'text',key:'fixture-1-text',requestId:'fixture-request-1'})
+ f.close();committed=true;await f.reconcilePendingRequests()
+ assert.equal(f.draft.value,'','Same live account/session can settle its old unchanged draft')
+ f.switchAccount();editBuyerDraft(f,'uncertain text')
+ await f.reconcilePendingRequests()
+ assert.equal(f.draft.value,'uncertain text','Previous-account receipt cannot clear new draft')
+})
+
+test('other tab clearing an uncertain token cannot cause a replacement allocation for the same draft',async()=>{
+ let absent=false,committed=false
+ const f=fixture({pendingAllocateResult:({createId})=>{if(absent)createId()},reply:call=>{
+   if(call.action==='send')return {fixtureHttpStatus:504,ok:false,message:'uncertain fixture'}
+   return committed?{ok:true,status:'committed',message:buyerTextMessage('uncertain text')}:{ok:true,status:'not_found'}
+ }})
+ editBuyerDraft(f,'uncertain text')
+ await f.send();absent=true
+ await f.send()
+ assert.equal(f.allocated.length,1,'Missing old local row does not authorize a new request ID')
+ assert.equal(f.calls.filter(call=>call.action==='send').length,1)
+ assert.equal(f.draft.value,'uncertain text')
+ assert.equal(f.calls.filter(call=>call.action==='send-status').at(-1).requestId,'fixture-request-1')
+ committed=true;await f.send()
+ assert.equal(f.calls.filter(call=>call.action==='send').length,1)
+ assert.equal(f.draft.value,'')
+})
+test('different durable receipt for same payload never replaces an in-memory exact uncertain revision',async()=>{
+ let replaced=false
+ const f=fixture({pendingAllocateResult:()=>replaced?{key:'fixture-1-text',requestId:'new-other-tab-token'}:undefined,reply:call=>{
+   if(call.action==='send')return {fixtureHttpStatus:504,ok:false,message:'uncertain fixture'}
+   return {ok:true,status:'not_found'}
+ }})
+ editBuyerDraft(f,'uncertain text')
+ await f.send();replaced=true;await f.send()
+ assert.equal(f.calls.filter(call=>call.action==='send').length,1)
+ assert.equal(f.calls.filter(call=>call.action==='send-status').at(-1).requestId,'fixture-request-1')
+ assert.equal(f.cleared.length,0)
+ assert.equal(f.draft.value,'uncertain text')
 })

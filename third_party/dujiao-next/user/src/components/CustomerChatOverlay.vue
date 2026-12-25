@@ -188,6 +188,10 @@ const open = ref(false)
 const more = ref(false)
 const emoji = ref(false)
 const draft = ref('')
+let draftRevision=0
+let confirmedDraftRevision=-1
+type TextDraftOwner={key:string;requestId:string;revision:number;content:string;identity:string;token:unknown;id:number;hash:string}
+let pendingTextDraftOwner:TextDraftOwner|null=null
 const isComposing = ref(false)
 const chatViewportHeight = ref('100dvh')
 const messages = ref<Message[]>([])
@@ -457,17 +461,20 @@ const closePanels = () => {
 }
 
 const onDraftInput = (event: Event) => {
+  draftRevision++
   draft.value = (event.target as HTMLInputElement).value
   if (hasDraft.value) more.value = false
 }
 
 const onCompositionEnd = (event: CompositionEvent) => {
+  draftRevision++
   isComposing.value = false
   draft.value = (event.target as HTMLInputElement).value
   if (hasDraft.value) more.value = false
 }
 
 const appendEmoji = (value: string) => {
+  draftRevision++
   draft.value += value
   emoji.value = false
   more.value = false
@@ -584,21 +591,30 @@ function pendingStorage() {
   }
 }
 
-async function pendingRequest(kind: 'text' | 'card' | 'media', payload: unknown) {
+async function pendingRequest(kind: 'text' | 'card' | 'media', payload: unknown, canAllocate:()=>boolean=()=>true, exactRetry?:{key:string;requestId:string}) {
   if(accountIdentityPending())throw new Error(awaitingAccountIdentity)
   if(hasRejectedChatScope())throw new Error(chatIdentityMismatchText)
   if (!session.value) throw new Error('客服连接失败，请稍后重试')
   const chatId=session.value.id
-  const isCurrent=captureChatOperation(true)
+  const sameSession=captureChatOperation(true)
+  const isCurrent=()=>sameSession()&&canAllocate()
   const signal=identityController.signal
   if(auth.isAuthenticated&&!hasVerifiedBuyerScope()){
     await ensureVerifiedBuyerScope()
     if(!isCurrent())throw new DOMException('身份已切换','AbortError')
   }
   try {
-    return await getPendingPublicChatRequestAtomic(pendingStorage(),chatId,kind,payload,()=>crypto.randomUUID(),{
-      indexedDB:window.indexedDB,signal,isCurrent
+    const changedReceipt=()=>Object.assign(new Error('上一条发送凭证已经变更，请先确认原发送结果；本次未发送。'),{
+      code:'IDEMPOTENCY_STORAGE_UNAVAILABLE',pending:exactRetry
     })
+    const result=await getPendingPublicChatRequestAtomic(pendingStorage(),chatId,kind,payload,()=>{
+      // A matching draft with a known uncertain token must never allocate a
+      // replacement: another tab may already have reconciled and cleared it.
+      if(exactRetry)throw changedReceipt()
+      return crypto.randomUUID()
+    },{indexedDB:window.indexedDB,signal,isCurrent})
+    if(exactRetry&&(result.key!==exactRetry.key||result.requestId!==exactRetry.requestId))throw changedReceipt()
+    return result
   } catch (error: any) {
     if(isCurrent()&&error?.code==='IDEMPOTENCY_STORAGE_UNAVAILABLE')status.value=error.message
     throw error
@@ -619,12 +635,40 @@ async function clearPendingRequest(pending: { key: string; requestId: string }) 
   }
 }
 
+// Only the exact physical send may settle the draft revision that initiated
+// it. Content equality is insufficient: the buyer may have edited A→B→A,
+// started composing, or changed accounts while the response was in flight.
+function rememberTextDraft(pending:{key:string;requestId:string},revision:number,content:string){
+  if(!session.value||confirmedDraftRevision===revision)return
+  pendingTextDraftOwner={...pending,revision,content,identity:identityKey.value,token:auth.token,id:session.value.id,hash:session.value.hash}
+}
+function textDraftOwnerFor(pending:{key:string;requestId:string}){
+  const owner=pendingTextDraftOwner
+  return owner&&owner.key===pending.key&&owner.requestId===pending.requestId&&
+    owner.identity===identityKey.value&&owner.token===auth.token&&owner.id===session.value?.id&&owner.hash===session.value?.hash?owner:null
+}
+function settleTextDraft(pending:{key:string;requestId:string},message:any){
+  const owner=textDraftOwnerFor(pending)
+  if(!owner||message?.type!=='text'||message.content!==owner.content)return
+  pendingTextDraftOwner=null
+  if(owner.revision===draftRevision&&!isComposing.value&&draft.value.trim()===owner.content){
+    // Retire the specific draft before releasing its durable request ID.
+    // A simultaneous retry that captured the retired revision must not POST
+    // even if another tab/state transaction produces a replacement token.
+    confirmedDraftRevision=owner.revision
+    draftRevision++
+    draft.value=''
+  }
+}
+
 async function reconcilePendingRequest(kind: 'text' | 'card' | 'media', pending: { key: string; requestId: string }, expected?: any, budgetMs?: number) {
   const isCurrent = captureChatOperation(true)
+  const owner=kind==='text'?textDraftOwnerFor(pending):null
   try {
-    const result = await request(`send-status?kind=${kind}&requestId=${encodeURIComponent(pending.requestId)}`,{},expected,budgetMs)
+    const result = await request(`send-status?kind=${kind}&requestId=${encodeURIComponent(pending.requestId)}`,{},expected??(owner?{content:owner.content}:undefined),budgetMs)
     if (!isCurrent()) return false
     if (result.status === 'committed' && result.message) {
+      if(kind==='text')settleTextDraft(pending,result.message)
       messages.value = mergePublicChatMessages(messages.value, [result.message])
       await clearPendingRequest(pending)
       if(!isCurrent())return false
@@ -1001,6 +1045,8 @@ const send = async (canRebuildSession: boolean | Event = true) => {
   if(accountIdentityPending()){status.value=awaitingAccountIdentity;return}
   if(hasRejectedChatScope()){status.value=chatIdentityMismatchText;return}
   const content = draft.value.trim()
+  const revision=draftRevision
+  const notConfirmed=()=>confirmedDraftRevision!==revision
   if (!content || isComposing.value || sending.value) return
   if (!refreshUncertainTextNotice() || uncertainTextSessionNotice.value) {
     status.value = uncertainTextSessionNotice.value
@@ -1018,9 +1064,13 @@ const send = async (canRebuildSession: boolean | Event = true) => {
     if (!isCurrent()) return
     if (!session.value) throw new Error('客服连接失败，请稍后重试')
     origin = { ...session.value }
-    const currentPending = await pendingRequest('text', { content })
-    if(!isCurrent()||!sameOrigin())return
+    const prior=pendingTextDraftOwner
+    const exactRetry=prior&&prior.revision===revision&&prior.content===content&&textDraftOwnerFor(prior)
+      ?{key:prior.key,requestId:prior.requestId}:undefined
+    const currentPending = await pendingRequest('text', { content },notConfirmed,exactRetry)
+    if(!isCurrent()||!sameOrigin()||!notConfirmed())return
     pending = currentPending
+    rememberTextDraft(currentPending,revision,content)
 
     const postMessage = () => request('send', {
       method: 'POST',
@@ -1043,7 +1093,6 @@ const send = async (canRebuildSession: boolean | Event = true) => {
       }
       if (await reconcilePendingRequest('text', currentPending, {content})) {
         if (!isCurrent()) return
-        if (draft.value.trim() === content) draft.value = ''
         status.value = '店铺客服在线，您可以直接留言'
         return
       }
@@ -1077,11 +1126,11 @@ const send = async (canRebuildSession: boolean | Event = true) => {
     if (!isCurrent()) return
     if(!sameOrigin()){markUncertainTextSession();return}
     if (!data.ok || !data.message) throw new Error(data.message || '消息发送失败，请重试')
+    settleTextDraft(currentPending,data.message)
     await clearPendingRequest(currentPending)
     if(!isCurrent())return
     if(!sameOrigin()){markUncertainTextSession();return}
     messages.value = mergePublicChatMessages(messages.value, [data.message])
-    if (draft.value.trim() === content) draft.value = ''
     status.value = '店铺客服在线，您可以直接留言'
     await scroll()
   } catch (e: any) {
@@ -1092,17 +1141,16 @@ const send = async (canRebuildSession: boolean | Event = true) => {
     }
     if (e?.code === 'IDEMPOTENCY_STORAGE_UNAVAILABLE') {
       const statusOnly=e.pending
+      if(statusOnly&&sameOrigin())rememberTextDraft(statusOnly,revision,content)
       const reconciled=statusOnly&&sameOrigin()?await reconcilePendingRequest('text',statusOnly,{content}):false
       if(!isCurrent()||!sameOrigin())return
       if(reconciled){
-        if(draft.value.trim()===content)draft.value=''
         status.value='店铺客服在线，您可以直接留言'
       }else status.value=e.message
     } else if (e?.name !== 'AbortError') {
       const reconciled = pending ? await reconcilePendingRequest('text', pending, {content}) : false
       if (!isCurrent()) return
       if (reconciled) {
-        if (draft.value.trim() === content) draft.value = ''
         status.value = '店铺客服在线，您可以直接留言'
       } else {
         console.warn('[KoshopChat]', 'send', { status: e?.status || 0 })
@@ -1274,6 +1322,8 @@ watch([identityKey,()=>auth.token], () => {
   session.value = readSession()
   observedRetryWarnings = []
   refreshUncertainTextNotice()
+  draftRevision++
+  pendingTextDraftOwner=null
   draft.value = ''
   isComposing.value = false
   emoji.value = false
