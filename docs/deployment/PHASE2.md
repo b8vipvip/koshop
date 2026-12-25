@@ -85,6 +85,16 @@ Measure the added read queries in the real 8/16-session HTTP/BFF acceptance and
 retain that gate until verified; an isolated loopback test does not establish
 production performance.
 
+Quick-reply list, export and import-preview reads also recheck live Dujiao
+authority before returning data. A quick-reply mutation rechecks after its
+storage queue wait and before atomic replacement (after temporary-file fsync),
+with the final synchronous local session check immediately before rename.
+A temporary upstream failure leaves the previous durable file intact; an
+already-dispatched file replacement retains its actual outcome. Shared phrase
+library scope is unchanged; this is an account-authority check, not a new role
+or shop mapping. Measure real quick-reply/autocomplete and queued mutation
+latency alongside the seller HTTP acceptance.
+
 ### Public buyer chat idempotency
 
 Buyer text, product/order cards and media uploads now require a stable `requestId`. The public API stores the request key, payload hash, message ID and original response in `lh_koshop_message_idempotency` in the same database transaction as the message and conversation update; media uploads share the transaction with the attached-upload manifest. Retrying the same chat/action/request ID and same payload returns the original message without creating a duplicate. Reusing the key with different content returns HTTP 409. `send-status` is scoped to the existing buyer chat ID/hash and can reconcile a committed send after a lost response. This requires the existing DB_VERSION 356 idempotency table (and DB_VERSION 357 media manifest for uploads); no additional schema version is introduced by this change.

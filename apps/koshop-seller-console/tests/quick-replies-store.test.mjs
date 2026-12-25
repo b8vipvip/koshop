@@ -124,10 +124,10 @@ test('all actual BFF quick reply mutation routes pass a live authorization check
  assert.ok(start>=0&&end>start)
  let allowed=true
  const calls=[]
- const mutation=name=>async(...args)=>{calls.push(name);allowed=false;const authorize=name==='update'?args[2]:args[1];assert.equal(typeof authorize,'function');authorize();throw Error('revoked write reached commit')}
+ const mutation=name=>async(...args)=>{calls.push(name);assert.equal(typeof args.at(-1),'function');allowed=false;const authorize=name==='update'?args[2]:args[1];assert.equal(typeof authorize,'function');authorize();throw Error('revoked write reached commit')}
  const store={create:mutation('create'),replace:mutation('replace'),update:mutation('update'),remove:mutation('remove')}
- const impl=new Function('quickReplies','sellerDispatchAllowed','revokedSellerResponse','body','json','fail','quickRepliesImportMaxBytes',
-  source.slice(start,end)+';return quickRepliesApi')(store,()=>allowed,()=>({status:401}),async()=>({content:'fixture',items:['fixture']}),(_r,status)=>({status}),(_r,e)=>({status:e.status}),7*1024*1024)
+ const impl=new Function('quickReplies','sellerDispatchAllowed','revokedSellerResponse','body','json','fail','quickRepliesImportMaxBytes','verifyLiveSellerAuthority',
+  source.slice(start,end)+';return quickRepliesApi')(store,()=>allowed,()=>({status:401}),async()=>({content:'fixture',items:['fixture']}),(_r,status)=>({status}),(_r,e)=>({status:e.status}),7*1024*1024,async()=>{})
  const root='http://fixture/api/koshop-seller/quick-replies'
  for(const [method,suffix] of [['POST',''],['POST','/import'],['PUT','/fixture'],['DELETE','/fixture']]){
   allowed=true
@@ -160,8 +160,8 @@ test('actual quick reply route rejects malformed percent/oversized IDs before mu
  const start=source.indexOf('async function quickRepliesApi('),end=source.indexOf('await loadSessions();',start)
  let writes=0
  const store={update:async()=>{writes++},remove:async()=>{writes++}}
- const impl=new Function('quickReplies','sellerDispatchAllowed','revokedSellerResponse','body','json','fail','quickRepliesImportMaxBytes',
-  source.slice(start,end)+';return quickRepliesApi')(store,()=>true,()=>({status:401}),async()=>({content:'fixture'}),(_r,status)=>({status}),(_r,e)=>({status:e.status||502}),7*1024*1024)
+ const impl=new Function('quickReplies','sellerDispatchAllowed','revokedSellerResponse','body','json','fail','quickRepliesImportMaxBytes','verifyLiveSellerAuthority',
+  source.slice(start,end)+';return quickRepliesApi')(store,()=>true,()=>({status:401}),async()=>({content:'fixture'}),(_r,status)=>({status}),(_r,e)=>({status:e.status||502}),7*1024*1024,async()=>{})
  const root='http://fixture/api/koshop-seller/quick-replies/'
  for(const suffix of ['%ZZ','%ED%A0%80','a'.repeat(129)]){
   for(const method of ['PUT','DELETE']){
@@ -182,8 +182,8 @@ test('actual quick reply export at supported limits can be imported without rais
   const generalLimit=1024*1024, importLimit=7*1024*1024
   const limits=[]
   const body=async(req,limit=generalLimit)=>{limits.push(limit);return readJsonLimited(req,limit,Number(req.headers?.['content-length']||0))}
-  const impl=new Function('quickReplies','sellerDispatchAllowed','revokedSellerResponse','body','json','fail','quickRepliesImportMaxBytes',
-    source.slice(start,end)+';return quickRepliesApi')(f.store,()=>true,()=>({status:401}),body,(_r,status,data)=>({status,data}),(_r,e)=>({status:e.status||502}),importLimit)
+  const impl=new Function('quickReplies','sellerDispatchAllowed','revokedSellerResponse','body','json','fail','quickRepliesImportMaxBytes','verifyLiveSellerAuthority',
+    source.slice(start,end)+';return quickRepliesApi')(f.store,()=>true,()=>({status:401}),body,(_r,status,data)=>({status,data}),(_r,e)=>({status:e.status||502}),importLimit,async()=>{})
   const root='http://fixture/api/koshop-seller/quick-replies'
   const original=Array.from({length:500},(_,i)=>({id:'id-'+i+'-'+String.fromCharCode(1).repeat(120),content:String.fromCharCode(0).repeat(2000)}))
   await f.store.replace(original)
@@ -236,8 +236,8 @@ test('actual BFF create route returns the same explicit phrase ID on retry',asyn
   const requestId='b1b2b3b4-2222-4222-8222-123456789abc'
   let payload={requestId,content:'first'}
   const root=new URL('http://fixture/api/koshop-seller/quick-replies')
-  const impl=new Function('quickReplies','sellerDispatchAllowed','revokedSellerResponse','body','json','fail','quickRepliesImportMaxBytes',
-    source.slice(start,end)+';return quickRepliesApi')(f.store,()=>true,()=>({status:401}),async()=>payload,(_r,status,data)=>({status,data}),(_r,e)=>({status:e.status||502}),7*1024*1024)
+  const impl=new Function('quickReplies','sellerDispatchAllowed','revokedSellerResponse','body','json','fail','quickRepliesImportMaxBytes','verifyLiveSellerAuthority',
+    source.slice(start,end)+';return quickRepliesApi')(f.store,()=>true,()=>({status:401}),async()=>payload,(_r,status,data)=>({status,data}),(_r,e)=>({status:e.status||502}),7*1024*1024,async()=>{})
   const first=await impl({method:'POST'},{},root),retry=await impl({method:'POST'},{},root)
   assert.equal(first.status,201);assert.deepEqual(first.data.item,{id:requestId,content:'first',revision:f.store.revision({id:requestId,content:'first'})})
   assert.deepEqual(retry,first)
@@ -253,8 +253,8 @@ test('actual BFF delete confirms exactly the removed phrase ID and preserves oth
   const source=readFileSync(new URL('../server/server.mjs',import.meta.url),'utf8')
   const start=source.indexOf('async function quickRepliesApi('),end=source.indexOf('await loadSessions();',start)
   await f.store.replace([{id:'a/b',content:'remove me'},{id:'preserve',content:'keep me'}])
-  const impl=new Function('quickReplies','sellerDispatchAllowed','revokedSellerResponse','body','json','fail','quickRepliesImportMaxBytes',
-   source.slice(start,end)+';return quickRepliesApi')(f.store,()=>true,()=>({status:401}),async()=>({}),(_r,status,data)=>({status,data}),(_r,e)=>({status:e.status||502}),7*1024*1024)
+  const impl=new Function('quickReplies','sellerDispatchAllowed','revokedSellerResponse','body','json','fail','quickRepliesImportMaxBytes','verifyLiveSellerAuthority',
+   source.slice(start,end)+';return quickRepliesApi')(f.store,()=>true,()=>({status:401}),async()=>({}),(_r,status,data)=>({status,data}),(_r,e)=>({status:e.status||502}),7*1024*1024,async()=>{})
   const target=new URL('http://fixture/api/koshop-seller/quick-replies/a%2Fb')
   const result=await impl({method:'DELETE'},{},target)
   assert.deepEqual(result,{status:200,data:{ok:true,deletedId:'a/b'}})
@@ -298,8 +298,8 @@ test('actual quick reply BFF exposes per-row revisions, checks If-Match, and kee
   await f.store.replace([{id:'a/b',content:'version A'}])
   let payload={content:'version B'}
   const root='http://fixture/api/koshop-seller/quick-replies'
-  const impl=new Function('quickReplies','sellerDispatchAllowed','revokedSellerResponse','body','json','fail','quickRepliesImportMaxBytes',
-   source.slice(start,end)+';return quickRepliesApi')(f.store,()=>true,()=>({status:401}),async()=>payload,(_r,status,data)=>({status,data}),(_r,e)=>({status:e.status||502}),7*1024*1024)
+  const impl=new Function('quickReplies','sellerDispatchAllowed','revokedSellerResponse','body','json','fail','quickRepliesImportMaxBytes','verifyLiveSellerAuthority',
+   source.slice(start,end)+';return quickRepliesApi')(f.store,()=>true,()=>({status:401}),async()=>payload,(_r,status,data)=>({status,data}),(_r,e)=>({status:e.status||502}),7*1024*1024,async()=>{})
   const invoke=(method,suffix='',condition)=>impl({method,headers:condition===undefined?{}:{'if-match':condition}},{},new URL(root+suffix))
   const list=await invoke('GET')
   const original=list.data.items[0]
@@ -346,8 +346,8 @@ test('actual quick reply import preview and conditional replace preserve newer d
   let payload={items:[{id:'new',content:'imported'}]}
   let allowed=true
   const root='http://fixture/api/koshop-seller/quick-replies'
-  const impl=new Function('quickReplies','sellerDispatchAllowed','revokedSellerResponse','body','json','fail','quickRepliesImportMaxBytes',
-   source.slice(start,end)+';return quickRepliesApi')(f.store,()=>allowed,()=>({status:401}),async()=>payload,(_r,status,data)=>({status,data}),(_r,e)=>({status:e.status||502}),7*1024*1024)
+  const impl=new Function('quickReplies','sellerDispatchAllowed','revokedSellerResponse','body','json','fail','quickRepliesImportMaxBytes','verifyLiveSellerAuthority',
+   source.slice(start,end)+';return quickRepliesApi')(f.store,()=>allowed,()=>({status:401}),async()=>payload,(_r,status,data)=>({status,data}),(_r,e)=>({status:e.status||502}),7*1024*1024,async()=>{})
   const invoke=(method,suffix='',condition)=>impl({method,headers:condition===undefined?{}:{'if-match':condition}},{},new URL(root+suffix))
   const preview=await invoke('GET','/import-preview')
   assert.equal(preview.status,200);assert.equal(preview.data.count,1)
@@ -400,8 +400,8 @@ test('actual quick reply BFF returns only requested suggestions and keeps the fu
   const start=source.indexOf('async function quickRepliesApi('),end=source.indexOf('await loadSessions();',start)
   const rows=Array.from({length:20},(_,i)=>({id:'id-'+i,content:'common fixture '+i}))
   await f.store.replace(rows)
-  const impl=new Function('quickReplies','sellerDispatchAllowed','revokedSellerResponse','body','json','fail','quickRepliesImportMaxBytes',
-   source.slice(start,end)+';return quickRepliesApi')(f.store,()=>true,()=>({status:401}),async()=>({}),(_r,status,data)=>({status,data}),(_r,e)=>({status:e.status||502}),7*1024*1024)
+  const impl=new Function('quickReplies','sellerDispatchAllowed','revokedSellerResponse','body','json','fail','quickRepliesImportMaxBytes','verifyLiveSellerAuthority',
+   source.slice(start,end)+';return quickRepliesApi')(f.store,()=>true,()=>({status:401}),async()=>({}),(_r,status,data)=>({status,data}),(_r,e)=>({status:e.status||502}),7*1024*1024,async()=>{})
   const root='http://fixture/api/koshop-seller/quick-replies'
   const limited=await impl({method:'GET'},{},new URL(root+'?keyword=common&limit=5'))
   assert.equal(limited.status,200)
@@ -411,4 +411,36 @@ test('actual quick reply BFF returns only requested suggestions and keeps the fu
    assert.equal((await impl({method:'GET'},{},new URL(root+'?'+query))).status,422)
   }
  }finally{await fs.rm(f.root,{recursive:true,force:true})}
+})
+
+test('a queued quick-reply mutation must survive both live checks and final synchronous local guard',{timeout:5000},async()=>{
+ const f=await fixture()
+ let calls=0,allowed=true
+ const pending=deferred(),atFinal=deferred()
+ const verify=async()=>{
+  calls++
+  if(calls===2){atFinal.resolve();await pending.promise}
+ }
+ const local=()=>{if(!allowed)throw Object.assign(Error('local logout'),{status:401})}
+ try{
+  const before=await f.store.list()
+  const raw=await fs.readFile(f.file,'utf8')
+  const operation=f.store.create('stale fixture',local,undefined,verify)
+  const denied=assert.rejects(operation,e=>e.status===401)
+  await atFinal.promise
+  allowed=false;pending.resolve();await denied
+  assert.equal(calls,2)
+  assert.equal(await fs.readFile(f.file,'utf8'),raw)
+  assert.deepEqual(await f.store.list(),before)
+  assert.equal((await fs.readdir(join(f.root,'private'))).some(x=>x.endsWith('.tmp')),false)
+  allowed=true
+  let checks=0
+  const transient=async()=>{if(++checks===2)throw Object.assign(Error('upstream unavailable'),{status:502})}
+  await assert.rejects(f.store.update(before[0].id,'stale authority',local,undefined,transient),e=>e.status===502)
+  assert.equal(await fs.readFile(f.file,'utf8'),raw)
+  assert.deepEqual(await f.store.list(),before)
+  let activeChecks=0
+  const confirmed=await f.store.create('confirmed synthetic',local,undefined,async()=>{activeChecks++})
+  assert.equal(activeChecks,2);assert.equal(confirmed.content,'confirmed synthetic')
+ }finally{pending.resolve();await fs.rm(f.root,{recursive:true,force:true})}
 })

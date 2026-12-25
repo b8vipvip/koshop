@@ -88,17 +88,19 @@ export function createQuickRepliesStore(file, { io } = {}) {
     return saved === null ? initializeIfMissing() : validateSaved(saved)
   }
 
-  function mutate(operation, authorize) {
+  function mutate(operation, authorize, verifyAuthority) {
     const task = mutationQueue.then(async () => {
       // A queued operation may outlive the authorized browser session.
       // Recheck after waiting for previous mutations and after the read.
+      authorize?.()
+      if(verifyAuthority)await verifyAuthority()
       authorize?.()
       const items = await readItems()
       authorize?.()
       const result = operation(items)
       // Recheck again immediately before the atomic replacement, after
       // the asynchronous temporary-file write and fsync have completed.
-      await fileStore.write({ items }, { beforeCommit: authorize })
+      await fileStore.write({ items }, { beforeCommit: authorize, beforeCommitAsync:verifyAuthority })
       return result
     })
     mutationQueue = task.catch(() => {})
@@ -124,7 +126,7 @@ export function createQuickRepliesStore(file, { io } = {}) {
     return matches
   }
 
-  function create(content, authorize, requestId) {
+  function create(content, authorize, requestId, verifyAuthority) {
     // A new editor can retry its exact request after a lost acknowledgement.
     // Legacy callers still receive a distinct server-generated ID.
     if(requestId!==undefined&&(typeof requestId!=='string'||!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(requestId)))
@@ -139,10 +141,10 @@ export function createQuickRepliesStore(file, { io } = {}) {
       if (items.length >= MAX_ITEMS) throw invalid(`最多允许 ${MAX_ITEMS} 条快捷短语`)
       items.push(item)
       return item
-    }, authorize)
+    }, authorize, verifyAuthority)
   }
 
-  function update(id, content, authorize, expectedRevision) {
+  function update(id, content, authorize, expectedRevision, verifyAuthority) {
     validateExpectedRevision(expectedRevision)
     const normalized = normalizeContent(content)
     return mutate(items => {
@@ -151,10 +153,10 @@ export function createQuickRepliesStore(file, { io } = {}) {
       verifyExpectedRevision(items[index],expectedRevision)
       items[index] = { id, content: normalized }
       return items[index]
-    }, authorize)
+    }, authorize, verifyAuthority)
   }
 
-  function remove(id, authorize, expectedRevision) {
+  function remove(id, authorize, expectedRevision, verifyAuthority) {
     validateExpectedRevision(expectedRevision)
     return mutate(items => {
       const index = items.findIndex(item => item.id === id)
@@ -162,10 +164,10 @@ export function createQuickRepliesStore(file, { io } = {}) {
       verifyExpectedRevision(items[index],expectedRevision)
       items.splice(index, 1)
       return true
-    }, authorize)
+    }, authorize, verifyAuthority)
   }
 
-  function replace(input, authorize, expectedRevision) {
+  function replace(input, authorize, expectedRevision, verifyAuthority) {
     if(expectedRevision!==undefined&&(typeof expectedRevision!=='string'||!/^"qr-library-[a-f0-9]{64}"$/.test(expectedRevision)))
       throw Object.assign(Error('快捷短语库版本标识无效'),{status:400})
     const normalized = normalizeImportedItems(input, { importing: true })
@@ -174,7 +176,7 @@ export function createQuickRepliesStore(file, { io } = {}) {
         throw Object.assign(Error('快捷短语库已变更，请核对后重新导入'),{status:412})
       items.splice(0, items.length, ...normalized)
       return items
-    }, authorize)
+    }, authorize, verifyAuthority)
   }
 
   return { list, create, update, remove, replace, revision, libraryRevision }

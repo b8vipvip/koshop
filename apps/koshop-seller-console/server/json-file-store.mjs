@@ -45,7 +45,7 @@ export function createJsonFileStore(file, { fileMode = 0o600, directoryMode = 0o
     return value
   }
 
-  function write(value, { beforeCommit } = {}) {
+  function write(value, { beforeCommit, beforeCommitAsync } = {}) {
     const snapshot = JSON.stringify(value)
     if (snapshot === undefined) throw new TypeError('JSON store value is not serializable')
     // A successful write must produce the same top-level object contract as read().
@@ -73,6 +73,9 @@ export function createJsonFileStore(file, { fileMode = 0o600, directoryMode = 0o
         // Optional synchronous owner check at the last reversible boundary.
         // A rejected authorization leaves the previous file intact and the
         // temporary file is removed by the existing finally block.
+        if(beforeCommitAsync) await beforeCommitAsync()
+        // The await above can race with local logout: the final sync
+        // guard must be evaluated in this continuation before dispatch.
         beforeCommit?.()
         await io.rename(temporary, file)
         // The Linux deployment requires the replacement directory entry to
