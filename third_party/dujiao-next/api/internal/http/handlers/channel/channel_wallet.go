@@ -130,20 +130,30 @@ func (h *Handler) RedeemGiftCard(c *gin.Context) {
 		return
 	}
 
-	userID, err := h.provisionTelegramChannelUserID(service.TelegramChannelIdentityInput{ChannelUserID: channelUserID})
+	credentialValue, _ := c.Get(service.ChannelCredentialContextKey)
+    credential, _ := credentialValue.(*service.ChannelCredentialProof)
+    if err := h.ChannelClientService.ValidateChannelCredential(credential); err != nil {
+        respondChannelMutationAuthorityError(c, err)
+        return
+    }
+    subject, identity, err := h.provisionTelegramChannelUser(service.TelegramChannelIdentityInput{ChannelUserID: channelUserID})
 	if err != nil {
 		logger.Errorw("channel_wallet_gift_card_resolve_user", "channel_user_id", channelUserID, "error", err)
 		respondChannelIdentityServiceError(c, err)
 		return
 	}
 
-	card, account, txn, err := h.GiftCardService.RedeemGiftCard(service.GiftCardRedeemInput{
+	userID := subject.ID
+    scope := service.NewChannelMutationScope(credential, subject, identity)
+    card, account, txn, err := h.GiftCardService.RedeemChannelGiftCard(service.GiftCardRedeemInput{
 		UserID: userID,
 		Code:   strings.TrimSpace(req.Code),
-	})
+	}, scope)
 	if err != nil {
 		logger.Warnw("channel_wallet_gift_card_redeem_failed", "user_id", userID, "channel_user_id", channelUserID, "error", err)
 		switch {
+        case errors.Is(err, service.ErrChannelMutationAuthority):
+            respondChannelMutationAuthorityError(c, err)
 		case errors.Is(err, service.ErrGiftCardInvalid):
 			respondChannelError(c, 400, 400, "gift_card_invalid", "error.gift_card_invalid", nil)
 		case errors.Is(err, service.ErrGiftCardNotFound):
@@ -160,7 +170,20 @@ func (h *Handler) RedeemGiftCard(c *gin.Context) {
 		return
 	}
 
-	respondChannelSuccess(c, dto.NewGiftCardRedeemResp(card, account, txn))
+    if err := h.ChannelClientService.ValidateChannelCredential(credential); err != nil {
+        respondChannelMutationAuthorityError(c, err)
+        return
+    }
+    if !h.ensureChannelOwner(c, subject, identity) { return }
+    respondChannelSuccess(c, dto.NewGiftCardRedeemResp(card, account, txn))
+}
+
+func respondChannelMutationAuthorityError(c *gin.Context, err error) {
+    if errors.Is(err, service.ErrChannelMutationAuthority) {
+        respondChannelError(c, 403, 403, "channel_client_unauthorized", "error.forbidden", nil)
+        return
+    }
+    respondChannelError(c, 500, 500, "internal_error", "error.internal_error", err)
 }
 
 // CreateWalletRecharge POST /api/v1/channel/wallet/recharge
