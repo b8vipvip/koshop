@@ -50,7 +50,7 @@ class FixtureFileReader extends EventTarget {
 }
 const fixtureHash=(file,signal)=>sha256PublicChatFile(file,signal,{createReader:()=>new FixtureFileReader()})
 
-function fixture({ firstSession = true, secondSession = true, compress = async f => f, hash = fixtureHash, reply, verifyReply, pendingRows = [], sharedStorage, initialBuyerId=101, guestSession } = {}) {
+function fixture({ firstSession = true, secondSession = true, compress = async f => f, hash = fixtureHash, reply, verifyReply, pendingRows = [], sharedStorage, initialBuyerId=101, guestSession, pendingError } = {}) {
   const source = readFileSync(new URL('../src/components/CustomerChatOverlay.vue', import.meta.url), 'utf8')
   const script = source.split('<script setup lang="ts">')[1].split('</script>')[0]
     .replace(/^import .*$/gm, '')
@@ -89,6 +89,7 @@ function fixture({ firstSession = true, secondSession = true, compress = async f
     listPublicChatRetryWarnings, recordPublicChatRetryWarning, clearObservedPublicChatRetryWarnings, publicChatRetryWarningPrefix,
     getPendingPublicChatRequestAtomic: async (_s, chatId, kind, payload, _createId, options) => {
       if(options.signal.aborted||!options.isCurrent())throw Object.assign(Error('stale allocation'),{name:'AbortError'})
+      if(pendingError)throw pendingError
       allocated.push({ chatId, kind, payload })
       return { key: 'fixture-' + chatId + '-' + kind, requestId: 'fixture-request-' + allocated.length }
     },
@@ -1300,4 +1301,53 @@ test('closing an overlay that never acquired the body lock leaves the page polic
   f.document.body.style.overflow='clip'
   f.close()
   assert.equal(f.document.body.style.overflow,'clip')
+})
+
+test('status-only buyer text retry queries the exact previous ID and never dispatches a new message',async()=>{
+ const old={key:'fixture-old-text',requestId:'synthetic-previous-request'}
+ const pendingError=Object.assign(Error('上一条发送已超过自动重试期限，本次未发送。'),{code:'IDEMPOTENCY_STORAGE_UNAVAILABLE',pending:old})
+ let committed=false
+ const f=fixture({pendingError,reply:call=>call.action==='send-status'
+  ? committed?{ok:true,status:'committed',message:{id:901,sender:'buyer',type:'text',content:'synthetic old'}}:{ok:true,status:'not_found'}
+  :{ok:false,message:'unexpected physical send'}})
+ f.draft.value='synthetic old'
+ await f.send()
+ assert.deepEqual(f.calls.map(x=>[x.action,x.requestId]),[['send-status',old.requestId]])
+ assert.equal(f.draft.value,'synthetic old')
+ assert.deepEqual(f.cleared,[])
+ assert.match(f.status.value,/超过自动重试期限/)
+ committed=true
+ await f.send()
+ assert.deepEqual(f.calls.map(x=>x.action),['send-status','send-status'])
+ assert.deepEqual(f.cleared,[old])
+ assert.equal(f.draft.value,'')
+ assert.equal(f.messages.value[0].id,901)
+})
+
+test('status-only media and card retries query old IDs, never POST replacement uploads or cards',async()=>{
+ const old={key:'fixture-old-card-media',requestId:'synthetic-previous-media-card'}
+ const pendingError=Object.assign(Error('上一条发送已超过自动重试期限，本次未发送。'),{code:'IDEMPOTENCY_STORAGE_UNAVAILABLE',pending:old})
+ const f=fixture({pendingError,reply:call=>call.action==='send-status'?{ok:true,status:'not_found'}:{ok:false,message:'unexpected physical send'}})
+ const file=new File(['synthetic'],'fixture.png',{type:'image/png'})
+ await f.upload({target:{files:[file],value:'fixture'}},'image')
+ f.picker.value='products'
+ await f.sendCard({id:'product-1',title:'synthetic',price:'1.00'})
+ assert.deepEqual(f.calls.map(x=>[x.action,x.requestId]),[['send-status',old.requestId],['send-status',old.requestId]])
+ assert.deepEqual(f.cleared,[])
+ assert.match(f.status.value,/超过自动重试期限/)
+})
+
+test('buyer background status reconciliation rotates bounded batches with active requests first',async()=>{
+ const now=Date.now()
+ const pendingRows=Array.from({length:45},(_,i)=>({kind:'text',key:'key-'+i,requestId:'req-'+i,createdAt:i<30?now-31*24*60*60*1000:now-1000}))
+ const f=fixture({pendingRows,reply:()=>({ok:true,status:'not_found'})})
+ await f.reconcilePendingRequests()
+ assert.equal(f.calls.length,20)
+ assert.deepEqual(f.calls.slice(0,15).map(x=>x.requestId),pendingRows.slice(30).map(x=>x.requestId))
+ await f.reconcilePendingRequests()
+ assert.equal(f.calls.length,40)
+ await f.reconcilePendingRequests()
+ assert.equal(f.calls.length,60)
+ assert.equal(new Set(f.calls.map(x=>x.requestId)).size,45)
+ assert.deepEqual(f.cleared,[])
 })

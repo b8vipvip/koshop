@@ -68,3 +68,23 @@ is absent; publish matched frontend/backend assets and follow the existing
 rollback instructions. The current gate protects the storefront workflow;
 it does not replace the separate server-side chat-session credential or
 establish a new server-wide token authorization protocol.
+
+## Unconfirmed attempts beyond the ledger window
+
+A clock rollback or elapsed 30-day client retry window is not proof that
+the original attempt failed. The authoritative IndexedDB token remains
+available for read-only status reconciliation; no age-based pruning or
+implicit replacement ID is permitted for that same content. On a blocked
+retry, query the exact original request and release its token only after
+a matching committed receipt. The original draft and card selection remain
+when the receipt is unknown. Startup recovery uses rotating bounded batches
+(up to 20 status requests), prioritizing current-window records; old records
+remain eligible for later reconciliation. Do not clear browser storage to
+work around an unresolved status.
+
+The server currently has a finite ledger retention window; a missing
+record after retention is not evidence of failed delivery. Authoritative
+durable identity retention across arbitrarily skewed independent clocks
+and a deliberate, operator-reviewed new-intent procedure are separate
+remaining work. No automatic resend after an expired or unknown receipt
+is introduced here.
