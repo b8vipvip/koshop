@@ -40,6 +40,7 @@ func setupChannelAffiliateHandlerTest(t *testing.T) (*gorm.DB, *httptest.Server)
 	if err := db.AutoMigrate(
 		&models.User{},
 		&models.UserOAuthIdentity{},
+        &models.ChannelClient{},
 		&models.EmailVerifyCode{},
 		&models.Setting{},
 		&models.Order{},
@@ -87,8 +88,15 @@ func setupChannelAffiliateHandlerTest(t *testing.T) (*gorm.DB, *httptest.Server)
 		AffiliateService:      affiliateSvc,
 	})
 
-	gin.SetMode(gin.TestMode)
-	router := gin.New()
+    channelRepo:=repository.NewChannelClientRepository(db)
+    client:=&models.ChannelClient{Name:"synthetic fixture",ChannelType:"telegram",ChannelKey:"fixture-key",ChannelSecret:"fixture-cipher",Status:1}
+    if err:=channelRepo.Create(client);err!=nil{t.Fatal(err)}
+    handler.ChannelClientService=service.NewChannelClientService(channelRepo,"fixture")
+    proof:=service.NewChannelCredentialProof(client)
+    gin.SetMode(gin.TestMode)
+    router:=gin.New()
+    // Handler fixture represents middleware-verified synthetic authority.
+    router.Use(func(c *gin.Context){c.Set(service.ChannelCredentialContextKey,proof);c.Next()})
 	router.POST("/api/v1/channel/affiliate/click", handler.TrackAffiliateClick)
 	router.POST("/api/v1/channel/affiliate/open", handler.OpenAffiliate)
 	router.GET("/api/v1/channel/affiliate/dashboard", handler.GetAffiliateDashboard)
@@ -467,4 +475,10 @@ func TestChannelAffiliateApplyWithdraw(t *testing.T) {
 	if withdrawCount != 1 {
 		t.Fatalf("expected 1 withdraw request, got %d", withdrawCount)
 	}
+    if err:=db.Model(&models.ChannelClient{}).Where("channel_key = ?","fixture-key").Update("status",0).Error;err!=nil{t.Fatal(err)}
+    rejected,err:=http.Post(server.URL+"/api/v1/channel/affiliate/withdraws","application/json",bytes.NewReader(raw))
+    if err!=nil{t.Fatal(err)};defer rejected.Body.Close()
+    if rejected.StatusCode!=http.StatusForbidden{t.Fatalf("stale credential status %d",rejected.StatusCode)}
+    if err:=db.Model(&models.AffiliateWithdrawRequest{}).Where("affiliate_profile_id = ?",profile.ID).Count(&withdrawCount).Error;err!=nil||withdrawCount!=1{t.Fatal("stale credential created another reservation")}
+
 }
