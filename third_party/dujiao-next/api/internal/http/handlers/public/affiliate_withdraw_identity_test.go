@@ -73,6 +73,14 @@ func TestPublicAffiliateWithdrawExplicitReceipt(t *testing.T){
         w:=httptest.NewRecorder();router.ServeHTTP(w,req);var res envelope
         if err:=json.Unmarshal(w.Body.Bytes(),&res);err!=nil||res.StatusCode==0{t.Fatalf("invalid storage protocol accepted: %v",badVersion)}
     }
+    // The version is a compatibility capability, not a replacement for
+    // the exact user request identity. Even a new client must supply an ID.
+    for _,badID:=range []string{"","  ","not-a-uuid"}{
+        raw,_:=json.Marshal(map[string]any{"amount":"7.00","channel":"synthetic","account":"fixture","request_id":badID,"request_storage_version":2})
+        req:=httptest.NewRequest(http.MethodPost,"/affiliate/withdraw",bytes.NewReader(raw));req.Header.Set("Content-Type","application/json")
+        w:=httptest.NewRecorder();router.ServeHTTP(w,req);var res envelope
+        if err:=json.Unmarshal(w.Body.Bytes(),&res);err!=nil||res.StatusCode==0{t.Fatal("missing or invalid explicit withdrawal identity accepted")}
+    }
     var invalidRows int64;if err:=db.Model(&models.AffiliateWithdrawRequest{}).Count(&invalidRows).Error;err!=nil||invalidRows!=0{t.Fatalf("invalid input created %d financial rows",invalidRows)}
     first:=call("7.00");if first.StatusCode!=0||first.Data.ID==0||first.Data.RequestID!=id||first.Data.Replay{t.Fatalf("invalid first receipt %#v",first)}
     again:=call("7");if again.StatusCode!=0||again.Data.ID!=first.Data.ID||again.Data.RequestID!=id||!again.Data.Replay{t.Fatalf("invalid retry receipt %#v",again)}

@@ -180,7 +180,7 @@ func (h *Handler) ApplyAffiliateWithdraw(c *gin.Context) {
 		return
 	}
     // Reject obsolete browser writers before any financial mutation.
-    if req.RequestStorageVersion != affiliateWithdrawStorageProtocol {
+    if req.RequestStorageVersion != affiliateWithdrawStorageProtocol || strings.TrimSpace(req.RequestID) == "" {
         shared.RespondError(c,response.CodeBadRequest,"error.bad_request",nil)
         return
     }
