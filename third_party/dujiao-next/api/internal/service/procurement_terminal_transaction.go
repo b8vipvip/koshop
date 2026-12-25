@@ -20,7 +20,7 @@ type procurementCallbackChange struct{
     parentStatus string
 }
 
-func (s *ProcurementOrderService) applyProcurementCallback(id uint,raw string,uf *upstream.UpstreamFulfillment)(*procurementCallbackChange,error){
+func (s *ProcurementOrderService) applyProcurementCallback(id uint,raw string,uf *upstream.UpstreamFulfillment,scope *procurementReceiptScope)(*procurementCallbackChange,error){
     status:=strings.ToLower(strings.TrimSpace(raw))
     switch status{
     case "delivered","completed","fulfilled":status="delivered"
@@ -34,6 +34,9 @@ func (s *ProcurementOrderService) applyProcurementCallback(id uint,raw string,uf
         var proc models.ProcurementOrder
         if err:=tx.Clauses(clause.Locking{Strength:"UPDATE"}).First(&proc,id).Error;err!=nil{
             if errors.Is(err,gorm.ErrRecordNotFound){return ErrProcurementNotFound};return err
+        }
+        if scope!=nil{
+            if err:=guardProcurementReceiptTx(tx,scope,&proc);err!=nil{return err}
         }
         procRepo:=s.procRepo.WithTx(tx)
         // Refund status is a procurement reconciliation record, not a local
