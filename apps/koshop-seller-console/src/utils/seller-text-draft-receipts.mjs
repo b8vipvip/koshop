@@ -3,6 +3,7 @@
 export function createSellerTextDraftReceipts(){
   const revisions=new Map(),owners=new Map(),confirmed=new Map(),persistenceFences=new Set()
   let persistenceOverflow=false,dirtyOverflow=false
+  let composition=null
   const dirty=new Set()
   const fenceKey=(id,scope,requestId)=>JSON.stringify([String(id),scope,requestId])
   let sequence=0
@@ -23,7 +24,12 @@ export function createSellerTextDraftReceipts(){
       if(dirty.size<256||dirty.has(chat))dirty.add(chat)
       else dirtyOverflow=true
     },
-    loaded(){dirty.clear();dirtyOverflow=false},
+    loaded(){dirty.clear();dirtyOverflow=false;composition=null},
+    // One active composer per page. Starting IME is not itself an edit:
+    // cancellation must still let the exact original receipt retire its draft.
+    beginComposition(id,scope,generation,token){composition={chat:key(id),scope,generation,token}},
+    endComposition(token){if(composition?.token===token)composition=null},
+    isComposing(id,scope,generation){return Boolean(composition&&composition.chat===key(id)&&composition.scope===scope&&composition.generation===generation)},
     markPersisted(id,rev){if(revision(id)===rev)dirty.delete(key(id))},
     needsPersistence(id){return dirtyOverflow||dirty.has(key(id))},
     notConfirmed(id,rev){return confirmed.get(key(id))!==rev},

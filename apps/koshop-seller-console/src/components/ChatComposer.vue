@@ -17,7 +17,7 @@
     </div>
     <form @submit.prevent="send">
       <button type="button" @click="$emit('openQuick')"><MessageSquare /></button>
-      <textarea ref="input" v-model="text" placeholder="输入消息" rows="1" @compositionstart="isComposing=true" @compositionend="isComposing=false" @keydown.enter.exact="handleEnter" @focus="closePanels" />
+      <textarea ref="input" v-model="text" placeholder="输入消息" rows="1" @compositionstart="startComposition" @compositionend="finishComposition" @change="finishComposition" @keydown.enter.exact="handleEnter" @focus="closePanels" />
       <button type="button" @click="toggleEmoji"><Smile /></button>
       <button v-if="!text.trim()" type="button" :disabled="uploading" @click="toggleMore"><Plus /></button>
       <button v-else class="send" :disabled="sending || isComposing">发送</button>
@@ -33,11 +33,12 @@ import { onBeforeUnmount, ref, watch } from 'vue'
 import { MessageSquare, Smile, Plus, Camera, Image, ShoppingBag, ClipboardList, Video } from 'lucide-vue-next'
 
 const props = defineProps<{ draft?: string }>()
-const emit = defineEmits(['send', 'upload', 'action', 'openQuick', 'draftChange'])
+const emit = defineEmits(['send', 'upload', 'action', 'openQuick', 'draftChange', 'compositionChange'])
 const text = ref(props.draft || '')
 let draftRevision=0
 const sending = ref(false)
 const isComposing=ref(false)
+let compositionToken:symbol|null=null
 const input = ref<HTMLTextAreaElement>()
 const camera = ref<HTMLInputElement>()
 const photo = ref<HTMLInputElement>()
@@ -72,6 +73,19 @@ watch(text, value => emit('draftChange', value), { flush: 'sync' })
 // IME Enter confirms a candidate rather than sending the current (possibly
 // stale) v-model text. In particular Safari may report keyCode 229 even
 // when isComposing is false. Never prevent the IME's own default action.
+function startComposition(){
+  if(compositionToken)return
+  compositionToken=Symbol('draft-composition')
+  isComposing.value=true
+  emit('compositionChange',true,compositionToken)
+}
+function finishComposition(){
+  const token=compositionToken
+  if(!token)return
+  compositionToken=null
+  isComposing.value=false
+  emit('compositionChange',false,token)
+}
 function handleEnter(event:KeyboardEvent){
   if(isComposing.value||event.isComposing||event.keyCode===229)return
   event.preventDefault()
@@ -87,7 +101,7 @@ function send() {
     if (completed) return
     completed = true
     sending.value = false
-    if (success && draftRevision===revision && text.value.trim() === content) text.value = ''
+    if (success && !isComposing.value && draftRevision===revision && text.value.trim() === content) text.value = ''
   })
 }
 
@@ -228,6 +242,7 @@ watch(text, value => {
 })
 
 onBeforeUnmount(() => {
+  finishComposition()
   searchSequence++
   cancelSuggestionRead()
   suggestions.value=[]

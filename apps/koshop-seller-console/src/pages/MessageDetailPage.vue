@@ -62,6 +62,7 @@
         :key="String(route.chatId || '')"
         :draft="currentDraft"
         @draft-change="saveComposerDraft"
+        @composition-change="composerCompositionChanged"
         ref="composer"
         @openQuick="quickPage=true"
         @send="sendAuthorized"
@@ -258,7 +259,7 @@ async function flushDraftWrites(){
       const write=draftWrites.get(key)!
       draftWrites.delete(key)
       const current=()=>isSellerPageCurrent()&&verifiedDraftOwner===write.owner&&pendingAuthority.current()===write.owner
-        &&(!write.resolution||composerAvailable.value&&String(route.value.chatId||'')===write.chatId&&readViewGeneration===write.resolution.viewGeneration)
+        &&(!write.resolution||composerAvailable.value&&String(route.value.chatId||'')===write.chatId&&readViewGeneration===write.resolution.viewGeneration&&!sellerTextDrafts.isComposing(write.chatId,write.owner.scope,readViewGeneration))
       try{
         if(!current()){write.resolve(false);continue}
         // An ordinary edit queued before a conflict was discovered is not
@@ -331,8 +332,14 @@ function queueDraftWrite(owner:VerifiedSellerPendingOwner,chatId:string,value:st
 function saveComposerDraft(value:string){
   return composerAvailable.value?saveDraft(route.value.chatId,value):Promise.resolve(false)
 }
+function composerCompositionChanged(active:boolean,token:symbol){
+  if(!active){sellerTextDrafts.endComposition(token);return}
+  const owner=verifiedDraftOwner,chatId=String(route.value.chatId||'')
+  if(!owner||!composerAvailable.value||!chatId)return
+  sellerTextDrafts.beginComposition(chatId,owner.scope,readViewGeneration,token)
+}
 function sendAuthorized(content:string,complete:(success:boolean)=>void){
-  if(!composerAvailable.value){complete(false);return}
+  if(!composerAvailable.value||verifiedDraftOwner&&sellerTextDrafts.isComposing(String(route.value.chatId||''),verifiedDraftOwner.scope,readViewGeneration)){complete(false);return}
   return send(content,complete)
 }
 function uploadAuthorized(file:File,done:()=>void){
@@ -342,14 +349,18 @@ function uploadAuthorized(file:File,done:()=>void){
 function resolveDraftConflict(mode:'adopt'|'overwrite'):Promise<boolean>{
   const owner=verifiedDraftOwner,chatId=String(route.value.chatId||'')
   const expected=currentDraftConflict.value
-  if(!owner||!composerAvailable.value||!chatId||expected===undefined)return Promise.resolve(false)
+  if(!owner||!composerAvailable.value||!chatId||expected===undefined||sellerTextDrafts.isComposing(chatId,owner.scope,readViewGeneration))return Promise.resolve(false)
   const content=mode==='adopt'?expected:getConversationDraft(draftsByConversation.value,chatId)
   return queueDraftWrite(owner,chatId,content,{mode,expected,viewGeneration:readViewGeneration})
 }
 async function settleSellerTextDraft(chatId:string|number,scope:string,requestId:string,content:string){
+  // The DOM can contain uncommitted IME input while v-model still exposes
+  // the original draft. Do not consume an owned receipt or release its ID
+  // until composition ends; a later status sweep will settle that same ID.
+  if(sellerTextDrafts.isComposing(chatId,scope,readViewGeneration))return 'retain-token'
   if(sellerTextDrafts.hasPersistenceFence(chatId,scope,requestId)){
     const recovered=await saveDraft(chatId,getConversationDraft(draftsByConversation.value,chatId))
-    if(recovered===false)return 'retain-token'
+    if(recovered===false||sellerTextDrafts.isComposing(chatId,scope,readViewGeneration))return 'retain-token'
     sellerTextDrafts.clearPersistenceFence(chatId,scope,requestId)
   }
   const decision=sellerTextDrafts.settle(chatId,scope,requestId,content,getConversationDraft(draftsByConversation.value,chatId))
@@ -852,7 +863,7 @@ async function send(content: string, complete: (success: boolean) => void = () =
     if(!retain){
       const cleared = await pendingOwner?.requests.clearIdempotencyKey(id, 'text', requestPayload, requestId)
       if(isCurrent()&&pendingIdentity.current()===pendingOwner)recordSellerCleanupResult(pendingCleanup.value,requestId,cleared)
-    }else if(isCurrent())pendingSendNotice.value='发送已经确认，但草稿尚未确认保存；保留原凭证，未自动重发。'
+    }else if(isCurrent())pendingSendNotice.value=pendingOwner&&sellerTextDrafts.isComposing(id,pendingOwner.scope,readViewGeneration)?'发送已确认，输入法尚在编辑；结束输入后将继续核对草稿，未自动重发。':'发送已经确认，但草稿尚未确认保存；保留原凭证，未自动重发。'
     if (isCurrent()&&pendingIdentity.current()===pendingOwner) {
       complete(true)
       if (data.message) appendMessages([data.message], true, false)
@@ -1081,11 +1092,14 @@ async function reconcilePendingSends(chatId: string | number, attempts = 1, back
                 break
               }
               retain=decision==='retain-token'
-              if(retain&&ownsPendingView())pendingSendNotice.value='已确认历史发送，但该草稿归属未知；保留原凭证供核对，未自动重发。'
+              if(retain&&ownsPendingView())pendingSendNotice.value=sellerTextDrafts.isComposing(id,owner.scope,readViewGeneration)?'发送已确认，输入法尚在编辑；结束输入后将继续核对草稿，未自动重发。':'已确认历史发送，但该草稿归属未知；保留原凭证供核对，未自动重发。'
             }
             if(!retain){
               const cleared=owner.requests.clearIdempotencyKeyByRequestId(id,record.action,record.requestId)
-              if(ownsPendingView())recordSellerCleanupResult(pendingCleanup.value,record.requestId,cleared)
+              if(ownsPendingView()){
+                recordSellerCleanupResult(pendingCleanup.value,record.requestId,cleared)
+                if(cleared===true&&record.action==='text'&&pendingSendNotice.value==='发送已确认，输入法尚在编辑；结束输入后将继续核对草稿，未自动重发。'&&!sellerTextDrafts.isComposing(id,owner.scope,readViewGeneration))pendingSendNotice.value=''
+              }
             }
             // Background reconciliation must not close a newly opened card picker.
             if (ownsPendingView()) appendMessages([data.message], false, false)
