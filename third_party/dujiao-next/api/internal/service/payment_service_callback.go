@@ -214,7 +214,7 @@ func (s *PaymentService) handleWalletRechargeCallback(payment *models.Payment, s
 	}
 
 	now := time.Now()
-	updated, err := s.applyWalletRechargePaymentUpdate(payment, status, input, now)
+	updated, newSuccess, err := s.applyWalletRechargePaymentUpdate(payment, status, input, now)
 	if err != nil {
 		log.Errorw("wallet_recharge_callback_apply_failed", "error", err)
 		return nil, err
@@ -222,102 +222,54 @@ func (s *PaymentService) handleWalletRechargeCallback(payment *models.Payment, s
 	log.Infow("wallet_recharge_callback_processed",
 		"new_status", updated.Status,
 	)
-	if updated.Status == constants.PaymentStatusSuccess {
+	if newSuccess {
 		s.enqueueWalletRechargeSuccessAsync(recharge, updated, log)
 		s.enqueueWalletRechargeBotNotifyAsync(recharge, log)
 	}
 	return updated, nil
 }
 
-func (s *PaymentService) applyWalletRechargePaymentUpdate(payment *models.Payment, status string, input PaymentCallbackInput, now time.Time) (*models.Payment, error) {
-	paymentVal := payment
-
-	switch status {
-	case constants.PaymentStatusSuccess:
-		paidAt := now
-		if input.PaidAt != nil {
-			paidAt = *input.PaidAt
-		}
-		payment.PaidAt = &paidAt
-	case constants.PaymentStatusExpired:
-		payment.ExpiredAt = &now
-	}
-
-	payment.Status = status
-	payment.CallbackAt = &now
-	payment.UpdatedAt = now
-	if input.ProviderRef != "" {
-		payment.ProviderRef = input.ProviderRef
-	}
-	if input.Payload != nil {
-		payment.ProviderPayload = input.Payload
-	}
-
-	err := s.paymentRepo.Transaction(func(tx *gorm.DB) error {
-		paymentRepo := s.paymentRepo.WithTx(tx)
-		rechargeRepo := s.walletRepo.WithTx(tx)
-
-		if err := paymentRepo.Update(payment); err != nil {
-			return ErrPaymentUpdateFailed
-		}
-		recharge, err := rechargeRepo.GetRechargeOrderByPaymentIDForUpdate(payment.ID)
-		if err != nil {
-			return ErrPaymentUpdateFailed
-		}
-		if recharge == nil {
-			return ErrWalletRechargeNotFound
-		}
-		if recharge.Status == constants.WalletRechargeStatusSuccess {
-			return nil
-		}
-
-		switch status {
-		case constants.PaymentStatusSuccess:
-			if s.walletSvc == nil {
-				return ErrWalletAccountNotFound
-			}
-			if _, err := s.walletSvc.ApplyRechargePayment(tx, recharge); err != nil {
-				return err
-			}
-			recharge.Status = constants.WalletRechargeStatusSuccess
-			paidAt := now
-			if payment.PaidAt != nil {
-				paidAt = *payment.PaidAt
-			}
-			recharge.PaidAt = &paidAt
-		case constants.PaymentStatusFailed:
-			recharge.Status = constants.WalletRechargeStatusFailed
-		case constants.PaymentStatusExpired:
-			recharge.Status = constants.WalletRechargeStatusExpired
-		default:
-			recharge.Status = constants.WalletRechargeStatusPending
-		}
-		recharge.UpdatedAt = now
-		if err := rechargeRepo.UpdateRechargeOrder(recharge); err != nil {
-			return ErrPaymentUpdateFailed
-		}
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	// 充值成功后触发会员等级升级检查（事务已提交）
-	if status == constants.PaymentStatusSuccess && s.memberLevelSvc != nil {
-		if recharge, _ := s.walletRepo.GetRechargeOrderByPaymentID(payment.ID); recharge != nil &&
-			recharge.Status == constants.WalletRechargeStatusSuccess && recharge.UserID > 0 {
-			if err := s.memberLevelSvc.OnRechargeCompleted(recharge.UserID, recharge.Amount.Decimal); err != nil {
-				paymentLogger().Warnw("member_level_recharge_completed_failed",
-					"payment_id", payment.ID,
-					"user_id", recharge.UserID,
-					"amount", recharge.Amount.Decimal.String(),
-					"error", err,
-				)
-			}
-		}
-	}
-
-	return paymentVal, nil
+func (s *PaymentService) applyWalletRechargePaymentUpdate(payment *models.Payment,status string,input PaymentCallbackInput,now time.Time)(*models.Payment,bool,error){
+    var output *models.Payment
+    newSuccess:=false
+    err:=s.paymentRepo.Transaction(func(tx *gorm.DB)error{
+        paymentRepo:=s.paymentRepo.WithTx(tx)
+        locked,err:=paymentRepo.GetByIDForUpdate(payment.ID)
+        if err!=nil{return ErrPaymentUpdateFailed}
+        if locked==nil||locked.OrderID!=0{return ErrPaymentNotFound}
+        rechargeRepo:=s.walletRepo.WithTx(tx)
+        recharge,err:=rechargeRepo.GetRechargeOrderByPaymentIDForUpdate(locked.ID)
+        if err!=nil{return ErrPaymentUpdateFailed}
+        if recharge==nil{return ErrWalletRechargeNotFound}
+        if err:=validateLockedCallback(locked,recharge.RechargeNo,input);err!=nil{return err}
+        output=locked
+        if locked.Status==constants.PaymentStatusSuccess||recharge.Status==constants.WalletRechargeStatusSuccess||locked.Status==status||!canApplyWalletRechargeCallback(locked.Status,recharge.Status,status){
+            return mergeCurrentCallbackMetadata(paymentRepo,locked,input,now)
+        }
+        setCallbackTransition(locked,status,input,now)
+        if err:=paymentRepo.Update(locked);err!=nil{return ErrPaymentUpdateFailed}
+        switch status{
+        case constants.PaymentStatusSuccess:
+            if s.walletSvc==nil{return ErrWalletAccountNotFound}
+            if _,err:=s.walletSvc.ApplyRechargePayment(tx,recharge);err!=nil{return err}
+            recharge.Status=constants.WalletRechargeStatusSuccess
+            recharge.PaidAt=locked.PaidAt
+            newSuccess=true
+        case constants.PaymentStatusFailed: recharge.Status=constants.WalletRechargeStatusFailed
+        case constants.PaymentStatusExpired: recharge.Status=constants.WalletRechargeStatusExpired
+        default: recharge.Status=constants.WalletRechargeStatusPending
+        }
+        recharge.UpdatedAt=now
+        if err:=rechargeRepo.UpdateRechargeOrder(recharge);err!=nil{return ErrPaymentUpdateFailed}
+        return nil
+    })
+    if err!=nil{return nil,false,err}
+    if newSuccess&&s.memberLevelSvc!=nil{
+        if recharge,_:=s.walletRepo.GetRechargeOrderByPaymentID(payment.ID);recharge!=nil&&recharge.Status==constants.WalletRechargeStatusSuccess&&recharge.UserID>0{
+            if err:=s.memberLevelSvc.OnRechargeCompleted(recharge.UserID,recharge.Amount.Decimal);err!=nil{paymentLogger().Warnw("member_level_recharge_completed_failed","payment_id",payment.ID,"user_id",recharge.UserID,"error",err)}
+        }
+    }
+    return output,newSuccess,nil
 }
 
 func canApplyWalletRechargeCallback(paymentStatus string, rechargeStatus string, targetStatus string) bool {
@@ -338,85 +290,93 @@ func canApplyWalletRechargeCallback(paymentStatus string, rechargeStatus string,
 	return true
 }
 
-func (s *PaymentService) updateCallbackMeta(payment *models.Payment, status string, input PaymentCallbackInput) (*models.Payment, error) {
-	updated := false
-	if input.ProviderRef != "" && payment.ProviderRef == "" {
-		payment.ProviderRef = input.ProviderRef
-		updated = true
-	}
-	if input.Payload != nil {
-		payment.ProviderPayload = input.Payload
-		updated = true
-	}
-	if status != "" && payment.Status != status {
-		payment.Status = status
-		updated = true
-	}
-	if payment.Status == constants.PaymentStatusSuccess && payment.PaidAt == nil && input.PaidAt != nil {
-		payment.PaidAt = input.PaidAt
-		updated = true
-	}
-	if updated {
-		now := time.Now()
-		payment.CallbackAt = &now
-		payment.UpdatedAt = now
-		if err := s.paymentRepo.Update(payment); err != nil {
-			return nil, ErrPaymentUpdateFailed
-		}
-	}
-	return payment, nil
+func validateLockedCallback(payment *models.Payment,businessNo string,input PaymentCallbackInput)error{
+    if input.ChannelID!=0&&input.ChannelID!=payment.ChannelID{return ErrPaymentInvalid}
+    if businessNo!=""&&!matchesBusinessOrderNo(input.OrderNo,businessNo,payment){return ErrPaymentInvalid}
+    if input.Currency!=""&&!strings.EqualFold(strings.TrimSpace(input.Currency),strings.TrimSpace(payment.Currency)){return ErrPaymentCurrencyMismatch}
+    if !input.Amount.Decimal.IsZero()&&input.Amount.Decimal.Cmp(payment.Amount.Decimal)!=0{return ErrPaymentAmountMismatch}
+    return nil
 }
 
-func (s *PaymentService) applyPaymentUpdate(payment *models.Payment, order *models.Order, status string, input PaymentCallbackInput, now time.Time) (*models.Payment, bool, error) {
-	returnVal := payment
-	orderPaid := false
+// Idempotent metadata cannot change current status or replace a successful
+// receipt with metadata belonging to a different (late) transition.
+func mergeCurrentCallbackMetadata(repo *repository.GormPaymentRepository,payment *models.Payment,input PaymentCallbackInput,now time.Time)error{
+    if normalizePaymentStatus(input.Status)!=payment.Status{return nil}
+    updated:=false
+    if input.ProviderRef!=""&&payment.ProviderRef==""{payment.ProviderRef=input.ProviderRef;updated=true}
+    if input.Payload!=nil&&payment.ProviderPayload==nil{payment.ProviderPayload=input.Payload;updated=true}
+    if payment.Status==constants.PaymentStatusSuccess&&payment.PaidAt==nil&&input.PaidAt!=nil{payment.PaidAt=input.PaidAt;updated=true}
+    if !updated{return nil}
+    payment.CallbackAt=&now;payment.UpdatedAt=now
+    if err:=repo.Update(payment);err!=nil{return ErrPaymentUpdateFailed}
+    return nil
+}
 
-	switch status {
-	case constants.PaymentStatusSuccess:
-		paidAt := now
-		if input.PaidAt != nil {
-			paidAt = *input.PaidAt
-		}
-		payment.PaidAt = &paidAt
-	case constants.PaymentStatusExpired:
-		payment.ExpiredAt = &now
-	}
+func setCallbackTransition(payment *models.Payment,status string,input PaymentCallbackInput,now time.Time){
+    switch status{
+    case constants.PaymentStatusSuccess:
+        at:=now;if input.PaidAt!=nil{at=*input.PaidAt};payment.PaidAt=&at
+    case constants.PaymentStatusExpired:payment.ExpiredAt=&now
+    }
+    payment.Status=status;payment.CallbackAt=&now;payment.UpdatedAt=now
+    if input.ProviderRef!=""{payment.ProviderRef=input.ProviderRef}
+    if input.Payload!=nil{payment.ProviderPayload=input.Payload}
+}
 
-	payment.Status = status
-	payment.CallbackAt = &now
-	payment.UpdatedAt = now
-	if input.ProviderRef != "" {
-		payment.ProviderRef = input.ProviderRef
-	}
-	if input.Payload != nil {
-		payment.ProviderPayload = input.Payload
-	}
+func (s *PaymentService) updateCallbackMeta(payment *models.Payment,_ string,input PaymentCallbackInput)(*models.Payment,error){
+    var output *models.Payment
+    err:=s.paymentRepo.Transaction(func(tx *gorm.DB)error{
+        repo:=s.paymentRepo.WithTx(tx)
+        locked,err:=repo.GetByIDForUpdate(payment.ID)
+        if err!=nil{return ErrPaymentUpdateFailed}
+        if locked==nil{return ErrPaymentNotFound}
+        if err:=validateLockedCallback(locked,"",input);err!=nil{return err}
+        output=locked
+        return mergeCurrentCallbackMetadata(repo,locked,input,time.Now())
+    })
+    if err!=nil{return nil,err}
+    return output,nil
+}
 
-	err := s.paymentRepo.Transaction(func(tx *gorm.DB) error {
-		paymentRepo := s.paymentRepo.WithTx(tx)
-
-		if err := paymentRepo.Update(payment); err != nil {
-			return ErrPaymentUpdateFailed
-		}
-
-		if status == constants.PaymentStatusSuccess && order.Status != constants.OrderStatusPaid {
-			if err := s.markOrderPaid(tx, order, now); err != nil {
-				return err
-			}
-			orderPaid = true
-		}
-		if (status == constants.PaymentStatusFailed || status == constants.PaymentStatusExpired) && order.Status == constants.OrderStatusPendingPayment && s.walletSvc != nil {
-			if _, err := s.walletSvc.ReleaseOrderBalance(tx, order, constants.WalletTxnTypeOrderRefund, "在线支付失败，退回余额"); err != nil {
-				return err
-			}
-		}
-
-		return nil
-	})
-	if err != nil {
-		return nil, false, err
-	}
-	return returnVal, orderPaid, nil
+func (s *PaymentService) applyPaymentUpdate(payment *models.Payment,order *models.Order,status string,input PaymentCallbackInput,now time.Time)(*models.Payment,bool,error){
+    var output *models.Payment
+    orderPaid:=false
+    err:=s.paymentRepo.Transaction(func(tx *gorm.DB)error{
+        // The same lock order as CreatePayment: parent order, then payment.
+        // Never transition on the stale snapshots validated before the transaction.
+        lockedOrder,err:=s.orderRepo.WithTx(tx).GetByIDForUpdateWithChildren(order.ID)
+        if err!=nil{return ErrOrderFetchFailed}
+        if lockedOrder==nil{return ErrOrderNotFound}
+        repo:=s.paymentRepo.WithTx(tx)
+        locked,err:=repo.GetByIDForUpdate(payment.ID)
+        if err!=nil{return ErrPaymentUpdateFailed}
+        if locked==nil||locked.OrderID!=lockedOrder.ID{return ErrPaymentNotFound}
+        if err:=validateLockedCallback(locked,lockedOrder.OrderNo,input);err!=nil{return err}
+        output=locked
+        if locked.Status==constants.PaymentStatusSuccess||locked.Status==status||((locked.Status==constants.PaymentStatusFailed||locked.Status==constants.PaymentStatusExpired)&&status!=constants.PaymentStatusSuccess){
+            return mergeCurrentCallbackMetadata(repo,locked,input,now)
+        }
+        setCallbackTransition(locked,status,input,now)
+        if err:=repo.Update(locked);err!=nil{return ErrPaymentUpdateFailed}
+        if status==constants.PaymentStatusSuccess{
+            // Distinct payments may arrive late; do not repeat stock/fulfillment
+            // once the order is already paid. A canceled/refunded order still
+            // needs explicit reconciliation via the pre-existing status guard.
+            switch lockedOrder.Status{
+            case constants.OrderStatusPaid,constants.OrderStatusFulfilling,constants.OrderStatusPartiallyDelivered,constants.OrderStatusDelivered,constants.OrderStatusCompleted:
+            default:
+                if err:=s.markOrderPaid(tx,lockedOrder,now);err!=nil{return err}
+                orderPaid=true
+            }
+        }
+        if (status==constants.PaymentStatusFailed||status==constants.PaymentStatusExpired)&&lockedOrder.Status==constants.OrderStatusPendingPayment&&s.walletSvc!=nil{
+            if _,err:=s.walletSvc.ReleaseOrderBalance(tx,lockedOrder,constants.WalletTxnTypeOrderRefund,"在线支付失败，退回余额");err!=nil{return err}
+        }
+        *order=*lockedOrder
+        return nil
+    })
+    if err!=nil{return nil,false,err}
+    return output,orderPaid,nil
 }
 
 // markOrderPaid 在事务内将订单更新为已支付并处理库存
