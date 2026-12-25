@@ -115,6 +115,8 @@ func (h *Handler) ExportAdminPayments(c *gin.Context) {
 		"paid_at",
 		"expired_at",
 		"provider_ref",
+        "reconciliation_required",
+        "reconciliation_reason",
 	}); err != nil {
 		shared.RequestLog(c).Errorw("admin_payment_export_header_write_failed", "error", err)
 		return
@@ -217,8 +219,15 @@ func buildAdminPaymentFilter(c *gin.Context, page, pageSize int) (repository.Pay
 		return repository.PaymentListFilter{}, err
 	}
 
+    var reconcile *bool
+    if raw,provided:=c.GetQuery("reconciliation_required");provided{
+        if raw!="true"&&raw!="false"{return repository.PaymentListFilter{},errors.New("invalid reconciliation_required filter")}
+        value:=raw=="true"
+        reconcile=&value
+    }
 	return repository.PaymentListFilter{
 		Page:         page,
+        ReconciliationRequired:reconcile,
 		PageSize:     pageSize,
 		UserID:       userID,
 		OrderID:      orderID,
@@ -254,6 +263,8 @@ func (h *Handler) writeAdminPaymentCSVRows(writer *csv.Writer, payments []models
 			formatTimeNullable(payment.PaidAt),
 			formatTimeNullable(payment.ExpiredAt),
 			payment.ProviderRef,
+            strconv.FormatBool(payment.ReconciliationRequired),
+            payment.ReconciliationReason,
 		}); err != nil {
 			return err
 		}
