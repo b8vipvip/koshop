@@ -14,13 +14,13 @@ function fixture(){
  const fetch=(url,init)=>new Promise((resolve,reject)=>calls.push({url,init,resolve,reject}))
  const appendMessages=incoming=>{messages.value=[...messages.value,...incoming];lastMessageId.value=messages.value.at(-1).id}
  const conversationLoader={load:()=>new Promise((resolve,reject)=>calls.push({resolve,reject})),cancel(){}}
- const state={stops:0,nav:[]},picker={value:'orders'},choices={value:[{id:99}]},nextChoicePage={value:2},quickPage={value:true},more={value:true},keyword={value:'private'},readInFlight=new Map()
+ const authorizedDraftChat={value:'101'},state={stops:0,nav:[],sellerCurrent:true},picker={value:'orders'},choices={value:[{id:99}]},nextChoicePage={value:2},quickPage={value:true},more={value:true},keyword={value:'private'},readInFlight=new Map()
  const navigate=path=>{state.nav.push(path);route.value={chatId:undefined}}
- const api=new Function('route','readOnly','initialLoaded','lastMessageId','messages','hasOlder','loadingOlder','error','conversation','fetch','appendMessages','conversationLoader','window','document','scrollY','scrollTo','nextTick','clearTimeout','mergeMessages','latestMessageId','nearBottom','presentTail','validateSellerMessagePage','isSellerConversationReadDenied','navigate','state','picker','choices','nextChoicePage','quickPage','more','keyword','readInFlight',
+ const api=new Function('route','readOnly','initialLoaded','lastMessageId','messages','hasOlder','loadingOlder','error','conversation','fetch','appendMessages','conversationLoader','window','document','scrollY','scrollTo','nextTick','clearTimeout','mergeMessages','latestMessageId','nearBottom','presentTail','validateSellerMessagePage','isSellerConversationReadDenied','navigate','state','picker','choices','nextChoicePage','quickPage','more','keyword','readInFlight','authorizedDraftChat','isSellerPageCurrent',
   'let readViewGeneration=0,pollController,olderController,oldestFetchedMessageId=10,lastRead=9;function stop(){state.stops++;pollController?.abort();olderController?.abort();pollController=undefined;olderController=undefined;loadingOlder.value=false;}'+script+';return {load,pollNewer,loadOlder,setFetchedBoundary(id){oldestFetchedMessageId=id},advanceView(){readViewGeneration++;pollController?.abort();olderController?.abort();pollController=undefined;olderController=undefined;loadingOlder.value=false}}')(
   route,readOnly,initialLoaded,lastMessageId,messages,hasOlder,loadingOlder,error,conversation,fetch,appendMessages,conversationLoader,
-  {setTimeout:()=>1},{documentElement:{scrollHeight:100}},0,()=>{},async()=>{},()=>{},(older,current)=>[...older,...current],m=>m.at(-1)?.id||0,()=>false,()=>{},validateSellerMessagePage,isSellerConversationReadDenied,navigate,state,picker,choices,nextChoicePage,quickPage,more,keyword,readInFlight)
- return {...api,route,readOnly,messages,hasOlder,lastMessageId,error,calls,conversation,state,picker,choices,nextChoicePage,initialLoaded}
+  {setTimeout:()=>1},{documentElement:{scrollHeight:100}},0,()=>{},async()=>{},()=>{},(older,current)=>[...older,...current],m=>m.at(-1)?.id||0,()=>false,()=>{},validateSellerMessagePage,isSellerConversationReadDenied,navigate,state,picker,choices,nextChoicePage,quickPage,more,keyword,readInFlight,authorizedDraftChat,()=>state.sellerCurrent)
+ return {...api,route,readOnly,messages,hasOlder,lastMessageId,error,calls,conversation,state,picker,choices,nextChoicePage,initialLoaded,authorizedDraftChat}
 }
 function page(mode,items,overrides={}){
  return {ok:true,items,pagination:{mode,limit:mode==='newer'?100:50,hasOlder:false,hasMore:false,nextBeforeId:mode==='newer'?null:items[0]?.id??null,nextAfterId:items.at(-1)?.id??10,...overrides}}
@@ -83,10 +83,11 @@ test('older committed replay cannot skip unseen rows below the fetched backward 
 test('initial seller snapshot retains concurrent committed row but does not advance past fetched server boundary',async()=>{
  const f=fixture(),pending=f.load(true)
  f.messages.value=[{id:99}]
- f.calls[0].resolve({conversation:{id:101},messages:[{id:10}],messagePagination:{hasOlder:false,nextBeforeId:10,nextAfterId:10}})
+ f.calls[0].resolve({chatId:'101',conversation:{id:101},messages:[{id:10}],messagePagination:{hasOlder:false,nextBeforeId:10,nextAfterId:10}})
  await pending
  assert.deepEqual(f.messages.value.map(x=>x.id).sort((a,b)=>a-b),[10,99])
  assert.equal(f.lastMessageId.value,10)
+ assert.equal(f.authorizedDraftChat.value,'101')
 })
 
 test('current definitive read denial discards old chat and prevents late page from restoring it',async()=>{
@@ -101,6 +102,7 @@ test('current definitive read denial discards old chat and prevents late page fr
    assert.deepEqual(f.choices.value,[])
    assert.equal(f.hasOlder.value,false)
    assert.equal(f.initialLoaded.value,false)
+   assert.equal(f.authorizedDraftChat.value,'')
    assert.deepEqual(f.state.nav,['/messages'])
    assert.equal(f.state.stops,1)
   }
