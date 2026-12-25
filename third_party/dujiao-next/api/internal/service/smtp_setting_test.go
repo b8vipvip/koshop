@@ -6,6 +6,7 @@ import (
 	"github.com/dujiao-next/internal/config"
 	"github.com/dujiao-next/internal/constants"
 	"github.com/dujiao-next/internal/models"
+    "gorm.io/gorm"
 )
 
 type mockSettingRepo struct {
@@ -23,6 +24,8 @@ func (m *mockSettingRepo) GetByKey(key string) (*models.Setting, error) {
 	}
 	return &models.Setting{Key: key, ValueJSON: value}, nil
 }
+
+func (m *mockSettingRepo) GetByKeyForShare(tx *gorm.DB,key string)(*models.Setting,error){return m.GetByKey(key)}
 
 func (m *mockSettingRepo) Upsert(key string, value models.JSON) (*models.Setting, error) {
 	m.store[key] = value

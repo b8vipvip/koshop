@@ -763,8 +763,7 @@ func (s *AffiliateService) applyWithdraw(userID uint,input AffiliateWithdrawAppl
     if err:=ValidateAffiliateWithdrawalPayoutFields(channel,account);err!=nil{return nil,err}
     meta,err:=newAffiliateWithdrawIdentity(userID,input.RequestID,amount,channel,account)
     if err!=nil{return nil,err}
-    setting,settingErr:=s.settingService.GetAffiliateSetting()
-    validate:=func()error{
+    validate:=func(setting AffiliateSetting,settingErr error)error{
         if settingErr!=nil{return settingErr}
         if !setting.Enabled{return ErrAffiliateDisabled}
         minAmount:=decimal.NewFromFloat(setting.MinWithdrawAmount).Round(2)
@@ -775,7 +774,7 @@ func (s *AffiliateService) applyWithdraw(userID uint,input AffiliateWithdrawAppl
     // Preserve the legacy validation contract for callers without an ID.
     // A keyed exact replay is read-only and can be resolved after a policy
     // change or a terminal review without reserving new funds.
-    if meta==nil{if err:=validate();err!=nil{return nil,err}}
+    if meta==nil{if err:=validate(s.settingService.GetAffiliateSetting());err!=nil{return nil,err}}
     var createdID uint
     var replayed bool
     err=s.repo.Transaction(func(tx *gorm.DB)error{
@@ -791,8 +790,10 @@ func (s *AffiliateService) applyWithdraw(userID uint,input AffiliateWithdrawAppl
             replay,err:=lookupAffiliateWithdrawReplay(tx,meta,profile.ID)
             if err!=nil{return err}
             if replay!=nil{createdID=replay.ID;replayed=true;return nil}
-            if err:=validate();err!=nil{return err}
         }
+        // A new reservation must use current policy rather than the
+        // pre-transaction snapshot. Existing keyed replays remain read-only.
+        if err:=validate(s.settingService.getAffiliateSettingForReservation(tx));err!=nil{return err}
         if strings.TrimSpace(profile.Status)!=constants.AffiliateProfileStatusActive{return ErrAffiliateNotOpened}
         // A request must not promote other accounts' due commissions, or
         // mutate even its own before authentication/transaction succeeds.
