@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { readFileSync } from 'node:fs'
-import { getConversationDraft, loadConversationDrafts, persistConversationDrafts, setConversationDraft } from '../src/utils/conversation-drafts.mjs'
+import {stripTypeScriptTypes} from 'node:module'
+import { getConversationDraft, loadConversationDrafts, persistConversationDrafts, setConversationDraft, loadVerifiedConversationDrafts, persistVerifiedConversationDrafts, validVerifiedDraftScope, hasUnverifiedConversationDrafts } from '../src/utils/conversation-drafts.mjs'
 
 test('drafts stay isolated by conversation and can be cleared independently', () => {
   let drafts = setConversationDraft(new Map(), 'chat-a', 'A 的未发送内容')
@@ -94,4 +95,85 @@ test('legacy seller records without explicit order are still readable', () => {
   const drafts = loadConversationDrafts(storage, 'alice')
   assert.equal(getConversationDraft(drafts, 9), 'nine')
   assert.equal(getConversationDraft(drafts, 4), 'four')
+})
+
+
+test('verified immutable scopes are disjoint even for the same displayed seller and never touch old keys',()=>{
+ const storage=new DraftStorage(),a='a'.repeat(64),b='b'.repeat(64)
+ const old=setConversationDraft(new Map(),'same','unverified old draft')
+ persistConversationDrafts(old,storage,'same-seller')
+ storage.setItem('koshop:seller-conversation-drafts:v1',JSON.stringify({savedAt:Date.now(),drafts:{same:'unscoped draft'}}))
+ persistVerifiedConversationDrafts(setConversationDraft(new Map(),'same','principal A'),a,storage)
+ persistVerifiedConversationDrafts(setConversationDraft(new Map(),'same','principal B'),b,storage)
+ assert.equal(getConversationDraft(loadVerifiedConversationDrafts(a,storage),'same'),'principal A')
+ assert.equal(getConversationDraft(loadVerifiedConversationDrafts(b,storage),'same'),'principal B')
+ assert.equal(hasUnverifiedConversationDrafts('same-seller',storage),true)
+ assert.ok(storage.getItem('koshop:seller-conversation-drafts:v1'))
+ assert.ok(storage.getItem('koshop:seller-conversation-drafts:v1:same-seller').includes('unverified old draft'))
+ const before=[...storage.values]
+ for(const bad of [null,'same-seller',a+String.fromCharCode(10),a.toUpperCase(),{},'']){
+  assert.equal(validVerifiedDraftScope(bad),false)
+  assert.deepEqual(loadVerifiedConversationDrafts(bad,storage),new Map())
+  assert.equal(persistVerifiedConversationDrafts(old,bad,storage),false)
+ }
+ assert.deepEqual([...storage.values],before)
+})
+
+function actualDraftBindingFixture(storage,scope='b'.repeat(64)){
+ const source=readFileSync(new URL('../src/pages/MessageDetailPage.vue',import.meta.url),'utf8')
+ const slice=(start,end)=>source.slice(source.indexOf(start),source.indexOf(end))
+ const script=stripTypeScriptTypes(slice('const pageSeller =','const keyword =')+slice('function saveDraft(','function settleSellerTextDraft('))
+ const owner={scope,requests:{}},state={current:true,owner:null}
+ let resolve
+ const waiting=new Promise(done=>resolve=done)
+ const auth={current:()=>state.owner,get:()=>waiting,rejectResponse:()=>{state.owner=null;return true}}
+ const deps={currentUser:{value:{username:'same-seller'}},captureSellerLoginAttempt:()=>()=>state.current,
+   createSellerVerifiedPendingIdentity:()=>auth,ref:value=>({value}),computed:fn=>({get value(){return fn()}}),readOnly:{value:false},
+   route:{value:{chatId:'same'}},getConversationDraft,setConversationDraft,validVerifiedDraftScope,
+   loadConversationDrafts:(_storage,scope)=>loadConversationDrafts(storage,scope),
+   persistConversationDrafts:(drafts,_storage,scope)=>persistConversationDrafts(drafts,storage,scope),
+   loadVerifiedConversationDrafts:scope=>loadVerifiedConversationDrafts(scope,storage),
+   persistVerifiedConversationDrafts:(drafts,scope)=>persistVerifiedConversationDrafts(drafts,scope,storage),
+   hasUnverifiedConversationDrafts:name=>hasUnverifiedConversationDrafts(name,storage),
+   sellerTextDrafts:{edit(){}}
+ }
+ const view=new Function(...Object.keys(deps),script+`;return {currentDraft,draftsByConversation,pendingIdentity,saveDraft,
+   ensureDraftOwner:typeof ensureDraftOwner==='function'?ensureDraftOwner:async()=>{},
+   draftAvailable:typeof draftAvailable!=='undefined'?draftAvailable:{value:true},
+   draftScopeNotice:typeof draftScopeNotice!=='undefined'?draftScopeNotice:{value:''}}`)(...Object.values(deps))
+ return {...view,state,authorize(){state.owner=owner;resolve(owner)},owner}
+}
+test('actual seller page cannot reveal same-name legacy draft before exact authority and only persists verified scope',async()=>{
+ const storage=new DraftStorage(),a='a'.repeat(64),b='b'.repeat(64)
+ const record=content=>setConversationDraft(new Map(),'same',content)
+ persistConversationDrafts(record('previous same-name seller'),storage,'same-seller')
+ persistVerifiedConversationDrafts(record('principal A draft'),a,storage)
+ persistVerifiedConversationDrafts(record('principal B draft'),b,storage)
+ const view=actualDraftBindingFixture(storage,b)
+ assert.equal(view.currentDraft.value,'','No username-based draft may be rendered before authority')
+ assert.equal(view.draftAvailable.value,false)
+ view.saveDraft('same','unverified input')
+ assert.equal(getConversationDraft(loadVerifiedConversationDrafts(b,storage),'same'),'principal B draft')
+ const pending=view.ensureDraftOwner();view.authorize();await pending
+ assert.equal(view.draftAvailable.value,true)
+ assert.equal(view.currentDraft.value,'principal B draft')
+ assert.match(view.draftScopeNotice.value,/旧版草稿.*保留/)
+ view.saveDraft('same','B edit')
+ assert.equal(getConversationDraft(loadVerifiedConversationDrafts(b,storage),'same'),'B edit')
+ assert.equal(getConversationDraft(loadVerifiedConversationDrafts(a,storage),'same'),'principal A draft')
+ assert.ok(storage.getItem('koshop:seller-conversation-drafts:v1:same-seller').includes('previous same-name seller'))
+ assert.equal(view.pendingIdentity.rejectResponse({status:409},view.owner),true)
+ assert.equal(view.currentDraft.value,'')
+ assert.equal(view.draftAvailable.value,false)
+ view.saveDraft('same','stale input')
+ assert.equal(getConversationDraft(loadVerifiedConversationDrafts(b,storage),'same'),'B edit')
+})
+test('delayed draft identity response after account replacement never loads or persists old data',async()=>{
+ const storage=new DraftStorage(),scope='b'.repeat(64)
+ persistVerifiedConversationDrafts(setConversationDraft(new Map(),'same','private old account fixture'),scope,storage)
+ const view=actualDraftBindingFixture(storage,scope),pending=view.ensureDraftOwner()
+ view.state.current=false;view.authorize();await pending
+ assert.equal(view.currentDraft.value,'');assert.equal(view.draftAvailable.value,false)
+ view.saveDraft('same','stale edit')
+ assert.equal(getConversationDraft(loadVerifiedConversationDrafts(scope,storage),'same'),'private old account fixture')
 })
