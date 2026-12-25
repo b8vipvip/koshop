@@ -45,7 +45,14 @@ node scripts/benchmark-seller-http.mjs --execute-authorized-test --private-confi
 It preflights the exact session bindings, then measures 8 and 16 sessions on
 `GET /api/koshop-seller/messages/unread-count` and the real conversation polling
 query (100 items, reception/online, poll). Each endpoint runs at most 16 active
-requests at a time, with at least 2.5 seconds between round starts. The default
+requests at a time, with at least 2.5 seconds between round starts. By
+default unread and list batches are sequential. If the operator explicitly
+approves paired stress traffic for the acceptance environment, set
+`"pairedPolls": true` in the private configuration: both endpoints start
+together (up to 32 outstanding requests in the 16-session scenario).
+This deliberately exercises overlap, not the default 5 s navigation badge
+cadence. Both batches already in flight finish or time out before stopping
+on error; subsequent rounds are not attempted. The default
 is four rounds per scenario; bounds are 2–12 rounds, 2.5–15 seconds spacing,
 and 1–10 seconds response deadline. It stops on the first failed batch instead
 of repeatedly retrying. It does not sign in, send messages, open orders, mark
@@ -77,3 +84,28 @@ Compare actual results to the synthetic benchmark and the mandatory release
 checklist. Attach only redacted aggregate evidence to the release issue. Do not
 mark the production gate complete solely based on this script or on CI's local
 loopback fixtures.
+
+
+## Automated isolated BFF + scoped SQL coverage
+
+The LHC unread benchmark CI runs a paired, read-only 8/16-session stress
+scenario after seeding 100,000 synthetic chats with mixed message-ID,
+timestamp and queued unread cursors, and distinct restricted operator
+permissions. A disposable fixture supplies session-authority responses
+and a minimal LHC HTTP adapter to the actual Node seller BFF process.
+PHP uses the checked-in grouped unread and bounded live-inbox ID query
+helpers against MariaDB; the results are compared with independent
+expected count and ordered IDs from the deterministic seed.
+
+The report records aggregate BFF HTTP P50/P95/P99, SQL-helper P95,
+actual upstream call counts and peak simultaneous requests. Unexpected
+scopes, receipt discrepancies, incomplete requests or HTTP P95 over 5 s
+fail the run. No external seller credentials or service are used.
+Normal CI also runs the actual isolated Node BFF with deterministic
+synthetic results and a forced overlap barrier, including a wrong-operator
+receipt negative test.
+
+This covers actual BFF dispatch and scoped PHP SQL, but is not the full
+LHC ORM, PHP-FPM, live concurrent data changes, production proxy/network,
+or a real seller UI. The independent authorized acceptance above and
+database migration/rollback evidence remain required.
