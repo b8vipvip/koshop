@@ -98,19 +98,19 @@ test('actual Chromium tabs preserve affiliate withdrawal identity and exact comp
      await tab.eval("import('/pending.mjs').then(module=>{window.pendingFixture=module;return true})")
    }
    const [a,b]=tabs
-   // No real payout endpoint: native secure-context WebLocks, WebCrypto
-   // and localStorage are exercised on the same disposable localhost origin.
+   // No real payout endpoint: native secure-context IndexedDB, WebCrypto
+   // and legacy localStorage migration are exercised on the same disposable localhost origin.
    const scope='a'.repeat(64),other='b'.repeat(64)
    const payload={amount:'7.00',channel:'synthetic',account:'fixture-private'}
-   const claim=(scope,value)=>`pendingFixture.claimAffiliateWithdrawIdentity(localStorage,navigator.locks,crypto,${JSON.stringify(scope)},${JSON.stringify(value)})`
-   const read=scope=>`pendingFixture.readAffiliateWithdrawPending(localStorage,${JSON.stringify(scope)})`
-   const complete=(scope,id)=>`pendingFixture.completeAffiliateWithdrawIdentity(localStorage,navigator.locks,${JSON.stringify(scope)},${JSON.stringify(id)})`
+   const claim=(scope,value)=>`pendingFixture.claimAffiliateWithdrawIdentityAtomic(localStorage,crypto,${JSON.stringify(scope)},${JSON.stringify(value)})`
+   const read=scope=>`pendingFixture.readAffiliateWithdrawPendingAtomic(localStorage,${JSON.stringify(scope)})`
+   const complete=(scope,id)=>`pendingFixture.completeAffiliateWithdrawIdentityAtomic(localStorage,${JSON.stringify(scope)},${JSON.stringify(id)})`
    const firsts=await Promise.all(Array.from({length:16},(_,i)=>(i%2?a:b).eval(claim(scope,{...payload,amount:i%2?'7':'7.00'}))))
    assert.equal(new Set(firsts.map(row=>row.requestId)).size,1)
-   assert.equal(await b.eval(`Object.keys(localStorage).filter(key=>key.startsWith('koshop_affiliate_withdraw_pending:')).length`),1)
+   assert.equal(await b.eval(`Object.keys(localStorage).filter(key=>key.startsWith('koshop_affiliate_withdraw_pending:')).length`),0)
    const first=firsts[0]
    assert.deepEqual(await b.eval(read(scope)),first)
-   assert.equal(await b.eval(`localStorage.getItem('koshop_affiliate_withdraw_pending:'+ ${JSON.stringify(scope)}).includes('fixture-private')`),false)
+   assert.equal(JSON.stringify(await b.eval(read(scope))).includes('fixture-private'),false)
    const mismatch=await b.eval(`(async()=>{try{await ${claim(scope,{...payload,amount:'8'})};return 'allocated'}catch(error){return error.code}})()`)
    assert.equal(mismatch,'WITHDRAW_PENDING_MISMATCH')
    const separate=await b.eval(claim(other,payload))
@@ -128,18 +128,20 @@ test('actual Chromium tabs preserve affiliate withdrawal identity and exact comp
    await eventually(()=>a.eval('location.origin === '+JSON.stringify(origin)+' && !window.withdrawReloadMarker && document.readyState === "complete"'),'reloaded fixture document')
    await a.eval("import('/pending.mjs').then(module=>{window.pendingFixture=module;return true})")
    assert.deepEqual(await a.eval(claim(scope,payload)),next)
-   // A genuinely queued native Web Lock must not allocate a formerly
-   // authorized account's pending UUID when its action owner is revoked.
+   // Native transaction is held over the same store by another document.
+   // Revoking the captured action before release must never allocate.
    const revoked='c'.repeat(64)
-   const key='koshop_affiliate_withdraw_pending:'+revoked
-   await a.eval(`window.holding=navigator.locks.request(${JSON.stringify(key)},()=>new Promise(resolve=>{window.releaseFixtureLock=resolve}));true`)
-   await eventually(()=>a.eval("typeof window.releaseFixtureLock === 'function'"),'native lock held')
-   await b.eval(`window.fixtureActionCurrent=true;window.queuedClaim=pendingFixture.claimAffiliateWithdrawIdentity(localStorage,navigator.locks,crypto,${JSON.stringify(revoked)},${JSON.stringify(payload)},()=>window.fixtureActionCurrent).then(()=> 'allocated',error=>error.name);true`)
-   await eventually(()=>b.eval(`navigator.locks.query().then(result=>result.pending.some(row=>row.name===${JSON.stringify(key)}))`),'native queued withdrawal')
+   await a.eval(`(async()=>{const db=await new Promise((resolve,reject)=>{const request=indexedDB.open('koshop_affiliate_withdraw_pending_v2',1);request.onsuccess=()=>resolve(request.result);request.onerror=reject})
+     const tx=db.transaction('state','readwrite');const store=tx.objectStore('state');window.releaseFixtureLock=()=>{window.fixtureReleased=true};window.fixtureReleased=false
+     tx.oncomplete=()=>db.close();const spin=()=>{const request=store.get('held');request.onsuccess=()=>{if(!window.fixtureReleased)spin()}};spin();return true})()`)
+   await b.eval(`window.fixtureActionCurrent=true;window.fixtureTxnQueued=false;window.fixtureOriginalTransaction=IDBDatabase.prototype.transaction;IDBDatabase.prototype.transaction=function(...args){window.fixtureTxnQueued=true;return window.fixtureOriginalTransaction.apply(this,args)};window.queuedClaim=pendingFixture.claimAffiliateWithdrawIdentityAtomic(localStorage,crypto,${JSON.stringify(revoked)},${JSON.stringify(payload)},{isCurrent:()=>window.fixtureActionCurrent}).then(()=> 'allocated',error=>error.name);true`)
+   await eventually(()=>b.eval('window.fixtureTxnQueued===true'),'native withdrawal transaction queued')
    await b.eval("window.fixtureActionCurrent=false;true")
    await a.eval("window.releaseFixtureLock();true")
    assert.equal(await b.eval('window.queuedClaim'),'AbortError')
+   await b.eval('IDBDatabase.prototype.transaction=window.fixtureOriginalTransaction;true')
    assert.equal(await a.eval(read(revoked)),null,'revoked native claim must not allocate')
+
  }finally{
    for(const tab of tabs)tab.close()
    if(child&&!exited){child.kill('SIGTERM');await Promise.race([closed,delay(1500)]);if(!exited){child.kill('SIGKILL');await Promise.race([closed,delay(1500)])}}
