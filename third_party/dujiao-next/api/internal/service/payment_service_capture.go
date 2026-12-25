@@ -22,6 +22,7 @@ func (s *PaymentService) CapturePayment(input CapturePaymentInput) (*models.Paym
 	if payment == nil {
 		return nil, ErrPaymentNotFound
 	}
+    if payment.ReconciliationRequired{return nil,ErrPaymentInProgress}
 	if payment.Status == constants.PaymentStatusSuccess {
 		return payment, nil
 	}
