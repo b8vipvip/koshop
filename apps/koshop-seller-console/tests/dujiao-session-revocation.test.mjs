@@ -18,15 +18,19 @@ async function listen(server) {
 test('Dujiao reads cannot return stale session data; dispatched writes retain their outcome', {timeout:15000}, async () => {
   const dir=await mkdtemp(path.join(os.tmpdir(),'koshop-dujiao-revoke-'))
   const sessionFile=path.join(dir,'sessions.json')
-  const ids=Array.from({length:9},()=>randomUUID())
+  const ids=Array.from({length:10},()=>randomUUID())
   const now=Math.floor(Date.now()/1000)
   await writeFile(sessionFile,JSON.stringify(Object.fromEntries(ids.map((id,i)=>[id,{
     username:'fixture-'+i,dujiaoToken:'fixture-token-'+i,createdAt:now,updatedAt:now,expiresAt:now+3600
   }]))))
-  let arrived,release,mutations=0
+  let arrived,release,mutations=0,authorityUnavailable=true
   const closedDenialBodies=new Set()
   const upstream=http.createServer((req,res)=>{
     const token=req.headers.authorization
+    if(token==='Bearer fixture-token-9'){
+      res.writeHead(authorityUnavailable?503:200,{'content-type':'application/json'})
+      return res.end(JSON.stringify(authorityUnavailable?{status_code:500,msg:'internal error',data:null}:{status_code:0,data:{today_orders:17}}))
+    }
     const stalledDenial=({'Bearer fixture-token-5':401,'Bearer fixture-token-7':403,'Bearer fixture-token-8':404})[token]
     if(stalledDenial){
       res.on('close',()=>{if(!res.writableEnded)closedDenialBodies.add(token)})
@@ -110,6 +114,18 @@ test('Dujiao reads cannot return stale session data; dispatched writes retain th
       assert.equal((await denied.json()).ok,false)
       assert.equal((await request(id,'/auth/me')).status,200,'Resource denial is not credential revocation')
     }
+    // Actual Go auth middleware uses HTTP 503 / business 500 when the
+    // authoritative database or RBAC store cannot be read. Never turn that
+    // transient denial into a local logout or demand for new credentials.
+    const failedAuthority=await request(9,'/dashboard')
+    assert.equal(failedAuthority.status,502)
+    assert.equal((await failedAuthority.json()).ok,false)
+    assert.equal((await request(9,'/auth/me')).status,200)
+    assert.ok(JSON.parse(await readFile(sessionFile,'utf8'))[ids[9]])
+    authorityUnavailable=false
+    const recoveredAuthority=await request(9,'/dashboard')
+    assert.equal(recoveredAuthority.status,200)
+    assert.equal((await recoveredAuthority.json()).ok,true)
     const durable=JSON.parse(await readFile(sessionFile,'utf8'))
     assert.equal(durable[ids[5]],undefined);assert.equal(durable[ids[6]],undefined)
     assert.ok(durable[ids[3]]&&durable[ids[7]]&&durable[ids[8]],'Other authorized sessions must remain durable')

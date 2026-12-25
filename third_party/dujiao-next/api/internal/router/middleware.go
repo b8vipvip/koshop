@@ -156,9 +156,7 @@ func JWTAuthMiddleware(secretKey string, adminRepo repository.AdminRepository) g
 			return
 		}
 		if adminRepo == nil {
-			msg := i18n.T(i18n.ResolveLocale(c), "error.token_invalid")
-			response.Unauthorized(c, msg)
-			c.Abort()
+			authorityUnavailable(c)
 			return
 		}
 		authHeader := c.GetHeader(authHeaderKey)
@@ -200,7 +198,14 @@ func JWTAuthMiddleware(secretKey string, adminRepo repository.AdminRepository) g
 		// overwrite a role change or reappear after invalidation. Read only
 		// the authorization fields from the current database row.
 		admin, err := adminRepo.GetAuthByID(claims.AdminID)
-		if err != nil || admin == nil {
+		if err != nil {
+			// A failed authoritative database read is not proof that a token
+			// is revoked. Fail closed without telling clients to log out.
+			logger.Errorw("admin_auth_authority_read_failed", "admin_id", claims.AdminID, "request_id", getRequestID(c))
+			authorityUnavailable(c)
+			return
+		}
+		if admin == nil {
 			msg := i18n.T(i18n.ResolveLocale(c), "error.token_invalid")
 			response.Unauthorized(c, msg)
 			c.Abort()
@@ -221,14 +226,19 @@ func JWTAuthMiddleware(secretKey string, adminRepo repository.AdminRepository) g
 	}
 }
 
+// An authority outage blocks the protected handler but is retryable. The
+// 401 business code is reserved for definitive credential rejection.
+func authorityUnavailable(c *gin.Context) {
+	msg := i18n.T(i18n.ResolveLocale(c), "error.internal_error")
+	response.ErrorWithHTTPStatus(c, http.StatusServiceUnavailable, response.CodeInternal, msg)
+}
+
 // AdminRBACMiddleware 管理端 RBAC 鉴权中间件
 func AdminRBACMiddleware(authzService *authz.Service) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if authzService == nil {
 			logger.Errorw("admin_rbac_service_unavailable")
-			msg := i18n.T(i18n.ResolveLocale(c), "error.unauthorized")
-			response.Unauthorized(c, msg)
-			c.Abort()
+			authorityUnavailable(c)
 			return
 		}
 
@@ -278,11 +288,9 @@ func AdminRBACMiddleware(authzService *authz.Service) gin.HandlerFunc {
 				"admin_id", adminID,
 				"method", c.Request.Method,
 				"path", c.Request.URL.Path,
-				"error", err,
+				"request_id", getRequestID(c),
 			)
-			msg := i18n.T(i18n.ResolveLocale(c), "error.unauthorized")
-			response.Unauthorized(c, msg)
-			c.Abort()
+			authorityUnavailable(c)
 			return
 		}
 		if !allowed {
@@ -312,9 +320,7 @@ func UserJWTAuthMiddleware(secretKey string, userRepo repository.UserRepository)
 			return
 		}
 		if userRepo == nil {
-			msg := i18n.T(i18n.ResolveLocale(c), "error.token_invalid")
-			response.Unauthorized(c, msg)
-			c.Abort()
+			authorityUnavailable(c)
 			return
 		}
 		authHeader := c.GetHeader(authHeaderKey)
@@ -355,7 +361,14 @@ func UserJWTAuthMiddleware(secretKey string, userRepo repository.UserRepository)
 		// Status and token revocation must reflect the current account row,
 		// even when an invalidation failed or a cache fill arrived late.
 		user, err := userRepo.GetAuthByID(claims.UserID)
-		if err != nil || user == nil {
+		if err != nil {
+			// A failed authoritative database read is not proof that a token
+			// is revoked. Fail closed without telling clients to log out.
+			logger.Errorw("user_auth_authority_read_failed", "user_id", claims.UserID, "request_id", getRequestID(c))
+			authorityUnavailable(c)
+			return
+		}
+		if user == nil {
 			msg := i18n.T(i18n.ResolveLocale(c), "error.token_invalid")
 			response.Unauthorized(c, msg)
 			c.Abort()
