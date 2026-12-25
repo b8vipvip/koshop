@@ -3,7 +3,8 @@ package service
 import(
     "errors"
     "net/http"
-    "net/http/httptest"
+    "io"
+    "strings"
     "testing"
     "time"
 
@@ -26,6 +27,9 @@ type callbackOrderFixture struct{
 }
 func (r *callbackOrderFixture)GetByID(id uint)(*models.Order,error){order:=r.row;return &order,nil}
 
+type callbackTransportFixture func(*http.Request)(*http.Response,error)
+func (f callbackTransportFixture)RoundTrip(r *http.Request)(*http.Response,error){return f(r)}
+
 func TestDownstreamCallbackRejectsRetiredCredentialAndRedirect(t *testing.T){
     db,err:=gorm.Open(sqlite.Open(":memory:"),&gorm.Config{});if err!=nil{t.Fatal(err)}
     pool,err:=db.DB();if err!=nil{t.Fatal(err)}
@@ -38,13 +42,25 @@ func TestDownstreamCallbackRejectsRetiredCredentialAndRedirect(t *testing.T){
     cred:=&models.ApiCredential{UserID:user.ID,ApiKey:"synthetic-key",ApiSecret:"synthetic-secret",Status:constants.ApiCredentialStatusApproved,IsActive:true,ApprovedAt:&approved}
     if err:=repo.Create(cred);err!=nil{t.Fatal(err)}
     forwarded,received:=0,0
-    sink:=httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){forwarded++;w.WriteHeader(200)}));defer sink.Close()
-    origin:=httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){received++;w.Header().Set("Location",sink.URL);w.WriteHeader(http.StatusTemporaryRedirect)}));defer origin.Close()
-    refRepo:=&callbackRefFixture{row:models.DownstreamOrderRef{ID:1,OrderID:2,ApiCredentialID:cred.ID,CallbackURL:origin.URL,CallbackStatus:constants.CallbackStatusPending,CreatedAt:time.Now()}}
+    origin:="https://origin.example.invalid/callback"
+    sink:="https://sink.example.invalid/callback"
+    refRepo:=&callbackRefFixture{row:models.DownstreamOrderRef{ID:1,OrderID:2,ApiCredentialID:cred.ID,CallbackURL:origin,CallbackStatus:constants.CallbackStatusPending,CreatedAt:time.Now()}}
     orderRepo:=&callbackOrderFixture{row:models.Order{ID:2,UserID:user.ID,Status:constants.OrderStatusPendingPayment}}
     svc:=NewDownstreamCallbackService(refRepo,orderRepo,repo,nil)
+    // No actual network. Synthetic public HTTPS URL and a fixture transport
+    // preserve the redirect check independently of DNS filtering.
+    svc.httpClient=&http.Client{Transport:callbackTransportFixture(func(r *http.Request)(*http.Response,error){
+        response:=&http.Response{StatusCode:http.StatusTemporaryRedirect,Header:http.Header{"Location":[]string{sink}},Body:io.NopCloser(strings.NewReader("redirect")),Request:r}
+        if r.URL.String()==origin{received++}else{forwarded++}
+        return response,nil
+    })}
     if err:=svc.SendCallback(1);err!=nil{t.Fatal(err)}
     if received!=1||forwarded!=0||refRepo.row.CallbackStatus==constants.CallbackStatusSent||refRepo.row.CallbackRetryCount!=1{t.Fatal("redirect counted as delivery or forwarded signed payload")}
+    refRepo.row.CallbackURL="http://origin.example.invalid/callback"
+    if err:=svc.SendCallback(1);err==nil||received!=1{t.Fatal("cleartext callback reached transport")}
+    refRepo.row.CallbackURL="https://127.0.0.1/callback"
+    if err:=svc.SendCallback(1);err==nil||received!=1{t.Fatal("private callback reached transport")}
+    refRepo.row.CallbackURL=origin
     current,err:=repo.GetByID(cred.ID);if err!=nil{t.Fatal(err)}
     next:=*current;next.IsActive=false
     if ok,err:=repo.UpdateIfCurrent(current,&next,false);err!=nil||!ok{t.Fatal("synthetic revoke failed")}
