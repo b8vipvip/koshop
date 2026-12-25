@@ -45,6 +45,10 @@ func lockPendingOrderCancellation(repo *repository.GormOrderRepository,snapshot 
 
 // cancelOrderWithChildren 取消父订单并级联子订单
 func (s *OrderService) cancelOrderWithChildren(order *models.Order, rollbackCoupon bool) error {
+    return s.cancelOrderWithChildrenScope(order,rollbackCoupon,nil)
+}
+
+func (s *OrderService) cancelOrderWithChildrenScope(order *models.Order, rollbackCoupon bool,scope *ChannelMutationScope) error {
 	if order == nil {
 		return ErrOrderNotFound
 	}
@@ -54,6 +58,10 @@ func (s *OrderService) cancelOrderWithChildren(order *models.Order, rollbackCoup
 		orderRepo := s.orderRepo.WithTx(tx)
         current,err:=lockPendingOrderCancellation(orderRepo,requested)
         if err!=nil{return err}
+        if scope!=nil{
+            if scope.user.ID!=current.UserID{return ErrChannelMutationAuthority}
+            if err:=guardChannelMutationTx(tx,scope,current.UserID);err!=nil{return err}
+        }
         order=current
 		productRepo := s.productRepo.WithTx(tx)
 		var productSKURepo repository.ProductSKURepository
@@ -158,6 +166,14 @@ func (s *OrderService) cancelOrderWithChildren(order *models.Order, rollbackCoup
 
 // CancelOrder 用户取消订单
 func (s *OrderService) CancelOrder(orderID uint, userID uint) (*models.Order, error) {
+    return s.cancelOrderForUser(orderID,userID,nil)
+}
+
+func (s *OrderService) CancelChannelOrder(orderID,userID uint,scope *ChannelMutationScope)(*models.Order,error){
+    if scope==nil||scope.user.ID!=userID{return nil,ErrChannelMutationAuthority}
+    return s.cancelOrderForUser(orderID,userID,scope)
+}
+func (s *OrderService) cancelOrderForUser(orderID uint,userID uint,scope *ChannelMutationScope)(*models.Order,error){
 	order, err := s.orderRepo.GetByIDAndUser(orderID, userID)
 	if err != nil {
 		return nil, ErrOrderFetchFailed
@@ -168,8 +184,8 @@ func (s *OrderService) CancelOrder(orderID uint, userID uint) (*models.Order, er
 	if order.Status != constants.OrderStatusPendingPayment {
 		return nil, ErrOrderCancelNotAllowed
 	}
-	if err := s.cancelOrderWithChildren(order, false); err != nil {
-        if errors.Is(err,ErrOrderCancelNotAllowed){return nil,err}
+	if err := s.cancelOrderWithChildrenScope(order, false,scope); err != nil {
+        if errors.Is(err,ErrOrderCancelNotAllowed)||errors.Is(err,ErrChannelMutationAuthority){return nil,err}
 		return nil, ErrOrderUpdateFailed
 	}
 	if s.affiliateSvc != nil {
