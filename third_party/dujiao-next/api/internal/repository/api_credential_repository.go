@@ -20,6 +20,7 @@ type ApiCredentialRepository interface {
 	Create(cred *models.ApiCredential) error
 	UpdateIfCurrent(before,next *models.ApiCredential,restore bool)(bool,error)
 	RecordUseIfCurrent(before *models.ApiCredential,at time.Time)(bool,error)
+	IsCurrentActive(before *models.ApiCredential)(bool,error)
 	Delete(id uint) error
 	List(filter ApiCredentialListFilter) ([]models.ApiCredential, int64, error)
 }
@@ -112,13 +113,27 @@ func (r *GormApiCredentialRepository) UpdateIfCurrent(before,next *models.ApiCre
 // RecordUseIfCurrent is a narrow, authoritative final authentication check:
 // exact key/secret, still approved and active, still-active owning user and
 // exact observed user credential version. No stale full-row or association Save.
-func (r *GormApiCredentialRepository) RecordUseIfCurrent(before *models.ApiCredential,at time.Time)(bool,error){
-    if before==nil||before.ID==0||before.User==nil||before.User.ID!=before.UserID||at.IsZero(){return false,errors.New("invalid API credential snapshot")}
-    q:=r.db.Session(&gorm.Session{Logger:logger.Default.LogMode(logger.Silent)}).Model(&models.ApiCredential{}).
+func (r *GormApiCredentialRepository) activeCredentialSnapshot(before *models.ApiCredential)*gorm.DB{
+    return r.db.Session(&gorm.Session{Logger:logger.Default.LogMode(logger.Silent)}).Model(&models.ApiCredential{}).
         Where("id = ? AND user_id = ? AND api_key = ? AND api_secret = ? AND status = ? AND is_active = ?",before.ID,before.UserID,before.ApiKey,before.ApiSecret,constants.ApiCredentialStatusApproved,true).
         Where("EXISTS (SELECT 1 FROM users WHERE users.id = api_credentials.user_id AND users.deleted_at IS NULL AND users.status = ? AND users.token_version = ?)",constants.UserStatusActive,before.User.TokenVersion)
-    result:=q.UpdateColumn("last_used_at",gorm.Expr("CASE WHEN last_used_at IS NULL OR last_used_at < ? THEN ? ELSE last_used_at END",at,at))
+}
+func validCredentialSnapshot(before *models.ApiCredential)bool{
+    return before!=nil&&before.ID!=0&&before.User!=nil&&before.User.ID==before.UserID
+}
+func (r *GormApiCredentialRepository) RecordUseIfCurrent(before *models.ApiCredential,at time.Time)(bool,error){
+    if !validCredentialSnapshot(before)||at.IsZero(){return false,errors.New("invalid API credential snapshot")}
+    result:=r.activeCredentialSnapshot(before).UpdateColumn("last_used_at",gorm.Expr("CASE WHEN last_used_at IS NULL OR last_used_at < ? THEN ? ELSE last_used_at END",at,at))
     return result.RowsAffected==1,result.Error
+}
+
+// IsCurrentActive checks the exact approved credential and active owning
+// account for outbound operations without recording inbound-use telemetry.
+func (r *GormApiCredentialRepository) IsCurrentActive(before *models.ApiCredential)(bool,error){
+    if !validCredentialSnapshot(before){return false,errors.New("invalid API credential snapshot")}
+    var count int64
+    err:=r.activeCredentialSnapshot(before).Count(&count).Error
+    return count==1,err
 }
 
 // Delete 软删除凭证
