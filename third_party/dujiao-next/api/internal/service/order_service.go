@@ -108,6 +108,7 @@ type CreateOrderInput struct {
 	SkipRiskControl     bool // 完全跳过风控（下游订单）
 	SkipIPRiskControl   bool // 跳过 IP 维度风控（渠道/Bot 订单）
 	Downstream *DownstreamOrderScope
+    Channel *ChannelMutationScope
 }
 
 // CreateGuestOrderInput 游客创建订单输入
@@ -198,6 +199,7 @@ func (s *OrderService) CreateOrder(input CreateOrderInput) (*models.Order, error
 		SkipRiskControl:     input.SkipRiskControl,
 		SkipIPRiskControl:   input.SkipIPRiskControl,
 		Downstream: input.Downstream,
+        Channel: input.Channel,
 	})
 }
 
@@ -243,6 +245,7 @@ type orderCreateParams struct {
 	SkipRiskControl     bool
 	SkipIPRiskControl   bool
 	Downstream *DownstreamOrderScope
+    Channel *ChannelMutationScope
 }
 
 // OrderPreview 订单金额预览
@@ -364,6 +367,7 @@ func (s *OrderService) previewOrder(input orderCreateParams) (*OrderPreview, err
 }
 
 func (s *OrderService) createOrder(input orderCreateParams) (*models.Order, error) {
+    if input.Channel!=nil&&(input.Downstream!=nil||input.IsGuest){return nil,ErrChannelMutationAuthority}
     if input.Downstream!=nil&&!validDownstreamOrderScope(input.Downstream,input.UserID){return nil,ErrDownstreamOrderAuthority}
 	if s.queueClient == nil || !s.queueClient.Enabled() {
 		return nil, ErrQueueUnavailable
@@ -468,6 +472,7 @@ func (s *OrderService) createOrder(input orderCreateParams) (*models.Order, erro
     transaction:=s.orderRepo.Transaction
     if input.Downstream!=nil{transaction=s.orderRepo.TransactionSerializable}
 	err = transaction(func(tx *gorm.DB) error {
+        if input.Channel!=nil{if err:=guardChannelMutationTx(tx,input.Channel,input.UserID);err!=nil{return err}}
         if input.Downstream!=nil{
             if err:=guardDownstreamOrderTx(tx,input.Downstream,input.UserID);err!=nil{return err}
         }
@@ -576,7 +581,7 @@ func (s *OrderService) createOrder(input orderCreateParams) (*models.Order, erro
 		return nil
 	})
 	if err != nil {
-        if errors.Is(err,ErrDownstreamOrderAlreadyExists)||errors.Is(err,ErrDownstreamOrderAuthority){return nil,err}
+        if errors.Is(err,ErrChannelMutationAuthority)||errors.Is(err,ErrDownstreamOrderAlreadyExists)||errors.Is(err,ErrDownstreamOrderAuthority){return nil,err}
 		if errors.Is(err, ErrCardSecretInsufficient) {
 			return nil, ErrCardSecretInsufficient
 		}
