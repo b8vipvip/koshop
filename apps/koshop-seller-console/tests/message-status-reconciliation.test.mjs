@@ -1,3 +1,4 @@
+import { recordSellerCleanupResult } from '../src/utils/message-request-outcome.mjs'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { readFileSync } from 'node:fs'
@@ -17,7 +18,7 @@ function fixture(action = 'text', draft = '旧回复', cleared = true, options={
   const draftsByConversation = { value: new Map([['chat-a', draft], ['chat-b', 'B 的草稿']]) }
   const picker = { value: 'products' }
   const choices = { value: [{ id: 'new-card' }] }
-  const error={value:''},pendingSendNotice={value:''}
+  const error={value:''},pendingSendNotice={value:''},pendingCleanup={value:{ids:new Set(),overflow:false}}
   let clock=0
   const pendingStatusSweep=createSellerPendingStatusSweep(()=>clock)
   const calls=[]
@@ -31,9 +32,10 @@ function fixture(action = 'text', draft = '旧回复', cleared = true, options={
     return options.reply?options.reply(requestId,init):new Promise(resolve => { respond = resolve })
   }
   const listPendingIdempotencyKeys = () => {if(options.storageFailure)throw Error('synthetic storage unavailable');return options.rows??[{ action, requestId: 'old-request' }]}
+  let clearResult=cleared
   const clearIdempotencyKeyByRequestId = (id, kind, requestId) => {
     removals.push([id, kind, requestId])
-    return cleared
+    return clearResult
   }
   const saveDraft = (id, value) => {
     draftsByConversation.value = setConversationDraft(draftsByConversation.value, id, value)
@@ -43,15 +45,15 @@ function fixture(action = 'text', draft = '旧回复', cleared = true, options={
   const owner={scope:'a'.repeat(64),requests:{listPendingIdempotencyKeys,clearIdempotencyKeyByRequestId}}
   const pendingIdentity={current:()=>owner,rejectResponse:()=>false}
   const names = ['pendingIdentity','isSellerPageCurrent','route', 'readOnly', 'draftsByConversation', 'picker', 'choices', 'fetch',
-    'listPendingIdempotencyKeys', 'clearIdempotencyKeyByRequestId', 'getConversationDraft', 'saveDraft', 'appendMessages', 'isCommittedSellerMessage','error','pendingStatusSweep','pendingSendNotice']
+    'listPendingIdempotencyKeys', 'clearIdempotencyKeyByRequestId', 'getConversationDraft', 'saveDraft', 'appendMessages', 'isCommittedSellerMessage','error','pendingStatusSweep','pendingSendNotice','pendingCleanup','recordSellerCleanupResult']
   const controls = new Function(...names, 'let readViewGeneration=0;'+implementation + '; return {reconcile:reconcilePendingSends,advanceView(){readViewGeneration++}}')(
     pendingIdentity,()=>sellerPage.current, route, readOnly, draftsByConversation, picker, choices, fetch, listPendingIdempotencyKeys,
-    clearIdempotencyKeyByRequestId, getConversationDraft, saveDraft, appendMessages, isCommittedSellerMessage,error,pendingStatusSweep,pendingSendNotice,
+    clearIdempotencyKeyByRequestId, getConversationDraft, saveDraft, appendMessages, isCommittedSellerMessage,error,pendingStatusSweep,pendingSendNotice,pendingCleanup,recordSellerCleanupResult,
   )
   const finish = (message = { id: 1, sender: 'seller', type: 'text', content: '旧回复' }) => {
     respond({ ok: true, json: async () => ({ ok: true, status: 'committed', message }) })
   }
-  return { ...controls, calls, pendingSendNotice, advanceClock:n=>{clock+=n}, sellerPage, route, readOnly, picker, choices, appended, removals, finish, saveDraft,error,finishArchived:()=>respond({ok:true,json:async()=>({ok:true,status:'archived',messageId:'7'})}),finishProcessing:()=>respond({ok:true,json:async()=>({ok:true,status:'processing'})}),
+  return { ...controls, calls,pendingCleanup, pendingSendNotice,setClearResult:value=>{clearResult=value}, advanceClock:n=>{clock+=n}, sellerPage, route, readOnly, picker, choices, appended, removals, finish, saveDraft,error,finishArchived:()=>respond({ok:true,json:async()=>({ok:true,status:'archived',messageId:'7'})}),finishProcessing:()=>respond({ok:true,json:async()=>({ok:true,status:'processing'})}),
     draft: id => getConversationDraft(draftsByConversation.value, id) }
 }
 
@@ -220,4 +222,16 @@ test('deadline advances only performed rows and the next sweep resumes unexamine
  await view.reconcile('chat-a')
  assert.deepEqual(view.calls,['request-00','request-01','request-02','request-03'])
  assert.deepEqual(view.removals,[])
+})
+
+
+test('status receipt cleanup warning clears only after the exact recovered ID and preserves archive notice',async()=>{
+ const view=fixture('text','old draft',false)
+ const first=view.reconcile('chat-a');view.finish();await first
+ assert.equal(view.pendingCleanup.value.ids.has('old-request'),true)
+ view.pendingSendNotice.value='旧发送回执已归档'
+ view.setClearResult(true)
+ const second=view.reconcile('chat-a');view.finish();await second
+ assert.equal(view.pendingCleanup.value.ids.size,0)
+ assert.equal(view.pendingSendNotice.value,'旧发送回执已归档')
 })

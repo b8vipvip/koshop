@@ -1,3 +1,4 @@
+import { recordSellerCleanupResult } from '../src/utils/message-request-outcome.mjs'
 import { createSellerVerifiedPendingIdentity } from '../src/utils/seller-verified-pending-identity.mjs'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -24,16 +25,16 @@ function fixture(fetchImpl, timedOut = false, keyFactory = null, identityFactory
   const beginOperation = () => operation
   const appended=[]
   const appendMessages = records => appended.push(...records)
-  const sellerPage={current:true},pendingSendNotice={value:''}
+  const sellerPage={current:true},pendingSendNotice={value:''},pendingCleanup={value:{ids:new Set(),overflow:false}}
   const owner={scope:'a'.repeat(64),requests:{getOrCreateIdempotencyKey:durableKey,clearIdempotencyKey:(id,action,payload,requestId)=>clearIdempotencyKey(id,action,payload,requestId,storage)}}
   const pendingIdentity=identityFactory?identityFactory(storage,()=>sellerPage.current):{current:()=>owner,rejectResponse:()=>false}
-  const controls = new Function('pendingIdentity','pendingSendNotice','isSellerPageCurrent','route', 'readOnly', 'error', 'beginOperation', 'appendMessages', 'fetch',
+  const controls = new Function('recordSellerCleanupResult','pendingCleanup','pendingIdentity','pendingSendNotice','isSellerPageCurrent','route', 'readOnly', 'error', 'beginOperation', 'appendMessages', 'fetch',
     'isUncertainMessageRequest', 'uncertainMessageRequestText', 'getOrCreateIdempotencyKey', 'reconcilePendingSends', 'clearIdempotencyKey', 'isCommittedSellerMessage',
     'let readViewGeneration=0;'+outputText + '; return {send,advanceView(){readViewGeneration++}}')(
-    pendingIdentity,pendingSendNotice,()=>sellerPage.current, route, readOnly,error, beginOperation, appendMessages, fetchImpl,
+    recordSellerCleanupResult,pendingCleanup,pendingIdentity,pendingSendNotice,()=>sellerPage.current, route, readOnly,error, beginOperation, appendMessages, fetchImpl,
     isUncertainMessageRequest, uncertainMessageRequestText, durableKey, () => {}, (id, action, payload, requestId) => clearIdempotencyKey(id, action, payload, requestId, storage), isCommittedSellerMessage,
   )
-  return { ...controls, sellerPage,pendingSendNotice,pendingIdentity,storage, route, readOnly,error, outcomes,appended }
+  return { ...controls, pendingCleanup, sellerPage,pendingSendNotice,pendingIdentity,storage, route, readOnly,error, outcomes,appended }
 }
 
 test('a client timeout retains the draft and clearly warns that send outcome is unknown', async () => {
@@ -248,4 +249,25 @@ test('scope mismatch from actual BFF response retains exact durable old ID and p
  assert.match(view.pendingSendNotice.value,/发送身份已变更/)
  await view.send('synthetic',ok=>view.outcomes.push(ok))
  assert.equal(calls,1);assert.deepEqual(view.storage.values,snapshot);assert.deepEqual(view.outcomes,[false,false])
+})
+
+test('actual confirmed send preserves visible result but warns when local deletion fails and blocks a second dispatch',async()=>{
+ let requests=0
+ const view=fixture(async(_url,init)=>{
+  requests++;assert.ok(JSON.parse(init.body).requestId)
+  return {ok:true,status:200,json:async()=>({ok:true,message:{id:99,type:'text',sender:'seller',content:'synthetic'}})}
+ },false,null,(storage,current)=>{
+  storage.removeItem=()=>{}
+  return createSellerVerifiedPendingIdentity(current,async()=>({ok:true,json:async()=>({ok:true,scope:'b'.repeat(64)})}),storage,'synthetic-tab')
+ })
+ await view.send('synthetic',ok=>view.outcomes.push(ok))
+ assert.deepEqual(view.outcomes,[true])
+ assert.equal(view.appended.length,1)
+ const [saved]=view.storage.values.values(),record=JSON.parse(saved)
+ assert.equal(record.terminalKnown,true)
+ assert.equal(view.pendingCleanup.value.ids.has(record.requestId),true)
+ await view.send('synthetic',ok=>view.outcomes.push(ok))
+ assert.deepEqual(view.outcomes,[true,false]);assert.equal(requests,1)
+ assert.match(view.error.value,/最终回执.*未重发/)
+ assert.equal(view.storage.length,1)
 })

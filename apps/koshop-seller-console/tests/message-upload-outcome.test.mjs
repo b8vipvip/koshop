@@ -1,3 +1,4 @@
+import { recordSellerCleanupResult } from '../src/utils/message-request-outcome.mjs'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
@@ -23,13 +24,13 @@ function fixture(fetchImpl, timedOut = false,compressImpl = async file => file, 
   const beginOperation = () => operation
   const appended=[]
   const appendMessages = records=>appended.push(...records)
-  const sellerPage={current:true},pendingSendNotice={value:''}
+  const sellerPage={current:true},pendingSendNotice={value:''},pendingCleanup={value:{ids:new Set(),overflow:false}}
   const pendingOwner={scope:'a'.repeat(64),requests:stable?bindSellerVerifiedPendingRequests('a'.repeat(64),()=>sellerPage.current,storage,'fixture-tab'):{getOrCreateIdempotencyKey:durableKey,clearIdempotencyKey:(id,action,payload,requestId)=>clearIdempotencyKey(id,action,payload,requestId,storage)}}
   const pendingIdentity={current:()=>pendingOwner,rejectResponse:()=>false}
-  const controls = new Function('assertSellerSourceFile','assertSellerPreparedFile','sha256SellerChatFile','pendingIdentity','pendingSendNotice','isSellerPageCurrent','route', 'readOnly', 'error', 'beginOperation', 'appendMessages', 'fetch',
+  const controls = new Function('assertSellerSourceFile','assertSellerPreparedFile','sha256SellerChatFile','recordSellerCleanupResult','pendingCleanup','pendingIdentity','pendingSendNotice','isSellerPageCurrent','route', 'readOnly', 'error', 'beginOperation', 'appendMessages', 'fetch',
     'isUncertainMessageRequest', 'uncertainMessageRequestText', 'getOrCreateIdempotencyKey', 'clearIdempotencyKey', 'isImage', 'isVideo',
     'compressImage', 'getVideoThumbnail', 'FormData', 'reconcilePendingSends', 'isCommittedSellerMessage', 'let readViewGeneration=0;'+outputText + '; return {upload,advanceView(){readViewGeneration++}}')(
-    assertSellerSourceFile,assertSellerPreparedFile,hashImpl,pendingIdentity,pendingSendNotice,()=>sellerPage.current, route, readOnly,error, beginOperation, appendMessages, fetchImpl,
+    assertSellerSourceFile,assertSellerPreparedFile,hashImpl,recordSellerCleanupResult,pendingCleanup,pendingIdentity,pendingSendNotice,()=>sellerPage.current, route, readOnly,error, beginOperation, appendMessages, fetchImpl,
     isUncertainMessageRequest, uncertainMessageRequestText, durableKey, (id, action, payload, requestId) => clearIdempotencyKey(id, action, payload, requestId, storage),
     file => file.name.endsWith('.png'), file=>file.name.endsWith('.mp4'),
     compressImpl, async () => null, class FormDataFixture { constructor() { this.values = new Map() } append(key, value) { this.values.set(key, value) } get(key) { return this.values.get(key) } }, () => {}, isCommittedSellerMessage,
