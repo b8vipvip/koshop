@@ -445,9 +445,10 @@ const isOrderRefundWindowExpired = (order: AdminOrder | null) => {
 const refundableAmountValue = (order: AdminOrder | null) => {
   if (!order) return 0
   if (!isPaidOrder(order)) return 0
-  const total = parseMoneyValue(order.total_amount)
-  const refunded = parseMoneyValue(order.refunded_amount)
-  const value = total - refunded
+  // The server computes the root/child shared principal, including
+  // refunds against siblings; per-order arithmetic is not authoritative.
+  if (order.refundable_amount === undefined || order.refundable_amount === null) return 0
+  const value = Number(order.refundable_amount)
   if (!Number.isFinite(value)) return 0
   return Number(Math.max(value, 0).toFixed(2))
 }

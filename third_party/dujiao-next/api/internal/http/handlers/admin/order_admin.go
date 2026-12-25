@@ -28,6 +28,7 @@ type AdminOrderDetail struct {
 	CouponCode      string             `json:"coupon_code,omitempty"`
 	PromotionName   string             `json:"promotion_name,omitempty"`
 	Payments        []AdminPaymentItem `json:"payments,omitempty"`
+    RefundableAmount models.Money `json:"refundable_amount"`
 }
 
 // AdminListOrders 管理端订单列表
@@ -245,8 +246,11 @@ func (h *Handler) AdminGetOrder(c *gin.Context) {
 		})
 	}
 
-	order.TruncateFulfillmentPayload()
-	response.Success(c, AdminOrderDetail{
+    refundable,err:=h.OrderRefundService.AdminRefundableAmount(order.ID)
+    if err!=nil{shared.RespondError(c,response.CodeInternal,"error.order_fetch_failed",err);return}
+    order.TruncateFulfillmentPayload()
+    response.Success(c, AdminOrderDetail{
+        RefundableAmount:refundable,
 		Order:           *order,
 		UserEmail:       email,
 		UserDisplayName: displayName,
