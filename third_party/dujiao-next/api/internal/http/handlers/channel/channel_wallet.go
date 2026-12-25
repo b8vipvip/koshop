@@ -204,7 +204,12 @@ func (h *Handler) CreateWalletRecharge(c *gin.Context) {
 		return
 	}
 
-	userID, err := h.provisionTelegramChannelUserID(service.TelegramChannelIdentityInput{ChannelUserID: channelUserID})
+    credentialValue,_:=c.Get(service.ChannelCredentialContextKey)
+    credential,_:=credentialValue.(*service.ChannelCredentialProof)
+    if err:=h.ChannelClientService.ValidateChannelCredential(credential);err!=nil{
+        respondChannelMutationAuthorityError(c,err);return
+    }
+    subject,identity,err:=h.provisionTelegramChannelUser(service.TelegramChannelIdentityInput{ChannelUserID:channelUserID})
 	if err != nil {
 		logger.Errorw("channel_wallet_recharge_resolve_user", "channel_user_id", channelUserID, "error", err)
 		respondChannelIdentityServiceError(c, err)
@@ -219,20 +224,29 @@ func (h *Handler) CreateWalletRecharge(c *gin.Context) {
 
 	currency, _ := h.SettingService.GetSiteCurrency(constants.SiteCurrencyDefault)
 
-	result, err := h.PaymentService.CreateWalletRechargePayment(service.CreateWalletRechargePaymentInput{
+    userID:=subject.ID
+    scope:=service.NewChannelMutationScope(credential,subject,identity)
+	result, err := h.PaymentService.CreateChannelWalletRechargePayment(service.CreateWalletRechargePaymentInput{
 		UserID:    userID,
 		ChannelID: req.ChannelID,
 		Amount:    models.NewMoneyFromDecimal(amount),
 		Currency:  currency,
 		ClientIP:  c.ClientIP(),
 		Context:   c.Request.Context(),
-	})
+	},scope)
 	if err != nil {
+        if errors.Is(err,service.ErrChannelMutationAuthority){respondChannelMutationAuthorityError(c,err);return}
 		logger.Errorw("channel_wallet_recharge_create", "user_id", userID, "error", err)
 		respondChannelError(c, 400, 400, "payment_create_failed", "error.payment_create_failed", err)
 		return
 	}
 
+    // The provider reservation was authorized at commit. Do not disclose
+    // the resulting payment link if binding/credential changes before receipt.
+    if err:=h.ChannelClientService.ValidateChannelCredential(credential);err!=nil{
+        respondChannelMutationAuthorityError(c,err);return
+    }
+    if !h.ensureChannelOwner(c,subject,identity){return}
 	paymentBlock := gin.H{
 		"id":               result.Payment.ID,
 		"amount":           result.Payment.Amount.StringFixed(2),
