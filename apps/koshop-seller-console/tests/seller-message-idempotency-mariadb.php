@@ -45,6 +45,40 @@ if ($db->query('SELECT DATABASE()')->fetchColumn() !== 'koshop_send_ci') throw n
 $db->exec('SET SESSION innodb_lock_wait_timeout = 8');
 ezcDbInstance::$db = $db;
 
+if ($mode === 'retention') {
+    require_once $root . '/modules/lhkoshopchat/public-idempotency.php';
+    // Aged committed synthetic identities must survive unrelated sends.
+    $calls = ['seller'=>0,'buyer'=>0];
+    $chatIds=['seller'=>9101,'buyer'=>9102];
+    $ids=['seller'=>'synthetic-retention-seller-0001','buyer'=>'synthetic-retention-buyer-0001'];
+    $send = function ($who,$chatId,$requestId) use ($db,&$calls) {
+        $payload = ['content'=>'synthetic retention fixture'];
+        $writer=function()use($db,$who,$chatId,&$calls){
+            $calls[$who]++;
+            $db->prepare('INSERT INTO lh_msg(chat_id,msg,user_id) VALUES(?,?,?)')->execute([$chatId,'synthetic retention fixture',$who==='seller'?7:0]);
+            return ['ok'=>true,'message'=>['id'=>(int)$db->lastInsertId()]];
+        };
+        if($who==='seller') return koshopExecuteIdempotentSellerReply($chatId,'text',$requestId,koshopSellerReplyPayloadHash('text',$payload),$writer);
+        return koshopPublicIdempotencyExecute($db,$chatId,'text',$requestId,koshopPublicIdempotencyPayloadHash('text',$payload),$writer);
+    };
+    $first=[];
+    foreach($chatIds as $who=>$chatId) $first[$who]=$send($who,$chatId,$ids[$who]);
+    $age=$db->prepare('UPDATE lh_koshop_message_idempotency SET created_at=?,updated_at=? WHERE chat_id IN (?,?)');
+    $age->execute([time()-2678400,time()-2678400,$chatIds['seller'],$chatIds['buyer']]);
+    $send('seller',9103,'synthetic-unrelated-seller-0001');
+    $send('buyer',9104,'synthetic-unrelated-buyer-0001');
+    $lookup=['seller'=>koshopGetSellerReplyStatus($chatIds['seller'],'text',$ids['seller']),
+        'buyer'=>koshopPublicIdempotencyStatus($db,$chatIds['buyer'],'text',$ids['buyer'])];
+    foreach($chatIds as $who=>$chatId){
+        $again=$send($who,$chatId,$ids[$who]);
+        if($lookup[$who]['status']!=='committed'||$lookup[$who]['message']['id']!==$first[$who]['message']['id']
+            ||empty($again['idempotentReplay'])||$again['message']!==$first[$who]['message'])
+            throw new RuntimeException('Aged exact committed identity was not retained: '.$who);
+        $count=$db->prepare('SELECT COUNT(*) FROM lh_msg WHERE chat_id=?');$count->execute([$chatId]);
+        if((int)$count->fetchColumn()!==1||$calls[$who]!==2)throw new RuntimeException('Aged replay created another message');
+    }
+    echo json_encode(['retained'=>true,'seller'=>1,'buyer'=>1]);exit;
+}
 if ($mode === 'status-seed') {
     $response = ['ok' => true, 'message' => ['id' => 77, 'content' => 'Committed synthetic reply']];
     $db->prepare('INSERT INTO lh_msg(id,chat_id,msg,user_id) VALUES(77,?,?,7)')->execute([(int)$case,'Committed synthetic reply']);
