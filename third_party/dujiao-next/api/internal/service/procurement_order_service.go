@@ -202,6 +202,14 @@ func (s *ProcurementOrderService) SubmitToUpstream(procurementOrderID uint) erro
 		return nil // 永久性错误，不重试
 	}
 
+    if err:=validateConnectionCallbackURL(conn.CallbackURL);err!=nil{
+        // Historical invalid configuration must not start new upstream
+        // orders. Retain the procurement state for operator correction,
+        // including uncertain prior requests; do not cancel/refund it.
+        logger.Warnw("procurement_callback_configuration_invalid","procurement_order_id",procOrder.ID,"connection_id",conn.ID)
+        return fmt.Errorf("%w: callback URL must use public HTTPS or be cleared for polling",err)
+    }
+
 	adapter, err := s.connSvc.GetAdapter(conn)
 	if err != nil {
 		s.rejectProcurement(procOrder, fmt.Sprintf("get adapter failed: %v", err))
