@@ -252,6 +252,7 @@ func (s *PaymentService) applyWalletRechargePaymentUpdate(payment *models.Paymen
         case constants.PaymentStatusSuccess:
             if s.walletSvc==nil{return ErrWalletAccountNotFound}
             if _,err:=s.walletSvc.ApplyRechargePayment(tx,recharge);err!=nil{return err}
+            if err:=s.memberLevelSvc.OnRechargeCompletedInTx(tx,recharge.UserID,recharge.Amount.Decimal);err!=nil{return err}
             recharge.Status=constants.WalletRechargeStatusSuccess
             recharge.PaidAt=locked.PaidAt
             newSuccess=true
@@ -264,11 +265,6 @@ func (s *PaymentService) applyWalletRechargePaymentUpdate(payment *models.Paymen
         return nil
     })
     if err!=nil{return nil,false,err}
-    if newSuccess&&s.memberLevelSvc!=nil{
-        if recharge,_:=s.walletRepo.GetRechargeOrderByPaymentID(payment.ID);recharge!=nil&&recharge.Status==constants.WalletRechargeStatusSuccess&&recharge.UserID>0{
-            if err:=s.memberLevelSvc.OnRechargeCompleted(recharge.UserID,recharge.Amount.Decimal);err!=nil{paymentLogger().Warnw("member_level_recharge_completed_failed","payment_id",payment.ID,"user_id",recharge.UserID,"error",err)}
-        }
-    }
     return output,newSuccess,nil
 }
 
@@ -478,13 +474,19 @@ func (s *PaymentService) markOrderPaid(tx *gorm.DB, order *models.Order, now tim
 			}
 			order.Status = parentStatus
 		}
-        return s.stagePaidCallbackInTx(tx,order.ID,now)
+        return s.stagePaidEffectsInTx(tx,order,now)
 	}
 
 	if err := consumeManualStockByItems(productRepo, productSKURepo, order.Items); err != nil {
 		return err
 	}
-    return s.stagePaidCallbackInTx(tx,order.ID,now)
+    return s.stagePaidEffectsInTx(tx,order,now)
+}
+
+func(s *PaymentService)stagePaidEffectsInTx(tx *gorm.DB,order *models.Order,at time.Time)error{
+    if order==nil{return ErrOrderNotFound}
+    if err:=s.memberLevelSvc.OnOrderPaidInTx(tx,order.UserID,order.TotalAmount.Decimal);err!=nil{return err}
+    return s.stagePaidCallbackInTx(tx,order.ID,at)
 }
 
 func(s *PaymentService)stagePaidCallbackInTx(tx *gorm.DB,orderID uint,at time.Time)error{
@@ -518,18 +520,6 @@ func (s *PaymentService) enqueueOrderPaidAsync(order *models.Order, payment *mod
 	}
 	s.enqueueOrderPaidNotificationAsync(order, payment, log)
 	s.enqueueOrderPaidBotNotifyAsync(order, log)
-
-	// 订单支付成功后触发会员等级升级检查
-	if s.memberLevelSvc != nil && order.UserID > 0 {
-		if err := s.memberLevelSvc.OnOrderPaid(order.UserID, order.TotalAmount.Decimal); err != nil {
-			log.Warnw("member_level_order_paid_failed",
-				"order_id", order.ID,
-				"user_id", order.UserID,
-				"amount", order.TotalAmount.Decimal.String(),
-				"error", err,
-			)
-		}
-	}
 
 	if s.queueClient == nil {
 		return

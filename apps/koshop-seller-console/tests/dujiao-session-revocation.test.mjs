@@ -52,10 +52,9 @@ test('Dujiao reads cannot return stale session data; dispatched writes retain th
     arrived?.()
   })
   const upstreamPort=await listen(upstream)
-  const reserve=http.createServer(),bffPort=await listen(reserve)
-  reserve.close();await once(reserve,'close')
+  let bffPort
   const child=spawn(process.execPath,[fileURLToPath(new URL('../server/server.mjs',import.meta.url))],{
-    env:{HOST:'127.0.0.1',PORT:String(bffPort),DUJIAO_API_BASE:'http://127.0.0.1:'+upstreamPort,
+    env:{HOST:'127.0.0.1',PORT:'0',DUJIAO_API_BASE:'http://127.0.0.1:'+upstreamPort,
       LHC_API_BASE:'http://127.0.0.1:'+upstreamPort,KOSHOP_SELLER_OPERATOR_MAP:'{"fixture-0":1,"fixture-1":2}',
       SELLER_SESSION_FILE:sessionFile,QUICK_REPLIES_FILE:path.join(dir,'replies.json'),NO_PROXY:'127.0.0.1'},
     stdio:['ignore','pipe','pipe']
@@ -63,7 +62,7 @@ test('Dujiao reads cannot return stale session data; dispatched writes retain th
   const closed=once(child,'close')
   let stderr='',startup
   child.stderr.setEncoding('utf8').on('data',s=>stderr+=s)
-  const url='http://127.0.0.1:'+bffPort+'/api/koshop-seller'
+  let url
   function request(index,route,method='GET',body){
     return fetch(url+route,{method,headers:{cookie:'koshop_seller_session='+ids[index],...(body?{'content-type':'application/json'}:{})},body,signal:AbortSignal.timeout(5000)})
   }
@@ -80,7 +79,7 @@ test('Dujiao reads cannot return stale session data; dispatched writes retain th
   }
   try{
     await Promise.race([
-      new Promise(resolve=>{let stdout='';child.stdout.setEncoding('utf8').on('data',s=>{stdout+=s;if(stdout.includes('Koshop seller BFF listening'))resolve()})}),
+      new Promise(resolve=>{let stdout='';child.stdout.setEncoding('utf8').on('data',s=>{stdout+=s;const bound=stdout.match(/Koshop seller BFF listening on http:\/\/127\.0\.0\.1:(\d+)\r?\n/);if(bound&&Number(bound[1])>0&&Number(bound[1])<=65535){bffPort=Number(bound[1]);url='http://127.0.0.1:'+bffPort+'/api/koshop-seller';resolve()}})}),
       once(child,'exit').then(()=>{throw Error('Fixture BFF exited: '+stderr)}),
       new Promise((_,reject)=>{startup=setTimeout(()=>reject(Error('Fixture startup timed out')),5000)})
     ])

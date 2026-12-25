@@ -256,6 +256,7 @@ func (s *OrderService) UpdateOrderStatus(orderID uint, targetStatus string) (*mo
 	if order.Status == target {
 		return order, nil
 	}
+    var callbackOrders []uint
 	isParent := order.ParentID == nil && len(order.Children) > 0
 	if isParent {
 		switch target {
@@ -302,12 +303,16 @@ func (s *OrderService) UpdateOrderStatus(orderID uint, targetStatus string) (*mo
 						return err
 					}
 				}
-				return nil
+                staged,err:=s.stageAdminStatusTransition(tx,order,now)
+                if err!=nil{return err}
+                callbackOrders=staged
+                return nil
 			})
 			if err != nil {
                 if errors.Is(err,ErrOrderStatusInvalid){return nil,ErrOrderStatusInvalid}
 				return nil, ErrOrderUpdateFailed
 			}
+            s.enqueueAdminStatusCallbacks(callbackOrders)
 			order.Status = constants.OrderStatusPaid
 			order.PaidAt = &now
 			order.UpdatedAt = now
@@ -350,15 +355,20 @@ func (s *OrderService) UpdateOrderStatus(orderID uint, targetStatus string) (*mo
 				return nil, ErrOrderStatusInvalid
 			}
 			now := time.Now()
-			err = s.orderRepo.Transaction(func(tx *gorm.DB) error {
-				return s.completeParentOrderInTx(tx, order, now)
-			})
+            err = s.orderRepo.Transaction(func(tx *gorm.DB) error {
+                if err:=s.completeParentOrderInTx(tx, order, now);err!=nil{return err}
+                staged,err:=s.stageAdminStatusTransition(tx,order,now)
+                if err!=nil{return err}
+                callbackOrders=staged
+                return nil
+            })
 			if err != nil {
 				if errors.Is(err, ErrOrderStatusInvalid) {
 					return nil, ErrOrderStatusInvalid
 				}
 				return nil, ErrOrderUpdateFailed
 			}
+            s.enqueueAdminStatusCallbacks(callbackOrders)
 			order.Status = constants.OrderStatusCompleted
 			order.UpdatedAt = now
 			for i := range order.Children {
@@ -401,7 +411,10 @@ func (s *OrderService) UpdateOrderStatus(orderID uint, targetStatus string) (*mo
 						return ErrOrderUpdateFailed
 					}
 				}
-				return nil
+                staged,err:=s.stageAdminStatusTransition(tx,order,now)
+                if err!=nil{return err}
+                callbackOrders=staged
+                return nil
 			})
 			if err != nil {
 				if errors.Is(err, ErrOrderStatusInvalid) {
@@ -409,6 +422,7 @@ func (s *OrderService) UpdateOrderStatus(orderID uint, targetStatus string) (*mo
 				}
 				return nil, ErrOrderUpdateFailed
 			}
+            s.enqueueAdminStatusCallbacks(callbackOrders)
 			order.Status = target
 			order.UpdatedAt = now
 			for i := range order.Children {
@@ -454,7 +468,11 @@ func (s *OrderService) UpdateOrderStatus(orderID uint, targetStatus string) (*mo
             current,err:=lockAdminOrderTransition(s.orderRepo.WithTx(tx),order,constants.OrderStatusPaid)
             if err!=nil{return err}
             order=current
-			return s.updateOrderToPaidInTx(tx, order.ID, order.Items, now)
+            if err:=s.updateOrderToPaidInTx(tx, order.ID, order.Items, now);err!=nil{return err}
+            staged,err:=s.stageAdminStatusTransition(tx,order,now)
+            if err!=nil{return err}
+            callbackOrders=staged
+            return nil
 		})
 	} else {
         err=s.orderRepo.Transaction(func(tx *gorm.DB)error{
@@ -463,7 +481,11 @@ func (s *OrderService) UpdateOrderStatus(orderID uint, targetStatus string) (*mo
             if err!=nil{return err}
             if !isTransitionAllowed(current.Status,target){return ErrOrderStatusInvalid}
             order=current
-            return repo.UpdateStatus(order.ID,target,updates)
+            if err:=repo.UpdateStatus(order.ID,target,updates);err!=nil{return err}
+            staged,err:=s.stageAdminStatusTransition(tx,order,now)
+            if err!=nil{return err}
+            callbackOrders=staged
+            return nil
         })
 	}
 	if err != nil {
@@ -471,7 +493,7 @@ func (s *OrderService) UpdateOrderStatus(orderID uint, targetStatus string) (*mo
         if errors.Is(err,ErrOrderStatusInvalid){return nil,ErrOrderStatusInvalid}
 		return nil, ErrOrderUpdateFailed
 	}
-    if target==constants.OrderStatusCanceled{s.enqueueCancellationCallback(order)}
+    if target==constants.OrderStatusCanceled{s.enqueueCancellationCallback(order)}else{s.enqueueAdminStatusCallbacks(callbackOrders)}
 	if target == constants.OrderStatusPaid && s.affiliateSvc != nil {
 		if err := s.affiliateSvc.HandleOrderPaid(order.ID); err != nil {
 			logger.Warnw("affiliate_handle_order_paid_failed",
@@ -511,8 +533,8 @@ func (s *OrderService) UpdateOrderStatus(orderID uint, targetStatus string) (*mo
 		}
 	}
 	if order.ParentID != nil {
-		parentStatus, syncErr := syncParentStatus(s.orderRepo, *order.ParentID, now)
-		if syncErr != nil {
+        parent, syncErr := s.orderRepo.GetByID(*order.ParentID)
+        if syncErr != nil || parent == nil {
 			logger.Warnw("order_sync_parent_status_failed",
 				"order_id", order.ID,
 				"parent_order_id", *order.ParentID,
@@ -520,7 +542,7 @@ func (s *OrderService) UpdateOrderStatus(orderID uint, targetStatus string) (*mo
 				"error", syncErr,
 			)
 		} else if s.queueClient != nil {
-			status := parentStatus
+            status := parent.Status
 			if status == "" {
 				status = target
 			}

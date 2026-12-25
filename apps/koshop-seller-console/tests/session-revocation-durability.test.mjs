@@ -9,18 +9,11 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-async function freePort(){
-  const reserve=http.createServer()
-  reserve.listen(0,'127.0.0.1')
-  await once(reserve,'listening')
-  const port=reserve.address().port
-  reserve.close();await once(reserve,'close')
-  return port
-}
+
 async function startBff(sessionFile){
-  const port=await freePort()
+  let port
   const child=spawn(process.execPath,[fileURLToPath(new URL('../server/server.mjs',import.meta.url))],{
-    env:{HOST:'127.0.0.1',PORT:String(port),SELLER_SESSION_FILE:sessionFile,
+    env:{HOST:'127.0.0.1',PORT:'0',SELLER_SESSION_FILE:sessionFile,
       QUICK_REPLIES_FILE:path.join(path.dirname(sessionFile),'replies.json'),NO_PROXY:'127.0.0.1'},
     stdio:['ignore','pipe','pipe']
   })
@@ -29,7 +22,7 @@ async function startBff(sessionFile){
   child.stderr.setEncoding('utf8').on('data',chunk=>stderr+=chunk)
   try{
     await Promise.race([
-      new Promise(resolve=>{let stdout='';child.stdout.setEncoding('utf8').on('data',s=>{stdout+=s;if(stdout.includes('Koshop seller BFF listening'))resolve()})}),
+      new Promise(resolve=>{let stdout='';child.stdout.setEncoding('utf8').on('data',s=>{stdout+=s;const bound=stdout.match(/Koshop seller BFF listening on http:\/\/127\.0\.0\.1:(\d+)\r?\n/);if(bound&&Number(bound[1])>0&&Number(bound[1])<=65535){port=Number(bound[1]);resolve()}})}),
       once(child,'exit').then(()=>{throw Error('Fixture BFF exited: '+stderr)}),
       new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Fixture BFF startup timed out')),5000)})
     ])

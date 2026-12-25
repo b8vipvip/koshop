@@ -24,17 +24,18 @@ test('actual seller HTTP BFF rejects stale quick reply edits, deletes and librar
  }]))))
  let upstreamCalls=0
  const upstream=http.createServer((_req,res)=>{upstreamCalls++;res.writeHead(500);res.end()})
- const upstreamPort=await listen(upstream),reserve=http.createServer(),port=await listen(reserve)
- reserve.close();await once(reserve,'close')
+ const upstreamPort=await listen(upstream)
+  let port
+ 
  const child=spawn(process.execPath,[fileURLToPath(new URL('../server/server.mjs',import.meta.url))],{
-  env:{HOST:'127.0.0.1',PORT:String(port),DUJIAO_API_BASE:'http://127.0.0.1:'+upstreamPort,SELLER_SESSION_FILE:sessionFile,
+  env:{HOST:'127.0.0.1',PORT:'0',DUJIAO_API_BASE:'http://127.0.0.1:'+upstreamPort,SELLER_SESSION_FILE:sessionFile,
    QUICK_REPLIES_FILE:path.join(dir,'quick-replies.json'),NO_PROXY:'127.0.0.1'},
   stdio:['ignore','pipe','pipe']
  })
  const closed=once(child,'close')
  let stderr='',timer
  child.stderr.setEncoding('utf8').on('data',s=>stderr+=s)
- const origin='http://127.0.0.1:'+port,root='/api/koshop-seller',quick='/quick-replies'
+ let origin;const root='/api/koshop-seller',quick='/quick-replies'
  async function request(cookie,route,{binding,method='GET',body,revision}={}){
   const response=await fetch(origin+root+route,{
    method,headers:{cookie:'koshop_seller_session='+cookie,
@@ -48,7 +49,7 @@ test('actual seller HTTP BFF rejects stale quick reply edits, deletes and librar
  }
  try{
   await Promise.race([
-   new Promise(resolve=>{let stdout='';child.stdout.setEncoding('utf8').on('data',s=>{stdout+=s;if(stdout.includes('Koshop seller BFF listening'))resolve()})}),
+   new Promise(resolve=>{let stdout='';child.stdout.setEncoding('utf8').on('data',s=>{stdout+=s;const bound=stdout.match(/Koshop seller BFF listening on http:\/\/127\.0\.0\.1:(\d+)\r?\n/);if(bound&&Number(bound[1])>0&&Number(bound[1])<=65535){port=Number(bound[1]);origin='http://127.0.0.1:'+port;resolve()}})}),
    once(child,'exit').then(()=>{throw Error('Fixture BFF exited: '+stderr)}),
    new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Fixture startup timeout')),5000)})
   ])

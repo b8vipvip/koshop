@@ -85,13 +85,10 @@ test('context distinguishes stalled body from invalid JSON', { timeout: 12000 },
     }
   })
   const port = await listen(upstream)
-  const reserve = http.createServer()
-  const bffPort = await listen(reserve)
-  reserve.close()
-  await once(reserve, 'close')
+  let bffPort
   const child = spawn(process.execPath, [fileURLToPath(new URL('../server/server.mjs', import.meta.url))], {
     env: {
-      HOST:'127.0.0.1', PORT:String(bffPort),
+      HOST:'127.0.0.1', PORT:'0',
       DUJIAO_API_BASE:'http://127.0.0.1:'+port,
       LHC_API_BASE:'http://127.0.0.1:'+port, LHC_REQUEST_TIMEOUT_MS:'1000',
       SELLER_SESSION_FILE:sessionFile, SELLER_UPSTREAM_RESPONSE_MAX_BYTES:'1024',
@@ -111,7 +108,7 @@ test('context distinguishes stalled body from invalid JSON', { timeout: 12000 },
         let stdout = ''
         child.stdout.setEncoding('utf8').on('data', chunk => {
           stdout += chunk
-          if (stdout.includes('Koshop seller BFF listening')) resolve()
+          const bound=stdout.match(/Koshop seller BFF listening on http:\/\/127\.0\.0\.1:(\d+)\r?\n/);if(bound&&Number(bound[1])>0&&Number(bound[1])<=65535){bffPort=Number(bound[1]);resolve()}
         })
       }),
       once(child, 'exit').then(() => { throw new Error('Fixture BFF exited: '+stderr) }),
