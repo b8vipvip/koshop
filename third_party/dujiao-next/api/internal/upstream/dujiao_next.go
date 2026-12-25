@@ -206,12 +206,7 @@ func publicImageAddress(ip netip.Addr)bool{
     return true
 }
 func dialPublicImage(ctx context.Context,network,address string)(net.Conn,error){
-    host,port,err:=net.SplitHostPort(address);if err!=nil{return nil,err}
-    ips,err:=net.DefaultResolver.LookupNetIP(ctx,"ip",host);if err!=nil||len(ips)==0{return nil,fmt.Errorf("external image address resolution failed")}
-    for _,ip:=range ips{if !publicImageAddress(ip){return nil,fmt.Errorf("external image address not public")}}
-    dialer:=net.Dialer{Timeout:10*time.Second}
-    for _,ip:=range ips{conn,err:=dialer.DialContext(ctx,network,net.JoinHostPort(ip.String(),port));if err==nil{return conn,nil}}
-    return nil,fmt.Errorf("external image connection failed")
+    return dialPublicDestination(ctx,network,address)
 }
 
 func (a *DujiaoNextAdapter) DownloadImage(ctx context.Context,imageURL string)(string,error){
