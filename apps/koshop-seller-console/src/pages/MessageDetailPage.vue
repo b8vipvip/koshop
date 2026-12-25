@@ -58,8 +58,8 @@ import { createConversationLoader, validateSellerMessagePage, isSellerConversati
 import { mergeMessages, latestMessageId } from '../utils/message-history.mjs'
 import { resolveChatAction } from '../utils/chatActionPolicy.mjs'
 import { getConversationDraft, loadConversationDrafts, persistConversationDrafts, setConversationDraft } from '../utils/conversation-drafts.mjs'
-import { currentUser } from '../auth'
-import { clearIdempotencyKey, clearIdempotencyKeyByRequestId, getOrCreateIdempotencyKey, isUncertainMessageRequest, listPendingIdempotencyKeys, uncertainMessageRequestText } from '../utils/message-request-outcome.mjs'
+import { currentUser, captureSellerLoginAttempt } from '../auth'
+import { bindSellerPendingRequests, isUncertainMessageRequest, uncertainMessageRequestText } from '../utils/message-request-outcome.mjs'
 import { compressImage, getVideoThumbnail, isImage, isVideo } from '../utils/chatMedia'
 import { isCommittedSellerMessage } from '../utils/seller-send-ack.mjs'
 import TopBar from '../components/TopBar.vue'
@@ -85,7 +85,12 @@ const nextChoicePage = ref<number|null>(null)
 // attempt until its original request has settled.
 const cardSendOwners = ref(new Map<string, symbol>())
 const sendingCard = computed(() => cardSendOwners.value.has(String(route.value.chatId || '')))
-const draftScope = String(currentUser.value?.username || 'unknown')
+const pageSeller = currentUser.value?.username
+const currentSellerSession = captureSellerLoginAttempt()
+const isSellerPageCurrent = () => currentSellerSession() && currentUser.value?.username === pageSeller
+const { getOrCreateIdempotencyKey, clearIdempotencyKey, listPendingIdempotencyKeys, clearIdempotencyKeyByRequestId } =
+  bindSellerPendingRequests(pageSeller, isSellerPageCurrent)
+const draftScope = String(pageSeller || 'unknown')
 const draftsByConversation = ref(loadConversationDrafts(undefined, draftScope))
 const currentDraft = computed(() => getConversationDraft(draftsByConversation.value, route.value.chatId))
 const keyword = ref('')
@@ -249,11 +254,11 @@ function appendMessages(incoming: any[], forceScroll = false, advanceCursor = fa
 async function sendCard(item: any) {
   const id = route.value.chatId
   const chatKey = String(id || '')
-  if (!id || cardSendOwners.value.has(chatKey) || readOnly.value || !['products','orders'].includes(picker.value)) return
+  if (!isSellerPageCurrent() || !id || cardSendOwners.value.has(chatKey) || readOnly.value || !['products','orders'].includes(picker.value)) return
   const cardOwner = Symbol('card-send')
   const viewOwner=readViewGeneration
   const pickerOwner=choicesSequence
-  const isCurrent=()=>route.value.chatId===id && readViewGeneration===viewOwner && !readOnly.value
+  const isCurrent=()=>isSellerPageCurrent() && route.value.chatId===id && readViewGeneration===viewOwner && !readOnly.value
   const operation = beginOperation(15000)
   cardSendOwners.value.set(chatKey,cardOwner)
   let responseStatus: number | undefined
@@ -543,12 +548,12 @@ function closeDeniedRead() {
 
 async function send(content: string, complete: (success: boolean) => void = () => {}) {
   const id = route.value.chatId
-  if (!id || readOnly.value) {
+  if (!isSellerPageCurrent() || !id || readOnly.value) {
     complete(false)
     return
   }
   const viewOwner=readViewGeneration
-  const isCurrent=()=>route.value.chatId===id && readViewGeneration===viewOwner && !readOnly.value
+  const isCurrent=()=>isSellerPageCurrent() && route.value.chatId===id && readViewGeneration===viewOwner && !readOnly.value
   error.value = ''
   const operation = beginOperation(15000)
   let responseStatus: number | undefined
@@ -609,12 +614,12 @@ async function upload(file: File, done: () => void) {
     done()
   }
   const id = route.value.chatId
-  if (!id || readOnly.value) {
+  if (!isSellerPageCurrent() || !id || readOnly.value) {
     finish()
     return
   }
   const viewOwner=readViewGeneration
-  const isCurrent=()=>route.value.chatId===id && readViewGeneration===viewOwner && !readOnly.value
+  const isCurrent=()=>isSellerPageCurrent() && route.value.chatId===id && readViewGeneration===viewOwner && !readOnly.value
   const operation = beginOperation(60000)
   let responseStatus: number | undefined
   let responseParsed = true
@@ -745,7 +750,7 @@ function visibility() {
 async function reconcilePendingSends(chatId: string | number, attempts = 1) {
   const id = String(chatId)
   const viewOwner=readViewGeneration
-  const isCurrent=()=>readViewGeneration===viewOwner && !readOnly.value && String(route.value.chatId || '')===id
+  const isCurrent=()=>isSellerPageCurrent() && readViewGeneration===viewOwner && !readOnly.value && String(route.value.chatId || '')===id
   const pending = listPendingIdempotencyKeys(id).slice(0, 20)
   for (const record of pending) {
     for (let attempt = 0; attempt < attempts; attempt++) {

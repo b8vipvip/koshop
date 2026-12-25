@@ -63,8 +63,15 @@ function getTabScope() {
   }
 }
 
-function requestStorageKey(chatId, action, fingerprint, scope) {
-  return `koshop:pending-send:${String(chatId)}:${String(scope)}:${String(action)}:${fingerprint}`
+function requestStoragePrefix(chatId, scope, account) {
+  if (account !== undefined) {
+    return `koshop:pending-send:v2:${encodeURIComponent(account)}:${encodeURIComponent(String(chatId))}:${encodeURIComponent(scope)}:`
+  }
+  return `koshop:pending-send:${String(chatId)}:${String(scope)}:`
+}
+
+function requestStorageKey(chatId, action, fingerprint, scope, account) {
+  return `${requestStoragePrefix(chatId, scope, account)}${String(action)}:${fingerprint}`
 }
 
 function legacyRequestStorageKey(chatId, action, fingerprint) {
@@ -103,7 +110,7 @@ function forgetRequest(key, storage) {
   try { storage?.removeItem(key) } catch {}
 }
 
-export function getOrCreateIdempotencyKey(chatId, action, payload, storage = getPersistentStorage(), now = Date.now(), makeId = createRequestId, scope = getTabScope()) {
+export function getOrCreateIdempotencyKey(chatId, action, payload, storage = getPersistentStorage(), now = Date.now(), makeId = createRequestId, scope = getTabScope(), account) {
   if (!storage || typeof storage.getItem !== 'function' || typeof storage.setItem !== 'function') {
     const error = new Error('浏览器无法持久保存发送请求编号。请启用本地存储后重试；为避免重复发送，当前未提交消息。')
     error.code = 'IDEMPOTENCY_STORAGE_UNAVAILABLE'
@@ -111,11 +118,21 @@ export function getOrCreateIdempotencyKey(chatId, action, payload, storage = get
   }
 
   const fingerprint = payloadFingerprint(payload)
-  const key = requestStorageKey(chatId, action, fingerprint, scope)
+  const key = requestStorageKey(chatId, action, fingerprint, scope, account)
   const legacyKey = legacyRequestStorageKey(chatId, action, fingerprint)
   let record
   try {
-    const stored = storage.getItem(key) ?? storage.getItem(legacyKey)
+    const owned = storage.getItem(key)
+    // Older records have no seller identity. Do not claim, query or delete
+    // them on behalf of whichever account happens to log in after upgrade.
+    if (account !== undefined && owned === null &&
+        (storage.getItem(requestStorageKey(chatId, action, fingerprint, scope)) !== null ||
+         storage.getItem(legacyKey) !== null)) {
+      const error = new Error('旧发送请求未记录所属卖家，请先由原发送者核实历史消息；本次未发送，不能自动重发。')
+      error.code = 'IDEMPOTENCY_STATUS_REQUIRED'
+      throw error
+    }
+    const stored = owned ?? (account === undefined ? storage.getItem(legacyKey) : null)
     if (stored !== null) {
       record = JSON.parse(stored)
       if (!record || typeof record !== 'object' || typeof record.requestId !== 'string'
@@ -124,6 +141,7 @@ export function getOrCreateIdempotencyKey(chatId, action, payload, storage = get
       }
     }
   } catch (cause) {
+    if (cause?.code === 'IDEMPOTENCY_STATUS_REQUIRED') throw cause
     const error = new Error('无法读取已保存的发送请求编号。为避免重复发送，请恢复浏览器本地存储后重试。')
     error.code = 'IDEMPOTENCY_STORAGE_UNAVAILABLE'
     error.cause = cause
@@ -182,15 +200,15 @@ export function getOrCreateIdempotencyKey(chatId, action, payload, storage = get
   return next.requestId
 }
 
-export function clearIdempotencyKey(chatId, action, payload, requestId, storage = getPersistentStorage(), scope = getTabScope()) {
+export function clearIdempotencyKey(chatId, action, payload, requestId, storage = getPersistentStorage(), scope = getTabScope(), account) {
   const fingerprint = payloadFingerprint(payload)
-  const key = requestStorageKey(chatId, action, fingerprint, scope)
+  const key = requestStorageKey(chatId, action, fingerprint, scope, account)
   const legacyKey = legacyRequestStorageKey(chatId, action, fingerprint)
-  const record = readRequest(key, storage) || readRequest(legacyKey, storage)
+  const record = readRequest(key, storage) || (account === undefined ? readRequest(legacyKey, storage) : undefined)
 
   if (!record || record.requestId !== requestId) return false
   forgetRequest(key, storage)
-  const legacyRecord = readRequest(legacyKey, storage)
+  const legacyRecord = account === undefined ? readRequest(legacyKey, storage) : undefined
   if (legacyRecord?.requestId === requestId) forgetRequest(legacyKey, storage)
   return true
 }
@@ -221,13 +239,13 @@ export function uncertainMessageRequestText(action = '发送') {
   return `${action}结果尚未确认。请先刷新并检查当前会话消息记录；如果已出现，请勿重发；确认未出现后再重试。`
 }
 
-export function listPendingIdempotencyKeys(chatId, storage = getPersistentStorage(), now = Date.now(), scope = getTabScope()) {
-  const prefix = `koshop:pending-send:${String(chatId)}:${String(scope)}:`
+export function listPendingIdempotencyKeys(chatId, storage = getPersistentStorage(), now = Date.now(), scope = getTabScope(), account) {
+  const prefix = requestStoragePrefix(chatId, scope, account)
   const legacyPrefix = `koshop:pending-send:${String(chatId)}:`
   const records = new Map()
   const add = (key, record) => {
     const scoped = key.startsWith(prefix)
-    const legacy = key.startsWith(legacyPrefix) && !scoped
+    const legacy = account === undefined && key.startsWith(legacyPrefix) && !scoped
     if ((!scoped && !legacy) || !record || typeof record !== 'object') return
     const rest = key.slice(scoped ? prefix.length : legacyPrefix.length)
     const action = rest.split(':')[0]
@@ -244,19 +262,19 @@ export function listPendingIdempotencyKeys(chatId, storage = getPersistentStorag
     if (storage) {
       for (let index = 0; index < storage.length; index++) {
         const key = storage.key(index)
-        if (key && (key.startsWith(prefix) || key.startsWith(legacyPrefix))) keys.add(key)
+        if (key && (key.startsWith(prefix) || (account === undefined && key.startsWith(legacyPrefix)))) keys.add(key)
       }
     }
   } catch {}
   for (const key of memoryRequests.keys()) {
-    if (key.startsWith(prefix) || key.startsWith(legacyPrefix)) keys.add(key)
+    if (key.startsWith(prefix) || (account === undefined && key.startsWith(legacyPrefix))) keys.add(key)
   }
   for (const key of keys) add(key, readRequest(key, storage))
   return Array.from(records.values())
 }
 
-export function clearIdempotencyKeyByRequestId(chatId, action, requestId, storage = getPersistentStorage(), scope = getTabScope()) {
-  const prefix = `koshop:pending-send:${String(chatId)}:${String(scope)}:${String(action)}:`
+export function clearIdempotencyKeyByRequestId(chatId, action, requestId, storage = getPersistentStorage(), scope = getTabScope(), account) {
+  const prefix = `${requestStoragePrefix(chatId, scope, account)}${String(action)}:`
   const legacyPrefix = `koshop:pending-send:${String(chatId)}:${String(action)}:`
   let removed = false
   const keys = new Set()
@@ -264,12 +282,12 @@ export function clearIdempotencyKeyByRequestId(chatId, action, requestId, storag
     if (storage) {
       for (let index = 0; index < storage.length; index++) {
         const key = storage.key(index)
-        if (key && (key.startsWith(prefix) || key.startsWith(legacyPrefix))) keys.add(key)
+        if (key && (key.startsWith(prefix) || (account === undefined && key.startsWith(legacyPrefix)))) keys.add(key)
       }
     }
   } catch {}
   for (const key of memoryRequests.keys()) {
-    if (key.startsWith(prefix) || key.startsWith(legacyPrefix)) keys.add(key)
+    if (key.startsWith(prefix) || (account === undefined && key.startsWith(legacyPrefix))) keys.add(key)
   }
   for (const key of keys) {
     if (readRequest(key, storage)?.requestId === requestId) {
@@ -278,4 +296,36 @@ export function clearIdempotencyKeyByRequestId(chatId, action, requestId, storag
     }
   }
   return removed
+}
+
+
+// Bind all pending-state operations to the authenticated page's exact seller
+// name. Capture it once, rather than consulting the newly logged-in seller
+// from a delayed acknowledgement. Session generations guard new dispatches;
+// persistence is stable across a legitimate logout/re-login of the same seller.
+export function bindSellerPendingRequests(account, isCurrent, storage, tabScope) {
+  const valid = typeof account === 'string' && account.length > 0 && account.trim() === account
+  function assertCurrent() {
+    if (!valid || !isCurrent()) {
+      const error = new Error('卖家登录状态已变更，当前未提交消息。请重新打开会话。')
+      error.code = 'IDEMPOTENCY_STORAGE_UNAVAILABLE'
+      throw error
+    }
+  }
+  return {
+    getOrCreateIdempotencyKey(chatId, action, payload, now, makeId) {
+      assertCurrent()
+      return getOrCreateIdempotencyKey(chatId, action, payload, storage, now, makeId, tabScope, account)
+    },
+    clearIdempotencyKey(chatId, action, payload, requestId) {
+      return valid && clearIdempotencyKey(chatId, action, payload, requestId, storage, tabScope, account)
+    },
+    listPendingIdempotencyKeys(chatId, now) {
+      if (!valid || !isCurrent()) return []
+      return listPendingIdempotencyKeys(chatId, storage, now, tabScope, account)
+    },
+    clearIdempotencyKeyByRequestId(chatId, action, requestId) {
+      return valid && clearIdempotencyKeyByRequestId(chatId, action, requestId, storage, tabScope, account)
+    },
+  }
 }

@@ -3,6 +3,7 @@ import {navigate} from './router'
 
 export const authReady=ref(false)
 export const currentUser=ref<any>(null)
+export const sellerPageGeneration=ref(0)
 export const authMessage=ref('')
 export const logoutPending=ref(false)
 export const logoutError=ref('')
@@ -50,7 +51,7 @@ window.addEventListener?.('storage',event=>{
 })
 
 function replaceAuthenticatedUser(user:any, newSession=false){
-  if(newSession || Boolean(currentUser.value)!==Boolean(user) || currentUser.value?.username!==user?.username){authGeneration++;sessionBinding=null}
+  if(newSession || Boolean(currentUser.value)!==Boolean(user) || currentUser.value?.username!==user?.username){authGeneration++;sellerPageGeneration.value=authGeneration;sessionBinding=null}
   if(!user)sessionBinding=null
   currentUser.value=user
 }

@@ -34,13 +34,14 @@ function fixture(fetchImpl, timedOut = false) {
   const storage = { getItem: k => values.get(k) ?? null, setItem: (k, v) => values.set(k, v), removeItem: k => values.delete(k) }
   const durableKey = (chatId, action, payload) => getOrCreateIdempotencyKey(chatId, action, payload, storage)
   const clearKey = (chatId, action, payload, requestId) => clearIdempotencyKey(chatId, action, payload, requestId, storage)
-  const controls = new Function('route', 'readOnly', 'sendingCard', 'cardSendOwners', 'picker', 'choices', 'error',
+  const sellerPage={current:true}
+  const controls = new Function('isSellerPageCurrent','route', 'readOnly', 'sendingCard', 'cardSendOwners', 'picker', 'choices', 'error',
     'beginOperation', 'appendMessages', 'fetch', 'reconcilePendingSends', 'isUncertainMessageRequest', 'uncertainMessageRequestText', 'getOrCreateIdempotencyKey', 'clearIdempotencyKey', 'isCommittedSellerMessage',
     'let readViewGeneration=0,choicesSequence=0,choicesController,choicesDebounceTimer;const choicesLoading={value:false},nextChoicePage={value:null};'+outputText+'; return {sendCard,newPicker(kind,items){choicesSequence++;picker.value=kind;choices.value=items},advanceView(){readViewGeneration++}}')(
-    route, readOnly, sendingCard, cardSendOwners, picker, choices, error, beginOperation, appendMessages, fetchImpl, () => {},
+    ()=>sellerPage.current, route, readOnly, sendingCard, cardSendOwners, picker, choices, error, beginOperation, appendMessages, fetchImpl, () => {},
     isUncertainMessageRequest, uncertainMessageRequestText, durableKey, clearKey, isCommittedSellerMessage,
   )
-  return { ...controls, route, readOnly, sendingCard, picker, choices, error, appended }
+  return { ...controls, sellerPage, route, readOnly, sendingCard, picker, choices, error, appended }
 }
 
 test('card sends are single-flight while a request is pending', async () => {

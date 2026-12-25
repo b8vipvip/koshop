@@ -36,3 +36,15 @@ export function clearIdempotencyKeyByRequestId(
   requestId: string,
   storage?: Storage | null,
 ): boolean
+
+export function bindSellerPendingRequests(
+  account: unknown,
+  isCurrent: () => boolean,
+  storage?: Storage | null,
+  tabScope?: string,
+): {
+  getOrCreateIdempotencyKey(chatId: string | number, action: 'text' | 'media' | 'card', payload: unknown, now?: number, makeId?: () => string): string
+  clearIdempotencyKey(chatId: string | number, action: 'text' | 'media' | 'card', payload: unknown, requestId: string): boolean
+  listPendingIdempotencyKeys(chatId: string | number, now?: number): Array<{ action: 'text' | 'media' | 'card'; requestId: string; fingerprint?: string }>
+  clearIdempotencyKeyByRequestId(chatId: string | number, action: 'text' | 'media' | 'card', requestId: string): boolean
+}

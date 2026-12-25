@@ -22,15 +22,16 @@ function fixture(fetchImpl, timedOut = false,compressImpl = async file => file) 
   const beginOperation = () => operation
   const appended=[]
   const appendMessages = records=>appended.push(...records)
-  const controls = new Function('route', 'readOnly', 'error', 'beginOperation', 'appendMessages', 'fetch',
+  const sellerPage={current:true}
+  const controls = new Function('isSellerPageCurrent','route', 'readOnly', 'error', 'beginOperation', 'appendMessages', 'fetch',
     'isUncertainMessageRequest', 'uncertainMessageRequestText', 'getOrCreateIdempotencyKey', 'clearIdempotencyKey', 'isImage', 'isVideo',
     'compressImage', 'getVideoThumbnail', 'FormData', 'reconcilePendingSends', 'isCommittedSellerMessage', 'let readViewGeneration=0;'+outputText + '; return {upload,advanceView(){readViewGeneration++}}')(
-    route, readOnly,error, beginOperation, appendMessages, fetchImpl,
+    ()=>sellerPage.current, route, readOnly,error, beginOperation, appendMessages, fetchImpl,
     isUncertainMessageRequest, uncertainMessageRequestText, durableKey, (id, action, payload, requestId) => clearIdempotencyKey(id, action, payload, requestId, storage),
     file => file.name.endsWith('.png'), () => false,
     compressImpl, async () => null, class FormDataFixture { constructor() { this.values = new Map() } append(key, value) { this.values.set(key, value) } get(key) { return this.values.get(key) } }, () => {}, isCommittedSellerMessage,
   )
-  return { ...controls, route, readOnly,error,appended,storage,operation }
+  return { ...controls, sellerPage, route, readOnly,error,appended,storage,operation }
 }
 
 test('a timed-out image upload reports an uncertain result and always releases the composer', async () => {
@@ -194,4 +195,15 @@ test('clock rollback during media retry blocks physical upload without erasing o
  assert.equal(calls,0);assert.equal(finished,1)
  assert.match(view.error.value,/系统时间发生回退/)
  assert.equal(JSON.parse([...view.storage.values.values()][0]).requestId,original)
+})
+
+
+test('seller switch during media preparation never dispatches the old file',async()=>{
+ let resolve,requests=0,done=0
+ const view=fixture(async()=>{requests++;throw Error('unexpected dispatch')},false,()=>new Promise(r=>{resolve=r}))
+ const file={name:'synthetic.png',size:5,lastModified:1}
+ const pending=view.upload(file,()=>done++)
+ view.sellerPage.current=false;resolve(file);await pending
+ assert.equal(requests,0);assert.equal(done,1)
+ assert.equal(view.storage.values.size,0)
 })

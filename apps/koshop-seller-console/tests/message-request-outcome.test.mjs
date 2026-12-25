@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { clearIdempotencyKey, clearIdempotencyKeyByRequestId, getOrCreateIdempotencyKey, isUncertainMessageRequest, listPendingIdempotencyKeys, uncertainMessageRequestText } from '../src/utils/message-request-outcome.mjs'
+import { bindSellerPendingRequests, clearIdempotencyKey, clearIdempotencyKeyByRequestId, getOrCreateIdempotencyKey, isUncertainMessageRequest, listPendingIdempotencyKeys, uncertainMessageRequestText } from '../src/utils/message-request-outcome.mjs'
 
 test('timeouts, upstream 5xx, network failures, and malformed success bodies are uncertain', () => {
   assert.equal(isUncertainMessageRequest({ timedOut: true, errorName: 'AbortError' }), true)
@@ -215,4 +215,77 @@ test('clock rollback retains a legacy pending send across module reload for stat
   assert.throws(()=>next.getOrCreateIdempotencyKey('clock-legacy','text',payload,storage,1000,()=> 'unsafe-new-id','fixture-tab'),e=>e.code==='IDEMPOTENCY_STATUS_REQUIRED')
   assert.equal(storage.values.size,1)
   assert.equal(next.listPendingIdempotencyKeys('clock-legacy',storage,1000,'fixture-tab')[0]?.requestId,old)
+})
+
+
+test('seller A and B in the same tab cannot reuse, enumerate or clear each other’s pending text/card/media IDs',()=>{
+  const storage=new MemoryStorage(),tab='shared-tab'
+  let current='A',generation=0,sequence=0
+  const bind=account=>{const captured=generation;return bindSellerPendingRequests(account,()=>current===account&&captured===generation,storage,tab)}
+  const a=bind('A'), ids={}
+  for(const action of ['text','card','media']){
+    const payload={action,content:'same synthetic content'}
+    ids[action]=a.getOrCreateIdempotencyKey('77',action,payload,100,()=>`a-${++sequence}`)
+  }
+  current='B';generation++
+  const b=bind('B')
+  assert.deepEqual(a.listPendingIdempotencyKeys('77'),[])
+  assert.deepEqual(b.listPendingIdempotencyKeys('77'),[])
+  for(const action of ['text','card','media']){
+    const payload={action,content:'same synthetic content'}
+    assert.throws(()=>a.getOrCreateIdempotencyKey('77',action,payload,200,()=> 'stale'),e=>e.code==='IDEMPOTENCY_STORAGE_UNAVAILABLE')
+    const id=b.getOrCreateIdempotencyKey('77',action,payload,200,()=>`b-${++sequence}`)
+    assert.notEqual(id,ids[action])
+    assert.equal(b.clearIdempotencyKey('77',action,payload,ids[action]),false)
+    assert.equal(b.clearIdempotencyKeyByRequestId('77',action,ids[action]),false)
+    assert.equal(a.clearIdempotencyKeyByRequestId('77',action,id),false)
+  }
+  assert.equal(b.listPendingIdempotencyKeys('77').length,3)
+  current='A';generation++
+  const aAgain=bind('A')
+  assert.deepEqual(aAgain.listPendingIdempotencyKeys('77').map(row=>row.requestId).sort(),Object.values(ids).sort())
+  assert.throws(()=>a.getOrCreateIdempotencyKey('77','text',{action:'text',content:'same synthetic content'},300),e=>e.code==='IDEMPOTENCY_STORAGE_UNAVAILABLE')
+  assert.equal(aAgain.getOrCreateIdempotencyKey('77','text',{action:'text',content:'same synthetic content'},300,()=> 'new'),ids.text)
+  // A late exact receipt can clear A's record, not B's record.
+  assert.equal(a.clearIdempotencyKeyByRequestId('77','text',ids.text),true)
+  assert.equal(aAgain.listPendingIdempotencyKeys('77').length,2)
+  current='B'
+  assert.equal(b.clearIdempotencyKeyByRequestId('77','text',ids.text),false)
+  const bAgain=bind('B')
+  assert.equal(bAgain.listPendingIdempotencyKeys('77').length,3)
+})
+
+test('old unowned tab and global records are never claimed, status-queried, replaced or cleared after account upgrade',()=>{
+  for(const legacyGlobal of [false,true]){
+    const storage=new MemoryStorage(),tab='same-tab',payload={content:'old outstanding reply'}
+    const old=getOrCreateIdempotencyKey('42','text',payload,storage,100,()=> 'old-unknown-seller',tab)
+    if(legacyGlobal){const [key]=storage.values.keys();const value=storage.getItem(key);storage.removeItem(key);storage.setItem(key.replace(':'+tab+':',':'),value)}
+    const snapshot=new Map(storage.values)
+    for(const account of ['A','B']){
+      const bound=bindSellerPendingRequests(account,()=>true,storage,tab)
+      assert.deepEqual(bound.listPendingIdempotencyKeys('42'),[])
+      assert.throws(()=>bound.getOrCreateIdempotencyKey('42','text',payload,200,()=> 'unsafe replacement'),e=>e.code==='IDEMPOTENCY_STATUS_REQUIRED'&&/未记录所属卖家/.test(e.message))
+      assert.equal(bound.clearIdempotencyKey('42','text',payload,old),false)
+      assert.equal(bound.clearIdempotencyKeyByRequestId('42','text',old),false)
+      assert.deepEqual(storage.values,snapshot)
+      const other=bound.getOrCreateIdempotencyKey('42','text',{content:'new intentional different reply'},200,()=> 'new-'+account)
+      assert.equal(bound.clearIdempotencyKeyByRequestId('42','text',other),true)
+    }
+  }
+})
+
+test('missing seller, stale session and delimiter-bearing account names cannot cross pending storage scope',()=>{
+  const storage=new MemoryStorage(),p={content:'synthetic'}
+  for(const owner of [undefined,null,'','  ']){
+    const b=bindSellerPendingRequests(owner,()=>true,storage,'tab')
+    assert.throws(()=>b.getOrCreateIdempotencyKey('7','text',p),e=>e.code==='IDEMPOTENCY_STORAGE_UNAVAILABLE')
+    assert.deepEqual(b.listPendingIdempotencyKeys('7'),[])
+  }
+  const a=bindSellerPendingRequests('a:b',()=>true,storage,'tab')
+  const b=bindSellerPendingRequests('a',()=>true,storage,'tab')
+  const first=a.getOrCreateIdempotencyKey('c','text',p,100,()=> 'first')
+  const second=b.getOrCreateIdempotencyKey('b:c','text',p,100,()=> 'second')
+  assert.notEqual(first,second)
+  assert.equal(a.clearIdempotencyKeyByRequestId('c','text',second),false)
+  assert.equal(b.clearIdempotencyKeyByRequestId('b:c','text',first),false)
 })
