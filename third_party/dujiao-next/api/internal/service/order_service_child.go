@@ -194,6 +194,32 @@ func (s *OrderService) CancelOrder(orderID uint, userID uint) (*models.Order, er
 	return order, nil
 }
 
+// An administrator acted on a particular order state. Re-read the root and
+// children under the same order locks used by payment/fulfillment/refunds;
+// never apply a stale transition or consume stock against an old item list.
+func lockAdminOrderTransition(repo *repository.GormOrderRepository,snapshot *models.Order,target string)(*models.Order,error){
+    if snapshot==nil{return nil,ErrOrderNotFound}
+    if snapshot.ParentID!=nil{
+        parent,err:=repo.GetByIDForUpdate(*snapshot.ParentID)
+        if err!=nil{return nil,ErrOrderFetchFailed}
+        if parent==nil||parent.ParentID!=nil||parent.UserID!=snapshot.UserID{return nil,ErrOrderStatusInvalid}
+        if parent.Status==constants.OrderStatusCanceled||(parent.Status==constants.OrderStatusRefunded&&target!=constants.OrderStatusRefunded){return nil,ErrOrderStatusInvalid}
+    }
+    current,err:=repo.GetByIDForUpdateWithChildren(snapshot.ID)
+    if err!=nil{return nil,ErrOrderFetchFailed}
+    if current==nil{return nil,ErrOrderNotFound}
+    if current.Status!=snapshot.Status||current.UserID!=snapshot.UserID||current.OrderNo!=snapshot.OrderNo||
+        (snapshot.ParentID==nil)!=(current.ParentID==nil)||(snapshot.ParentID!=nil&&*snapshot.ParentID!=*current.ParentID){return nil,ErrOrderStatusInvalid}
+    sort.Slice(current.Children,func(i,j int)bool{return current.Children[i].ID<current.Children[j].ID})
+    for i:=range current.Children{
+        child,err:=repo.GetByIDForUpdateWithChildren(current.Children[i].ID)
+        if err!=nil{return nil,ErrOrderFetchFailed}
+        if child==nil||child.ParentID==nil||*child.ParentID!=current.ID||child.UserID!=current.UserID{return nil,ErrOrderStatusInvalid}
+        current.Children[i]=*child
+    }
+    return current,nil
+}
+
 // UpdateOrderStatus 管理端更新订单状态
 func (s *OrderService) UpdateOrderStatus(orderID uint, targetStatus string) (*models.Order, error) {
 	order, err := s.orderRepo.GetByID(orderID)
@@ -244,6 +270,11 @@ func (s *OrderService) UpdateOrderStatus(orderID uint, targetStatus string) (*mo
 			}
 			now := time.Now()
 			err = s.orderRepo.Transaction(func(tx *gorm.DB) error {
+                current,err:=lockAdminOrderTransition(s.orderRepo.WithTx(tx),order,constants.OrderStatusPaid)
+                if err!=nil{return err}
+                if current.Status!=constants.OrderStatusPendingPayment{return ErrOrderStatusInvalid}
+                for _,child:=range current.Children{if child.Status!=constants.OrderStatusPendingPayment{return ErrOrderStatusInvalid}}
+                order=current
 				if err := s.updateOrderToPaidInTx(tx, order.ID, nil, now); err != nil {
 					return err
 				}
@@ -255,6 +286,7 @@ func (s *OrderService) UpdateOrderStatus(orderID uint, targetStatus string) (*mo
 				return nil
 			})
 			if err != nil {
+                if errors.Is(err,ErrOrderStatusInvalid){return nil,ErrOrderStatusInvalid}
 				return nil, ErrOrderUpdateFailed
 			}
 			order.Status = constants.OrderStatusPaid
@@ -331,6 +363,10 @@ func (s *OrderService) UpdateOrderStatus(orderID uint, targetStatus string) (*mo
 			now := time.Now()
 			err = s.orderRepo.Transaction(func(tx *gorm.DB) error {
 				orderRepo := s.orderRepo.WithTx(tx)
+                current,err:=lockAdminOrderTransition(orderRepo,order,target)
+                if err!=nil{return err}
+                if !isTransitionAllowed(current.Status,target){return ErrOrderStatusInvalid}
+                order=current
 				updates := map[string]interface{}{"updated_at": now}
 				if err := orderRepo.UpdateStatus(order.ID, target, updates); err != nil {
 					return ErrOrderUpdateFailed
@@ -396,13 +432,24 @@ func (s *OrderService) UpdateOrderStatus(orderID uint, targetStatus string) (*mo
 		})
 	} else if target == constants.OrderStatusPaid {
 		err = s.orderRepo.Transaction(func(tx *gorm.DB) error {
+            current,err:=lockAdminOrderTransition(s.orderRepo.WithTx(tx),order,constants.OrderStatusPaid)
+            if err!=nil{return err}
+            order=current
 			return s.updateOrderToPaidInTx(tx, order.ID, order.Items, now)
 		})
 	} else {
-		err = s.orderRepo.UpdateStatus(order.ID, target, updates)
+        err=s.orderRepo.Transaction(func(tx *gorm.DB)error{
+            repo:=s.orderRepo.WithTx(tx)
+            current,err:=lockAdminOrderTransition(repo,order,target)
+            if err!=nil{return err}
+            if !isTransitionAllowed(current.Status,target){return ErrOrderStatusInvalid}
+            order=current
+            return repo.UpdateStatus(order.ID,target,updates)
+        })
 	}
 	if err != nil {
         if target==constants.OrderStatusCanceled&&errors.Is(err,ErrOrderCancelNotAllowed){return nil,ErrOrderStatusInvalid}
+        if errors.Is(err,ErrOrderStatusInvalid){return nil,ErrOrderStatusInvalid}
 		return nil, ErrOrderUpdateFailed
 	}
 	if target == constants.OrderStatusPaid && s.affiliateSvc != nil {
@@ -485,6 +532,10 @@ func (s *OrderService) completeParentOrderInTx(tx *gorm.DB, order *models.Order,
 		return ErrOrderNotFound
 	}
 	orderRepo := s.orderRepo.WithTx(tx)
+    current,err:=lockAdminOrderTransition(orderRepo,order,constants.OrderStatusCompleted)
+    if err!=nil{return err}
+    if !canCompleteParentOrder(current){return ErrOrderStatusInvalid}
+    *order=*current
 	updates := map[string]interface{}{"updated_at": now}
 	if err := orderRepo.UpdateStatus(order.ID, constants.OrderStatusCompleted, updates); err != nil {
 		return ErrOrderUpdateFailed
@@ -505,6 +556,11 @@ func (s *OrderService) completeParentOrderInTx(tx *gorm.DB, order *models.Order,
 
 func (s *OrderService) updateOrderToPaidInTx(tx *gorm.DB, orderID uint, items []models.OrderItem, now time.Time) error {
 	orderRepo := s.orderRepo.WithTx(tx)
+    current,err:=orderRepo.GetByIDForUpdateWithChildren(orderID)
+    if err!=nil{return ErrOrderFetchFailed}
+    if current==nil{return ErrOrderNotFound}
+    if current.Status!=constants.OrderStatusPendingPayment{return ErrOrderStatusInvalid}
+    if len(current.Children)>0{items=nil}else{items=current.Items}
 	productRepo := s.productRepo.WithTx(tx)
 	var productSKURepo repository.ProductSKURepository
 	if s.productSKURepo != nil {
