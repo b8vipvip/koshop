@@ -83,7 +83,7 @@ func applyManualStockByItems(
 			}
             affected,err:=updateSKU(skuID,quantity)
             if err!=nil{return err}
-            // Existing finite SKU with insufficient locked inventory is a
+            // Existing finite SKU with insufficient locked/available inventory is a
             // reconciliation error, not a successful release/consumption.
             // Roll back the caller's payment/cancellation transaction.
             if affected!=1{return ErrManualStockInsufficient}
