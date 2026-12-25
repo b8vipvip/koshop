@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
@@ -47,9 +46,7 @@ func NewDownstreamCallbackService(
 		orderRepo:      orderRepo,
 		credentialRepo: credentialRepo,
 		queueClient:    queueClient,
-		httpClient: &http.Client{
-			Timeout: 15 * time.Second,
-		},
+		httpClient: upstream.NewPublicCallbackHTTPClient(),
 	}
 }
 
@@ -157,8 +154,8 @@ func (s *DownstreamCallbackService) SendCallback(refID uint) error {
     // references. A durable generation linkage for legacy refs is a
     // separate migration; timestamps alone are not proof of generation.
     if credential.ApprovedAt==nil||ref.CreatedAt.IsZero()||credential.ApprovedAt.After(ref.CreatedAt){return ErrDownstreamCallbackAuthority}
-    target,err:=url.Parse(ref.CallbackURL)
-    if err!=nil||target.Host==""||target.User!=nil||target.Fragment!=""||(target.Scheme!="http"&&target.Scheme!="https"){return fmt.Errorf("invalid callback destination")}
+    target,err:=upstream.PublicCallbackTarget(ref.CallbackURL)
+    if err!=nil{return fmt.Errorf("invalid callback destination")}
 
 	// 构建回调请求
 	event := "order.status_changed"
@@ -239,7 +236,10 @@ func (s *DownstreamCallbackService) SendCallback(refID uint) error {
 	}
 	defer resp.Body.Close()
 
-	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+    respBody,readErr:=io.ReadAll(io.LimitReader(resp.Body,4097))
+    if readErr!=nil||len(respBody)>4096{
+        return s.handleCallbackFailure(ref,&now,fmt.Errorf("callback response invalid"))
+    }
 
 	if resp.StatusCode == http.StatusOK {
 		var result struct {
