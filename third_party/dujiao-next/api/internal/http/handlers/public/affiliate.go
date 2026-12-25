@@ -85,7 +85,10 @@ func (h *Handler) GetAffiliateDashboard(c *gin.Context) {
 		shared.RespondError(c, response.CodeInternal, "error.user_fetch_failed", err)
 		return
 	}
-	response.Success(c, data)
+	response.Success(c, struct{
+        service.AffiliateDashboard
+        WithdrawRequestAbandonSupported bool `json:"withdraw_request_abandon_supported,omitempty"`
+    }{data,data.Opened})
 }
 
 // ListAffiliateCommissions 查询我的推广佣金记录

@@ -4,9 +4,9 @@ import { stripTypeScriptTypes } from 'node:module'
 import test from 'node:test'
 import { computed, reactive, ref, watch } from 'vue'
 import { webcrypto } from 'node:crypto'
-import { validAffiliateWithdrawScope, canonicalAffiliateWithdrawAmount, readAffiliateWithdrawPending, claimAffiliateWithdrawIdentity, completeAffiliateWithdrawIdentity, affiliateWithdrawReceiptMatches } from '../src/utils/affiliateWithdrawIdentity.mjs'
+import { validAffiliateWithdrawScope, canonicalAffiliateWithdrawAmount, readAffiliateWithdrawPending, claimAffiliateWithdrawIdentity, completeAffiliateWithdrawIdentity, affiliateWithdrawReceiptMatches, affiliateWithdrawAbandonReceiptMatches } from '../src/utils/affiliateWithdrawIdentity.mjs'
 const fixtureScope='a'.repeat(64)
-const fixtureDashboard={opened:true,affiliate_code:'new',available_commission:'100.00',withdraw_request_id_supported:true,withdraw_request_scope_version:2,withdraw_request_scope:fixtureScope}
+const fixtureDashboard={opened:true,affiliate_code:'new',available_commission:'100.00',withdraw_request_id_supported:true,withdraw_request_scope_version:2,withdraw_request_scope:fixtureScope,withdraw_request_abandon_supported:true}
 
 
 function deferred() {
@@ -23,7 +23,7 @@ function fixture(overrides = {}, loadConfig = async () => {}) {
     dashboard: async () => response(fixtureDashboard),
     commissions: async () => response([{ id: 'new' }]),
     withdraws: async () => response([{ id: 'new' }]),
-    open: async () => {}, applyWithdraw: async payload => response({id:1,request_id:payload.request_id}), withdrawReceipt: async () => response({withdraw_request_receipt:null}),
+    open: async () => {}, applyWithdraw: async payload => response({id:1,request_id:payload.request_id}), withdrawReceipt: async () => response({withdraw_request_receipt:null}), abandonWithdraw: async id => response({withdraw_request_receipt:{id:0,request_id:id,abandoned:true,status:"abandoned_before_submit"}}),
     ...overrides,
   }
   const memory=new Map(),queues=new Map()
@@ -31,13 +31,13 @@ function fixture(overrides = {}, loadConfig = async () => {}) {
   const locks={request:async(k,fn)=>{const prior=queues.get(k)||Promise.resolve();let release;const held=new Promise(r=>release=r);queues.set(k,prior.then(()=>held));await prior;try{return await fn()}finally{release()}}}
   const args = {
     userAuthStore, affiliateAPI, localStorage:storage,
-    validAffiliateWithdrawScope, canonicalAffiliateWithdrawAmount, readAffiliateWithdrawPending, claimAffiliateWithdrawIdentity, completeAffiliateWithdrawIdentity, affiliateWithdrawReceiptMatches, crypto:webcrypto,
+    validAffiliateWithdrawScope, canonicalAffiliateWithdrawAmount, readAffiliateWithdrawPending, claimAffiliateWithdrawIdentity, completeAffiliateWithdrawIdentity, affiliateWithdrawReceiptMatches, affiliateWithdrawAbandonReceiptMatches, crypto:webcrypto,
     appStore: { loadConfig, config: { affiliate: { withdraw_channels: ['synthetic'] } } },
     ref, reactive, computed, watch, t: key => key,
     window: { location: { origin: 'https://fixture.invalid' } },
     navigator: { clipboard: { writeText: async () => {} }, locks },
   }
-  const f = new Function(...Object.keys(args), stripTypeScriptTypes(code) + '\nreturn {dashboard,commissions,withdraws,loading,opening,panelAlert,withdrawForm,loadDashboard,loadCommissions,loadWithdraws,initialize,openAffiliate,handleApplyWithdraw,handleCheckWithdrawReceipt,pendingWithdrawId,invalidate:typeof invalidateAffiliateView==="function"?invalidateAffiliateView:()=>{}}')(...Object.values(args))
+  const f = new Function(...Object.keys(args), stripTypeScriptTypes(code) + '\nreturn {dashboard,commissions,withdraws,loading,opening,panelAlert,withdrawForm,loadDashboard,loadCommissions,loadWithdraws,initialize,openAffiliate,handleApplyWithdraw,handleCheckWithdrawReceipt,beginWithdrawAbandon,handleAbandonWithdraw,abandonConfirmationId,pendingWithdrawId,invalidate:typeof invalidateAffiliateView==="function"?invalidateAffiliateView:()=>{}}')(...Object.values(args))
   f.dashboard.value = { ...fixtureDashboard, affiliate_code: 'initial' }
   Object.assign(f.withdrawForm, { amount: '1', channel: 'synthetic', account: 'synthetic' })
   return { ...f, locks, storage, switchAccount: () => { userAuthStore.token = 'fixture-b'; f.invalidate() } }
@@ -210,4 +210,72 @@ test('account switch while native lock is queued does not reserve a never-submit
   await Promise.all([holding,old])
   assert.equal(sent,0)
   assert.equal(readAffiliateWithdrawPending(f.storage,fixtureScope),null,'canceled local intent must not strand obsolete pending identity')
+})
+
+
+const abandonedProof=id=>({id:0,request_id:id,abandoned:true,status:'abandoned_before_submit'})
+test('explicit two-step abandon clears only exact durable proof; new request requires another submit',async()=>{
+  let sent=0,abandoned=0,first
+  const f=fixture({applyWithdraw:async p=>{sent++;if(sent===1){first=p.request_id;throw Error('lost')}return response({id:2,request_id:p.request_id})},abandonWithdraw:async id=>{abandoned++;assert.equal(id,first);return response({withdraw_request_receipt:abandonedProof(id)})}})
+  await f.handleApplyWithdraw()
+  await f.handleAbandonWithdraw()
+  assert.equal(abandoned,0,'no implicit approval')
+  f.beginWithdrawAbandon()
+  assert.equal(f.abandonConfirmationId.value,first)
+  assert.equal(abandoned,0)
+  await f.handleAbandonWithdraw()
+  assert.equal(abandoned,1)
+  assert.equal(sent,1,'abandon cannot create any new withdrawal')
+  assert.equal(f.pendingWithdrawId.value,'')
+  assert.equal(f.panelAlert.value.message,'personalCenter.affiliate.withdrawAbandonDone')
+  f.withdrawForm.amount='2'
+  await f.handleApplyWithdraw()
+  assert.equal(sent,2)
+})
+
+test('ambiguous abandonment retains identity; exact read-only fence proof can resolve lost response',async()=>{
+  let id,abandoned=0
+  const f=fixture({applyWithdraw:async p=>{id=p.request_id;throw Error('lost')},
+    abandonWithdraw:async()=>{abandoned++;return response({withdraw_request_receipt:{...abandonedProof(id),request_id:'different'}})},
+    withdrawReceipt:async()=>response({withdraw_request_receipt:abandonedProof(id)})})
+  await f.handleApplyWithdraw()
+  f.beginWithdrawAbandon();await f.handleAbandonWithdraw()
+  assert.equal(abandoned,1)
+  assert.equal(f.pendingWithdrawId.value,id)
+  await f.handleCheckWithdrawReceipt()
+  assert.equal(f.pendingWithdrawId.value,'')
+  assert.equal(f.panelAlert.value.message,'personalCenter.affiliate.withdrawAbandonDone')
+})
+
+test('old backend cannot abandon and an existing accepted withdrawal is not reported as canceled',async()=>{
+  let id,calls=0
+  const f=fixture({applyWithdraw:async p=>{id=p.request_id;throw Error('lost')},
+    abandonWithdraw:async()=>{calls++;return response({withdraw_request_receipt:{id:99,request_id:id,status:'pending_review'}})}})
+  await f.handleApplyWithdraw()
+  f.dashboard.value={...fixtureDashboard,withdraw_request_abandon_supported:false}
+  f.beginWithdrawAbandon();await f.handleAbandonWithdraw()
+  assert.equal(calls,0)
+  assert.equal(f.pendingWithdrawId.value,id)
+  f.dashboard.value=fixtureDashboard
+  f.beginWithdrawAbandon();await f.handleAbandonWithdraw()
+  assert.equal(calls,1)
+  assert.equal(f.pendingWithdrawId.value,'')
+  assert.equal(f.panelAlert.value.message,'personalCenter.affiliate.withdrawAbandonAlreadySubmitted')
+})
+
+test('new pending identity installed while old abandon is in flight survives its exact response',async()=>{
+  const pending=deferred(),started=deferred()
+  let id
+  const f=fixture({applyWithdraw:async p=>{id=p.request_id;throw Error('lost')},
+    abandonWithdraw:requestId=>{started.resolve(requestId);return pending.promise}})
+  await f.handleApplyWithdraw()
+  f.beginWithdrawAbandon();const old=f.handleAbandonWithdraw()
+  await started.promise
+  // Another tab confirmed the original and intentionally reserved a new ID.
+  await completeAffiliateWithdrawIdentity(f.storage,f.locks,fixtureScope,id)
+  const newer=await claimAffiliateWithdrawIdentity(f.storage,f.locks,webcrypto,fixtureScope,{amount:'2',channel:'synthetic',account:'fixture'})
+  pending.resolve(response({withdraw_request_receipt:abandonedProof(id)}));await old
+  assert.equal(f.pendingWithdrawId.value,newer.requestId)
+  assert.equal(readAffiliateWithdrawPending(f.storage,fixtureScope).requestId,newer.requestId)
+  assert.notEqual(f.panelAlert.value?.message,'personalCenter.affiliate.withdrawAbandonDone')
 })

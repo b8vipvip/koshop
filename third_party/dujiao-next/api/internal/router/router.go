@@ -176,6 +176,7 @@ func SetupRouter(cfg *config.Config, c *provider.Container) *gin.Engine {
 			user.GET("/affiliate/commissions", publicHandler.ListAffiliateCommissions)
 			user.GET("/affiliate/withdraws", publicHandler.ListAffiliateWithdraws)
 			user.POST("/affiliate/withdraws", publicHandler.ApplyAffiliateWithdraw)
+			user.POST("/affiliate/withdraws/abandon", publicHandler.AbandonPendingAffiliateWithdrawal)
 
 			// API 对接权限（用户中心）
 			user.GET("/api-credential", publicHandler.GetMyApiCredential)

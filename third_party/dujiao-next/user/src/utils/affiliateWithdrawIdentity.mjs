@@ -73,5 +73,12 @@ export async function completeAffiliateWithdrawIdentity(storage,locks,scope,requ
   })
 }
 export function affiliateWithdrawReceiptMatches(receipt,requestId){
-  return Boolean(receipt&&receipt.request_id===requestId&&Number.isSafeInteger(receipt.id)&&receipt.id>0)
+  return Boolean(receipt&&receipt.request_id===requestId&&receipt.abandoned!==true&&Number.isSafeInteger(receipt.id)&&receipt.id>0)
+}
+
+
+// A durable nonfinancial fence has a distinct exact terminal proof.
+// A null, malformed, or merely unsuccessful response cannot release it.
+export function affiliateWithdrawAbandonReceiptMatches(receipt,requestId){
+  return Boolean(receipt&&receipt.request_id===requestId&&receipt.id===0&&receipt.abandoned===true&&receipt.status==='abandoned_before_submit')
 }
