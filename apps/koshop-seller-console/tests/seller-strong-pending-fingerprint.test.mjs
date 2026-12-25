@@ -82,3 +82,28 @@ test('cancel while WebCrypto is pending settles immediately and discards a late 
   assert.equal(storage.length,0)
  }finally{if(prior)Object.defineProperty(globalThis,'crypto',prior);else delete globalThis.crypto}
 })
+
+test('source-bound media checks every earlier metadata-only key form without claiming old identity',async()=>{
+ const metadata={type:'image',name:'same.png',size:3,lastModified:10}
+ const current={...metadata,sourceFileHash:'c'.repeat(64)}
+ for(const oldFormat of ['weak-v3','strong-v3','username-v2','tab-v1','global-v1']){
+  const storage=new Storage(),owner=bindSellerVerifiedPendingRequests(scope,()=>true,storage,tab)
+  let old
+  if(oldFormat==='strong-v3')old=await owner.getOrCreateIdempotencyKey('42','media',metadata,100,()=> 'old-media')
+  else if(oldFormat==='weak-v3')old=getOrCreateIdempotencyKey('42','media',metadata,storage,100,()=> 'old-media',tab,{stableScope:scope})
+  else if(oldFormat==='username-v2')old=getOrCreateIdempotencyKey('42','media',metadata,storage,100,()=> 'old-media',tab,'possibly-renamed')
+  else{
+   old=getOrCreateIdempotencyKey('42','media',metadata,storage,100,()=> 'old-media',tab)
+   if(oldFormat==='global-v1'){const [key]=storage.values.keys();const value=storage.getItem(key);storage.removeItem(key);storage.setItem(key.replace(':'+tab+':',':'),value)}
+  }
+  const snapshot=new Map(storage.values)
+  await assert.rejects(owner.getOrCreateIdempotencyKey('42','media',current,200,()=> 'unsafe-replacement'),e=>e.code==='IDEMPOTENCY_STATUS_REQUIRED')
+  assert.equal(await owner.clearIdempotencyKey('42','media',current,old),false)
+  assert.deepEqual(storage.values,snapshot)
+  const owned=oldFormat.endsWith('-v3')
+  assert.equal(owner.listPendingIdempotencyKeys('42').length,owned?1:0)
+  assert.equal(owner.clearIdempotencyKeyByRequestId('42','media',old),owned)
+  if(owned)assert.equal(await owner.getOrCreateIdempotencyKey('42','media',current,300,()=> 'new-media'),'new-media')
+  else assert.deepEqual(storage.values,snapshot)
+ }
+})

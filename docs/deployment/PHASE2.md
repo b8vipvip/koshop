@@ -112,6 +112,17 @@ a collision or an unavailable cryptographic implementation as a reason to
 allocate a replacement request ID. Status reconciliation still requires
 exact server receipt evidence. Confirm HTTPS/WebCrypto availability and
 compatibility of old pending records in the approved environment.
+Seller media preparation also binds the pending identity to the original
+source file's SHA-256 bytes, not just filename, size and modification time.
+The cancellable FileReader/WebCrypto step has a 15-second deadline and 50 MB
+source bound; after compression, the actual image/video upload must fit
+the existing 10/50 MB server limits. No ID is allocated on preparation
+failure or a replaced view. Matching old metadata-only weak or strong
+pending keys are retained and status-only: never infer their original bytes
+or silently replace them with a new upload ID. The server still verifies
+its actual received file digest and existing transaction/manifest safeguards.
+Verify retry/receipt recovery with authorized real images/videos and a
+consistent browser/server rollout before formal production acceptance.
 
 Quick-reply list, export and import-preview reads also recheck live Dujiao
 authority before returning data. A quick-reply mutation rechecks after its

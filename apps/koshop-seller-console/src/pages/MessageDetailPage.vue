@@ -63,6 +63,7 @@ import { currentUser, captureSellerLoginAttempt } from '../auth'
 import { createSellerPendingStatusSweep } from '../utils/seller-pending-status-sweep.mjs'
 import { createSellerVerifiedPendingIdentity, type VerifiedSellerPendingOwner } from '../utils/seller-verified-pending-identity.mjs'
 import { isUncertainMessageRequest, uncertainMessageRequestText } from '../utils/message-request-outcome.mjs'
+import { assertSellerSourceFile, assertSellerPreparedFile, sha256SellerChatFile } from '../utils/sellerChatFileHash.mjs'
 import { compressImage, getVideoThumbnail, isImage, isVideo } from '../utils/chatMedia'
 import { isCommittedSellerMessage } from '../utils/seller-send-ack.mjs'
 import TopBar from '../components/TopBar.vue'
@@ -646,13 +647,14 @@ async function upload(file: File, done: () => void) {
   let uploadAction = '上传'
   let requestId = ''
   let pendingOwner: VerifiedSellerPendingOwner | undefined
+  let requestPayload: { type: 'image' | 'video'; name: string; size: number; lastModified: number; sourceFileHash: string } | undefined
   let dispatched = false
 
   try {
     const type = isVideo(file) ? 'video' : isImage(file) ? 'image' : ''
     if (!type) throw new Error('文件格式不支持')
     uploadAction = type === 'image' ? '图片上传' : '视频上传'
-    const requestPayload = { type, name: file.name, size: file.size, lastModified: file.lastModified }
+    assertSellerSourceFile(file)
     error.value = '正在上传...'
     const uploadFile = type === 'image' ? await compressImage(file, operation.controller.signal) : file
     const thumbnail = type === 'video' ? await getVideoThumbnail(file, operation.controller.signal) : null
@@ -660,6 +662,10 @@ async function upload(file: File, done: () => void) {
       if (isCurrent() && operation.timedOut()) error.value = '上传准备超时，文件尚未提交，请重新选择文件。'
       return
     }
+    assertSellerPreparedFile(uploadFile,type)
+    const sourceFileHash = await sha256SellerChatFile(file, operation.controller.signal)
+    if (!isCurrent() || operation.controller.signal.aborted) return
+    requestPayload = { type, name: file.name, size: file.size, lastModified: file.lastModified, sourceFileHash }
     pendingOwner = pendingIdentity.current() ?? await pendingIdentity.get()
     if (!isCurrent() || operation.controller.signal.aborted) return
     requestId = await pendingOwner.requests.getOrCreateIdempotencyKey(id, 'media', requestPayload, undefined, undefined, () => isCurrent() && !operation.controller.signal.aborted, operation.controller.signal)
@@ -694,7 +700,7 @@ async function upload(file: File, done: () => void) {
       responseParsed = false
       throw new Error('发送结果尚未确认')
     }
-    await pendingOwner?.requests.clearIdempotencyKey(id, 'media', { type, name: file.name, size: file.size, lastModified: file.lastModified }, requestId)
+    await pendingOwner?.requests.clearIdempotencyKey(id, 'media', requestPayload, requestId)
     if (isCurrent()) {
       if (error.value === '正在上传...') error.value = ''
       appendMessages([data.message], true, false)
@@ -713,10 +719,8 @@ async function upload(file: File, done: () => void) {
     const statusRequired = !requestId && e?.code === 'IDEMPOTENCY_STATUS_REQUIRED'
     const blockedBeforeSend = statusRequired || (!requestId && ['IDEMPOTENCY_STORAGE_UNAVAILABLE','IDEMPOTENCY_SCOPE_UNAVAILABLE'].includes(e?.code))
     const uncertain = !blockedBeforeSend && isUncertainMessageRequest({ timedOut: operation.timedOut(), status: responseStatus, responseParsed, errorName: e?.name })
-    if (!uncertain && e?.name !== 'AbortError' && requestId) {
-      await pendingOwner?.requests.clearIdempotencyKey(id, 'media', {
-        type: isVideo(file) ? 'video' : 'image', name: file.name, size: file.size, lastModified: file.lastModified
-      }, requestId)
+    if (!uncertain && e?.name !== 'AbortError' && requestId && requestPayload) {
+      await pendingOwner?.requests.clearIdempotencyKey(id, 'media', requestPayload, requestId)
     }
     if (isCurrent()) {
       if (uncertain) {
