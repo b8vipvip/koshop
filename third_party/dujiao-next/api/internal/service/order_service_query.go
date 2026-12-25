@@ -12,6 +12,7 @@ import (
 	"github.com/dujiao-next/internal/repository"
 
 	"github.com/shopspring/decimal"
+    "gorm.io/gorm"
 )
 
 // BuildLocalRefundRecordsForOrder 构建订单关联的本地退款记录列表。
@@ -158,64 +159,78 @@ func resolvedParentStatus(order *models.Order) string {
 	return calcParentStatus(order.Children, order.Status)
 }
 
-// ensureSingleOrderRefundStatusSynced 懒同步单条订单退款状态到最新值。
-func (s *OrderService) ensureSingleOrderRefundStatusSynced(order *models.Order, now time.Time) (bool, error) {
-	target := expectedRefundStatus(order)
-	if target == "" || strings.EqualFold(strings.TrimSpace(order.Status), target) {
-		return false, nil
-	}
-	if err := s.orderRepo.UpdateStatus(order.ID, target, map[string]interface{}{
-		"updated_at": now,
-	}); err != nil {
-		return false, err
-	}
-	order.Status = target
-	order.UpdatedAt = now
-	return true, nil
+// readRepairTarget preserves durable terminal financial states. A lazy read
+// must never downgrade a fully refunded or canceled order based on an
+// aggregate/legacy snapshot.
+func readRepairTarget(order *models.Order,parent bool)string{
+    if order==nil{return ""}
+    status:=strings.ToLower(strings.TrimSpace(order.Status))
+    if status==constants.OrderStatusCanceled||status==constants.OrderStatusRefunded{return ""}
+    target:=expectedRefundStatus(order)
+    if parent&&target==""{target=resolvedParentStatus(order)}
+    if status==constants.OrderStatusPartiallyRefunded&&target!=constants.OrderStatusRefunded{return ""}
+    if target==""||strings.EqualFold(status,target){return ""}
+    return target
+}
+func needsOrderReadRepair(order *models.Order)bool{
+    if order==nil{return false}
+    if readRepairTarget(order,len(order.Children)>0)!=""{return true}
+    for i:=range order.Children{if readRepairTarget(&order.Children[i],false)!=""{return true}}
+    return false
+}
+func sameReadRepairOrder(before,current *models.Order)bool{
+    return before!=nil&&current!=nil&&before.ID==current.ID&&before.OrderNo==current.OrderNo&&before.UserID==current.UserID&&
+        (before.ParentID==nil)==(current.ParentID==nil)&&(before.ParentID==nil||*before.ParentID==*current.ParentID)&&
+        (before.UserID!=0||(before.GuestEmail==current.GuestEmail&&before.GuestPassword==current.GuestPassword))
+}
+func applyReadRepairStatus(repo repository.OrderRepository,order *models.Order,parent bool,now time.Time)error{
+    target:=readRepairTarget(order,parent)
+    if target==""{return nil}
+    if err:=repo.UpdateStatus(order.ID,target,map[string]interface{}{"updated_at":now});err!=nil{return err}
+    order.Status=target;order.UpdatedAt=now
+    return nil
 }
 
-// ensureOrderRefundStatusSynced 读取时懒同步退款相关状态
-func (s *OrderService) ensureOrderRefundStatusSynced(order *models.Order) error {
-	if order == nil {
-		return nil
-	}
-
-	now := time.Now()
-	orderChanged, err := s.ensureSingleOrderRefundStatusSynced(order, now)
-	if err != nil {
-		return err
-	}
-
-	for i := range order.Children {
-		changed, childErr := s.ensureSingleOrderRefundStatusSynced(&order.Children[i], now)
-		if childErr != nil {
-			return childErr
-		}
-		if changed {
-			orderChanged = true
-		}
-	}
-
-	if len(order.Children) > 0 {
-		parentStatus := resolvedParentStatus(order)
-		if !strings.EqualFold(strings.TrimSpace(order.Status), parentStatus) {
-			if err := s.orderRepo.UpdateStatus(order.ID, parentStatus, map[string]interface{}{
-				"updated_at": now,
-			}); err != nil {
-				return err
-			}
-			order.Status = parentStatus
-			order.UpdatedAt = now
-		}
-		return nil
-	}
-
-	if order.ParentID != nil && orderChanged {
-		if _, err := syncParentStatus(s.orderRepo, *order.ParentID, now); err != nil {
-			return err
-		}
-	}
-	return nil
+// ensureOrderRefundStatusSynced only takes a write transaction when the
+// observed snapshot suggests a repair. Lock current root then children in ID
+// order and recompute from committed state; never write the earlier read.
+func(s *OrderService)ensureOrderRefundStatusSynced(order *models.Order)error{
+    if !needsOrderReadRepair(order){return nil}
+    now:=time.Now()
+    var current *models.Order
+    err:=s.orderRepo.Transaction(func(tx *gorm.DB)error{
+        repo:=s.orderRepo.WithTx(tx)
+        rootID:=order.ID
+        if order.ParentID!=nil{rootID=*order.ParentID}
+        root,err:=repo.GetByIDForUpdateWithChildren(rootID)
+        if err!=nil{return err}
+        if root==nil||root.ParentID!=nil||root.UserID!=order.UserID{return ErrOrderFetchFailed}
+        if root.UserID==0&&(root.GuestEmail!=order.GuestEmail||root.GuestPassword!=order.GuestPassword){return ErrOrderFetchFailed}
+        sort.Slice(root.Children,func(i,j int)bool{return root.Children[i].ID<root.Children[j].ID})
+        observed:=root
+        for i:=range root.Children{
+            child,err:=repo.GetByIDForUpdateWithChildren(root.Children[i].ID)
+            if err!=nil{return err}
+            if child==nil||child.ParentID==nil||*child.ParentID!=root.ID||child.UserID!=root.UserID||len(child.Children)!=0{return ErrOrderFetchFailed}
+            if child.UserID==0&&(child.GuestEmail!=root.GuestEmail||child.GuestPassword!=root.GuestPassword){return ErrOrderFetchFailed}
+            root.Children[i]=*child
+            if child.ID==order.ID{observed=&root.Children[i]}
+        }
+        if !sameReadRepairOrder(order,observed){return ErrOrderFetchFailed}
+        if root.Status!=constants.OrderStatusCanceled{
+            for i:=range root.Children{if err:=applyReadRepairStatus(repo,&root.Children[i],false,now);err!=nil{return err}}
+            if err:=applyReadRepairStatus(repo,root,len(root.Children)>0,now);err!=nil{return err}
+        }
+        // Reload the same authorized record before leaving the transaction;
+        // the regular load retains the existing items/fulfillment projection.
+        current,err=repo.GetByID(order.ID)
+        if err!=nil{return err}
+        if !sameReadRepairOrder(order,current){return ErrOrderFetchFailed}
+        return nil
+    })
+    if err!=nil{return err}
+    *order=*current
+    return nil
 }
 
 // ensureOrdersRefundStatusSynced 批量懒同步退款相关状态

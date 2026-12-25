@@ -56,6 +56,8 @@ type WalletCreditInput struct {
 
 // AdminRefundToWalletInput 管理员退款到余额输入
 type AdminRefundToWalletInput struct {
+    AdminID uint
+    RequestID string
 	OrderID uint
 	Amount  models.Money
 	Remark  string
@@ -211,6 +213,8 @@ func (s *WalletService) AdminRefundToWallet(input AdminRefundToWalletInput) (*mo
 	reference := buildWalletReference(fmt.Sprintf("order:%d:admin_refund", input.OrderID), input.OrderID)
 	remark := cleanWalletRemark(input.Remark, "管理员退款到余额")
 	recordRemark := strings.TrimSpace(input.Remark)
+    meta,metaErr:=newAdminRefundIdentity(input.AdminID,input.OrderID,input.RequestID,constants.OrderRefundTypeWallet,recordRemark,amount)
+    if metaErr!=nil{return nil,nil,nil,metaErr}
 
 	var txnResult *models.WalletTransaction
 	var refundRecordResult *models.OrderRefundRecord
@@ -225,14 +229,19 @@ func (s *WalletService) AdminRefundToWallet(input AdminRefundToWalletInput) (*mo
 	}
 
 	if err := s.walletRepo.Transaction(func(tx *gorm.DB) error {
-		locked, err := s.orderRepo.WithTx(tx).GetByIDForUpdate(input.OrderID)
-		if err != nil {
-			return err
-		}
-		if locked == nil {
-			return ErrOrderNotFound
-		}
-		order := *locked
+		lookupReplay:=func()(bool,error){
+            prior,err:=lookupAdminRefundReplay(tx,meta,input.OrderID,constants.OrderRefundTypeWallet)
+            if err!=nil{return false,err}
+            if prior==nil{return false,nil}
+            txn,err:=replayRefundWalletTransaction(tx,prior);if err!=nil{return false,err}
+            refundRecordResult=prior;txnResult=txn
+            return true,nil
+        }
+        if found,err:=lookupReplay();found||err!=nil{return err}
+        family,err:=lockOrderRefundFamily(s.orderRepo.WithTx(tx),input.OrderID)
+        if found,replayErr:=lookupReplay();found||replayErr!=nil{return replayErr}
+        if err!=nil{return err}
+        order:=*family.target
 		if order.UserID == 0 {
 			return ErrWalletNotSupportedForGuest
 		}
@@ -247,7 +256,8 @@ func (s *WalletService) AdminRefundToWallet(input AdminRefundToWalletInput) (*mo
 		}
 		refundedBefore := order.RefundedAmount.Decimal.Round(2)
 		refundable := order.TotalAmount.Decimal.Sub(refundedBefore).Round(2)
-		if amount.GreaterThan(refundable) {
+        familyRemaining:=family.root.TotalAmount.Decimal.Round(2).Sub(family.refunded).Round(2)
+        if amount.GreaterThan(familyRemaining)||amount.GreaterThan(refundable)||order.Status==constants.OrderStatusRefunded||family.root.Status==constants.OrderStatusRefunded {
 			return ErrWalletRefundExceeded
 		}
 
@@ -270,7 +280,8 @@ func (s *WalletService) AdminRefundToWallet(input AdminRefundToWalletInput) (*mo
 			"refunded_amount": models.NewMoneyFromDecimal(newRefunded),
 			"updated_at":      now,
 		}
-		markRefunded := newRefunded.GreaterThanOrEqual(order.TotalAmount.Decimal.Round(2))
+		familyFull:=family.refunded.Add(amount).Round(2).GreaterThanOrEqual(family.root.TotalAmount.Decimal.Round(2))
+        markRefunded := familyFull||newRefunded.GreaterThanOrEqual(order.TotalAmount.Decimal.Round(2))
 		if markRefunded {
 			updates["status"] = constants.OrderStatusRefunded
 		} else {
@@ -289,10 +300,12 @@ func (s *WalletService) AdminRefundToWallet(input AdminRefundToWalletInput) (*mo
 			}
 		}
 		if order.ParentID != nil {
-			if _, err := syncParentStatus(s.orderRepo.WithTx(tx), *order.ParentID, now); err != nil {
-				return ErrOrderUpdateFailed
-			}
-		}
+            if familyFull{
+                repo:=s.orderRepo.WithTx(tx)
+                if err:=repo.UpdateStatus(family.root.ID,constants.OrderStatusRefunded,map[string]interface{}{"updated_at":now});err!=nil{return ErrOrderUpdateFailed}
+                if err:=applyParentRefundChildStatusUpdates(repo,family.root.ID,constants.OrderStatusRefunded,now);err!=nil{return ErrOrderUpdateFailed}
+            }else if _,err:=syncParentStatus(s.orderRepo.WithTx(tx),*order.ParentID,now);err!=nil{return ErrOrderUpdateFailed}
+        }
 		if s.affiliateSvc != nil {
 			if err := s.affiliateSvc.HandleOrderRefundedTx(
 				tx,
@@ -333,9 +346,8 @@ func (s *WalletService) AdminRefundToWallet(input AdminRefundToWalletInput) (*mo
 			CreatedAt:  now,
 			UpdatedAt:  now,
 		}
-		if err := s.refundRecordRepo.WithTx(tx).Create(record); err != nil {
-			return ErrRefundRecordCreateFailed
-		}
+        bindAdminRefundRecord(record,meta,&txn.ID)
+        if err:=s.refundRecordRepo.WithTx(tx).Create(record);err!=nil{return refundRecordStorageError(err,meta)}
 		txnResult = txn
 		refundRecordResult = record
 		return nil

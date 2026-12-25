@@ -15,6 +15,8 @@ import (
 
 // AdminManualRefundInput 管理员手动退款输入（不处理钱包/支付渠道）
 type AdminManualRefundInput struct {
+    AdminID uint
+    RequestID string
 	OrderID uint
 	Amount  models.Money
 	Remark  string
@@ -221,6 +223,8 @@ func (s *OrderRefundService) AdminManualRefund(input AdminManualRefundInput) (*m
 		return nil, nil, ErrWalletInvalidAmount
 	}
 	recordRemark := strings.TrimSpace(input.Remark)
+    meta,metaErr:=newAdminRefundIdentity(input.AdminID,input.OrderID,input.RequestID,constants.OrderRefundTypeManual,recordRemark,amount)
+    if metaErr!=nil{return nil,nil,metaErr}
 	var createdRecord *models.OrderRefundRecord
 
 	cfg := DefaultOrderRefundConfig()
@@ -233,14 +237,20 @@ func (s *OrderRefundService) AdminManualRefund(input AdminManualRefundInput) (*m
 	}
 
 	if err := s.orderRepo.Transaction(func(tx *gorm.DB) error {
-		locked, err := s.orderRepo.WithTx(tx).GetByIDForUpdate(input.OrderID)
-		if err != nil {
-			return err
-		}
-		if locked == nil {
-			return ErrOrderNotFound
-		}
-		order := *locked
+		lookupReplay:=func()(bool,error){
+            prior,err:=lookupAdminRefundReplay(tx,meta,input.OrderID,constants.OrderRefundTypeManual)
+            if err!=nil{return false,err}
+            if prior==nil{return false,nil}
+            createdRecord=prior
+            return true,nil
+        }
+        if found,err:=lookupReplay();found||err!=nil{return err}
+        family,err:=lockOrderRefundFamily(s.orderRepo.WithTx(tx),input.OrderID)
+        // Recheck after the root lock: a concurrent retry may have committed
+        // while this request was waiting, including a full terminal refund.
+        if found,replayErr:=lookupReplay();found||replayErr!=nil{return replayErr}
+        if err!=nil{return err}
+        order:=*family.target
 		if order.PaidAt == nil {
 			return ErrOrderStatusInvalid
 		}
@@ -252,7 +262,8 @@ func (s *OrderRefundService) AdminManualRefund(input AdminManualRefundInput) (*m
 		}
 		refundedBefore := order.RefundedAmount.Decimal.Round(2)
 		refundable := order.TotalAmount.Decimal.Sub(refundedBefore).Round(2)
-		if amount.GreaterThan(refundable) {
+        familyRemaining:=family.root.TotalAmount.Decimal.Round(2).Sub(family.refunded).Round(2)
+        if amount.GreaterThan(familyRemaining)||amount.GreaterThan(refundable)||order.Status==constants.OrderStatusRefunded||family.root.Status==constants.OrderStatusRefunded {
 			return ErrWalletRefundExceeded
 		}
 
@@ -262,7 +273,8 @@ func (s *OrderRefundService) AdminManualRefund(input AdminManualRefundInput) (*m
 			"refunded_amount": models.NewMoneyFromDecimal(newRefunded),
 			"updated_at":      now,
 		}
-		markRefunded := newRefunded.GreaterThanOrEqual(order.TotalAmount.Decimal.Round(2))
+		familyFull:=family.refunded.Add(amount).Round(2).GreaterThanOrEqual(family.root.TotalAmount.Decimal.Round(2))
+        markRefunded := familyFull||newRefunded.GreaterThanOrEqual(order.TotalAmount.Decimal.Round(2))
 		if markRefunded {
 			updates["status"] = constants.OrderStatusRefunded
 		} else {
@@ -281,10 +293,12 @@ func (s *OrderRefundService) AdminManualRefund(input AdminManualRefundInput) (*m
 			}
 		}
 		if order.ParentID != nil {
-			if _, err := syncParentStatus(s.orderRepo.WithTx(tx), *order.ParentID, now); err != nil {
-				return ErrOrderUpdateFailed
-			}
-		}
+            if familyFull{
+                repo:=s.orderRepo.WithTx(tx)
+                if err:=repo.UpdateStatus(family.root.ID,constants.OrderStatusRefunded,map[string]interface{}{"updated_at":now});err!=nil{return ErrOrderUpdateFailed}
+                if err:=applyParentRefundChildStatusUpdates(repo,family.root.ID,constants.OrderStatusRefunded,now);err!=nil{return ErrOrderUpdateFailed}
+            }else if _,err:=syncParentStatus(s.orderRepo.WithTx(tx),*order.ParentID,now);err!=nil{return ErrOrderUpdateFailed}
+        }
 		if s.affiliateSvc != nil && order.UserID > 0 {
 			if err := s.affiliateSvc.HandleOrderRefundedTx(
 				tx,
@@ -296,7 +310,7 @@ func (s *OrderRefundService) AdminManualRefund(input AdminManualRefundInput) (*m
 				return err
 			}
 		}
-		record, err := s.createRefundRecordTx(tx, &order, constants.OrderRefundTypeManual, amount, recordRemark, now)
+		record, err := s.createRefundRecordTx(tx, &order, constants.OrderRefundTypeManual, amount, recordRemark, now, meta)
 		if err != nil {
 			return err
 		}
@@ -397,6 +411,7 @@ func (s *OrderRefundService) createRefundRecordTx(
 	amount decimal.Decimal,
 	remark string,
 	now time.Time,
+    meta *adminRefundIdentity,
 ) (*models.OrderRefundRecord, error) {
 	if tx == nil || order == nil || s.orderRefundRecordRepo == nil {
 		return nil, ErrRefundRecordCreateFailed
@@ -412,9 +427,8 @@ func (s *OrderRefundService) createRefundRecordTx(
 		CreatedAt:  now,
 		UpdatedAt:  now,
 	}
-	if err := s.orderRefundRecordRepo.WithTx(tx).Create(record); err != nil {
-		return nil, ErrRefundRecordCreateFailed
-	}
+    bindAdminRefundRecord(record,meta,nil)
+    if err:=s.orderRefundRecordRepo.WithTx(tx).Create(record);err!=nil{return nil,refundRecordStorageError(err,meta)}
 	return record, nil
 }
 
