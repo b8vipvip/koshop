@@ -100,3 +100,8 @@ func TestAffiliateWithdrawIdentityNullableLegacyMigration(t *testing.T){
     duplicate:=request;duplicate.ID=0
     if err:=db.Create(&duplicate).Error;err==nil{t.Fatal("post-migration non-null duplicate accepted")}
 }
+
+func TestAffiliateWithdrawStableScopeMatchesUserIdentity(t *testing.T){
+    a:=affiliateWithdrawScope(11)
+    if len(a)!=64||a!=affiliateWithdrawScope(11)||a==affiliateWithdrawScope(12){t.Fatal("withdrawal scope is not stable per authenticated actor")}
+}
