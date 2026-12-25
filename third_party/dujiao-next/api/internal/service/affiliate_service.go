@@ -184,6 +184,9 @@ func(s *AffiliateService)openAffiliate(userID uint,scope *ChannelMutationScope)(
         if errors.Is(err,gorm.ErrRecordNotFound){return ErrNotFound}
         if err!=nil{return err}
         if strings.TrimSpace(user.Status)!=constants.UserStatusActive{return ErrUserDisabled}
+        setting,err:=s.settingService.getAffiliateSettingForMutation(tx)
+        if err!=nil{return err}
+        if !setting.Enabled{return ErrAffiliateDisabled}
         repoTx:=s.repo.WithTx(tx)
         existing,err:=repoTx.GetProfileByUserID(userID)
         if err!=nil{return err}
@@ -319,7 +322,7 @@ func (s *AffiliateService) HandleOrderPaid(orderID uint) error {
 	}
 
     return s.orderRepo.Transaction(func(tx *gorm.DB)error{
-        return s.issueOrderCommissionInTx(tx,orderID,setting)
+        return s.issueOrderCommissionInTx(tx,orderID,s.settingService)
     })
 }
 
@@ -332,13 +335,14 @@ func(s *AffiliateService) HandleOrderPaidInTx(tx *gorm.DB,order *models.Order)er
     // Ordinary unattributed orders do not require any promotion read.
     // Split children inherit the canonical root attribution at creation.
     if (order.AffiliateProfileID==nil||*order.AffiliateProfileID==0)&&strings.TrimSpace(order.AffiliateCode)==""{return nil}
-    setting,err:=NewSettingService(repository.NewSettingRepository(tx)).GetAffiliateSetting()
+    settings:=NewSettingService(repository.NewSettingRepository(tx))
+    setting,err:=settings.GetAffiliateSetting()
     if err!=nil{return err}
     if !setting.Enabled||setting.CommissionRate<=0{return nil}
-    return s.issueOrderCommissionInTx(tx,order.ID,setting)
+    return s.issueOrderCommissionInTx(tx,order.ID,settings)
 }
 
-func(s *AffiliateService)issueOrderCommissionInTx(tx *gorm.DB,orderID uint,setting AffiliateSetting)error{
+func(s *AffiliateService)issueOrderCommissionInTx(tx *gorm.DB,orderID uint,settings *SettingService)error{
         scoped:=*s
         scoped.repo=s.repo.WithTx(tx)
         if s.productRepo!=nil{scoped.productRepo=s.productRepo.WithTx(tx)}
@@ -392,6 +396,11 @@ func(s *AffiliateService)issueOrderCommissionInTx(tx *gorm.DB,orderID uint,setti
 	if existing != nil {
 		return nil
 	}
+    // Read policy after the profile lock (same lock order as withdrawal),
+    // before issuing any new commission. Existing ledger rows are retained.
+    setting,err:=settings.getAffiliateSettingForMutation(tx)
+    if err!=nil{return err}
+    if !setting.Enabled||setting.CommissionRate<=0{return nil}
 
 	baseAmount, err := scoped.calculateCommissionBaseAmount(order)
 	if err != nil {
@@ -793,7 +802,7 @@ func (s *AffiliateService) applyWithdraw(userID uint,input AffiliateWithdrawAppl
         }
         // A new reservation must use current policy rather than the
         // pre-transaction snapshot. Existing keyed replays remain read-only.
-        if err:=validate(s.settingService.getAffiliateSettingForReservation(tx));err!=nil{return err}
+        if err:=validate(s.settingService.getAffiliateSettingForMutation(tx));err!=nil{return err}
         if strings.TrimSpace(profile.Status)!=constants.AffiliateProfileStatusActive{return ErrAffiliateNotOpened}
         // A request must not promote other accounts' due commissions, or
         // mutate even its own before authentication/transaction succeeds.
