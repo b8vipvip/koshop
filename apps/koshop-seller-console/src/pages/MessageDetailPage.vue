@@ -74,6 +74,7 @@ import { resolveChatAction } from '../utils/chatActionPolicy.mjs'
 import { getConversationDraft, loadConversationDrafts, persistConversationDrafts, setConversationDraft } from '../utils/conversation-drafts.mjs'
 import { currentUser, captureSellerLoginAttempt } from '../auth'
 import { captureSellerArchivedCandidate, sameSellerArchivedCandidate, rememberSellerArchivedCandidate, releaseSellerArchivedPending, sellerArchivedPreviewQuery, sellerArchivedPreviewMessage, type SellerArchivedCandidate } from '../utils/seller-archived-pending-resolution.mjs'
+import { createSellerTextDraftReceipts } from '../utils/seller-text-draft-receipts.mjs'
 import { createSellerPendingStatusSweep } from '../utils/seller-pending-status-sweep.mjs'
 import { createSellerVerifiedPendingIdentity, type VerifiedSellerPendingOwner } from '../utils/seller-verified-pending-identity.mjs'
 import { isUncertainMessageRequest, uncertainMessageRequestText, recordSellerCleanupResult } from '../utils/message-request-outcome.mjs'
@@ -115,6 +116,7 @@ const hasOlder = ref(false)
 const loadingOlder = ref(false)
 const messageStream = ref<HTMLElement>()
 const initialLoaded = ref(false)
+const sellerTextDrafts=createSellerTextDraftReceipts()
 const pendingStatusSweep = createSellerPendingStatusSweep()
 const pendingSendNotice = ref('')
 const pendingCleanup = ref({ids:new Set<string>(),overflow:false})
@@ -165,8 +167,15 @@ function beginOperation(timeoutMs: number) {
 
 function saveDraft(chatId: string | number | null | undefined, value: string) {
   if (chatId === undefined || chatId === null || String(chatId) === '') return
+  sellerTextDrafts.edit(chatId)
   draftsByConversation.value = setConversationDraft(draftsByConversation.value, chatId, value)
   persistConversationDrafts(draftsByConversation.value, undefined, draftScope)
+}
+
+function settleSellerTextDraft(chatId:string|number,scope:string,requestId:string,content:string){
+  const decision=sellerTextDrafts.settle(chatId,scope,requestId,content,getConversationDraft(draftsByConversation.value,chatId))
+  if(decision==='clear-draft')saveDraft(chatId,'')
+  return decision
 }
 
 function abortOperations() {
@@ -597,6 +606,8 @@ async function send(content: string, complete: (success: boolean) => void = () =
     complete(false)
     return
   }
+  const draftRevision=sellerTextDrafts.revision(id)
+  const notConfirmed=()=>sellerTextDrafts.notConfirmed(id,draftRevision)
   const viewOwner=readViewGeneration
   const isCurrent=()=>isSellerPageCurrent() && route.value.chatId===id && readViewGeneration===viewOwner && !readOnly.value
   error.value = ''
@@ -609,8 +620,15 @@ async function send(content: string, complete: (success: boolean) => void = () =
   try {
     pendingOwner = pendingIdentity.current() ?? await pendingIdentity.get()
     if (!isCurrent() || operation.controller.signal.aborted) {complete(false);return}
-    requestId = await pendingOwner.requests.getOrCreateIdempotencyKey(id, 'text', requestPayload, undefined, undefined, () => isCurrent() && !operation.controller.signal.aborted, operation.controller.signal)
-    if (!isCurrent() || pendingIdentity.current()!==pendingOwner || operation.controller.signal.aborted) {complete(false);return}
+    const exactRetry=sellerTextDrafts.retry(id,pendingOwner.scope,draftRevision,content)
+    const changedReceipt=()=>Object.assign(new Error('原发送凭证已变更，请核实旧发送回执；本次未重发。'),{code:'IDEMPOTENCY_STATUS_REQUIRED'})
+    const candidate=await pendingOwner.requests.getOrCreateIdempotencyKey(id, 'text', requestPayload, undefined,
+      exactRetry?()=>{throw changedReceipt()}:undefined,
+      () => isCurrent() && !operation.controller.signal.aborted && notConfirmed(),operation.controller.signal)
+    if(!isCurrent()||pendingIdentity.current()!==pendingOwner||operation.controller.signal.aborted||!notConfirmed()){complete(false);return}
+    if(exactRetry&&candidate!==exactRetry)throw changedReceipt()
+    requestId=candidate
+    sellerTextDrafts.remember(id,pendingOwner.scope,requestId,draftRevision,content)
     const response = await fetch(`/api/koshop-seller/messages/conversations/${id}/messages`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-koshop-seller-pending-scope': pendingOwner.scope },
@@ -634,6 +652,9 @@ async function send(content: string, complete: (success: boolean) => void = () =
       responseParsed = false
       throw new Error('发送结果尚未确认')
     }
+    // Settle the captured draft before releasing its durable send number.
+    if(isSellerPageCurrent()&&pendingIdentity.current()===pendingOwner)
+      settleSellerTextDraft(id,pendingOwner.scope,requestId,data.message.content)
     const cleared = await pendingOwner?.requests.clearIdempotencyKey(id, 'text', requestPayload, requestId)
     if(isCurrent()&&pendingIdentity.current()===pendingOwner)recordSellerCleanupResult(pendingCleanup.value,requestId,cleared)
     if (isCurrent()&&pendingIdentity.current()===pendingOwner) {
@@ -647,6 +668,7 @@ async function send(content: string, complete: (success: boolean) => void = () =
     const uncertain = !blockedBeforeSend && isUncertainMessageRequest({ timedOut: operation.timedOut(), status: responseStatus, responseParsed, errorName: e?.name })
     if (!uncertain && e?.name !== 'AbortError' && requestId) {
       const cleared=await pendingOwner?.requests.clearIdempotencyKey(id, 'text', requestPayload, requestId)
+      if(cleared&&pendingOwner)sellerTextDrafts.forget(id,pendingOwner.scope,requestId)
       if(isCurrent())recordSellerCleanupResult(pendingCleanup.value,requestId,cleared)
     }
     if (isCurrent()) {
@@ -830,7 +852,11 @@ async function reconcilePendingSends(chatId: string | number, attempts = 1, back
     const owner = pendingIdentity.current() ?? await pendingIdentity.get()
     const ownsPendingView=()=>isCurrent()&&pendingIdentity.current()===owner
     if(!ownsPendingView() || sweep.remaining()<1)return
-    const pending = sweep.select(owner.requests.listPendingIdempotencyKeys(id))
+    const records=owner.requests.listPendingIdempotencyKeys(id)
+    const known=sellerTextDrafts.known(id,owner.scope)
+    if(known&&!records.some(record=>record.requestId===known.requestId))
+      records.push({action:'text',requestId:known.requestId})
+    const pending = sweep.select(records)
     for (const record of pending) {
       if (!ownsPendingView() || sweep.remaining()<1) return
       sweep.advance(record)
@@ -850,14 +876,20 @@ async function reconcilePendingSends(chatId: string | number, attempts = 1, back
           if (response.ok && data?.ok === true && data.status === 'committed' && isCommittedSellerMessage(data.message, record.action)) {
             // Exact old proof can still retire its own ID within this document;
             // the bound request helper independently checks the captured lease.
-            const cleared = owner.requests.clearIdempotencyKeyByRequestId(id, record.action, record.requestId)
-            if(ownsPendingView())recordSellerCleanupResult(pendingCleanup.value,record.requestId,cleared)
-            // A delayed status response may refer to an older send while the seller is
-            // already composing another reply. Only clear the exact committed text.
-            if (ownsPendingView() && cleared && record.action === 'text' && data.message.type === 'text'
-              && typeof data.message.content === 'string'
-              && getConversationDraft(draftsByConversation.value, id).trim() === data.message.content) {
-              saveDraft(id, '')
+            let retain=false
+            if(record.action==='text'){
+              if(!ownsPendingView())return
+              const decision=settleSellerTextDraft(id,owner.scope,record.requestId,data.message.content)
+              if(decision==='mismatch'){
+                pendingSendNotice.value='旧发送回执正文与原请求不匹配；保留发送凭证，未重发。'
+                break
+              }
+              retain=decision==='retain-token'
+              if(retain)pendingSendNotice.value='已确认历史发送，但该草稿归属未知；保留原凭证供核对，未自动重发。'
+            }
+            if(!retain){
+              const cleared=owner.requests.clearIdempotencyKeyByRequestId(id,record.action,record.requestId)
+              if(ownsPendingView())recordSellerCleanupResult(pendingCleanup.value,record.requestId,cleared)
             }
             // Background reconciliation must not close a newly opened card picker.
             if (ownsPendingView()) appendMessages([data.message], false, false)
@@ -1016,3 +1048,4 @@ onBeforeUnmount(() => {
   window.removeEventListener('resize', readPresentedTail)
 })
 </script>
+
