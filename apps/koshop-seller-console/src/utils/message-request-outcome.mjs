@@ -153,7 +153,7 @@ function forgetRequest(key, storage) {
   try { storage?.removeItem(key) } catch {}
 }
 
-export function getOrCreateIdempotencyKey(chatId, action, payload, storage = getPersistentStorage(), now = Date.now(), makeId = createRequestId, scope = getTabScope(), account, strongFingerprint) {
+export function getOrCreateIdempotencyKey(chatId, action, payload, storage = getPersistentStorage(), now = Date.now(), makeId = createRequestId, scope = getTabScope(), account, strongFingerprint, priorMediaFingerprint) {
   if (!storage || typeof storage.getItem !== 'function' || typeof storage.setItem !== 'function') {
     const error = new Error('浏览器无法持久保存发送请求编号。请启用本地存储后重试；为避免重复发送，当前未提交消息。')
     error.code = 'IDEMPOTENCY_STORAGE_UNAVAILABLE'
@@ -172,7 +172,14 @@ export function getOrCreateIdempotencyKey(chatId, action, payload, storage = get
     if (account !== undefined && owned === null &&
         (storage.getItem(requestStorageKey(chatId, action, weakFingerprint, scope)) !== null ||
          storage.getItem(legacyKey) !== null || (typeof account === 'object' && hasUnverifiedSellerNameRecord(storage,chatId,action,weakFingerprint,scope)) ||
-         (strongFingerprint!==undefined && storage.getItem(requestStorageKey(chatId,action,weakFingerprint,scope,account))!==null))) {
+         (strongFingerprint!==undefined && storage.getItem(requestStorageKey(chatId,action,weakFingerprint,scope,account))!==null) ||
+         (priorMediaFingerprint!==undefined && (
+          storage.getItem(requestStorageKey(chatId,action,priorMediaFingerprint.weak,scope))!==null ||
+          storage.getItem(legacyRequestStorageKey(chatId,action,priorMediaFingerprint.weak))!==null ||
+          hasUnverifiedSellerNameRecord(storage,chatId,action,priorMediaFingerprint.weak,scope) ||
+          storage.getItem(requestStorageKey(chatId,action,priorMediaFingerprint.weak,scope,account))!==null ||
+          storage.getItem(requestStorageKey(chatId,action,priorMediaFingerprint.strong,scope,account))!==null
+         )))) {
       const error = new Error(strongFingerprint!==undefined?'旧发送请求尚不能核实完整发送内容或所属卖家，请先核实历史消息；本次未发送，不能自动重发。':'旧发送请求未记录所属卖家，请先由原发送者核实历史消息；本次未发送，不能自动重发。')
       error.code = 'IDEMPOTENCY_STATUS_REQUIRED'
       throw error
@@ -375,7 +382,14 @@ function bindPendingRequests(account, valid, isCurrent, storage, tabScope, stabl
       assertCurrent()
       if(!stableTab)return getOrCreateIdempotencyKey(chatId, action, payload, storage, now, makeId, activeTab(), account)
       const tab=activeTab()
-      return strongPayloadFingerprint(payload,parentSignal).then(fingerprint=>{
+      // Metadata-only upload records cannot prove which bytes were sent.
+      // Check their older key forms without adopting them under the new
+      // content-bound media identity.
+      const previous=action==='media'&&payload&&typeof payload==='object'&&typeof payload.sourceFileHash==='string'
+        ? Object.fromEntries(Object.entries(payload).filter(([key])=>key!=='sourceFileHash'))
+        : undefined
+      const legacy=previous?strongPayloadFingerprint(previous,parentSignal).then(strong=>({strong,weak:payloadFingerprint(previous)})):Promise.resolve(undefined)
+      return Promise.all([strongPayloadFingerprint(payload,parentSignal),legacy]).then(([fingerprint,priorMediaFingerprint])=>{
         assertCurrent()
         if(isOperationCurrent && !isOperationCurrent()){
           const error=new Error('发送准备已取消，本次未提交消息。')
@@ -383,7 +397,7 @@ function bindPendingRequests(account, valid, isCurrent, storage, tabScope, stabl
           throw error
         }
         if(activeTab()!==tab)throw new Error('Tab scope changed while hashing')
-        return getOrCreateIdempotencyKey(chatId,action,payload,storage,now,makeId,tab,account,fingerprint)
+        return getOrCreateIdempotencyKey(chatId,action,payload,storage,now,makeId,tab,account,fingerprint,priorMediaFingerprint)
       })
     },
     clearIdempotencyKey(chatId, action, payload, requestId) {
