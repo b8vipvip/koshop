@@ -130,9 +130,18 @@ export function getOrCreateIdempotencyKey(chatId, action, payload, storage = get
     throw error
   }
 
-  if (record && record.fingerprint === fingerprint
-    && now - Number(record.createdAt) <= REQUEST_TTL_MS
-    && now >= Number(record.createdAt)) {
+  if (record) {
+    // A client clock rollback or expiration of the server ledger is not
+    // evidence that the old send failed. Keep the exact durable identity
+    // for read-only reconciliation; never allocate a replacement implicitly.
+    const age = now - Number(record.createdAt)
+    if (record.fingerprint !== fingerprint || !Number.isFinite(age) || age < 0 || age >= REQUEST_TTL_MS) {
+      const error = new Error(age < 0
+        ? '系统时间发生回退，上一条发送尚未确认。请先校准时间并核实消息记录，本次未发送。'
+        : '上一条发送身份或确认期限异常，请先核实会话历史及发送状态；本次未发送，不能自动重发。')
+      error.code = 'IDEMPOTENCY_STATUS_REQUIRED'
+      throw error
+    }
     // Migrate an older pending operation without changing its request ID.
     // Keep the legacy entry until committed status clears it so another already
     // open tab can also recover the pre-upgrade request.
@@ -197,7 +206,9 @@ export function isUncertainMessageRequest({
   if (status !== undefined && status !== null && status !== '') {
     const code = Number(status)
     if (Number.isFinite(code)) {
-      if (code >= 500) return true
+      // A 409 can mean this exact ID is still processing or a
+      // conflicting committed attempt exists. It is not proof of rejection.
+      if (code === 409 || code >= 500) return true
       if (code >= 200 && code < 300 && !responseParsed) return true
       return false
     }
@@ -222,9 +233,9 @@ export function listPendingIdempotencyKeys(chatId, storage = getPersistentStorag
     const action = rest.split(':')[0]
     if (!['text', 'media', 'card'].includes(action)) return
     if (typeof record.requestId !== 'string' || !record.requestId
-      || !Number.isFinite(Number(record.createdAt))
-      || now < Number(record.createdAt)
-      || now - Number(record.createdAt) > REQUEST_TTL_MS) return
+      || !Number.isFinite(Number(record.createdAt))) return
+    // Even if old/future-dated, the record is eligible for status lookup;
+    // only a verified receipt may clear it (no replay outside the window).
     records.set(record.requestId, { action, requestId: record.requestId, fingerprint: record.fingerprint })
   }
 

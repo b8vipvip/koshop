@@ -320,7 +320,8 @@ async function sendCard(item: any) {
       }
     }
   } catch (e: any) {
-    const blockedBeforeSend = !requestId && e?.code === 'IDEMPOTENCY_STORAGE_UNAVAILABLE'
+    const statusRequired = !requestId && e?.code === 'IDEMPOTENCY_STATUS_REQUIRED'
+    const blockedBeforeSend = statusRequired || (!requestId && e?.code === 'IDEMPOTENCY_STORAGE_UNAVAILABLE')
     const uncertain = !blockedBeforeSend && isUncertainMessageRequest({ timedOut: operation.timedOut(), status: responseStatus, responseParsed, errorName: e?.name })
     if (!uncertain && e?.name !== 'AbortError') {
       if (requestId) clearIdempotencyKey(id, 'card', requestPayload, requestId)
@@ -331,6 +332,7 @@ async function sendCard(item: any) {
         void reconcilePendingSends(id, 3)
       } else if (e?.name !== 'AbortError' && choicesSequence===pickerOwner) {
         error.value = e.message || '卡片发送失败'
+        if(statusRequired)void reconcilePendingSends(id, 3)
       }
     }
   } finally {
@@ -581,7 +583,8 @@ async function send(content: string, complete: (success: boolean) => void = () =
     } else complete(false)
   } catch (e: any) {
     complete(false)
-    const blockedBeforeSend = !requestId && e?.code === 'IDEMPOTENCY_STORAGE_UNAVAILABLE'
+    const statusRequired = !requestId && e?.code === 'IDEMPOTENCY_STATUS_REQUIRED'
+    const blockedBeforeSend = statusRequired || (!requestId && e?.code === 'IDEMPOTENCY_STORAGE_UNAVAILABLE')
     const uncertain = !blockedBeforeSend && isUncertainMessageRequest({ timedOut: operation.timedOut(), status: responseStatus, responseParsed, errorName: e?.name })
     if (!uncertain && e?.name !== 'AbortError' && requestId) clearIdempotencyKey(id, 'text', requestPayload, requestId)
     if (isCurrent()) {
@@ -590,6 +593,7 @@ async function send(content: string, complete: (success: boolean) => void = () =
         void reconcilePendingSends(id, 3)
       } else if (e?.name !== 'AbortError') {
         error.value = e.message || '发送失败，请稍后重试'
+        if(statusRequired)void reconcilePendingSends(id, 3)
       }
     }
   } finally {
@@ -666,10 +670,14 @@ async function upload(file: File, done: () => void) {
       // No request was issued by this attempt. Keep any pre-existing
       // unresolved identity; never classify preparation failure as a send.
       if (isCurrent() && (operation.timedOut() || e?.name === 'TimeoutError')) error.value = '上传准备超时，本次文件尚未提交，请重新选择文件。'
-      else if (isCurrent() && e?.name !== 'AbortError') error.value = e.message || '上传准备失败，请重试'
+      else if (isCurrent() && e?.name !== 'AbortError') {
+        error.value = e.message || '上传准备失败，请重试'
+        if(e?.code==='IDEMPOTENCY_STATUS_REQUIRED')void reconcilePendingSends(id, 3)
+      }
       return
     }
-    const blockedBeforeSend = !requestId && e?.code === 'IDEMPOTENCY_STORAGE_UNAVAILABLE'
+    const statusRequired = !requestId && e?.code === 'IDEMPOTENCY_STATUS_REQUIRED'
+    const blockedBeforeSend = statusRequired || (!requestId && e?.code === 'IDEMPOTENCY_STORAGE_UNAVAILABLE')
     const uncertain = !blockedBeforeSend && isUncertainMessageRequest({ timedOut: operation.timedOut(), status: responseStatus, responseParsed, errorName: e?.name })
     if (!uncertain && e?.name !== 'AbortError' && requestId) {
       clearIdempotencyKey(id, 'media', {
