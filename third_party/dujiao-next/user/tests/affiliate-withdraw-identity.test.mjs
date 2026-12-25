@@ -43,3 +43,11 @@ test('unsafe amount, malformed state, no storage or lock, wrong receipt all fail
   assert.equal(affiliateWithdrawReceiptMatches({id:1,request_id:'wrong'},a.requestId),false)
   assert.equal(affiliateWithdrawReceiptMatches({id:1,request_id:a.requestId},a.requestId),true)
 })
+
+test('a revoked action cannot claim or erase an already durable request',async()=>{
+  const {storage,locks}=fixture()
+  const saved=await claimAffiliateWithdrawIdentity(storage,locks,webcrypto,scope,payload)
+  await assert.rejects(claimAffiliateWithdrawIdentity(storage,locks,webcrypto,scope,payload,()=>false),{name:'AbortError'})
+  assert.deepEqual(readAffiliateWithdrawPending(storage,scope),saved)
+  assert.equal(readAffiliateWithdrawPending(storage,other),null)
+})
