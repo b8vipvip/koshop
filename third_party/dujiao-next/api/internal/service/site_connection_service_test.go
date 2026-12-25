@@ -1,6 +1,7 @@
 package service
 
 import (
+	"time"
 	"strings"
 	"testing"
 
@@ -98,4 +99,13 @@ func (r *siteConnectionRepoStub) ListActive() ([]models.SiteConnection, error) {
 		return nil, nil
 	}
 	return []models.SiteConnection{*r.conn}, nil
+}
+
+func (r *siteConnectionRepoStub) UpdateIfCurrent(before,next *models.SiteConnection)(bool,error){
+    if r.conn==nil||r.conn.ID!=before.ID{return false,nil}
+    return true,r.Update(next)
+}
+func (r *siteConnectionRepoStub) RecordPingIfCurrent(before *models.SiteConnection,startedAt time.Time,success bool)(bool,error){
+    next:=*before;next.LastPingAt=&startedAt;next.LastPingOK=success
+    return true,r.Update(&next)
 }
