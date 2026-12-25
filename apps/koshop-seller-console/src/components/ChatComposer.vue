@@ -17,10 +17,10 @@
     </div>
     <form @submit.prevent="send">
       <button type="button" @click="$emit('openQuick')"><MessageSquare /></button>
-      <textarea ref="input" v-model="text" placeholder="输入消息" rows="1" @keydown.enter.exact.prevent="send" @focus="closePanels" />
+      <textarea ref="input" v-model="text" placeholder="输入消息" rows="1" @compositionstart="isComposing=true" @compositionend="isComposing=false" @keydown.enter.exact="handleEnter" @focus="closePanels" />
       <button type="button" @click="toggleEmoji"><Smile /></button>
       <button v-if="!text.trim()" type="button" :disabled="uploading" @click="toggleMore"><Plus /></button>
-      <button v-else class="send" :disabled="sending">发送</button>
+      <button v-else class="send" :disabled="sending || isComposing">发送</button>
     </form>
     <input ref="camera" hidden type="file" accept="image/*" capture="environment" @change="upload" />
     <input ref="photo" hidden type="file" accept="image/*" @change="upload" />
@@ -37,6 +37,7 @@ const emit = defineEmits(['send', 'upload', 'action', 'openQuick', 'draftChange'
 const text = ref(props.draft || '')
 let draftRevision=0
 const sending = ref(false)
+const isComposing=ref(false)
 const input = ref<HTMLTextAreaElement>()
 const camera = ref<HTMLInputElement>()
 const photo = ref<HTMLInputElement>()
@@ -68,10 +69,18 @@ watch(() => props.draft, value => {
 watch(text, () => {draftRevision++}, { flush: 'sync' })
 watch(text, value => emit('draftChange', value), { flush: 'sync' })
 
+// IME Enter confirms a candidate rather than sending the current (possibly
+// stale) v-model text. In particular Safari may report keyCode 229 even
+// when isComposing is false. Never prevent the IME's own default action.
+function handleEnter(event:KeyboardEvent){
+  if(isComposing.value||event.isComposing||event.keyCode===229)return
+  event.preventDefault()
+  send()
+}
 function send() {
   const content = text.value.trim()
   const revision=draftRevision
-  if (!content || sending.value) return
+  if (!content || sending.value || isComposing.value) return
   sending.value = true
   let completed = false
   emit('send', content, (success: boolean) => {
