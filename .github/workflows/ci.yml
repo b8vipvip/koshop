@@ -441,6 +441,11 @@ jobs:
         env:
           KOSHOP_TEST_POSTGRES_DSN: postgres://koshop_ci:koshop_ci_synthetic_only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/koshop_ci_ephemeral?sslmode=disable
         run: go test -count=1 -v -run '^TestCIPostgresAdminRefundSameRequestReplay$' ./internal/service
+      - name: Verify affiliate paid-hook and family refund race against isolated PostgreSQL
+        working-directory: third_party/dujiao-next/api
+        env:
+          KOSHOP_TEST_POSTGRES_DSN: postgres://koshop_ci:koshop_ci_synthetic_only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/koshop_ci_ephemeral?sslmode=disable
+        run: go test -count=1 -v -run '^TestCIPostgresAffiliatePaidRefundFamilyRace$' ./internal/service
 
       - name: Run API tests
         working-directory: third_party/dujiao-next/api
