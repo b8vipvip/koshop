@@ -50,6 +50,12 @@
       <QuickActionPanel v-if="more && !readOnly" @action="action" />
       <p v-if="!readOnly && draftScopeNotice" class="empty" role="status">{{draftScopeNotice}}</p>
       <button v-if="!readOnly && !draftAvailable" type="button" class="load-older" @click="ensureDraftOwner">重新确认卖家身份以加载草稿</button>
+      <section v-if="!readOnly && draftAvailable && currentDraftConflict!==undefined" class="card-picker" role="status">
+        <p>另一标签页已修改此会话草稿。当前输入尚未覆盖已保存草稿，请核对后选择。</p>
+        <pre style="white-space:pre-wrap;overflow-wrap:anywhere">{{currentDraftConflict || '（已清空）'}}</pre>
+        <button type="button" @click="resolveDraftConflict('adopt')">采用已保存草稿</button>
+        <button type="button" @click="resolveDraftConflict('overwrite')">保留当前输入并覆盖</button>
+      </section>
       <ChatComposer
         v-if="!readOnly && draftAvailable"
         :key="String(route.chatId || '')"
@@ -112,22 +118,34 @@ const currentSellerSession = captureSellerLoginAttempt()
 const isSellerPageCurrent = () => typeof pageSeller === 'string' && Boolean(pageSeller.trim()) && currentSellerSession() && currentUser.value?.username === pageSeller
 const pendingAuthority = createSellerVerifiedPendingIdentity(isSellerPageCurrent)
 const draftsByConversation = ref(new Map<string,string>())
+// Each chat's last successfully observed durable text is independent of the
+// editable input. A stale document must not overwrite another tab's draft.
+let draftBaseline=new Map<string,string>()
+const draftConflicts=ref(new Map<string,string>())
 const draftScopeReady=ref(false)
 const draftScopeNotice=ref('正在确认卖家身份以加载草稿…')
 let verifiedDraftOwner:VerifiedSellerPendingOwner|undefined
 let draftBindingGeneration=0
 let draftBinding:{owner:VerifiedSellerPendingOwner;promise:Promise<boolean>}|null=null
-type DraftWrite={owner:VerifiedSellerPendingOwner;chatId:string;content:string;revision:number;resolve:(saved:boolean)=>void}
+type DraftWrite={owner:VerifiedSellerPendingOwner;chatId:string;content:string;revision:number;resolution?:{mode:'adopt'|'overwrite';expected:string};resolve:(saved:boolean)=>void}
 const draftWrites=new Map<string,DraftWrite>()
 let draftWriteActive=false
 const draftAvailable=computed(()=>draftScopeReady.value&&isSellerPageCurrent()&&pendingAuthority.current()===verifiedDraftOwner)
 const currentDraft = computed(() => getConversationDraft(draftsByConversation.value, route.value.chatId))
+const currentDraftConflict=computed(()=>draftAvailable.value?draftConflicts.value.get(String(route.value.chatId||'')):undefined)
+function setDraftConflict(chatId:string,saved:string|undefined){
+  const conflicts=new Map(draftConflicts.value)
+  conflicts.delete(chatId)
+  if(saved!==undefined)conflicts.set(chatId,saved)
+  while(conflicts.size>100)conflicts.delete(conflicts.keys().next().value!)
+  draftConflicts.value=conflicts
+}
 
 function resetDraftOwner(){
   draftBindingGeneration++;draftBinding=null
   verifiedDraftOwner=undefined;draftScopeReady.value=false
   // Do not erase either prior verified or unverified legacy drafts from disk.
-  draftsByConversation.value=new Map()
+  draftsByConversation.value=new Map();draftBaseline=new Map();draftConflicts.value=new Map()
   draftScopeNotice.value='卖家身份尚未确认，请重新加载；旧草稿已保留。'
 }
 async function bindDraftOwner(owner:VerifiedSellerPendingOwner){
@@ -141,6 +159,7 @@ async function bindDraftOwner(owner:VerifiedSellerPendingOwner){
     if(!current())return false
     verifiedDraftOwner=owner
     draftsByConversation.value=drafts
+    draftBaseline=new Map(drafts);draftConflicts.value=new Map()
     sellerTextDrafts.loaded()
     draftScopeReady.value=true
     draftScopeNotice.value=hasUnverifiedConversationDrafts(String(pageSeller||''))
@@ -235,11 +254,41 @@ async function flushDraftWrites(){
       const current=()=>isSellerPageCurrent()&&verifiedDraftOwner===write.owner&&pendingAuthority.current()===write.owner
       try{
         if(!current()){write.resolve(false);continue}
-        await editVerifiedDraftAtomic(write.owner.scope,write.chatId,write.content,{isCurrent:current})
-        if(current())sellerTextDrafts.markPersisted(write.chatId,write.revision)
+        // An ordinary edit queued before a conflict was discovered is not
+        // consent to overwrite. Only an explicit decision can use the
+        // exact saved text shown in the conflict panel as its expectation.
+        const conflict=draftConflicts.value.get(write.chatId)
+        if(write.resolution?conflict!==write.resolution.expected:conflict!==undefined){
+          write.resolve(false);continue
+        }
+        const expectedContent=write.resolution?.expected??draftBaseline.get(write.chatId)??''
+        await editVerifiedDraftAtomic(write.owner.scope,write.chatId,write.content,{isCurrent:current,expectedContent})
+        if(!current()){write.resolve(false);continue}
+        draftBaseline.delete(write.chatId)
+        if(write.content)draftBaseline.set(write.chatId,write.content)
+        while(draftBaseline.size>256)draftBaseline.delete(draftBaseline.keys().next().value!)
+        if(write.resolution){
+          // An input edit during the decision's transaction must survive.
+          // It is not part of the decision the user explicitly approved.
+          if(sellerTextDrafts.revision(write.chatId)!==write.revision){
+            setDraftConflict(write.chatId,write.content)
+            write.resolve(false);continue
+          }
+          if(write.resolution.mode==='adopt'){
+            sellerTextDrafts.edit(write.chatId)
+            draftsByConversation.value=setConversationDraft(draftsByConversation.value,write.chatId,write.content)
+            sellerTextDrafts.markPersisted(write.chatId,sellerTextDrafts.revision(write.chatId))
+          }
+          setDraftConflict(write.chatId,undefined)
+        }
+        sellerTextDrafts.markPersisted(write.chatId,write.revision)
         write.resolve(true)
-      }catch{
-        if(current())draftScopeNotice.value='无法持久保存当前草稿，请检查浏览器存储；当前输入仅保留在页面中。'
+      }catch(e){
+        if(current()){
+          const failure=e as {code?:string;savedContent?:unknown}
+          if(failure?.code==='DRAFT_CONFLICT'&&typeof failure.savedContent==='string')setDraftConflict(write.chatId,failure.savedContent)
+          else draftScopeNotice.value='无法持久保存当前草稿，请检查浏览器存储；当前输入仅保留在页面中。'
+        }
         write.resolve(false)
       }
     }
@@ -254,7 +303,11 @@ function saveDraft(chatId: string | number | null | undefined, value: string):Pr
   }
   sellerTextDrafts.edit(chatId)
   draftsByConversation.value=setConversationDraft(draftsByConversation.value,chatId,value)
-  const key=owner.scope+':'+String(chatId)
+  if(draftConflicts.value.has(String(chatId)))return Promise.resolve(false)
+  return queueDraftWrite(owner,String(chatId),value)
+}
+function queueDraftWrite(owner:VerifiedSellerPendingOwner,chatId:string,value:string,resolution?:DraftWrite['resolution']):Promise<boolean>{
+  const key=owner.scope+':'+chatId
   return new Promise(resolve=>{
     // Coalesce input without writing stale whole maps. The count of
     // waiting edits is bounded and different chats modify only their row.
@@ -264,9 +317,16 @@ function saveDraft(chatId: string | number | null | undefined, value: string):Pr
       draftScopeNotice.value='草稿保存积压，请稍后重试；当前输入仅保留在页面中。'
       resolve(false);return
     }
-    draftWrites.set(key,{owner,chatId:String(chatId),content:value,revision:sellerTextDrafts.revision(chatId),resolve})
+    draftWrites.set(key,{owner,chatId:String(chatId),content:value,revision:sellerTextDrafts.revision(chatId),resolution,resolve})
     void flushDraftWrites()
   })
+}
+function resolveDraftConflict(mode:'adopt'|'overwrite'):Promise<boolean>{
+  const owner=verifiedDraftOwner,chatId=String(route.value.chatId||'')
+  const expected=currentDraftConflict.value
+  if(!owner||!draftAvailable.value||!chatId||expected===undefined||readOnly.value)return Promise.resolve(false)
+  const content=mode==='adopt'?expected:getConversationDraft(draftsByConversation.value,chatId)
+  return queueDraftWrite(owner,chatId,content,{mode,expected})
 }
 async function settleSellerTextDraft(chatId:string|number,scope:string,requestId:string,content:string){
   if(sellerTextDrafts.hasPersistenceFence(chatId,scope,requestId)){
