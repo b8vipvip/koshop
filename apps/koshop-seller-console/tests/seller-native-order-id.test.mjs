@@ -14,7 +14,7 @@ async function listen(server){server.listen(0,'127.0.0.1');await once(server,'li
 test('native Go uint order and owner IDs remain exact through actual seller BFF',{timeout:15000},async()=>{
  const dir=await mkdtemp(path.join(os.tmpdir(),'koshop-native-order-id-'))
  const sessionId=randomUUID(),sessionFile=path.join(dir,'sessions.json')
- await writeFile(sessionFile,JSON.stringify({[sessionId]:{username:'fixture',dujiaoToken:'synthetic',expiresAt:Math.floor(Date.now()/1000)+604800}}))
+ await writeFile(sessionFile,JSON.stringify({[sessionId]:{username:'fixture',lhcOperatorId:1,dujiaoToken:'synthetic',expiresAt:Math.floor(Date.now()/1000)+604800}}))
  const own='9007199254740993',foreign='9007199254740992',order='18446744073709551615'
  const queries=[],sent=[]
  const card=(id,uid,no)=>'{"id":'+id+',"user_id":'+uid+',"order_no":"'+no+'","items":[{"title":"fixture"}],"status":"paid","total_amount":"5.00"}'

@@ -19,7 +19,7 @@ async function listen(server){server.listen(0,'127.0.0.1');await once(server,'li
 test('actual BFF cancels abandoned upstream GET while a dispatched mutation retains its lifecycle',{timeout:15000},async()=>{
  const dir=await mkdtemp(path.join(os.tmpdir(),'koshop-cancel-reads-'))
  const sessionId=randomUUID(),sessionFile=path.join(dir,'sessions.json')
- await writeFile(sessionFile,JSON.stringify({[sessionId]:{username:'fixture',dujiaoToken:'synthetic',expiresAt:Math.floor(Date.now()/1000)+604800}}))
+ await writeFile(sessionFile,JSON.stringify({[sessionId]:{username:'fixture',lhcOperatorId:1,dujiaoToken:'synthetic',expiresAt:Math.floor(Date.now()/1000)+604800}}))
  const reads=Array.from({length:4},()=>({started:deferred(),closed:deferred()})),writeStarted=deferred(),releaseWrite=deferred(),writeFinished=deferred()
  let writePrematurelyClosed=false,unreadCalls=0
  const upstream=http.createServer(async(req,res)=>{
