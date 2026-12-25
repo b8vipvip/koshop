@@ -48,3 +48,10 @@ export function bindSellerPendingRequests(
   listPendingIdempotencyKeys(chatId: string | number, now?: number): Array<{ action: 'text' | 'media' | 'card'; requestId: string; fingerprint?: string }>
   clearIdempotencyKeyByRequestId(chatId: string | number, action: 'text' | 'media' | 'card', requestId: string): boolean
 }
+
+export function bindSellerVerifiedPendingRequests(
+  stableScope: unknown,
+  isCurrent: () => boolean,
+  storage?: Storage | null,
+  tabScope?: string,
+): ReturnType<typeof bindSellerPendingRequests>

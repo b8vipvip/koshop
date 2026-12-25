@@ -64,6 +64,9 @@ function getTabScope() {
 }
 
 function requestStoragePrefix(chatId, scope, account) {
+  if (account && typeof account === 'object') {
+    return `koshop:pending-send:v3:${account.stableScope}:${encodeURIComponent(String(chatId))}:${encodeURIComponent(scope)}:`
+  }
   if (account !== undefined) {
     return `koshop:pending-send:v2:${encodeURIComponent(account)}:${encodeURIComponent(String(chatId))}:${encodeURIComponent(scope)}:`
   }
@@ -76,6 +79,19 @@ function requestStorageKey(chatId, action, fingerprint, scope, account) {
 
 function legacyRequestStorageKey(chatId, action, fingerprint) {
   return `koshop:pending-send:${String(chatId)}:${String(action)}:${fingerprint}`
+}
+
+// A username-only v2 record might belong to an earlier incarnation or
+// renamed account. Never infer its stable owner. Even a different old name
+// with the same chat/tab/action/payload might be the current renamed seller.
+function hasUnverifiedSellerNameRecord(storage, chatId, action, fingerprint, scope) {
+  const suffix=`:${encodeURIComponent(String(chatId))}:${encodeURIComponent(scope)}:${action}:${fingerprint}`
+  const matches=key=>typeof key==='string'&&key.startsWith('koshop:pending-send:v2:')&&key.endsWith(suffix)
+  const length=storage.length
+  if(!Number.isSafeInteger(length)||length<0||length>50000||typeof storage.key!=='function')
+    throw new Error('Unable to verify older pending request ownership')
+  for(let i=0;i<length;i++)if(matches(storage.key(i)))return true
+  return false
 }
 
 // Successful persistent reads are authoritative across browser tabs. Keep an
@@ -127,7 +143,7 @@ export function getOrCreateIdempotencyKey(chatId, action, payload, storage = get
     // them on behalf of whichever account happens to log in after upgrade.
     if (account !== undefined && owned === null &&
         (storage.getItem(requestStorageKey(chatId, action, fingerprint, scope)) !== null ||
-         storage.getItem(legacyKey) !== null)) {
+         storage.getItem(legacyKey) !== null || (typeof account === 'object' && hasUnverifiedSellerNameRecord(storage,chatId,action,fingerprint,scope)))) {
       const error = new Error('旧发送请求未记录所属卖家，请先由原发送者核实历史消息；本次未发送，不能自动重发。')
       error.code = 'IDEMPOTENCY_STATUS_REQUIRED'
       throw error
@@ -303,8 +319,20 @@ export function clearIdempotencyKeyByRequestId(chatId, action, requestId, storag
 // name. Capture it once, rather than consulting the newly logged-in seller
 // from a delayed acknowledgement. Session generations guard new dispatches;
 // persistence is stable across a legitimate logout/re-login of the same seller.
-export function bindSellerPendingRequests(account, isCurrent, storage, tabScope) {
-  const valid = typeof account === 'string' && account.length > 0 && account.trim() === account
+function bindPendingRequests(account, valid, isCurrent, storage, tabScope, stableTab = false) {
+  let capturedTab=tabScope
+  function activeTab() {
+    if(!stableTab || tabScope!==undefined)return tabScope
+    const current=getTabScope()
+    if(capturedTab===undefined)capturedTab=current
+    if(capturedTab!==current){
+      const error=new Error('浏览器发送会话标识已变更，上一条发送尚未确认；本次未发送。')
+      error.code='IDEMPOTENCY_STORAGE_UNAVAILABLE'
+      throw error
+    }
+    return capturedTab
+  }
+  const acknowledgementTab=()=>stableTab?(capturedTab??activeTab()):tabScope
   function assertCurrent() {
     if (!valid || !isCurrent()) {
       const error = new Error('卖家登录状态已变更，当前未提交消息。请重新打开会话。')
@@ -315,17 +343,26 @@ export function bindSellerPendingRequests(account, isCurrent, storage, tabScope)
   return {
     getOrCreateIdempotencyKey(chatId, action, payload, now, makeId) {
       assertCurrent()
-      return getOrCreateIdempotencyKey(chatId, action, payload, storage, now, makeId, tabScope, account)
+      return getOrCreateIdempotencyKey(chatId, action, payload, storage, now, makeId, activeTab(), account)
     },
     clearIdempotencyKey(chatId, action, payload, requestId) {
-      return valid && clearIdempotencyKey(chatId, action, payload, requestId, storage, tabScope, account)
+      return valid && clearIdempotencyKey(chatId, action, payload, requestId, storage, acknowledgementTab(), account)
     },
     listPendingIdempotencyKeys(chatId, now) {
       if (!valid || !isCurrent()) return []
-      return listPendingIdempotencyKeys(chatId, storage, now, tabScope, account)
+      return listPendingIdempotencyKeys(chatId, storage, now, activeTab(), account)
     },
     clearIdempotencyKeyByRequestId(chatId, action, requestId) {
-      return valid && clearIdempotencyKeyByRequestId(chatId, action, requestId, storage, tabScope, account)
+      return valid && clearIdempotencyKeyByRequestId(chatId, action, requestId, storage, acknowledgementTab(), account)
     },
   }
+}
+
+
+export function bindSellerPendingRequests(account, isCurrent, storage, tabScope) {
+  return bindPendingRequests(account,typeof account==='string'&&account.length>0&&account.trim()===account,isCurrent,storage,tabScope)
+}
+export function bindSellerVerifiedPendingRequests(stableScope, isCurrent, storage, tabScope) {
+  const valid=typeof stableScope==='string'&&/^[a-f0-9]{64}$/.test(stableScope)
+  return bindPendingRequests({stableScope},valid,isCurrent,storage,tabScope,true)
 }

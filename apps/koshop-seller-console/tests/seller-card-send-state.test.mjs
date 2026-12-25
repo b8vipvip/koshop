@@ -34,11 +34,13 @@ function fixture(fetchImpl, timedOut = false) {
   const storage = { getItem: k => values.get(k) ?? null, setItem: (k, v) => values.set(k, v), removeItem: k => values.delete(k) }
   const durableKey = (chatId, action, payload) => getOrCreateIdempotencyKey(chatId, action, payload, storage)
   const clearKey = (chatId, action, payload, requestId) => clearIdempotencyKey(chatId, action, payload, requestId, storage)
-  const sellerPage={current:true}
-  const controls = new Function('isSellerPageCurrent','route', 'readOnly', 'sendingCard', 'cardSendOwners', 'picker', 'choices', 'error',
+  const sellerPage={current:true},pendingSendNotice={value:''}
+  const pendingOwner={scope:'a'.repeat(64),requests:{getOrCreateIdempotencyKey:durableKey,clearIdempotencyKey:(id,action,payload,requestId)=>clearIdempotencyKey(id,action,payload,requestId,storage)}}
+  const pendingIdentity={current:()=>pendingOwner,rejectResponse:()=>false}
+  const controls = new Function('pendingIdentity','pendingSendNotice','isSellerPageCurrent','route', 'readOnly', 'sendingCard', 'cardSendOwners', 'picker', 'choices', 'error',
     'beginOperation', 'appendMessages', 'fetch', 'reconcilePendingSends', 'isUncertainMessageRequest', 'uncertainMessageRequestText', 'getOrCreateIdempotencyKey', 'clearIdempotencyKey', 'isCommittedSellerMessage',
     'let readViewGeneration=0,choicesSequence=0,choicesController,choicesDebounceTimer;const choicesLoading={value:false},nextChoicePage={value:null};'+outputText+'; return {sendCard,newPicker(kind,items){choicesSequence++;picker.value=kind;choices.value=items},advanceView(){readViewGeneration++}}')(
-    ()=>sellerPage.current, route, readOnly, sendingCard, cardSendOwners, picker, choices, error, beginOperation, appendMessages, fetchImpl, () => {},
+    pendingIdentity,pendingSendNotice,()=>sellerPage.current, route, readOnly, sendingCard, cardSendOwners, picker, choices, error, beginOperation, appendMessages, fetchImpl, () => {},
     isUncertainMessageRequest, uncertainMessageRequestText, durableKey, clearKey, isCommittedSellerMessage,
   )
   return { ...controls, sellerPage, route, readOnly, sendingCard, picker, choices, error, appended }
@@ -385,4 +387,15 @@ test('409 processing response preserves exact card send ID and picker until conf
  })
  await view.sendCard(item);assert.equal(view.picker.value,'products');assert.match(view.error.value,/结果尚未确认/)
  await view.sendCard(item);assert.equal(view.picker.value,'');assert.equal(ids[0],ids[1])
+})
+
+
+test('seller card physical request carries the captured verified pending scope',async()=>{
+ let calls=0
+ const view=fixture(async(_url,init)=>{
+  calls++;assert.equal(init.headers['x-koshop-seller-pending-scope'],'a'.repeat(64))
+  return {ok:false,status:409,json:async()=>({ok:false,message:'synthetic uncertain'})}
+ })
+ await view.sendCard({id:'fixture-product',title:'synthetic',price:'1.00'})
+ assert.equal(calls,1)
 })

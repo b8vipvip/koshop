@@ -27,6 +27,7 @@ function fixture(action = 'text', draft = '旧回复', cleared = true, options={
   const fetch = (url,init) => {
     const requestId=new URL(url,'https://fixture.invalid').searchParams.get('requestId')
     calls.push(requestId)
+    assert.equal(init.headers['x-koshop-seller-pending-scope'],'a'.repeat(64))
     return options.reply?options.reply(requestId,init):new Promise(resolve => { respond = resolve })
   }
   const listPendingIdempotencyKeys = () => {if(options.storageFailure)throw Error('synthetic storage unavailable');return options.rows??[{ action, requestId: 'old-request' }]}
@@ -39,10 +40,12 @@ function fixture(action = 'text', draft = '旧回复', cleared = true, options={
   }
   const appendMessages = messages => appended.push(...messages)
   const sellerPage={current:true}
-  const names = ['isSellerPageCurrent','route', 'readOnly', 'draftsByConversation', 'picker', 'choices', 'fetch',
+  const owner={scope:'a'.repeat(64),requests:{listPendingIdempotencyKeys,clearIdempotencyKeyByRequestId}}
+  const pendingIdentity={current:()=>owner,rejectResponse:()=>false}
+  const names = ['pendingIdentity','isSellerPageCurrent','route', 'readOnly', 'draftsByConversation', 'picker', 'choices', 'fetch',
     'listPendingIdempotencyKeys', 'clearIdempotencyKeyByRequestId', 'getConversationDraft', 'saveDraft', 'appendMessages', 'isCommittedSellerMessage','error','pendingStatusSweep','pendingSendNotice']
   const controls = new Function(...names, 'let readViewGeneration=0;'+implementation + '; return {reconcile:reconcilePendingSends,advanceView(){readViewGeneration++}}')(
-    ()=>sellerPage.current, route, readOnly, draftsByConversation, picker, choices, fetch, listPendingIdempotencyKeys,
+    pendingIdentity,()=>sellerPage.current, route, readOnly, draftsByConversation, picker, choices, fetch, listPendingIdempotencyKeys,
     clearIdempotencyKeyByRequestId, getConversationDraft, saveDraft, appendMessages, isCommittedSellerMessage,error,pendingStatusSweep,pendingSendNotice,
   )
   const finish = (message = { id: 1, sender: 'seller', type: 'text', content: '旧回复' }) => {
