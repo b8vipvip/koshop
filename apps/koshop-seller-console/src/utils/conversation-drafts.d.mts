@@ -21,3 +21,9 @@ export function persistConversationDrafts(
   storage?: { setItem(key: string, value: string): void } | null,
   scope?: string,
 ): boolean
+
+
+export function validVerifiedDraftScope(scope: unknown): scope is string
+export function loadVerifiedConversationDrafts(scope: unknown, storage?: { getItem(key:string):string|null } | null): Map<string,string>
+export function persistVerifiedConversationDrafts(drafts: Map<string,string>,scope: unknown,storage?: { setItem(key:string,value:string):void } | null): boolean
+export function hasUnverifiedConversationDrafts(username: string, storage?: { getItem(key:string):string|null } | null): boolean

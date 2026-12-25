@@ -48,8 +48,10 @@
       </div>
 
       <QuickActionPanel v-if="more && !readOnly" @action="action" />
+      <p v-if="!readOnly && draftScopeNotice" class="empty" role="status">{{draftScopeNotice}}</p>
+      <button v-if="!readOnly && !draftAvailable" type="button" class="load-older" @click="ensureDraftOwner">重新确认卖家身份以加载草稿</button>
       <ChatComposer
-        v-if="!readOnly"
+        v-if="!readOnly && draftAvailable"
         :key="String(route.chatId || '')"
         :draft="currentDraft"
         @draft-change="saveDraft(route.chatId, $event)"
@@ -71,7 +73,7 @@ import { formatBeijingDateTime } from '../utils/time'
 import { createConversationLoader, validateSellerMessagePage, isSellerConversationReadDenied } from '../utils/conversation-loader.mjs'
 import { mergeMessages, latestMessageId } from '../utils/message-history.mjs'
 import { resolveChatAction } from '../utils/chatActionPolicy.mjs'
-import { getConversationDraft, loadConversationDrafts, persistConversationDrafts, setConversationDraft } from '../utils/conversation-drafts.mjs'
+import { getConversationDraft, loadVerifiedConversationDrafts, persistVerifiedConversationDrafts, validVerifiedDraftScope, hasUnverifiedConversationDrafts, setConversationDraft } from '../utils/conversation-drafts.mjs'
 import { currentUser, captureSellerLoginAttempt } from '../auth'
 import { captureSellerArchivedCandidate, sameSellerArchivedCandidate, rememberSellerArchivedCandidate, releaseSellerArchivedPending, sellerArchivedPreviewQuery, sellerArchivedPreviewMessage, type SellerArchivedCandidate } from '../utils/seller-archived-pending-resolution.mjs'
 import { createSellerTextDraftReceipts } from '../utils/seller-text-draft-receipts.mjs'
@@ -107,10 +109,50 @@ const sendingCard = computed(() => cardSendOwners.value.has(String(route.value.c
 const pageSeller = currentUser.value?.username
 const currentSellerSession = captureSellerLoginAttempt()
 const isSellerPageCurrent = () => typeof pageSeller === 'string' && Boolean(pageSeller.trim()) && currentSellerSession() && currentUser.value?.username === pageSeller
-const pendingIdentity = createSellerVerifiedPendingIdentity(isSellerPageCurrent)
-const draftScope = String(pageSeller || 'unknown')
-const draftsByConversation = ref(loadConversationDrafts(undefined, draftScope))
+const pendingAuthority = createSellerVerifiedPendingIdentity(isSellerPageCurrent)
+const draftsByConversation = ref(new Map<string,string>())
+const draftScopeReady=ref(false)
+const draftScopeNotice=ref('正在确认卖家身份以加载草稿…')
+let verifiedDraftOwner:VerifiedSellerPendingOwner|undefined
+const draftAvailable=computed(()=>draftScopeReady.value&&isSellerPageCurrent()&&pendingAuthority.current()===verifiedDraftOwner)
 const currentDraft = computed(() => getConversationDraft(draftsByConversation.value, route.value.chatId))
+
+function resetDraftOwner(){
+  verifiedDraftOwner=undefined;draftScopeReady.value=false
+  // Do not erase either prior verified or unverified legacy drafts from disk.
+  draftsByConversation.value=new Map()
+  draftScopeNotice.value='卖家身份尚未确认，请重新加载；旧草稿已保留。'
+}
+function bindDraftOwner(owner:VerifiedSellerPendingOwner){
+  if(!isSellerPageCurrent()||pendingAuthority.current()!==owner||!validVerifiedDraftScope(owner.scope))return false
+  if(verifiedDraftOwner===owner&&draftScopeReady.value)return true
+  verifiedDraftOwner=owner
+  draftsByConversation.value=loadVerifiedConversationDrafts(owner.scope)
+  draftScopeReady.value=true
+  draftScopeNotice.value=hasUnverifiedConversationDrafts(String(pageSeller||''))
+    ?'旧版草稿未记录可核实的卖家身份，已保留且不会自动载入。': ''
+  return true
+}
+const pendingIdentity={
+  current:pendingAuthority.current,
+  async get(){
+    const owner=await pendingAuthority.get()
+    if(!bindDraftOwner(owner))throw Object.assign(new Error('无法确认当前卖家草稿身份；本次未发送。'),{code:'IDEMPOTENCY_SCOPE_UNAVAILABLE'})
+    return owner
+  },
+  rejectResponse(response:Response,owner:VerifiedSellerPendingOwner){
+    const rejected=pendingAuthority.rejectResponse(response,owner)
+    if(rejected&&verifiedDraftOwner===owner)resetDraftOwner()
+    return rejected
+  },
+}
+async function ensureDraftOwner(){
+  if(readOnly.value||!isSellerPageCurrent())return
+  try{await pendingIdentity.get()}
+  catch{
+    if(isSellerPageCurrent()&&(!verifiedDraftOwner||pendingAuthority.current()!==verifiedDraftOwner))resetDraftOwner()
+  }
+}
 const keyword = ref('')
 const hasOlder = ref(false)
 const loadingOlder = ref(false)
@@ -167,9 +209,15 @@ function beginOperation(timeoutMs: number) {
 
 function saveDraft(chatId: string | number | null | undefined, value: string) {
   if (chatId === undefined || chatId === null || String(chatId) === '') return
+  const owner=verifiedDraftOwner
+  if(!owner||!isSellerPageCurrent()||pendingAuthority.current()!==owner||!draftScopeReady.value){
+    if(isSellerPageCurrent()&&owner&&pendingAuthority.current()!==owner)resetDraftOwner()
+    return
+  }
   sellerTextDrafts.edit(chatId)
   draftsByConversation.value = setConversationDraft(draftsByConversation.value, chatId, value)
-  persistConversationDrafts(draftsByConversation.value, undefined, draftScope)
+  if(!persistVerifiedConversationDrafts(draftsByConversation.value,owner.scope))
+    draftScopeNotice.value='无法持久保存当前草稿，请检查浏览器存储；当前输入仅保留在页面中。'
 }
 
 function settleSellerTextDraft(chatId:string|number,scope:string,requestId:string,content:string){
@@ -832,6 +880,7 @@ function visibility() {
     stopReads()
     conversationLoader.cancel()
   } else if (!readOnly.value) {
+    void ensureDraftOwner()
     start()
     if(picker.value)void loadChoices()
     if (initialLoaded.value) {
@@ -1020,6 +1069,7 @@ function open() {
 
   const chatId = String(route.value.chatId || '')
   const viewOwner=readViewGeneration
+  if(!readOnly.value&&chatId)void ensureDraftOwner()
   void Promise.resolve(load(true)).then(() => {
     if (readViewGeneration===viewOwner && !readOnly.value && chatId && String(route.value.chatId || '') === chatId) {
       return reconcilePendingSends(chatId)

@@ -40,10 +40,9 @@ function conversationDraftStorageKey(scope = 'default') {
   return `${CONVERSATION_DRAFTS_STORAGE_KEY}:${encodeURIComponent(owner)}`
 }
 
-export function loadConversationDrafts(storage = getDraftStorage(), scope = 'default') {
+function loadDraftRecord(storage,key) {
   try {
-    if (scope !== 'default') storage?.removeItem?.(CONVERSATION_DRAFTS_STORAGE_KEY)
-    const raw = storage?.getItem(conversationDraftStorageKey(scope))
+    const raw = storage?.getItem(key)
     if (!raw) return new Map()
     const record = JSON.parse(raw)
     if (!record || typeof record !== 'object' || Array.isArray(record)
@@ -68,12 +67,13 @@ export function loadConversationDrafts(storage = getDraftStorage(), scope = 'def
   }
 }
 
-export function persistConversationDrafts(drafts = new Map(), storage = getDraftStorage(), scope = 'default') {
+function persistDraftRecord(drafts,storage,key) {
   try {
+    if(typeof storage?.setItem!=='function')return false
     const bounded = [...drafts]
       .filter(([, value]) => typeof value === 'string' && value.length > 0)
       .slice(-MAX_CONVERSATION_DRAFTS)
-    storage?.setItem(conversationDraftStorageKey(scope), JSON.stringify({
+    storage.setItem(key, JSON.stringify({
       savedAt: Date.now(),
       drafts: Object.fromEntries(bounded),
       // Object keys for numeric conversation IDs are sorted during enumeration.
@@ -83,4 +83,35 @@ export function persistConversationDrafts(drafts = new Map(), storage = getDraft
   } catch {
     return false
   }
+}
+
+
+
+// Legacy username-scoped records remain available to the existing legacy
+// reader only. New seller views never adopt or delete them, since a display
+// name is not proof of the immutable admin/operator identity that wrote them.
+export function loadConversationDrafts(storage=getDraftStorage(),scope='default'){
+  try{if(scope!=='default')storage?.removeItem?.(CONVERSATION_DRAFTS_STORAGE_KEY)}catch{}
+  return loadDraftRecord(storage,conversationDraftStorageKey(scope))
+}
+export function persistConversationDrafts(drafts=new Map(),storage=getDraftStorage(),scope='default'){
+  return persistDraftRecord(drafts,storage,conversationDraftStorageKey(scope))
+}
+const VERIFIED_DRAFT_PREFIX='koshop:seller-conversation-drafts:v2:verified:'
+export function validVerifiedDraftScope(scope){
+  return typeof scope==='string'&&scope.length===64&&/^[a-f0-9]{64}$/.test(scope)
+}
+export function loadVerifiedConversationDrafts(scope,storage=getDraftStorage()){
+  if(!validVerifiedDraftScope(scope))return new Map()
+  return loadDraftRecord(storage,VERIFIED_DRAFT_PREFIX+scope)
+}
+export function persistVerifiedConversationDrafts(drafts,scope,storage=getDraftStorage()){
+  if(!validVerifiedDraftScope(scope))return false
+  return persistDraftRecord(drafts,storage,VERIFIED_DRAFT_PREFIX+scope)
+}
+export function hasUnverifiedConversationDrafts(username,storage=getDraftStorage()){
+  // Only existence is reported. Never load, render, migrate or erase the
+  // old record whose immutable principal cannot be established.
+  try{return Boolean(storage?.getItem(CONVERSATION_DRAFTS_STORAGE_KEY)||storage?.getItem(conversationDraftStorageKey(username)))}
+  catch{return false}
 }
