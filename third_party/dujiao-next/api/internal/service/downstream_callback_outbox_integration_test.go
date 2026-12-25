@@ -44,6 +44,10 @@ func TestCallbackWorkerUsesStableEventIDAndDoesNotLoseNewerGeneration(t *testing
         }
         return &http.Response{StatusCode:status,Header:make(http.Header),Body:io.NopCloser(strings.NewReader(`{"ok":true}`)),Request:r},nil
     })}
+    legacy:=&models.DownstreamOrderRef{ID:3,OrderID:3,ApiCredentialID:cred.ID,CallbackURL:"https://origin.example.invalid/legacy",CallbackStatus:constants.CallbackStatusSent}
+    if err:=refs.Create(legacy);err!=nil{t.Fatal(err)}
+    if err:=svc.SendCallback(legacy.ID);err!=nil||len(seen)!=0{t.Fatal("obsolete legacy sent job was revived")}
+    savedLegacy,err:=refs.GetByID(legacy.ID);if err!=nil||savedLegacy==nil||savedLegacy.CallbackRevision!=0||savedLegacy.CallbackStatus!=constants.CallbackStatusSent{t.Fatal("historical terminal record restaged")}
     svc.EnqueueCallback(2)
     if err:=svc.SendCallback(1,1);err!=nil{t.Fatal(err)}
     if len(seen)!=1{t.Fatal("first due event not attempted")}

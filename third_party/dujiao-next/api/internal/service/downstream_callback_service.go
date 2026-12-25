@@ -173,7 +173,7 @@ func (s *DownstreamCallbackService) SendCallback(refID uint,requested ...uint64)
     if ref==nil{return ErrDownstreamRefNotFound}
     if strings.TrimSpace(ref.CallbackURL)==""{return nil}
     if len(requested)>0&&requested[0]!=0&&requested[0]!=ref.CallbackRevision{return nil}
-    if ref.CallbackRevision>0&&ref.CallbackStatus!=constants.CallbackStatusPending{return nil}
+    if ref.CallbackStatus!=constants.CallbackStatusPending{return nil}
     order,err:=s.orderRepo.GetByID(ref.OrderID)
     if err!=nil{return err}
     if order==nil{return ErrOrderNotFound}
