@@ -126,102 +126,117 @@ async function request(method: string, path: string, bodyOrOptions?: any, option
   const timer = setTimeout(() => controller.abort(), timeout)
 
   let response: Response
+  // Keep the deadline active until the response body is consumed. Fetch
+  // resolves at headers; clearing here used to strand refund recovery and
+  // other admin actions indefinitely on a stalled body.
   try {
-    response = await fetch(url, {
-      method,
-      headers,
-      body: body instanceof FormData ? body : body !== undefined ? JSON.stringify(body) : undefined,
-      signal: controller.signal,
-    })
-  } catch (err: any) {
-    clearTimeout(timer)
-    const message = t('common.api.networkError')
-    notifyError(message)
-    return Promise.reject(createNotifiedError(message))
-  } finally {
-    clearTimeout(timer)
-  }
+    try {
+      response = await fetch(url, {
+        method,
+        headers,
+        body: body instanceof FormData ? body : body !== undefined ? JSON.stringify(body) : undefined,
+        signal: controller.signal,
+      })
+    } catch (err: any) {
+      const message = t('common.api.networkError')
+      if (sameToken()) notifyError(message)
+      return Promise.reject(createNotifiedError(message))
+    }
 
-  if (opts.expectedAdminToken !== undefined && localStorage.getItem('admin_token') !== opts.expectedAdminToken) {
-    return Promise.reject(createNotifiedError(t('common.api.unauthorized')))
-  }
+    if (opts.expectedAdminToken !== undefined && localStorage.getItem('admin_token') !== opts.expectedAdminToken) {
+      return Promise.reject(createNotifiedError(t('common.api.unauthorized')))
+    }
 
-  // Blob response
-  if (opts.blob) {
-    const contentType = response.headers.get('content-type') || ''
-    const blob = await response.blob()
-    if (!response.ok) {
-      const fallbackMessage = getHttpErrorMessage(response.status)
-      const message = contentType.includes('application/json')
-        ? await readBlobErrorMessage(blob, fallbackMessage)
-        : fallbackMessage
-      if (response.status === 401 && !isLoginEndpoint(path)) {
-        if (sameToken()) redirectToLogin()
+    // Blob response
+    if (opts.blob) {
+      const contentType = response.headers.get('content-type') || ''
+      const blob = await response.blob()
+      if (!response.ok) {
+        const fallbackMessage = getHttpErrorMessage(response.status)
+        const message = contentType.includes('application/json')
+          ? await readBlobErrorMessage(blob, fallbackMessage)
+          : fallbackMessage
+        if (response.status === 401 && !isLoginEndpoint(path)) {
+          if (sameToken()) redirectToLogin()
+        }
+        notifyError(message)
+        return Promise.reject(createNotifiedError(message))
       }
-      notifyError(message)
-      return Promise.reject(createNotifiedError(message))
+      if (contentType.includes('application/json')) {
+        const fallbackMessage = t('common.api.requestFailed')
+        const message = await readBlobErrorMessage(blob, fallbackMessage)
+        notifyError(message)
+        return Promise.reject(createNotifiedError(message))
+      }
+      return { data: blob, headers: responseHeadersToObject(response.headers) }
     }
-    if (contentType.includes('application/json')) {
-      const fallbackMessage = t('common.api.requestFailed')
-      const message = await readBlobErrorMessage(blob, fallbackMessage)
-      notifyError(message)
-      return Promise.reject(createNotifiedError(message))
-    }
-    return { data: blob, headers: responseHeadersToObject(response.headers) }
-  }
 
-  // Parse JSON
-  let data: ApiResponse
-  try {
-    data = await response.json()
-  } catch {
+    // Parse JSON
+    let data: ApiResponse
+    try {
+      data = await response.json()
+    } catch {
+      if (controller.signal.aborted) {
+        const message = t('common.api.networkError')
+        if (sameToken()) notifyError(message)
+        return Promise.reject(createNotifiedError(message))
+      }
+      if (!response.ok) {
+        const status = response.status
+        const message = getHttpErrorMessage(status)
+        if (status === 401 && !isLoginEndpoint(path)) {
+          if (sameToken()) redirectToLogin()
+        }
+        notifyError(message)
+        return Promise.reject(createNotifiedError(message))
+      }
+      const message = t('common.api.responseMissing')
+      notifyError(message)
+      return Promise.reject(createNotifiedError(message))
+    }
+
+    if (opts.expectedAdminToken !== undefined && !sameToken()) {
+      return Promise.reject(createNotifiedError(t('common.api.unauthorized')))
+    }
+
+    // HTTP error with JSON body
     if (!response.ok) {
       const status = response.status
-      const message = getHttpErrorMessage(status)
+      const message = data?.msg || getHttpErrorMessage(status)
       if (status === 401 && !isLoginEndpoint(path)) {
         if (sameToken()) redirectToLogin()
       }
       notifyError(message)
       return Promise.reject(createNotifiedError(message))
     }
-    const message = t('common.api.responseMissing')
-    notifyError(message)
-    return Promise.reject(createNotifiedError(message))
-  }
 
-  if (opts.expectedAdminToken !== undefined && !sameToken()) {
-    return Promise.reject(createNotifiedError(t('common.api.unauthorized')))
-  }
-
-  // HTTP error with JSON body
-  if (!response.ok) {
-    const status = response.status
-    const message = data?.msg || getHttpErrorMessage(status)
-    if (status === 401 && !isLoginEndpoint(path)) {
-      if (sameToken()) redirectToLogin()
-    }
-    notifyError(message)
-    return Promise.reject(createNotifiedError(message))
-  }
-
-  // Business error check
-  if (typeof data.status_code !== 'undefined' && data.status_code !== 0) {
-    const fallbackMessage = t('common.api.requestFailed')
-    const message = data.msg || fallbackMessage
-    if (data.status_code === 401 && !isLoginEndpoint(path)) {
+    // Business error check
+    if (typeof data.status_code !== 'undefined' && data.status_code !== 0) {
+      const fallbackMessage = t('common.api.requestFailed')
+      const message = data.msg || fallbackMessage
+      if (data.status_code === 401 && !isLoginEndpoint(path)) {
+        notifyError(message)
+        if (sameToken()) redirectToLogin()
+        return Promise.reject(createNotifiedError(message))
+      }
+      // 合规声明拦截：消息由路由守卫/页面 wrapper 处理，不展示通用 toast
+      if (message === 'compliance_required' || message === 'compliance_required_by_super_admin') {
+        return Promise.reject(createNotifiedError(message))
+      }
       notifyError(message)
-      if (sameToken()) redirectToLogin()
       return Promise.reject(createNotifiedError(message))
     }
-    // 合规声明拦截：消息由路由守卫/页面 wrapper 处理，不展示通用 toast
-    if (message === 'compliance_required' || message === 'compliance_required_by_super_admin') {
-      return Promise.reject(createNotifiedError(message))
-    }
-    notifyError(message)
-    return Promise.reject(createNotifiedError(message))
-  }
 
-  return { data }
+    return { data }
+  } catch (err: any) {
+    // Body/transport errors (including an aborted binary body) must also
+    // release the operation. Never notify against a replacement login.
+    const message = t('common.api.networkError')
+    if (sameToken()) notifyError(message)
+    return Promise.reject(createNotifiedError(message))
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 export const api = {

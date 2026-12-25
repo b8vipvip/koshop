@@ -17,11 +17,10 @@ test('actual seller BFF keeps route dispatch canonical and rejects invalid reque
    return res.end(JSON.stringify({status_code:0,data:{today_orders:1}}))
  })
  upstream.listen(0,'127.0.0.1');await once(upstream,'listening')
- const reserve=http.createServer();reserve.listen(0,'127.0.0.1');await once(reserve,'listening')
- const port=reserve.address().port;reserve.close();await once(reserve,'close')
+ let port
  const prefix='/api/koshop-seller'
  const child=spawn(process.execPath,[fileURLToPath(new URL('../server/server.mjs',import.meta.url))],{
-   env:{HOST:'127.0.0.1',PORT:String(port),DUJIAO_API_BASE:'http://127.0.0.1:'+upstream.address().port,SELLER_SESSION_FILE:path.join(dir,'sessions.json'),QUICK_REPLIES_FILE:path.join(dir,'replies.json'),NO_PROXY:'127.0.0.1'},stdio:['ignore','pipe','pipe']})
+   env:{HOST:'127.0.0.1',PORT:'0',DUJIAO_API_BASE:'http://127.0.0.1:'+upstream.address().port,SELLER_SESSION_FILE:path.join(dir,'sessions.json'),QUICK_REPLIES_FILE:path.join(dir,'replies.json'),NO_PROXY:'127.0.0.1'},stdio:['ignore','pipe','pipe']})
  const closed=once(child,'close');let stderr='',timer
  child.stderr.setEncoding('utf8').on('data',chunk=>stderr+=chunk)
  const request=(target,method='GET',headers={},body)=>new Promise((resolve,reject)=>{
@@ -31,7 +30,7 @@ test('actual seller BFF keeps route dispatch canonical and rejects invalid reque
  })
  try{
   await Promise.race([
-   new Promise(resolve=>{let stdout='';child.stdout.setEncoding('utf8').on('data',s=>{stdout+=s;if(stdout.includes('Koshop seller BFF listening'))resolve()})}),
+   new Promise(resolve=>{let stdout='';child.stdout.setEncoding('utf8').on('data',s=>{stdout+=s;const bound=stdout.match(/Koshop seller BFF listening on http:\/\/127\.0\.0\.1:(\d+)\r?\n/);if(bound&&Number(bound[1])>0&&Number(bound[1])<=65535){port=Number(bound[1]);resolve()}})}),
    once(child,'exit').then(()=>{throw Error('Fixture exited: '+stderr)}),
    new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Fixture startup timeout')),5000)})
   ])
