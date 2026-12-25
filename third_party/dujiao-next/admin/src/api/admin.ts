@@ -190,11 +190,13 @@ export interface AdminAdjustWalletPayload {
 }
 
 export interface AdminRefundToWalletPayload {
+  request_id?: string
   amount: string
   remark?: string
 }
 
 export interface AdminManualRefundPayload {
+  request_id?: string
   amount: string
   remark?: string
 }
@@ -297,7 +299,7 @@ export const adminAPI = {
   disable2FA: (data: { code?: string; recovery_code?: string }) => api.post('/admin/2fa/disable', data),
   regenerateRecoveryCodes: (data: { code: string }) => api.post('/admin/2fa/recovery-codes/regenerate', data),
   resetAdmin2FA: (id: number) => api.post(`/admin/authz/admins/${id}/2fa/reset`, {}),
-  getAuthzMe: () => api.get('/admin/authz/me'),
+  getAuthzMe: (expectedAdminToken?: string) => api.get('/admin/authz/me', { expectedAdminToken }),
   listAuthzRoles: () => api.get('/admin/authz/roles'),
   listAuthzAdmins: () => api.get("/admin/authz/admins"),
   createAuthzAdmin: (data: AuthzCreateAdminRequest) => api.post("/admin/authz/admins", data),
@@ -384,7 +386,9 @@ export const adminAPI = {
   getDashboardInventoryAlerts: () => api.get('/admin/dashboard/inventory-alerts'),
   updatePassword: (data: { old_password: string; new_password: string }) => api.put('/admin/password', data),
   getOrders: (params?: Record<string, unknown>) => api.get('/admin/orders', { params }),
-  getOrder: (id: number) => api.get(`/admin/orders/${id}`),
+  getOrder: (id: number, expectedAdminToken?: string) => api.get(`/admin/orders/${id}`, { expectedAdminToken }),
+  getRefundRequestReceipt: (id: number, requestId: string, expectedAdminToken: string) =>
+    api.get(`/admin/orders/${id}`, { params: { refund_request_id: requestId }, expectedAdminToken }),
   updateOrderStatus: (id: number, data: { status: string }) => api.patch(`/admin/orders/${id}`, data),
   createFulfillment: (data: Partial<AdminFulfillment>) => api.post('/admin/fulfillments', data),
   downloadFulfillment: (orderId: number) => api.get(`/admin/orders/${orderId}/fulfillment/download`, { blob: true }),
@@ -420,10 +424,10 @@ export const adminAPI = {
   getAffiliateWithdraws: (params?: Record<string, unknown>) => api.get('/admin/affiliates/withdraws', { params }),
   rejectAffiliateWithdraw: (id: number, data: { reason?: string }) => api.post(`/admin/affiliates/withdraws/${id}/reject`, data),
   payAffiliateWithdraw: (id: number) => api.post(`/admin/affiliates/withdraws/${id}/pay`, {}),
-  refundOrderToWallet: (id: number, data: AdminRefundToWalletPayload) =>
-    api.post(`/admin/orders/${id}/refund-to-wallet`, data),
-  manualRefundOrder: (id: number, data: AdminManualRefundPayload) =>
-    api.post(`/admin/orders/${id}/manual-refund`, data),
+  refundOrderToWallet: (id: number, data: AdminRefundToWalletPayload, expectedAdminToken?: string) =>
+    api.post(`/admin/orders/${id}/refund-to-wallet`, data, { expectedAdminToken }),
+  manualRefundOrder: (id: number, data: AdminManualRefundPayload, expectedAdminToken?: string) =>
+    api.post(`/admin/orders/${id}/manual-refund`, data, { expectedAdminToken }),
   getOrderRefunds: (params?: Record<string, unknown>) => api.get('/admin/order-refunds', { params }),
   getOrderRefund: (id: number) => api.get(`/admin/order-refunds/${id}`),
   createCoupon: (data: Partial<AdminCoupon>) => api.post('/admin/coupons', data),

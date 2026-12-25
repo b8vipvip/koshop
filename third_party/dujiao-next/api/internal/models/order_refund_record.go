@@ -16,6 +16,10 @@ type OrderRefundRecord struct {
 	Amount     Money          `gorm:"type:decimal(20,2);not null;default:0" json:"amount"`
 	Currency   string         `gorm:"type:varchar(16);not null;default:''" json:"currency"`
 	Remark     string         `gorm:"type:text" json:"remark,omitempty"`
+    RequestKey *string `gorm:"type:varchar(64);uniqueIndex:idx_order_refund_request_key" json:"-"`
+    RequestDigest string `gorm:"type:varchar(64)" json:"-"`
+    WalletTransactionID *uint `json:"-"`
+    RequestReplay bool `gorm:"-" json:"-"`
 	CreatedAt  time.Time      `gorm:"index" json:"created_at"`
 	UpdatedAt  time.Time      `gorm:"index" json:"updated_at"`
 	DeletedAt  gorm.DeletedAt `gorm:"index" json:"-"`

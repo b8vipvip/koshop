@@ -22,12 +22,14 @@ type AdminOrderListItem struct {
 
 // AdminOrderDetail 管理端订单详情返回
 type AdminOrderDetail struct {
+    RefundRequestIDSupported bool `json:"refund_request_id_supported"`
 	models.Order
 	UserEmail       string             `json:"user_email,omitempty"`
 	UserDisplayName string             `json:"user_display_name,omitempty"`
 	CouponCode      string             `json:"coupon_code,omitempty"`
 	PromotionName   string             `json:"promotion_name,omitempty"`
 	Payments        []AdminPaymentItem `json:"payments,omitempty"`
+    RefundableAmount models.Money `json:"refundable_amount"`
 }
 
 // AdminListOrders 管理端订单列表
@@ -120,6 +122,16 @@ func (h *Handler) AdminGetOrder(c *gin.Context) {
 		shared.RespondError(c, response.CodeBadRequest, "error.order_item_invalid", nil)
 		return
 	}
+
+    if requestIDs, requested := c.Request.URL.Query()["refund_request_id"]; requested {
+        if len(requestIDs) != 1 {
+            c.Header("Cache-Control", "no-store")
+            shared.RespondError(c,response.CodeBadRequest,"error.bad_request",nil)
+            return
+        }
+        h.respondAdminRefundRequestReceipt(c, orderID, requestIDs[0])
+        return
+    }
 
 	order, err := h.OrderService.GetOrderForAdmin(orderID)
 	if err != nil {
@@ -245,8 +257,12 @@ func (h *Handler) AdminGetOrder(c *gin.Context) {
 		})
 	}
 
-	order.TruncateFulfillmentPayload()
-	response.Success(c, AdminOrderDetail{
+    refundable,err:=h.OrderRefundService.AdminRefundableAmount(order.ID)
+    if err!=nil{shared.RespondError(c,response.CodeInternal,"error.order_fetch_failed",err);return}
+    order.TruncateFulfillmentPayload()
+    response.Success(c, AdminOrderDetail{
+        RefundRequestIDSupported:true,
+        RefundableAmount:refundable,
 		Order:           *order,
 		UserEmail:       email,
 		UserDisplayName: displayName,

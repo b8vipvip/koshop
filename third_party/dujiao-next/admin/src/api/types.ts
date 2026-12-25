@@ -149,6 +149,7 @@ export interface AdminFulfillment {
 }
 
 export interface AdminOrder {
+  refund_request_id_supported?: boolean
   id: number
   order_no: string
   parent_id?: number
@@ -166,6 +167,7 @@ export interface AdminOrder {
   wallet_paid_amount: number
   online_paid_amount: number
   refunded_amount: number
+  refundable_amount?: number | string
   coupon_id?: number
   coupon_code?: string
   promotion_id?: number
