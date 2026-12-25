@@ -14,7 +14,7 @@ function fixture(action = 'text', draft = '旧回复', cleared = true, options={
   const start = source.indexOf('async function reconcilePendingSends(')
   const end = source.indexOf('function open()', start)
   assert.ok(start >= 0 && end > start)
-  const helper=source.slice(source.indexOf('function settleSellerTextDraft('),source.indexOf('function abortOperations('))
+  const helper=source.slice(source.indexOf('async function settleSellerTextDraft('),source.indexOf('function abortOperations('))
   const implementation = stripTypeScriptTypes(helper+source.slice(start, end))
   const route = { value: { chatId: 'chat-a' } }
   const readOnly = { value: false }

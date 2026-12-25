@@ -57,10 +57,10 @@ async function connectCdp(url){
 // Native browser proof uses an empty localhost profile and synthetic authority;
 // no account, cookie, real message, or external service is accessed. CI must
 // exercise native Chrome (an unavailable local executable is explicitly skip).
-test('native Chromium documents cannot simultaneously own a cloned seller pending namespace',{timeout:50000,skip:!chrome&&process.env.CI!=='true'?'No executable Chromium/Chrome in this local environment':false},async()=>{
+test('native Chromium documents cannot simultaneously own a cloned seller pending namespace',{timeout:50000,skip:!chrome&&process.env.CI!=='true'?'No executable Chromium/Chrome in this local environment':false},async t=>{
  assert.ok(chrome,'Chrome is required for the CI seller tab-ownership regression')
  const sources=new Map()
- for(const name of ['seller-verified-pending-identity.mjs','seller-pending-tab-lease.mjs','message-request-outcome.mjs']){
+ for(const name of ['seller-verified-pending-identity.mjs','seller-pending-tab-lease.mjs','message-request-outcome.mjs','verified-conversation-draft-store.mjs','conversation-drafts.mjs']){
   sources.set('/'+name,await readFile(new URL('../src/utils/'+name,import.meta.url)))
  }
  const server=createServer((req,res)=>{
@@ -119,6 +119,25 @@ test('native Chromium documents cannot simultaneously own a cloned seller pendin
    await c.eval("sessionStorage.removeItem('koshop:send-tab-scope');true")
    assert.deepEqual(await c.eval(allocate('unsafe-storage-loss')),{ok:false,code:'IDEMPOTENCY_SCOPE_UNAVAILABLE'})
    assert.equal(await c.eval("sessionStorage.getItem('koshop:send-tab-scope')"),null)
+   await t.test('native Chromium documents preserve different verified seller drafts under simultaneous IndexedDB edits',async()=>{
+    const scope='b'.repeat(64),other='c'.repeat(64)
+    for(const tab of [a,b,c])await tab.eval("import('/verified-conversation-draft-store.mjs').then(m=>{window.draftStore=m;return true})")
+    const legacyKey='koshop:seller-conversation-drafts:v2:verified:'+scope
+    await a.eval("localStorage.setItem("+JSON.stringify(legacyKey)+",JSON.stringify({savedAt:Date.now(),drafts:{'chat-a':'original shadow'},order:['chat-a']}));true")
+    const load=scope=>"(async()=>[...await window.draftStore.loadVerifiedDraftsAtomic("+JSON.stringify(scope)+")])()"
+    const edit=(chat,content)=>"(async()=>[...await window.draftStore.editVerifiedDraftAtomic("+JSON.stringify(scope)+","+JSON.stringify(chat)+","+JSON.stringify(content)+")])()"
+    assert.deepEqual(await Promise.all([a.eval(load(scope)),b.eval(load(scope))]),[[['chat-a','original shadow']],[['chat-a','original shadow']]])
+    // Both native renderers held the same initial snapshot. A true
+    // transaction (not a lock around each stale renderer map) preserves both.
+    await Promise.all([a.eval(edit('chat-a','new A')),b.eval(edit('chat-b','new B'))])
+    const expected=[['chat-a','new A'],['chat-b','new B']]
+    assert.deepEqual(new Map(await c.eval(load(scope))),new Map(expected))
+    await Promise.all([a.eval(edit('chat-a','')),b.eval(edit('chat-b','newer B'))])
+    await b.eval("localStorage.setItem("+JSON.stringify(legacyKey)+",JSON.stringify({savedAt:Date.now(),drafts:{'chat-a':'stale old page edit'}}));true")
+    assert.deepEqual(await c.eval(load(scope)),[['chat-b','newer B']])
+    assert.deepEqual(await c.eval(load(other)),[])
+    assert.ok((await c.eval("localStorage.getItem("+JSON.stringify(legacyKey)+")")).includes('stale old page edit'))
+   })
  }finally{
   for(const tab of tabs)tab.close()
   if(child&&!exited){child.kill('SIGTERM');await Promise.race([closed,delay(1500)]);if(!exited){child.kill('SIGKILL');await Promise.race([closed,delay(1500)])}}
@@ -126,3 +145,4 @@ test('native Chromium documents cannot simultaneously own a cloned seller pendin
   server.closeAllConnections();await new Promise(resolve=>server.close(resolve));await rm(profile,{recursive:true,force:true,maxRetries:3})
  }
 })
+

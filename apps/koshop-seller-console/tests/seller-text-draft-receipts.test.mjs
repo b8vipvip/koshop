@@ -57,15 +57,15 @@ test('actual composer A-to-B-to-A edit is not erased by old direct acknowledgeme
  assert.equal(c.text.value,'')
 })
 
-function reconcileFixture({owned=false,edited=false,wrong=false}={}){
+function reconcileFixture({owned=false,edited=false,wrong=false,saveFailed=false}={}){
  const file=readFileSync(new URL('../src/pages/MessageDetailPage.vue',import.meta.url),'utf8')
  const slice=(a,b)=>file.slice(file.indexOf(a),file.indexOf(b))
- const src=stripTypeScriptTypes(slice('function settleSellerTextDraft(', 'function abortOperations(')+slice('async function reconcilePendingSends(', 'async function previewArchivedPending('))
+ const src=stripTypeScriptTypes(slice('async function settleSellerTextDraft(', 'function abortOperations(')+slice('async function reconcilePendingSends(', 'async function previewArchivedPending('))
  const s=createSellerTextDraftReceipts(),state={draft:'same'},clears=[],messages=[],notice={value:''},pendingCleanup={value:{ids:new Set(),overflow:false}}
  if(owned)s.remember('chat','scope','receipt',s.revision('chat'),'same')
  if(edited)s.edit('chat')
  const owner={scope:'scope',requests:{listPendingIdempotencyKeys:()=>[{action:'text',requestId:'receipt'}],clearIdempotencyKeyByRequestId:()=>{clears.push(state.draft);return true}}}
- const deps={sellerTextDrafts:s,getConversationDraft:()=>state.draft,draftsByConversation:{value:{}},saveDraft:(_id,value)=>{s.edit('chat');state.draft=value},
+ const deps={sellerTextDrafts:s,getConversationDraft:()=>state.draft,draftsByConversation:{value:{}},saveDraft:(_id,value)=>{s.edit('chat');state.draft=value;if(saveFailed)return false;s.markPersisted('chat',s.revision('chat'));return true},
    readViewGeneration:1,isSellerPageCurrent:()=>true,readOnly:{value:false},route:{value:{chatId:'chat'}},
    pendingStatusSweep:{begin:()=>({remaining:()=>12000,select:x=>x,advance(){},finish(){}})},
    pendingIdentity:{current:()=>owner,rejectResponse:()=>false},pendingSendNotice:notice,pendingCleanup,recordSellerCleanupResult:()=>{},
@@ -83,4 +83,14 @@ test('actual seller background receipt preserves unknown same draft, settles exa
  assert.equal(edited.state.draft,'same');assert.deepEqual(edited.clears,['same'])
  const wrong=reconcileFixture({owned:true,wrong:true});await wrong.reconcilePendingSends('chat')
  assert.deepEqual(wrong.clears,[]);assert.deepEqual(wrong.messages,[]);assert.match(wrong.notice.value,/不匹配/)
+})
+
+test('confirmed receipt retains durable send token when authoritative draft retirement fails',async()=>{
+ const f=reconcileFixture({owned:true,saveFailed:true})
+ await f.reconcilePendingSends('chat')
+ assert.equal(f.state.draft,'','Memory reflects confirmed original draft')
+ assert.deepEqual(f.clears,[],'Do not release token while disk may still expose old draft')
+ assert.equal(f.messages.length,1,'Committed receipt may still be shown')
+ await f.reconcilePendingSends('chat')
+ assert.deepEqual(f.clears,[],'Failed draft persistence fence survives subsequent status polls')
 })
