@@ -125,10 +125,11 @@ func (h *Handler) GetAffiliateDashboard(c *gin.Context) {
 		return
 	}
 
-	userID, channelUserID, ok := h.resolveChannelAffiliateUserID(c)
+	subject,identity,channelUserID,ok:=h.resolveChannelAffiliateOwner(c)
 	if !ok {
 		return
 	}
+	userID:=subject.ID
 
 	dashboard, err := h.AffiliateService.GetUserDashboard(userID)
 	if err != nil {
@@ -147,6 +148,7 @@ func (h *Handler) GetAffiliateDashboard(c *gin.Context) {
 		setting = loadedSetting
 	}
 
+	if !h.ensureChannelOwner(c,subject,identity){return}
 	respondChannelSuccess(c, gin.H{
 		"opened":               dashboard.Opened,
 		"affiliate_code":       dashboard.AffiliateCode,
@@ -169,10 +171,11 @@ func (h *Handler) ListAffiliateCommissions(c *gin.Context) {
 		return
 	}
 
-	userID, channelUserID, ok := h.resolveChannelAffiliateUserID(c)
+	subject,identity,channelUserID,ok:=h.resolveChannelAffiliateOwner(c)
 	if !ok {
 		return
 	}
+	userID:=subject.ID
 
 	page, pageSize := shared.ParsePagination(c)
 	status := strings.TrimSpace(c.Query("status"))
@@ -206,6 +209,7 @@ func (h *Handler) ListAffiliateCommissions(c *gin.Context) {
 		})
 	}
 
+	if !h.ensureChannelOwner(c,subject,identity){return}
 	respondChannelSuccess(c, gin.H{
 		"items":       items,
 		"page":        page,
@@ -222,10 +226,11 @@ func (h *Handler) ListAffiliateWithdraws(c *gin.Context) {
 		return
 	}
 
-	userID, channelUserID, ok := h.resolveChannelAffiliateUserID(c)
+	subject,identity,channelUserID,ok:=h.resolveChannelAffiliateOwner(c)
 	if !ok {
 		return
 	}
+	userID:=subject.ID
 
 	page, pageSize := shared.ParsePagination(c)
 	status := strings.TrimSpace(c.Query("status"))
@@ -254,6 +259,7 @@ func (h *Handler) ListAffiliateWithdraws(c *gin.Context) {
 		})
 	}
 
+	if !h.ensureChannelOwner(c,subject,identity){return}
 	respondChannelSuccess(c, gin.H{
 		"items":       items,
 		"page":        page,
@@ -334,20 +340,12 @@ func (h *Handler) ApplyAffiliateWithdraw(c *gin.Context) {
 	})
 }
 
-func (h *Handler) resolveChannelAffiliateUserID(c *gin.Context) (uint, string, bool) {
-	channelUserID := channelUserIDFromQuery(c)
-	if channelUserID == "" {
-		respondChannelError(c, http.StatusBadRequest, response.CodeBadRequest, "validation_error", "error.bad_request", nil)
-		return 0, "", false
-	}
-
-	userID, err := h.provisionTelegramChannelUserID(service.TelegramChannelIdentityInput{ChannelUserID: channelUserID})
-	if err != nil {
-		logger.Errorw("channel_affiliate_resolve_user", "channel_user_id", channelUserID, "error", err)
-		respondChannelIdentityServiceError(c, err)
-		return 0, channelUserID, false
-	}
-	return userID, channelUserID, true
+func (h *Handler) resolveChannelAffiliateOwner(c *gin.Context)(*models.User,*models.UserOAuthIdentity,string,bool){
+    channelUserID:=channelUserIDFromQuery(c)
+    if channelUserID==""{respondChannelError(c,http.StatusBadRequest,response.CodeBadRequest,"validation_error","error.bad_request",nil);return nil,nil,"",false}
+    user,identity,err:=h.provisionTelegramChannelUser(service.TelegramChannelIdentityInput{ChannelUserID:channelUserID})
+    if err!=nil{respondChannelIdentityServiceError(c,err);return nil,nil,channelUserID,false}
+    return user,identity,channelUserID,true
 }
 
 func buildChannelAffiliateProfileResponse(profile *models.AffiliateProfile) gin.H {

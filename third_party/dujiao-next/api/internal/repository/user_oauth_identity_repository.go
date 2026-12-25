@@ -47,6 +47,7 @@ type UserOAuthIdentityRepository interface {
 	CreateForCurrentUser(identity *models.UserOAuthIdentity, user *models.User) error
 	UpdateProfileIfCurrent(before, next *models.UserOAuthIdentity) (bool, error)
 	IsCurrent(before *models.UserOAuthIdentity) (bool, error)
+	IsCurrentOwner(identity *models.UserOAuthIdentity,user *models.User)(bool,error)
 	MoveIfCurrent(before, next *models.UserOAuthIdentity, previous, target *models.User) (bool, error)
 	DeleteIfCurrent(before *models.UserOAuthIdentity, user *models.User) (bool, error)
 	DeleteByID(id uint) error
@@ -287,4 +288,15 @@ func (r *GormUserOAuthIdentityRepository) DeleteByID(id uint) error {
 		return nil
 	}
 	return r.db.Delete(&models.UserOAuthIdentity{}, id).Error
+}
+
+// IsCurrentOwner proves the mapping and active owner generation in a single
+// authoritative database read. Profile-only refreshes do not invalidate
+// otherwise current reads; moves/unbind retire the old owner's version.
+func (r *GormUserOAuthIdentityRepository) IsCurrentOwner(identity *models.UserOAuthIdentity,user *models.User)(bool,error){
+    if identity==nil||user==nil||identity.ID==0||identity.UserID!=user.ID||user.ID==0{return false,nil}
+    var count int64
+    err:=r.db.Table("user_oauth_identities AS oi").Joins("JOIN users ON users.id = oi.user_id").
+        Where("oi.id = ? AND oi.user_id = ? AND oi.provider = ? AND oi.provider_user_id = ? AND users.deleted_at IS NULL AND LOWER(TRIM(users.status)) = ? AND users.token_version = ?",identity.ID,user.ID,identity.Provider,identity.ProviderUserID,constants.UserStatusActive,user.TokenVersion).Count(&count).Error
+    return count==1,err
 }
