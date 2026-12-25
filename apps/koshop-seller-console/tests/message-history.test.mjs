@@ -31,5 +31,7 @@ test('read-only history route does not mark read or poll', () => {
   invoke({ hidden: false }, { value: true }, { get value() { throw new Error('readonly reached the message DOM') } }, () => { throw new Error('readonly marked a message read') })
   assert.ok(detail.includes('readOnly.value || !id'))
   assert.ok(detail.includes('!document.hidden && !readOnly.value'))
-  assert.ok(detail.includes('v-if="!readOnly"'))
+  // The composer now requires verified draft identity in addition to not being read-only.
+  assert.ok(detail.includes('v-if="!readOnly && draftAvailable"'))
 })
+
