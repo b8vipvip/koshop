@@ -53,6 +53,14 @@ type CreateConnectionInput struct {
 	AutoSyncPrice      bool    `json:"auto_sync_price"`
 }
 
+// Empty callback selects the existing polling fallback. Any advertised
+// callback must satisfy the upstream receiving site's HTTPS policy.
+func validateConnectionCallbackURL(raw string)error{
+    if strings.TrimSpace(raw)==""{return nil}
+    if _,err:=upstream.PublicCallbackTarget(strings.TrimSpace(raw));err!=nil{return ErrConnectionInvalid}
+    return nil
+}
+
 // Create 创建连接
 func (s *SiteConnectionService) Create(input CreateConnectionInput) (*models.SiteConnection, error) {
 	if strings.TrimSpace(input.Name) == "" || strings.TrimSpace(input.BaseURL) == "" {
@@ -62,6 +70,7 @@ func (s *SiteConnectionService) Create(input CreateConnectionInput) (*models.Sit
 		return nil, ErrConnectionInvalid
 	}
 
+    if err:=validateConnectionCallbackURL(input.CallbackURL);err!=nil{return nil,err}
 	protocol := strings.TrimSpace(input.Protocol)
 	if protocol == "" {
 		protocol = constants.ConnectionProtocolDujiaoNext
@@ -115,7 +124,7 @@ type UpdateConnectionInput struct {
 	ApiKey             string   `json:"api_key"`
 	ApiSecret          string   `json:"api_secret"` // 为空则不更新
 	Protocol           string   `json:"protocol"`
-	CallbackURL        string   `json:"callback_url"`
+	CallbackURL        *string  `json:"callback_url"` // nil preserves; explicit empty clears and uses polling
 	RetryMax           int      `json:"retry_max"`
 	RetryIntervals     string   `json:"retry_intervals"`
 	ExchangeRate       *float64 `json:"exchange_rate"`
@@ -154,8 +163,9 @@ func (s *SiteConnectionService) Update(id uint, input UpdateConnectionInput) (*m
 	if strings.TrimSpace(input.Protocol) != "" {
 		conn.Protocol = strings.TrimSpace(input.Protocol)
 	}
-	if input.CallbackURL != "" {
-		conn.CallbackURL = strings.TrimSpace(input.CallbackURL)
+	if input.CallbackURL != nil {
+        if err:=validateConnectionCallbackURL(*input.CallbackURL);err!=nil{return nil,err}
+		conn.CallbackURL = strings.TrimSpace(*input.CallbackURL)
 	}
 	if input.RetryMax > 0 {
 		conn.RetryMax = input.RetryMax
