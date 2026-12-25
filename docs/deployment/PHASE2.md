@@ -133,6 +133,18 @@ or silently replace them with a new upload ID. The server still verifies
 its actual received file digest and existing transaction/manifest safeguards.
 Verify retry/receipt recovery with authorized real images/videos and a
 consistent browser/server rollout before formal production acceptance.
+For a compacted, previously verified v3 seller receipt that still identifies a
+currently owned native message, the seller can explicitly review that exact
+message through the existing read-only authorized message page. Only after
+that preview and the seller's affirmative confirmation does the client
+recheck the same archived receipt and native message ID and retire the
+exact local pending record. The immutable server identity remains; the action
+never sends or clears a draft. An unknown/missing or changed pointer,
+unverified old owner, failed local cleanup, revoked scope, cancellation,
+or unavailable dependency leaves the old identity in place. The optional
+pending-scope header is also verified for the read-only message preview.
+A subsequent new intentional message is a separate explicit send action.
+Actual authorized seller and mixed-client rollout acceptance remains required.
 
 Quick-reply list, export and import-preview reads also recheck live Dujiao
 authority before returning data. A quick-reply mutation rechecks after its

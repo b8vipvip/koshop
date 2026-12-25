@@ -11,9 +11,9 @@ import {fileURLToPath} from 'node:url'
 
 test('actual BFF issues current stable pending scope and fences old account dispatches',{timeout:15000},async t=>{
  const dir=await mkdtemp(path.join(os.tmpdir(),'koshop-pending-scope-'))
- const modes=['a','a-again','b','other-operator','missing-map','bad-id','outage','late-read','late-write']
+ const modes=['a','a-again','b','other-operator','missing-map','bad-id','outage','late-read','late-write','late-preview']
  const ids=Object.fromEntries(modes.map(mode=>[mode,randomUUID()]))
- const adminIds={a:'9007199254740993','a-again':'9007199254740993',b:'9007199254740994','other-operator':'9007199254740993','missing-map':'20','bad-id':'18446744073709551616',outage:'19','late-read':'9007199254740993','late-write':'9007199254740993'}
+ const adminIds={a:'9007199254740993','a-again':'9007199254740993',b:'9007199254740994','other-operator':'9007199254740993','missing-map':'20','bad-id':'18446744073709551616',outage:'19','late-read':'9007199254740993','late-write':'9007199254740993','late-preview':'9007199254740993'}
  const usernames=Object.fromEntries(modes.map(mode=>[mode,mode==='other-operator'?'alternate':mode==='missing-map'?'unbound':'fixture']))
  const sessions=Object.fromEntries(modes.map(mode=>[ids[mode],{username:usernames[mode],dujiaoToken:'synthetic-'+mode,lhcOperatorId:mode==='other-operator'?3:mode==='missing-map'?null:2,expiresAt:Math.floor(Date.now()/1000)+3600}]))
  const sf=path.join(dir,'sessions.json');await writeFile(sf,JSON.stringify(sessions))
@@ -29,6 +29,7 @@ test('actual BFF issues current stable pending scope and fences old account disp
   dispatches.push({method:req.method,url:req.url,scope:req.headers['x-koshop-seller-pending-scope']})
   req.resume()
   if(req.url.includes('fixture=late-read'))return holds.get('late-read')?.(()=>res.end(JSON.stringify({ok:true,status:'committed',message:{id:17,content:'synthetic prior receipt'}})))
+  if(req.url.includes('fixture=late-preview'))return holds.get('late-preview')?.(()=>res.end(JSON.stringify({ok:true,items:[{id:23,content:'synthetic old preview'}]})))
   if(req.url.includes('fixture=late-write'))return holds.get('late-write')?.(()=>res.end(JSON.stringify({ok:true,message:{id:19,content:'synthetic accepted write'}})))
   res.end(JSON.stringify({ok:true,status:'committed',message:{id:1,content:'synthetic'}}))
  })
@@ -57,7 +58,7 @@ test('actual BFF issues current stable pending scope and fences old account disp
    assert.equal(dispatches.length,0)
   })
   await t.test('wrong, malformed, old same-name and concurrent remap proof never dispatch physical message or receipt lookup',async()=>{
-   const targets=[['/messages/conversations/7/messages','POST'],['/messages/conversations/7/send-status?kind=text&requestId=synthetic-request-0001','GET']]
+   const targets=[['/messages/conversations/7/messages','POST'],['/messages/conversations/7/send-status?kind=text&requestId=synthetic-request-0001','GET'],['/messages/conversations/7/messages?after_id=6&limit=1','GET']]
    for(const [route,method] of targets)for(const [mode,scope] of [['b',a],['a',b],['other-operator',a],['a','malformed']]){
     const r=await req(mode,route,method,scope);assert.equal(r.status,409);assert.equal(r.headers.get('x-koshop-seller-pending-scope-changed'),'1');assert.equal((await r.json()).message?.includes('synthetic'),false)
    }
@@ -65,8 +66,17 @@ test('actual BFF issues current stable pending scope and fences old account disp
    assert.equal((await req('a',targets[0][0],'POST',a)).status,200)
    assert.equal((await req('b',targets[1][0],'GET',b)).status,200)
    assert.equal((await req('a',targets[1][0],'GET')).status,200,'old clients still use existing auth contract')
-   assert.equal(dispatches.length,3)
+   assert.equal((await req('a',targets[2][0],'GET',a)).status,200,'valid exact pending scope may preview authorized message history')
+   assert.equal(dispatches.length,4)
    assert.ok(dispatches.every(x=>x.scope===undefined),'internal proof header not relayed')
+  })
+  await t.test('preview scope changing while old message is read prevents returning the old preview',async()=>{
+   const scope=await obtain('late-preview')
+   const arrived=new Promise(resolve=>holds.set('late-preview',resolve))
+   const pending=req('late-preview','/messages/conversations/7/messages?after_id=22&limit=1&fixture=late-preview','GET',scope)
+   const release=await arrived;adminIds['late-preview']='9007199254740994';release()
+   const result=await pending;assert.equal(result.status,409)
+   assert.equal((await result.json()).items,undefined)
   })
   await t.test('same-name principal changed during receipt lookup cannot disclose old result; dispatched committed mutation keeps outcome',async()=>{
    const route='/messages/conversations/7/send-status?kind=text&requestId=synthetic-request-0001&fixture=late-read'

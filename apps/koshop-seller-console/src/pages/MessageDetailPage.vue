@@ -18,6 +18,18 @@
         <p v-if="error" class="error">{{ error }}</p>
         <p v-if="pendingSendNotice && !readOnly" class="error" role="status">{{ pendingSendNotice }}</p>
         <p v-if="!readOnly && (pendingCleanup.ids.size || pendingCleanup.overflow)" class="error" role="status">上一条发送结果已确认，但无法确认本地发送记录已清理；请核实历史消息，不要重复发送。</p>
+        <section v-if="!readOnly && archivedPending.size" aria-label="已归档的旧发送记录">
+          <p class="empty">请先核对旧消息编号及历史记录。解除待确认记录不会发送任何新消息。</p>
+          <button v-for="candidate in archivedPendingList" :key="candidate.requestId" type="button" class="load-older"
+            :disabled="Boolean(archiveResolving)" @click="previewArchivedPending(candidate)">
+            {{ archiveResolving===candidate.requestId ? '正在核实…' : '查看旧消息 #' + candidate.messageId + '（' + archivedActionLabel(candidate.action) + '）' }}
+          </button>
+          <div v-if="archivePreview" aria-label="已归档旧消息只读预览">
+            <MessageBubble :item="archivePreview.message" />
+            <button type="button" class="load-older" :disabled="Boolean(archiveResolving)" @click="confirmArchivedPending(archivePreview.candidate)">已核对这条旧消息，解除本地待确认记录</button>
+          </div>
+        </section>
+        <p v-if="archiveActionNotice && !readOnly" class="empty" role="status">{{ archiveActionNotice }}</p>
         <div v-for="(m,i) in messages" :key="m.id" :data-message-id="m.id">
           <time v-if="i===0 || messages[i-1].createdAt!==m.createdAt">{{ formatBeijingDateTime(m.createdAt) }}</time>
           <MessageBubble :item="m" />
@@ -61,6 +73,7 @@ import { mergeMessages, latestMessageId } from '../utils/message-history.mjs'
 import { resolveChatAction } from '../utils/chatActionPolicy.mjs'
 import { getConversationDraft, loadConversationDrafts, persistConversationDrafts, setConversationDraft } from '../utils/conversation-drafts.mjs'
 import { currentUser, captureSellerLoginAttempt } from '../auth'
+import { captureSellerArchivedCandidate, sameSellerArchivedCandidate, rememberSellerArchivedCandidate, releaseSellerArchivedPending, sellerArchivedPreviewQuery, sellerArchivedPreviewMessage, type SellerArchivedCandidate } from '../utils/seller-archived-pending-resolution.mjs'
 import { createSellerPendingStatusSweep } from '../utils/seller-pending-status-sweep.mjs'
 import { createSellerVerifiedPendingIdentity, type VerifiedSellerPendingOwner } from '../utils/seller-verified-pending-identity.mjs'
 import { isUncertainMessageRequest, uncertainMessageRequestText, recordSellerCleanupResult } from '../utils/message-request-outcome.mjs'
@@ -105,6 +118,19 @@ const initialLoaded = ref(false)
 const pendingStatusSweep = createSellerPendingStatusSweep()
 const pendingSendNotice = ref('')
 const pendingCleanup = ref({ids:new Set<string>(),overflow:false})
+const archivedPending=ref(new Map<string,SellerArchivedCandidate>())
+const archivedPendingList=computed(()=>Array.from(archivedPending.value.values()))
+const archivePreview=ref<{candidate:SellerArchivedCandidate;message:any}|null>(null)
+const archiveResolving=ref('')
+const archiveActionNotice=ref('')
+const archiveUnreviewable=ref(false)
+let archiveResolutionOwner: symbol | null = null
+const archivedActionLabel=(action:SellerArchivedCandidate['action'])=>action==='text'?'文本':action==='media'?'媒体':'卡片'
+function resetArchiveReview() {
+ archivedPending.value=new Map();archivePreview.value=null;archiveResolutionOwner=null
+ archiveResolving.value='';archiveActionNotice.value='';archiveUnreviewable.value=false
+}
+
 const lastMessageId = ref(0)
 // Both directions use fetched page boundaries, not locally acknowledged rows.
 let oldestFetchedMessageId: number | null = null
@@ -309,7 +335,7 @@ async function sendCard(item: any) {
     })
     responseStatus = response.status
     if(pendingIdentity.rejectResponse(response,pendingOwner)){
-      if(isCurrent())pendingSendNotice.value='卖家发送身份已变更，请刷新卖家页面或重新登录；未自动重发。'
+      if(isCurrent()){resetArchiveReview();pendingSendNotice.value='卖家发送身份已变更，请刷新卖家页面或重新登录；未自动重发。'}
       throw new Error('卖家发送身份已变更；未自动重发。')
     }
     const data = await response.json().then(value => { if (value && typeof value === 'object' && !Array.isArray(value) && typeof value.ok === 'boolean') return value; responseParsed = false; return {} }).catch(() => { responseParsed = false; return {} })
@@ -593,7 +619,7 @@ async function send(content: string, complete: (success: boolean) => void = () =
     })
     responseStatus = response.status
     if(pendingIdentity.rejectResponse(response,pendingOwner)){
-      if(isCurrent())pendingSendNotice.value='卖家发送身份已变更，请刷新卖家页面或重新登录；未自动重发。'
+      if(isCurrent()){resetArchiveReview();pendingSendNotice.value='卖家发送身份已变更，请刷新卖家页面或重新登录；未自动重发。'}
       throw new Error('卖家发送身份已变更；未自动重发。')
     }
     const data = await response.json().then(value => { if (value && typeof value === 'object' && !Array.isArray(value) && typeof value.ok === 'boolean') return value; responseParsed = false; return {} }).catch(() => { responseParsed = false; return {} })
@@ -695,7 +721,7 @@ async function upload(file: File, done: () => void) {
     })
     responseStatus = response.status
     if(pendingIdentity.rejectResponse(response,pendingOwner)){
-      if(isCurrent())pendingSendNotice.value='卖家发送身份已变更，请刷新卖家页面或重新登录；未自动重发。'
+      if(isCurrent()){resetArchiveReview();pendingSendNotice.value='卖家发送身份已变更，请刷新卖家页面或重新登录；未自动重发。'}
       throw new Error('卖家发送身份已变更；未自动重发。')
     }
     const data = await response.json().then(value => { if (value && typeof value === 'object' && !Array.isArray(value) && typeof value.ok === 'boolean') return value; responseParsed = false; return {} }).catch(() => { responseParsed = false; return {} })
@@ -816,7 +842,7 @@ async function reconcilePendingSends(chatId: string | number, attempts = 1, back
             signal: AbortSignal.timeout(Math.max(1,Math.floor(Math.min(5000,sweep.remaining())))),
           })
           if(pendingIdentity.rejectResponse(response,owner)){
-            if(isCurrent())pendingSendNotice.value='卖家发送身份已变更，请刷新卖家页面或重新登录；未自动重发。'
+            if(isCurrent()){resetArchiveReview();pendingSendNotice.value='卖家发送身份已变更，请刷新卖家页面或重新登录；未自动重发。'}
             return
           }
           const data = await response.json().catch(() => ({}))
@@ -836,7 +862,12 @@ async function reconcilePendingSends(chatId: string | number, attempts = 1, back
           }
           if (!isCurrent()) return
           if(response.ok&&data?.ok===true&&data.status==='archived'){
-            sweep.rememberArchived(record)
+            const candidate=captureSellerArchivedCandidate(record,data,owner.scope)
+            // A full review list should not starve later proven receipts:
+            // keep rotating any candidate not yet presented to the seller.
+            if(!candidate){archiveUnreviewable.value=true;sweep.rememberArchived(record)}
+            else if(rememberSellerArchivedCandidate(archivedPending.value,candidate))sweep.rememberArchived(record)
+            else archiveUnreviewable.value=true
             pendingSendNotice.value='旧发送回执已归档，请核实历史消息；未自动重发。'
             break
           }
@@ -854,6 +885,81 @@ async function reconcilePendingSends(chatId: string | number, attempts = 1, back
   } finally { sweep.finish() }
 }
 
+async function previewArchivedPending(candidate: SellerArchivedCandidate) {
+  const id=String(route.value.chatId||'')
+  const viewOwner=readViewGeneration,owner=pendingIdentity.current()
+  const isCurrent=()=>Boolean(owner&&pendingIdentity.current()===owner&&isSellerPageCurrent()&&readViewGeneration===viewOwner&&!readOnly.value&&String(route.value.chatId||'')===id)
+  if(!id||!owner||!isCurrent()||archiveResolutionOwner||!sameSellerArchivedCandidate(archivedPending.value.get(candidate.requestId),candidate))return
+  const query=sellerArchivedPreviewQuery(candidate)
+  if(!query)return
+  const lock=Symbol('archive-preview')
+  archiveResolutionOwner=lock;archiveResolving.value=candidate.requestId
+  archivePreview.value=null;archiveActionNotice.value=''
+  try{
+    const response=await fetch(`/api/koshop-seller/messages/conversations/${encodeURIComponent(id)}/messages?${query}`,{
+      headers:{'x-koshop-seller-pending-scope':owner.scope},signal:AbortSignal.timeout(5000)
+    })
+    if(pendingIdentity.rejectResponse(response,owner)){
+      if(isSellerPageCurrent()&&readViewGeneration===viewOwner){resetArchiveReview();pendingSendNotice.value='卖家发送身份已变更，请刷新卖家页面或重新登录；未自动重发。'}
+      return
+    }
+    const data=response.ok?await response.json():null
+    if(!isCurrent()||archiveResolutionOwner!==lock||!sameSellerArchivedCandidate(archivedPending.value.get(candidate.requestId),candidate))return
+    const message=sellerArchivedPreviewMessage(candidate,data)
+    if(message)archivePreview.value={candidate,message}
+    else archiveActionNotice.value='无法核实旧消息内容，保留原发送身份。未发送新消息。'
+  }catch{
+    if(isCurrent())archiveActionNotice.value='旧消息读取暂不可用，保留原发送身份。未发送新消息。'
+  }finally{
+    if(archiveResolutionOwner===lock){archiveResolutionOwner=null;archiveResolving.value=''}
+  }
+}
+
+async function confirmArchivedPending(candidate: SellerArchivedCandidate) {
+  const id=String(route.value.chatId||'')
+  const viewOwner=readViewGeneration,owner=pendingIdentity.current()
+  const isCurrent=()=>Boolean(owner&&pendingIdentity.current()===owner&&isSellerPageCurrent()&&readViewGeneration===viewOwner&&!readOnly.value&&String(route.value.chatId||'')===id)
+  if(!id||!owner||!isCurrent()||archiveResolutionOwner||!sameSellerArchivedCandidate(archivedPending.value.get(candidate.requestId),candidate)||!sameSellerArchivedCandidate(archivePreview.value?.candidate,candidate))return
+  const lock=Symbol('archive-review')
+  archiveResolutionOwner=lock;archiveResolving.value=candidate.requestId
+  archiveActionNotice.value=''
+  try{
+    const outcome=await releaseSellerArchivedPending({
+      candidate,ownerScope:owner.scope,isCurrent,
+      hasPending:record=>sameSellerArchivedCandidate(archivedPending.value.get(record.requestId),record)&&owner.requests.listPendingIdempotencyKeys(id).some(p=>p.action===record.action&&p.requestId===record.requestId),
+      confirmReviewed:record=>confirm('请确认已核对所展示的本会话旧消息 #'+record.messageId+'。本操作仅解除本地待确认状态，保留服务端发送身份，不会发送任何消息。确定继续？'),
+      readStatus:async record=>{
+        const query=new URLSearchParams({kind:record.action,requestId:record.requestId})
+        const response=await fetch(`/api/koshop-seller/messages/conversations/${encodeURIComponent(id)}/send-status?${query}`,{
+          headers:{'x-koshop-seller-pending-scope':owner.scope},signal:AbortSignal.timeout(5000)
+        })
+        if(pendingIdentity.rejectResponse(response,owner)){
+          if(isSellerPageCurrent()&&readViewGeneration===viewOwner){resetArchiveReview();pendingSendNotice.value='卖家发送身份已变更，请刷新卖家页面或重新登录；未自动重发。'}
+          return null
+        }
+        if(!response.ok)return null
+        return response.json()
+      },
+      clearExact:record=>owner.requests.clearIdempotencyKeyByRequestId(id,record.action,record.requestId)
+    })
+    if(!isCurrent()||archiveResolutionOwner!==lock)return
+    if(outcome==='released'){
+      archivedPending.value.delete(candidate.requestId)
+      archivePreview.value=null
+      recordSellerCleanupResult(pendingCleanup.value,candidate.requestId,true)
+      if(!archivedPending.value.size&&!archiveUnreviewable.value&&pendingSendNotice.value==='旧发送回执已归档，请核实历史消息；未自动重发。')pendingSendNotice.value=''
+      archiveActionNotice.value='已解除该旧发送记录的本地待确认状态。没有发送新消息；如需新消息，请核对后自行发送。'
+    }else if(outcome==='cleanup_unconfirmed'){
+      recordSellerCleanupResult(pendingCleanup.value,candidate.requestId,false)
+      archiveActionNotice.value='旧发送记录仍未确认清理，请稍后核对。未发送新消息。'
+    }else if(outcome!=='cancelled'){
+      archiveActionNotice.value='无法重新核实这条已归档回执，保留旧发送身份。未发送新消息。'
+    }
+  }finally{
+    if(archiveResolutionOwner===lock){archiveResolutionOwner=null;archiveResolving.value=''}
+  }
+}
+
 function open() {
   readViewGeneration++
   readInFlight.clear()
@@ -867,6 +973,7 @@ function open() {
   error.value = ''
   pendingSendNotice.value = ''
   pendingCleanup.value={ids:new Set(),overflow:false}
+  resetArchiveReview()
   quickPage.value = false
   conversation.value = {}
   messages.value = []
