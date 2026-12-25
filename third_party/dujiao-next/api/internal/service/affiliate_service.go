@@ -771,6 +771,14 @@ func (s *AffiliateService) applyWithdraw(userID uint,input AffiliateWithdrawAppl
 			// 最后一条记录金额大于申请剩余金额时，拆分记录避免超额冻结。
 			boundAmount := remaining.Round(2)
 			remainAmount := rowAmount.Sub(boundAmount).Round(2)
+            // Both split rows represent portions of the original ledger.
+            // Keep their bases additive, assigning rounding remainder to
+            // the unreserved part instead of duplicating the entire base.
+            base:=commission.BaseAmount.Decimal.Round(2)
+            if base.IsNegative(){return ErrAffiliateWithdrawStatusInvalid}
+            boundBase:=base.Mul(boundAmount).Div(rowAmount).Round(2)
+            remainBase:=base.Sub(boundBase).Round(2)
+            commission.BaseAmount=models.NewMoneyFromDecimal(boundBase)
 			commission.CommissionAmount = models.NewMoneyFromDecimal(boundAmount)
 			commission.UpdatedAt = now
 			if err := repoTx.UpdateCommission(&commission); err != nil {
@@ -781,6 +789,7 @@ func (s *AffiliateService) applyWithdraw(userID uint,input AffiliateWithdrawAppl
 			remainCommission.ID = 0
 			remainCommission.CommissionType = buildSplitCommissionType(commission.ID)
 			remainCommission.CommissionAmount = models.NewMoneyFromDecimal(remainAmount)
+            remainCommission.BaseAmount=models.NewMoneyFromDecimal(remainBase)
 			remainCommission.WithdrawRequestID = nil
 			remainCommission.Status = constants.AffiliateCommissionStatusAvailable
 			remainCommission.InvalidReason = ""
@@ -827,6 +836,7 @@ func (s *AffiliateService) applyWithdraw(userID uint,input AffiliateWithdrawAppl
 
 // ReviewWithdraw 管理端审核提现申请
 func (s *AffiliateService) ReviewWithdraw(adminID, withdrawID uint, action, rejectReason string) (*models.AffiliateWithdrawRequest, error) {
+    if adminID==0{return nil,ErrAffiliateWithdrawStatusInvalid}
 	if withdrawID == 0 || s.repo == nil {
 		return nil, ErrNotFound
 	}
@@ -853,10 +863,23 @@ func (s *AffiliateService) ReviewWithdraw(adminID, withdrawID uint, action, reje
 		if err != nil {
 			return err
 		}
-		ids := make([]uint, 0, len(commissions))
-		for _, commission := range commissions {
-			ids = append(ids, commission.ID)
-		}
+        // A pending request is not evidence of a corresponding payout
+        // ledger. Verify all locked reserved rows before either marking paid
+        // or releasing them; missing, wrong-owner or already-settled rows
+        // must not be silently changed.
+        ids:=make([]uint,0,len(commissions))
+        seen:=map[uint]bool{}
+        amount:=decimal.Zero
+        for _,commission:=range commissions{
+            value:=commission.CommissionAmount.Decimal.Round(2)
+            if commission.ID==0||seen[commission.ID]||commission.OrderID==0||commission.AffiliateProfileID!=req.AffiliateProfileID||
+                commission.WithdrawRequestID==nil||*commission.WithdrawRequestID!=req.ID||
+                commission.Status!=constants.AffiliateCommissionStatusAvailable||!value.IsPositive(){return ErrAffiliateWithdrawStatusInvalid}
+            seen[commission.ID]=true
+            ids=append(ids,commission.ID)
+            amount=amount.Add(value)
+        }
+        if req.AffiliateProfileID==0||len(ids)==0||!req.Amount.Decimal.Round(2).IsPositive()||!amount.Equal(req.Amount.Decimal.Round(2)){return ErrAffiliateWithdrawStatusInvalid}
 
 		now := time.Now()
 		req.ProcessedBy = &adminID
