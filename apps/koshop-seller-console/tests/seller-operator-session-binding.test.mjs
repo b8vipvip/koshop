@@ -18,6 +18,8 @@ test('actual seller BFF binds each chat operator to the authenticated session an
  const received=[]
  let receipt={id:11,username:'fixture'}
  const upstream=http.createServer((req,res)=>{
+  if(req.url==='/api/v1/admin/session-authority'){res.writeHead(200,{'content-type':'application/json'});return res.end(JSON.stringify({status_code:0,data:{admin_id:'1',username:'fixture'}}))}
+
   res.setHeader('content-type','application/json')
   if(req.url==='/api/v1/admin/login'){
    req.resume()

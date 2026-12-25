@@ -27,6 +27,8 @@ test('native Go product IDs are exact in seller picker and card lookup',{timeout
  const product=(id,title,active=true)=>'{"id":'+id+',"title":"'+title+'","is_active":'+active+',"price_amount":"5.00","slug":"fixture"}'
  const rows=[product(id,'MAX'),product(adjacent,'ADJACENT'),product('18446744073709551616','OVERFLOW'),product('9007199254740991.1','FRACTION'),product('7','SAFE'),product('8','INACTIVE',false)]
  const upstream=http.createServer(async(req,res)=>{
+  if(req.url==='/api/v1/admin/session-authority'){res.writeHead(200,{'content-type':'application/json'});return res.end(JSON.stringify({status_code:0,data:{admin_id:'1',username:'fixture'}}))}
+
    const u=new URL(req.url,'http://fixture.invalid')
    res.setHeader('content-type','application/json')
    if(u.pathname.includes('/(action)/cards/(id)/7')&&req.method==='POST'){

@@ -20,6 +20,8 @@ test('native Go uint order and owner IDs remain exact through actual seller BFF'
  const card=(id,uid,no)=>'{"id":'+id+',"user_id":'+uid+',"order_no":"'+no+'","items":[{"title":"fixture"}],"status":"paid","total_amount":"5.00"}'
  const rows=[card(order,own,'OWN'),card('18446744073709551614',foreign,'FOREIGN'),card('9007199254740994',own+'.1','FRACTION'),card('18446744073709551616',own,'OVERFLOW'),card('7',own,'SAFE')]
  const upstream=http.createServer(async(req,res)=>{
+  if(req.url==='/api/v1/admin/session-authority'){res.writeHead(200,{'content-type':'application/json'});return res.end(JSON.stringify({status_code:0,data:{admin_id:'1',username:'fixture'}}))}
+
    const u=new URL(req.url,'http://fixture.invalid')
    res.setHeader('content-type','application/json')
    if(u.pathname.includes('/(action)/conversation/(id)/7')){

@@ -71,6 +71,20 @@ The seller BFF must map each authenticated Dujiao Admin username to an existing,
 
 Each chat session also retains the operator ID at login. After changing an operator mapping, restarting the BFF and signing in again are required; existing sessions with absent or differing IDs cannot dispatch chat requests. Non-chat seller pages remain available. An explicitly returned Dujiao login username must match the requested account exactly. The BFF injects the mapped operator ID in a server-to-server header. LHC re-loads the enabled operator and applies its current department, owner, remote-chat, closed-chat and read-only department permissions to inbox lists, unread totals, conversation detail, messages, context, send-status and all write actions. The LHC API records the mapped operator ID as the author of seller messages; it no longer assumes operator ID `1`. Do not expose `KOSHOP_SELLER_OPERATOR_MAP` or `LHC_API_TOKEN` to browser builds.
 
+The seller BFF also checks the authoritative Dujiao principal through
+`GET /api/v1/admin/session-authority` before LHC dispatch and again before returning
+successful chat reads. A revoked token or a changed account invalidates only the
+captured seller session; dependency failures and an older API without this
+endpoint deny the chat request as temporary failure rather than granting access or
+logging out a valid account. A write already dispatched retains its confirmed
+outcome to avoid duplicate retries. Deploy the matched Dujiao API revision first,
+verify its session-authority route and current-principal response using an
+authorized staging administrator, then update the seller BFF; rollback must
+restore a compatible pair. Do not bypass checks or cache positive authority.
+Measure the added read queries in the real 8/16-session HTTP/BFF acceptance and
+retain that gate until verified; an isolated loopback test does not establish
+production performance.
+
 ### Public buyer chat idempotency
 
 Buyer text, product/order cards and media uploads now require a stable `requestId`. The public API stores the request key, payload hash, message ID and original response in `lh_koshop_message_idempotency` in the same database transaction as the message and conversation update; media uploads share the transaction with the attached-upload manifest. Retrying the same chat/action/request ID and same payload returns the original message without creating a duplicate. Reusing the key with different content returns HTTP 409. `send-status` is scoped to the existing buyer chat ID/hash and can reconcile a committed send after a lost response. This requires the existing DB_VERSION 356 idempotency table (and DB_VERSION 357 media manifest for uploads); no additional schema version is introduced by this change.
