@@ -99,10 +99,12 @@ function rejectedSessionBinding(response:Response){
 window.fetch=async(input,init)=>{
   const url=typeof input==='string'?input:input instanceof URL?input.href:input.url
   const apiPath=sellerApiPath(url)
-  const protectedRoute=Boolean(apiPath)&&!apiPath.startsWith('/api/koshop-seller/auth/')
+  const protectedRoute=Boolean(apiPath)&&(!apiPath.startsWith('/api/koshop-seller/auth/')||apiPath==='/api/koshop-seller/auth/logout')
   // Storage events are asynchronous. Check the shared marker before sending
   // protected requests so stale pages cannot act under a newly changed cookie.
-  if(protectedRoute&&(synchronizeExternalAuth()||!authReady.value&&!currentUser.value)){
+  // authReady means the probe finished, not that a seller was verified.
+  // Never let an absent local principal send a request using a shared cookie.
+  if(protectedRoute&&(synchronizeExternalAuth()||!validSellerUser(currentUser.value))){
     throw Error('卖家登录状态已变更，请重新操作')
   }
   const generation=authGeneration
@@ -185,7 +187,7 @@ export async function confirmSellerLogin(user:any,binding:unknown,isCurrent:()=>
 }
 
 export async function logout(){
-  if(synchronizeExternalAuth()||!authReady.value&&!currentUser.value)return false
+  if(synchronizeExternalAuth()||!validSellerUser(currentUser.value))return false
   const generation=authGeneration
   if(logoutGeneration===generation)return false
   logoutGeneration=generation
