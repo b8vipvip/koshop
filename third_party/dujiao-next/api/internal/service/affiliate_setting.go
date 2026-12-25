@@ -15,6 +15,7 @@ const (
 	affiliateConfirmDaysMin          = 0
 	affiliateConfirmDaysMax          = 3650
 	affiliateMinWithdrawAmountMin    = 0
+	affiliateMinWithdrawAmountLimit  = 1e18 // exclusive decimal(20,2) integral limit
 	affiliateWithdrawChannelsMaxSize = 20
 	affiliateWithdrawChannelMaxRune  = 50
 )
@@ -41,13 +42,13 @@ func AffiliateDefaultSetting() AffiliateSetting {
 
 // NormalizeAffiliateSetting 归一化推广返利配置
 func NormalizeAffiliateSetting(setting AffiliateSetting) AffiliateSetting {
-	setting.CommissionRate = roundAffiliateDecimal(setting.CommissionRate)
 	if setting.CommissionRate < affiliateCommissionRateMin {
 		setting.CommissionRate = affiliateCommissionRateMin
 	}
 	if setting.CommissionRate > affiliateCommissionRateMax {
 		setting.CommissionRate = affiliateCommissionRateMax
 	}
+	setting.CommissionRate = roundAffiliateDecimal(setting.CommissionRate)
 
 	if setting.ConfirmDays < affiliateConfirmDaysMin {
 		setting.ConfirmDays = affiliateConfirmDaysMin
@@ -56,10 +57,10 @@ func NormalizeAffiliateSetting(setting AffiliateSetting) AffiliateSetting {
 		setting.ConfirmDays = affiliateConfirmDaysMax
 	}
 
-	setting.MinWithdrawAmount = roundAffiliateDecimal(setting.MinWithdrawAmount)
 	if setting.MinWithdrawAmount < affiliateMinWithdrawAmountMin {
 		setting.MinWithdrawAmount = affiliateMinWithdrawAmountMin
 	}
+	setting.MinWithdrawAmount = roundAffiliateDecimal(setting.MinWithdrawAmount)
 
 	setting.WithdrawChannels = normalizeAffiliateWithdrawChannels(setting.WithdrawChannels)
 	return setting
@@ -67,7 +68,13 @@ func NormalizeAffiliateSetting(setting AffiliateSetting) AffiliateSetting {
 
 // ValidateAffiliateSetting 校验推广返利配置
 func ValidateAffiliateSetting(setting AffiliateSetting) error {
+	if err := validateAffiliateFinancialNumbers(setting.CommissionRate, setting.MinWithdrawAmount); err != nil {
+		return err
+	}
 	normalized := NormalizeAffiliateSetting(setting)
+	if err := validateAffiliateFinancialNumbers(normalized.CommissionRate, normalized.MinWithdrawAmount); err != nil {
+		return err
+	}
 	if normalized.CommissionRate < affiliateCommissionRateMin || normalized.CommissionRate > affiliateCommissionRateMax {
 		return fmt.Errorf("%w: 返利比例必须在 0-100 之间", ErrAffiliateConfigInvalid)
 	}
@@ -78,6 +85,29 @@ func ValidateAffiliateSetting(setting AffiliateSetting) error {
 		return fmt.Errorf("%w: 最低提现金额不能小于 0", ErrAffiliateConfigInvalid)
 	}
 	return nil
+}
+
+// Monetary settings must remain finite and fit the withdrawal schema before
+// normalization arithmetic. Preserve finite negative/over-rate clamping.
+func validateAffiliateFinancialNumbers(rate, minimum float64) error {
+	if math.IsNaN(rate) || math.IsInf(rate, 0) || math.IsNaN(minimum) || math.IsInf(minimum, 0) || minimum >= affiliateMinWithdrawAmountLimit {
+		return fmt.Errorf("%w: invalid affiliate monetary setting", ErrAffiliateConfigInvalid)
+	}
+	return nil
+}
+
+func validateAffiliateFinancialSettingJSON(raw models.JSON) error {
+	values := map[string]float64{}
+	for _, field := range []string{"commission_rate", "min_withdraw_amount"} {
+		if v, ok := raw[field]; ok {
+			parsed, err := parseSettingFloat(v)
+			if err != nil {
+				return fmt.Errorf("%w: invalid affiliate monetary setting", ErrAffiliateConfigInvalid)
+			}
+			values[field] = parsed
+		}
+	}
+	return validateAffiliateFinancialNumbers(values["commission_rate"], values["min_withdraw_amount"])
 }
 
 // AffiliateSettingToMap 将推广返利配置转换为 settings 存储结构
@@ -139,15 +169,22 @@ func (s *SettingService) GetAffiliateSetting() (AffiliateSetting, error) {
 	if value == nil {
 		return fallback, nil
 	}
-	return affiliateSettingFromJSON(value, fallback), nil
+	if err := validateAffiliateFinancialSettingJSON(value); err != nil {
+		return fallback, err
+	}
+	result := affiliateSettingFromJSON(value, fallback)
+	if err := validateAffiliateFinancialNumbers(result.CommissionRate, result.MinWithdrawAmount); err != nil {
+		return fallback, err
+	}
+	return result, nil
 }
 
 // UpdateAffiliateSetting 更新推广返利设置
 func (s *SettingService) UpdateAffiliateSetting(setting AffiliateSetting) (AffiliateSetting, error) {
-	normalized := NormalizeAffiliateSetting(setting)
-	if err := ValidateAffiliateSetting(normalized); err != nil {
+	if err := ValidateAffiliateSetting(setting); err != nil {
 		return AffiliateDefaultSetting(), err
 	}
+	normalized := NormalizeAffiliateSetting(setting)
 	if _, err := s.Update(constants.SettingKeyAffiliateConfig, AffiliateSettingToMap(normalized)); err != nil {
 		return AffiliateDefaultSetting(), err
 	}
