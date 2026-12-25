@@ -1,3 +1,4 @@
+import type {SellerPendingTabLease} from './seller-pending-tab-lease.mjs'
 import {bindSellerVerifiedPendingRequests} from './message-request-outcome.mjs'
 export type VerifiedSellerPendingOwner = {
   scope: string
@@ -8,6 +9,7 @@ export function createSellerVerifiedPendingIdentity(
   fetcher?: typeof fetch,
   storage?: Storage | null,
   tabScope?: string,
+  tabLease?: SellerPendingTabLease,
 ): {
   current(): VerifiedSellerPendingOwner | undefined
   get(): Promise<VerifiedSellerPendingOwner>
