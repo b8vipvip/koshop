@@ -13,24 +13,24 @@ class Storage {
 }
 const a='a'.repeat(64),b='b'.repeat(64),tab='synthetic-same-tab'
 const response=scope=>({ok:true,status:200,json:async()=>({ok:true,scope})})
-test('opaque stable identity replaces username key; account recreation isolates same-name records and re-login recovers exact ID',()=>{
+test('opaque stable identity replaces username key; account recreation isolates same-name records and re-login recovers exact ID',async()=>{
  const storage=new Storage(),payload={content:'synthetic'}
  const ownerA=bindSellerVerifiedPendingRequests(a,()=>true,storage,tab)
  const ownerB=bindSellerVerifiedPendingRequests(b,()=>true,storage,tab)
  for(const action of ['text','card','media']){
-  const first=ownerA.getOrCreateIdempotencyKey('42',action,payload,100,()=> 'owner-a-'+action)
-  const second=ownerB.getOrCreateIdempotencyKey('42',action,payload,100,()=> 'owner-b-'+action)
+  const first=await ownerA.getOrCreateIdempotencyKey('42',action,payload,100,()=> 'owner-a-'+action)
+  const second=await ownerB.getOrCreateIdempotencyKey('42',action,payload,100,()=> 'owner-b-'+action)
   assert.notEqual(first,second)
   assert.equal(ownerA.clearIdempotencyKeyByRequestId('42',action,second),false)
-  assert.equal(ownerB.clearIdempotencyKey('42',action,payload,first),false)
+  assert.equal(await ownerB.clearIdempotencyKey('42',action,payload,first),false)
   const relogin=bindSellerVerifiedPendingRequests(a,()=>true,storage,tab)
-  assert.equal(relogin.getOrCreateIdempotencyKey('42',action,payload,200,()=> 'unsafe'),first)
+  assert.equal(await relogin.getOrCreateIdempotencyKey('42',action,payload,200,()=> 'unsafe'),first)
  }
  assert.equal(ownerA.listPendingIdempotencyKeys('42').length,3)
  assert.equal(ownerB.listPendingIdempotencyKeys('42').length,3)
  assert.ok([...storage.values.keys()].every(k=>k.startsWith('koshop:pending-send:v3:')))
 })
-test('matching username-only records under any prior name and older unknown keys are preserved without status or replacement',()=>{
+test('matching username-only records under any prior name and older unknown keys are preserved without status or replacement',async()=>{
  const payload={content:'synthetic retained'}
  for(const kind of ['old-name-v2','tab-v1','global-v1']){
   const storage=new Storage()
@@ -44,11 +44,11 @@ test('matching username-only records under any prior name and older unknown keys
   for(const scope of [a,b]){
    const current=bindSellerVerifiedPendingRequests(scope,()=>true,storage,tab)
    assert.deepEqual(current.listPendingIdempotencyKeys('42'),[])
-   assert.throws(()=>current.getOrCreateIdempotencyKey('42','text',payload,200,()=> 'unsafe'),e=>e.code==='IDEMPOTENCY_STATUS_REQUIRED')
-   assert.equal(current.clearIdempotencyKey('42','text',payload,old),false)
+   await assert.rejects(current.getOrCreateIdempotencyKey('42','text',payload,200,()=> 'unsafe'),e=>e.code==='IDEMPOTENCY_STATUS_REQUIRED')
+   assert.equal(await current.clearIdempotencyKey('42','text',payload,old),false)
    assert.equal(current.clearIdempotencyKeyByRequestId('42','text',old),false)
    assert.deepEqual(storage.values,snapshot)
-   const next=current.getOrCreateIdempotencyKey('42','text',{content:'explicitly different message'},200,()=> 'new')
+   const next=await current.getOrCreateIdempotencyKey('42','text',{content:'explicitly different message'},200,()=> 'new')
    assert.equal(current.clearIdempotencyKeyByRequestId('42','text',next),true)
   }
  }
@@ -76,7 +76,7 @@ test('late identity cannot bind a replaced seller, and explicit mismatch freezes
  let fetches=0
  const current=createSellerVerifiedPendingIdentity(()=>true,async()=>{fetches++;return response(b)},storage,tab)
  const owner=await current.get()
- owner.requests.getOrCreateIdempotencyKey('42','text',payload,100,()=> 'old-receipt')
+ await owner.requests.getOrCreateIdempotencyKey('42','text',payload,100,()=> 'old-receipt')
  const snapshot=new Map(storage.values)
  assert.equal(current.rejectResponse({status:409,headers:new Headers()},owner),false)
  assert.equal(current.current(),owner)
@@ -88,13 +88,13 @@ test('late identity cannot bind a replaced seller, and explicit mismatch freezes
  assert.equal(fetches,1)
 })
 
-test('losing tab identity during the same verified page cannot allocate a replacement pending ID',()=>{
+test('losing tab identity during the same verified page cannot allocate a replacement pending ID',async()=>{
  const prior=globalThis.window,local=new Storage(),session=new Storage()
  globalThis.window={localStorage:local,sessionStorage:session}
  try{
   const owner=bindSellerVerifiedPendingRequests(a,()=>true)
   const payload={content:'synthetic pending'}
-  const old=owner.getOrCreateIdempotencyKey('42','text',payload,100,()=> 'old-token')
+  const old=await owner.getOrCreateIdempotencyKey('42','text',payload,100,()=> 'old-token')
   const snapshot=new Map(local.values)
   session.removeItem('koshop:send-tab-scope')
   assert.throws(()=>owner.getOrCreateIdempotencyKey('42','text',payload,200,()=> 'unsafe-new-token'),e=>e.code==='IDEMPOTENCY_STORAGE_UNAVAILABLE'&&/会话标识已变更/.test(e.message))

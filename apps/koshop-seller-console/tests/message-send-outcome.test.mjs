@@ -78,6 +78,7 @@ test('a definitive 4xx rejection keeps its server error and a route-change abort
   let rejectRequest
   const switched = fixture(() => new Promise((_resolve, reject) => { rejectRequest = reject }))
   const pending = switched.send('旧会话回复', success => switched.outcomes.push(success))
+ await Promise.resolve()
   switched.route.value = { chatId: 'chat-b' }
   rejectRequest(new DOMException('route changed', 'AbortError'))
   await pending
@@ -155,6 +156,7 @@ test('committed text response from earlier A view cannot complete the reopened A
  let finish
  const view=fixture(()=>new Promise(resolve=>finish=resolve))
  const running=view.send('fixture',ok=>view.outcomes.push(ok))
+ await Promise.resolve()
  view.route.value={chatId:'chat-b'};view.advanceView()
  view.route.value={chatId:'chat-a'};view.advanceView()
  finish({ok:true,status:200,json:async()=>({ok:true,message:{id:9,sender:'seller',type:'text',content:'fixture'}})})
@@ -201,6 +203,7 @@ test('a same-route account switch after response dispatch cannot append or clear
  let finish
  const view=fixture(()=>new Promise(resolve=>{finish=resolve}))
  const sending=view.send('old seller reply',success=>view.outcomes.push(success))
+ await Promise.resolve()
  view.sellerPage.current=false
  finish({status:200,ok:true,json:async()=>({ok:true,message:{id:7,sender:'seller',type:'text',content:'old seller reply'}})})
  await sending

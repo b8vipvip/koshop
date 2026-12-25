@@ -54,4 +54,7 @@ export function bindSellerVerifiedPendingRequests(
   isCurrent: () => boolean,
   storage?: Storage | null,
   tabScope?: string,
-): ReturnType<typeof bindSellerPendingRequests>
+): Omit<ReturnType<typeof bindSellerPendingRequests>,'getOrCreateIdempotencyKey'|'clearIdempotencyKey'> & {
+  getOrCreateIdempotencyKey(chatId: string | number, action: 'text' | 'media' | 'card', payload: unknown, now?: number, makeId?: () => string, isOperationCurrent?: () => boolean, parentSignal?: AbortSignal): Promise<string>
+  clearIdempotencyKey(chatId: string | number, action: 'text' | 'media' | 'card', payload: unknown, requestId: string): Promise<boolean>
+}

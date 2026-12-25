@@ -72,6 +72,7 @@ test('hiding the seller chat pauses polling, not an explicit send; route exit an
   app.mount({})
   assert.equal(intervals.size, 1)
   click()
+  await Promise.resolve()
   assert.equal(calls.length, 1)
   visibility(true)
   assert.equal(intervals.size, 0)
@@ -85,6 +86,7 @@ test('hiding the seller chat pauses polling, not an explicit send; route exit an
   assert.deepEqual(outcomes, [true])
 
   click()
+  await Promise.resolve()
   route.value = { chatId: 'fixture-b', readOnly: true }
   await nextTick()
   await settle()
@@ -94,6 +96,7 @@ test('hiding the seller chat pauses polling, not an explicit send; route exit an
   route.value = { chatId: 'fixture-c', readOnly: false }
   await nextTick()
   click()
+  await Promise.resolve()
   assert.match(calls[2].url, /fixture-c/)
   app.unmount()
   await settle()

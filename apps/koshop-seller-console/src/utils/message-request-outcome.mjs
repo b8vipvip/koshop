@@ -27,6 +27,33 @@ function payloadFingerprint(payload) {
   return (hash >>> 0).toString(16).padStart(8, '0')
 }
 
+async function strongPayloadFingerprint(payload, parent) {
+  try {
+    if(parent?.aborted)throw Error('Payload fingerprint cancelled')
+    const bytes=new TextEncoder().encode(JSON.stringify(stableValue(payload)))
+    // Do not allocate a durable identity for payloads above the BFF's
+    // maximum supported JSON budget, or wait indefinitely for WebCrypto.
+    if(bytes.byteLength>16*1024*1024||!globalThis.crypto?.subtle)throw new Error('Web Crypto or payload size unsupported')
+    const digest=await new Promise((resolve,reject)=>{
+      const cleanup=()=>{clearTimeout(timer);parent?.removeEventListener('abort',abort)}
+      const abort=()=>{cleanup();reject(Error('Payload fingerprint cancelled'))}
+      const timer=setTimeout(()=>{cleanup();reject(Error('Payload fingerprint timed out'))},5000)
+      parent?.addEventListener('abort',abort,{once:true})
+      if(parent?.aborted){abort();return}
+      try{Promise.resolve(globalThis.crypto.subtle.digest('SHA-256',bytes)).then(
+        value=>{cleanup();resolve(value)},error=>{cleanup();reject(error)}
+      )}catch(error){cleanup();reject(error)}
+    })
+    if(parent?.aborted||!(digest instanceof ArrayBuffer)||digest.byteLength!==32)throw Error('Invalid payload fingerprint')
+    return Array.from(new Uint8Array(digest),n=>n.toString(16).padStart(2,'0')).join('')
+  } catch (cause) {
+    const error=new Error('无法可靠确认发送内容身份；本次未发送。')
+    error.code='IDEMPOTENCY_STORAGE_UNAVAILABLE'
+    error.cause=cause
+    throw error
+  }
+}
+
 function createRequestId() {
   if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID()
   const bytes = new Uint8Array(16)
@@ -126,25 +153,27 @@ function forgetRequest(key, storage) {
   try { storage?.removeItem(key) } catch {}
 }
 
-export function getOrCreateIdempotencyKey(chatId, action, payload, storage = getPersistentStorage(), now = Date.now(), makeId = createRequestId, scope = getTabScope(), account) {
+export function getOrCreateIdempotencyKey(chatId, action, payload, storage = getPersistentStorage(), now = Date.now(), makeId = createRequestId, scope = getTabScope(), account, strongFingerprint) {
   if (!storage || typeof storage.getItem !== 'function' || typeof storage.setItem !== 'function') {
     const error = new Error('浏览器无法持久保存发送请求编号。请启用本地存储后重试；为避免重复发送，当前未提交消息。')
     error.code = 'IDEMPOTENCY_STORAGE_UNAVAILABLE'
     throw error
   }
 
-  const fingerprint = payloadFingerprint(payload)
+  const weakFingerprint = payloadFingerprint(payload)
+  const fingerprint = strongFingerprint??weakFingerprint
   const key = requestStorageKey(chatId, action, fingerprint, scope, account)
-  const legacyKey = legacyRequestStorageKey(chatId, action, fingerprint)
+  const legacyKey = legacyRequestStorageKey(chatId, action, weakFingerprint)
   let record
   try {
     const owned = storage.getItem(key)
     // Older records have no seller identity. Do not claim, query or delete
     // them on behalf of whichever account happens to log in after upgrade.
     if (account !== undefined && owned === null &&
-        (storage.getItem(requestStorageKey(chatId, action, fingerprint, scope)) !== null ||
-         storage.getItem(legacyKey) !== null || (typeof account === 'object' && hasUnverifiedSellerNameRecord(storage,chatId,action,fingerprint,scope)))) {
-      const error = new Error('旧发送请求未记录所属卖家，请先由原发送者核实历史消息；本次未发送，不能自动重发。')
+        (storage.getItem(requestStorageKey(chatId, action, weakFingerprint, scope)) !== null ||
+         storage.getItem(legacyKey) !== null || (typeof account === 'object' && hasUnverifiedSellerNameRecord(storage,chatId,action,weakFingerprint,scope)) ||
+         (strongFingerprint!==undefined && storage.getItem(requestStorageKey(chatId,action,weakFingerprint,scope,account))!==null))) {
+      const error = new Error(strongFingerprint!==undefined?'旧发送请求尚不能核实完整发送内容或所属卖家，请先核实历史消息；本次未发送，不能自动重发。':'旧发送请求未记录所属卖家，请先由原发送者核实历史消息；本次未发送，不能自动重发。')
       error.code = 'IDEMPOTENCY_STATUS_REQUIRED'
       throw error
     }
@@ -216,10 +245,11 @@ export function getOrCreateIdempotencyKey(chatId, action, payload, storage = get
   return next.requestId
 }
 
-export function clearIdempotencyKey(chatId, action, payload, requestId, storage = getPersistentStorage(), scope = getTabScope(), account) {
-  const fingerprint = payloadFingerprint(payload)
+export function clearIdempotencyKey(chatId, action, payload, requestId, storage = getPersistentStorage(), scope = getTabScope(), account, strongFingerprint) {
+  const weakFingerprint = payloadFingerprint(payload)
+  const fingerprint = strongFingerprint??weakFingerprint
   const key = requestStorageKey(chatId, action, fingerprint, scope, account)
-  const legacyKey = legacyRequestStorageKey(chatId, action, fingerprint)
+  const legacyKey = legacyRequestStorageKey(chatId, action, weakFingerprint)
   const record = readRequest(key, storage) || (account === undefined ? readRequest(legacyKey, storage) : undefined)
 
   if (!record || record.requestId !== requestId) return false
@@ -341,12 +371,31 @@ function bindPendingRequests(account, valid, isCurrent, storage, tabScope, stabl
     }
   }
   return {
-    getOrCreateIdempotencyKey(chatId, action, payload, now, makeId) {
+    getOrCreateIdempotencyKey(chatId, action, payload, now, makeId, isOperationCurrent, parentSignal) {
       assertCurrent()
-      return getOrCreateIdempotencyKey(chatId, action, payload, storage, now, makeId, activeTab(), account)
+      if(!stableTab)return getOrCreateIdempotencyKey(chatId, action, payload, storage, now, makeId, activeTab(), account)
+      const tab=activeTab()
+      return strongPayloadFingerprint(payload,parentSignal).then(fingerprint=>{
+        assertCurrent()
+        if(isOperationCurrent && !isOperationCurrent()){
+          const error=new Error('发送准备已取消，本次未提交消息。')
+          error.code='IDEMPOTENCY_STORAGE_UNAVAILABLE'
+          throw error
+        }
+        if(activeTab()!==tab)throw new Error('Tab scope changed while hashing')
+        return getOrCreateIdempotencyKey(chatId,action,payload,storage,now,makeId,tab,account,fingerprint)
+      })
     },
     clearIdempotencyKey(chatId, action, payload, requestId) {
-      return valid && clearIdempotencyKey(chatId, action, payload, requestId, storage, acknowledgementTab(), account)
+      if(!valid)return false
+      // A direct acknowledgement must match both the exact ID and strong
+      // payload fingerprint. Known old weak records are cleared only via
+      // exact status receipts. A hash/read failure preserves the old fence.
+      if(stableTab) {
+        const tab=acknowledgementTab()
+        return strongPayloadFingerprint(payload).then(fingerprint=>clearIdempotencyKey(chatId,action,payload,requestId,storage,tab,account,fingerprint)).catch(()=>false)
+      }
+      return clearIdempotencyKey(chatId, action, payload, requestId, storage, acknowledgementTab(), account)
     },
     listPendingIdempotencyKeys(chatId, now) {
       if (!valid || !isCurrent()) return []

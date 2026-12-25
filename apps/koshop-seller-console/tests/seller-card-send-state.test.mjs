@@ -54,6 +54,7 @@ test('card sends are single-flight while a request is pending', async () => {
 
   const first = view.sendCard(item)
   const second = view.sendCard(item)
+ await Promise.resolve()
   assert.equal(calls, 1)
   assert.equal(view.sendingCard.value, true)
 
@@ -134,6 +135,7 @@ test('a different card identity or action cannot acknowledge the selected card',
 test('committed seller card does not close a newer picker on the same chat',async()=>{
  const pending=deferred();const view=fixture(()=>pending.promise)
  const running=view.sendCard({id:'product-1',title:'fixture',price:'1.00'})
+ await Promise.resolve()
  view.newPicker('orders',[{id:'order-2'}]);view.error.value='new picker failure'
  pending.resolve({ok:true,status:200,json:async()=>({ok:true,message:{id:9,sender:'seller',type:'product_card',content:'fixture',card:{koshopType:'product_card',productId:'product-1'}}})})
  await running
@@ -146,6 +148,7 @@ test('committed seller card does not close a newer picker on the same chat',asyn
 test('seller card completion from earlier A view cannot append to a reopened A view',async()=>{
  const pending=deferred();const view=fixture(()=>pending.promise)
  const running=view.sendCard({id:'product-1',title:'fixture',price:'1.00'})
+ await Promise.resolve()
  view.route.value={chatId:'chat-b'};view.advanceView()
  view.route.value={chatId:'chat-44'};view.advanceView();view.newPicker('orders',[{id:'order-2'}])
  pending.resolve({ok:true,status:200,json:async()=>({ok:true,message:{id:9,sender:'seller',type:'product_card',content:'fixture',card:{koshopType:'product_card',productId:'product-1'}}})})
@@ -327,10 +330,12 @@ test('pending seller card in chat A does not block chat B, and late A completion
  const a=deferred(),b=deferred(),calls=[]
  const view=fixture((url,options)=>{calls.push({url,body:JSON.parse(options.body)});return calls.length===1?a.promise:b.promise})
  const first=view.sendCard({id:'product-1',title:'A',price:'1.00'})
+ await Promise.resolve()
  assert.equal(view.sendingCard.value,true)
  view.route.value={chatId:'chat-B'};view.advanceView();view.newPicker('products',[{id:'product-2'}])
  assert.equal(view.sendingCard.value,false,'A pending card must not block another conversation')
  const second=view.sendCard({id:'product-2',title:'B',price:'2.00'})
+ await Promise.resolve()
  assert.equal(calls.length,2)
  assert.equal(view.sendingCard.value,true)
  a.resolve({ok:true,status:200,json:async()=>({ok:true,message:{id:11,sender:'seller',type:'product_card',content:'A',card:{koshopType:'product_card',productId:'product-1'}}})})
@@ -352,6 +357,7 @@ test('reopening chat A still prevents a duplicate attempt while A is unresolved'
  })
  const item={id:'product-1',title:'A',price:'1.00'}
  const first=view.sendCard(item)
+ await Promise.resolve()
  view.route.value={chatId:'chat-B'};view.advanceView()
  view.route.value={chatId:'chat-44'};view.advanceView();view.newPicker('products',[item])
  assert.equal(view.sendingCard.value,true)
@@ -370,6 +376,7 @@ test('definite failure from replaced picker cannot overwrite newer picker error'
  const pending=deferred()
  const view=fixture(()=>pending.promise)
  const running=view.sendCard({id:'product-1',title:'A',price:'1.00'})
+ await Promise.resolve()
  view.newPicker('orders',[{id:'order-new'}]);view.error.value='new picker error'
  pending.resolve({ok:false,status:422,json:async()=>({ok:false,message:'old card rejected'})})
  await running

@@ -105,6 +105,13 @@ preserves old IDs, and requires refresh/re-login; no silent username fallback
 if the BFF route is missing. Stop stale clients using the old namespace before
 switching or rolling back. This introduces no database schema change; historical
 ownership/manual resolution, actual seller acceptance and performance remain gates.
+The v3 content fingerprint now uses native WebCrypto SHA-256 (a bounded,
+abortable preparation step), rather than the former 32-bit identifier. A
+matching older weak fingerprint is retained as status-only; do not treat
+a collision or an unavailable cryptographic implementation as a reason to
+allocate a replacement request ID. Status reconciliation still requires
+exact server receipt evidence. Confirm HTTPS/WebCrypto availability and
+compatibility of old pending records in the approved environment.
 
 Quick-reply list, export and import-preview reads also recheck live Dujiao
 authority before returning data. A quick-reply mutation rechecks after its
