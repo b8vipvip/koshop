@@ -158,7 +158,10 @@ func (h *Handler) CreateOrder(c *gin.Context) {
 		return
 	}
 
-	userID, err := h.provisionTelegramChannelUserID(telegramChannelIdentityInput(
+	credentialValue,_:=c.Get(service.ChannelCredentialContextKey)
+    credential,_:=credentialValue.(*service.ChannelCredentialProof)
+    if err:=h.ChannelClientService.ValidateChannelCredential(credential);err!=nil{respondChannelMutationAuthorityError(c,err);return}
+    subject,identity,err := h.provisionTelegramChannelUser(telegramChannelIdentityInput(
 		req.ChannelUserID,
 		req.TelegramUserID,
 		req.Username,
@@ -173,7 +176,11 @@ func (h *Handler) CreateOrder(c *gin.Context) {
 		return
 	}
 
-	order, err := h.OrderService.CreateOrder(service.CreateOrderInput{
+	userID:=subject.ID
+    scope:=service.NewChannelMutationScope(credential,subject,identity)
+    if scope==nil{respondChannelMutationAuthorityError(c,service.ErrChannelMutationAuthority);return}
+    order, err := h.OrderService.CreateOrder(service.CreateOrderInput{
+        Channel: scope,
 		UserID:              userID,
 		Items:               items,
 		CouponCode:          req.CouponCode,
@@ -185,11 +192,14 @@ func (h *Handler) CreateOrder(c *gin.Context) {
 	})
 	if err != nil {
 		logger.Errorw("channel_order_create", "user_id", userID, "error", err)
-		respondChannelOrderCreateError(c, err)
+		if errors.Is(err,service.ErrChannelMutationAuthority){respondChannelMutationAuthorityError(c,err);return}
+        respondChannelOrderCreateError(c, err)
 		return
 	}
 
-	respondChannelSuccess(c, gin.H{
+	if err:=h.ChannelClientService.ValidateChannelCredential(credential);err!=nil{respondChannelMutationAuthorityError(c,err);return}
+    if !h.ensureChannelOwner(c,subject,identity){return}
+    respondChannelSuccess(c, gin.H{
 		"order_id":           order.ID,
 		"order_no":           order.OrderNo,
 		"status":             order.Status,
