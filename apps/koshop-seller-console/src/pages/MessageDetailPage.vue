@@ -1,6 +1,6 @@
 <template>
   <div class="chat-page">
-    <QuickRepliesPage v-if="quickPage" @close="quickPage=false" @select="selectQuick" />
+    <QuickRepliesPage v-if="quickPage && composerAvailable" @close="quickPage=false" @select="selectQuick" />
     <template v-else>
       <TopBar :title="readOnly ? (conversation.buyerName || '买家') + ' · 聊天记录' : (conversation.buyerName || '买家咨询')" :tag="conversation.orderStatus" back fallback="/messages">
         <button type="button" class="history-link" @click="navigate(readOnly ? '/messages/' + route.chatId : '/messages/' + route.chatId + '/history')">{{ readOnly ? '返回接待' : '查看历史' }}</button>
@@ -36,7 +36,7 @@
         </div>
       </main>
 
-      <div v-if="picker" class="card-picker">
+      <div v-if="picker && composerAvailable" class="card-picker">
         <input v-if="picker==='products'" v-model="keyword" placeholder="搜索商品" @input="scheduleChoicesSearch" />
         <button v-for="x in choices" :key="x.id" :disabled="sendingCard" :aria-busy="sendingCard" @click="sendCard(x)">
           <b>{{ picker==='products' ? x.title : x.orderNo }}</b>
@@ -47,24 +47,25 @@
         <p v-else-if="!choices.length && !error" class="empty">暂无可发送内容</p>
       </div>
 
-      <QuickActionPanel v-if="more && !readOnly" @action="action" />
-      <p v-if="!readOnly && draftScopeNotice" class="empty" role="status">{{draftScopeNotice}}</p>
-      <button v-if="!readOnly && !draftAvailable" type="button" class="load-older" @click="ensureDraftOwner">重新确认卖家身份以加载草稿</button>
-      <section v-if="!readOnly && draftAvailable && currentDraftConflict!==undefined" class="card-picker" role="status">
+      <QuickActionPanel v-if="more && composerAvailable" @action="action" />
+      <p v-if="!readOnly && !draftConversationAuthorized && !error" class="empty" role="status">正在核实当前会话权限…</p>
+      <p v-if="draftConversationAuthorized && draftScopeNotice" class="empty" role="status">{{draftScopeNotice}}</p>
+      <button v-if="draftConversationAuthorized && !draftAvailable" type="button" class="load-older" @click="ensureDraftOwner">重新确认卖家身份以加载草稿</button>
+      <section v-if="composerAvailable && currentDraftConflict!==undefined" class="card-picker" role="status">
         <p>另一标签页已修改此会话草稿。当前输入尚未覆盖已保存草稿，请核对后选择。</p>
         <pre style="white-space:pre-wrap;overflow-wrap:anywhere">{{currentDraftConflict || '（已清空）'}}</pre>
         <button type="button" @click="resolveDraftConflict('adopt')">采用已保存草稿</button>
         <button type="button" @click="resolveDraftConflict('overwrite')">保留当前输入并覆盖</button>
       </section>
       <ChatComposer
-        v-if="!readOnly && draftAvailable"
+        v-if="composerAvailable"
         :key="String(route.chatId || '')"
         :draft="currentDraft"
-        @draft-change="saveDraft(route.chatId, $event)"
+        @draft-change="saveComposerDraft"
         ref="composer"
         @openQuick="quickPage=true"
-        @send="send"
-        @upload="upload"
+        @send="sendAuthorized"
+        @upload="uploadAuthorized"
         @more="more=!more"
         @action="action"
       />
@@ -127,12 +128,17 @@ const draftScopeNotice=ref('正在确认卖家身份以加载草稿…')
 let verifiedDraftOwner:VerifiedSellerPendingOwner|undefined
 let draftBindingGeneration=0
 let draftBinding:{owner:VerifiedSellerPendingOwner;promise:Promise<boolean>}|null=null
-type DraftWrite={owner:VerifiedSellerPendingOwner;chatId:string;content:string;revision:number;resolution?:{mode:'adopt'|'overwrite';expected:string};resolve:(saved:boolean)=>void}
+type DraftWrite={owner:VerifiedSellerPendingOwner;chatId:string;content:string;revision:number;resolution?:{mode:'adopt'|'overwrite';expected:string;viewGeneration:number};resolve:(saved:boolean)=>void}
 const draftWrites=new Map<string,DraftWrite>()
 let draftWriteActive=false
 const draftAvailable=computed(()=>draftScopeReady.value&&isSellerPageCurrent()&&pendingAuthority.current()===verifiedDraftOwner)
-const currentDraft = computed(() => getConversationDraft(draftsByConversation.value, route.value.chatId))
-const currentDraftConflict=computed(()=>draftAvailable.value?draftConflicts.value.get(String(route.value.chatId||'')):undefined)
+// Verified seller identity alone does not prove authorization for this
+// conversation. A formerly accessible chat may have been reassigned.
+const authorizedDraftChat=ref('')
+const draftConversationAuthorized=computed(()=>Boolean(authorizedDraftChat.value)&&authorizedDraftChat.value===String(route.value.chatId||'')&&!readOnly.value&&isSellerPageCurrent())
+const composerAvailable=computed(()=>draftConversationAuthorized.value&&draftAvailable.value)
+const currentDraft = computed(() => composerAvailable.value?getConversationDraft(draftsByConversation.value, route.value.chatId):'')
+const currentDraftConflict=computed(()=>composerAvailable.value?draftConflicts.value.get(String(route.value.chatId||'')):undefined)
 function setDraftConflict(chatId:string,saved:string|undefined){
   const conflicts=new Map(draftConflicts.value)
   conflicts.delete(chatId)
@@ -252,6 +258,7 @@ async function flushDraftWrites(){
       const write=draftWrites.get(key)!
       draftWrites.delete(key)
       const current=()=>isSellerPageCurrent()&&verifiedDraftOwner===write.owner&&pendingAuthority.current()===write.owner
+        &&(!write.resolution||composerAvailable.value&&String(route.value.chatId||'')===write.chatId&&readViewGeneration===write.resolution.viewGeneration)
       try{
         if(!current()){write.resolve(false);continue}
         // An ordinary edit queued before a conflict was discovered is not
@@ -321,12 +328,23 @@ function queueDraftWrite(owner:VerifiedSellerPendingOwner,chatId:string,value:st
     void flushDraftWrites()
   })
 }
+function saveComposerDraft(value:string){
+  return composerAvailable.value?saveDraft(route.value.chatId,value):Promise.resolve(false)
+}
+function sendAuthorized(content:string,complete:(success:boolean)=>void){
+  if(!composerAvailable.value){complete(false);return}
+  return send(content,complete)
+}
+function uploadAuthorized(file:File,done:()=>void){
+  if(!composerAvailable.value){done();return}
+  return upload(file,done)
+}
 function resolveDraftConflict(mode:'adopt'|'overwrite'):Promise<boolean>{
   const owner=verifiedDraftOwner,chatId=String(route.value.chatId||'')
   const expected=currentDraftConflict.value
-  if(!owner||!draftAvailable.value||!chatId||expected===undefined||readOnly.value)return Promise.resolve(false)
+  if(!owner||!composerAvailable.value||!chatId||expected===undefined)return Promise.resolve(false)
   const content=mode==='adopt'?expected:getConversationDraft(draftsByConversation.value,chatId)
-  return queueDraftWrite(owner,chatId,content,{mode,expected})
+  return queueDraftWrite(owner,chatId,content,{mode,expected,viewGeneration:readViewGeneration})
 }
 async function settleSellerTextDraft(chatId:string|number,scope:string,requestId:string,content:string){
   if(sellerTextDrafts.hasPersistenceFence(chatId,scope,requestId)){
@@ -350,11 +368,16 @@ function abortOperations() {
 }
 
 const selectQuick = (content: string) => {
+  if(!composerAvailable.value)return
+  const id=String(route.value.chatId||''),generation=readViewGeneration
   quickPage.value = false
-  nextTick(() => composer.value?.replace(content))
+  nextTick(() => {
+    if(composerAvailable.value&&readViewGeneration===generation&&String(route.value.chatId||'')===id)composer.value?.replace(content)
+  })
 }
 
 function action(value: any) {
+  if(!composerAvailable.value)return
   const raw = Array.isArray(value) ? value[0] : value
   const target = resolveChatAction(raw)
   if (target === 'products') void openPicker('products')
@@ -630,17 +653,18 @@ async function load(force = false) {
   const id = route.value.chatId
   if (!id) return
   const generation=readViewGeneration
-  const isCurrent=()=>readViewGeneration===generation && route.value.chatId===id
+  const isCurrent=()=>isSellerPageCurrent()&&readViewGeneration===generation && route.value.chatId===id
   const shouldScroll = force || nearBottom()
   try {
     const result = await conversationLoader.load(id)
-    if (!result || !isCurrent()) return
+    if (!result || !isCurrent()||String(result.chatId)!==String(id)) return
     conversation.value = result.conversation
     messages.value = mergeMessages(messages.value, result.messages)
     hasOlder.value = result.messagePagination.hasOlder===true
     oldestFetchedMessageId = result.messagePagination.nextBeforeId===null?null:Number(result.messagePagination.nextBeforeId)
     lastMessageId.value = Number(result.messagePagination.nextAfterId)
     initialLoaded.value = true
+    authorizedDraftChat.value=String(id)
     error.value = ''
     void presentTail(String(id), shouldScroll)
   } catch (e: any) {
@@ -744,6 +768,7 @@ async function loadOlder() {
 // or previously dispatched send callbacks can restore visible content.
 // Keep durable drafts and pending idempotency keys for later reconciliation.
 function closeDeniedRead() {
+  authorizedDraftChat.value=''
   readViewGeneration++
   readInFlight.clear()
   stop()
@@ -1167,6 +1192,7 @@ async function confirmArchivedPending(candidate: SellerArchivedCandidate) {
 }
 
 function open() {
+  authorizedDraftChat.value=''
   readViewGeneration++
   readInFlight.clear()
   stop()
@@ -1194,13 +1220,17 @@ function open() {
   const viewOwner=readViewGeneration
   if(!readOnly.value&&chatId)void ensureDraftOwner()
   void Promise.resolve(load(true)).then(() => {
-    if (readViewGeneration===viewOwner && !readOnly.value && chatId && String(route.value.chatId || '') === chatId) {
+    if (readViewGeneration===viewOwner && draftConversationAuthorized.value && chatId && String(route.value.chatId || '') === chatId) {
       return reconcilePendingSends(chatId)
     }
   })
   start()
 }
 
+// Clear permission synchronously, even if route A→B→A is batched before
+// Vue's regular load watcher. Never render the previous chat's draft while
+// the new conversation is waiting for its authorization response.
+watch(() => [route.value.chatId, route.value.readOnly], ()=>{authorizedDraftChat.value=''}, {flush:'sync'})
 watch(() => [route.value.chatId, route.value.readOnly], open)
 
 onMounted(() => {
@@ -1211,6 +1241,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  authorizedDraftChat.value=''
   readViewGeneration++
   readInFlight.clear()
   stop()
