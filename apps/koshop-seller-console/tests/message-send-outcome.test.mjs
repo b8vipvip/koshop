@@ -1,3 +1,4 @@
+import { createSellerPendingTabLease } from '../src/utils/seller-pending-tab-lease.mjs'
 import { recordSellerCleanupResult } from '../src/utils/message-request-outcome.mjs'
 import { createSellerVerifiedPendingIdentity } from '../src/utils/seller-verified-pending-identity.mjs'
 import assert from 'node:assert/strict'
@@ -272,4 +273,34 @@ test('actual confirmed send preserves visible result but warns when local deleti
  assert.deepEqual(view.outcomes,[true,false]);assert.equal(requests,1)
  assert.match(view.error.value,/最终回执.*未重发/)
  assert.equal(view.storage.length,1)
+})
+
+
+test('actual seller composer cannot dispatch from a duplicated live tab lease',async()=>{
+ const held=new Set()
+ const locks={async request(name,_opts,cb){if(held.has(name))return cb(null);held.add(name);try{return await cb({name})}finally{held.delete(name)}}}
+ const original=createSellerPendingTabLease(()=> 'cloned-tab',locks)
+ const duplicate=createSellerPendingTabLease(()=> 'cloned-tab',locks)
+ await original.ensure()
+ let network=0,authority=0
+ const view=fixture(async()=>{network++;throw Error('must not send')},false,null,(storage,current)=>createSellerVerifiedPendingIdentity(current,async()=>{authority++;return {ok:true,json:async()=>({ok:true,scope:'b'.repeat(64)})}},storage,undefined,duplicate))
+ try{
+  await view.send('synthetic',ok=>view.outcomes.push(ok))
+  assert.equal(authority,0);assert.equal(network,0);assert.equal(view.storage.length,0)
+  assert.deepEqual(view.outcomes,[false]);assert.match(view.error.value,/另一个页面/)
+ }finally{original.release();duplicate.release()}
+})
+
+test('a committed response arriving after releasing the document lease cannot clear pending state now available to another document',async()=>{
+ const locks={async request(name,_opts,cb){return cb({name})}}
+ const lease=createSellerPendingTabLease(()=> 'lease-tab',locks)
+ let done,started
+ const arrived=new Promise(resolve=>{started=resolve})
+ const view=fixture(()=>new Promise(resolve=>{done=resolve;started()}),false,null,(storage,current)=>createSellerVerifiedPendingIdentity(current,async()=>({ok:true,json:async()=>({ok:true,scope:'b'.repeat(64)})}),storage,undefined,lease))
+ const sending=view.send('synthetic',ok=>view.outcomes.push(ok));await arrived
+ const before=new Map(view.storage.values);assert.equal(before.size,1)
+ lease.release()
+ done({ok:true,status:200,json:async()=>({ok:true,message:{id:99,type:'text',sender:'seller',content:'synthetic'}})})
+ await sending
+ assert.deepEqual(view.storage.values,before);assert.deepEqual(view.outcomes,[false]);assert.deepEqual(view.appended,[])
 })

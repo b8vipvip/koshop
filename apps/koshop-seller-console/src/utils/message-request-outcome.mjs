@@ -72,7 +72,7 @@ function createRequestId() {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
 }
 
-function getTabScope() {
+export function getSellerPendingTabScope(allowCreate=true) {
   if (typeof window === 'undefined') return 'non-browser'
   let session
   try { session = window.sessionStorage } catch {}
@@ -85,6 +85,7 @@ function getTabScope() {
   try {
     let scope = session.getItem(storageKey)
     if (typeof scope === 'string' && /^[A-Za-z0-9-]{16,64}$/.test(scope)) return scope
+    if(!allowCreate)return undefined
     scope = createRequestId()
     session.setItem(storageKey, scope)
     if (session.getItem(storageKey) !== scope) throw new Error('Tab scope was not durably persisted')
@@ -181,7 +182,7 @@ function forgetRequest(key, storage, requestId) {
   return false
 }
 
-export function getOrCreateIdempotencyKey(chatId, action, payload, storage = getPersistentStorage(), now = Date.now(), makeId = createRequestId, scope = getTabScope(), account, strongFingerprint, priorMediaFingerprint) {
+export function getOrCreateIdempotencyKey(chatId, action, payload, storage = getPersistentStorage(), now = Date.now(), makeId = createRequestId, scope = getSellerPendingTabScope(), account, strongFingerprint, priorMediaFingerprint) {
   if (!storage || typeof storage.getItem !== 'function' || typeof storage.setItem !== 'function') {
     const error = new Error('浏览器无法持久保存发送请求编号。请启用本地存储后重试；为避免重复发送，当前未提交消息。')
     error.code = 'IDEMPOTENCY_STORAGE_UNAVAILABLE'
@@ -287,7 +288,7 @@ export function getOrCreateIdempotencyKey(chatId, action, payload, storage = get
   return next.requestId
 }
 
-export function clearIdempotencyKey(chatId, action, payload, requestId, storage = getPersistentStorage(), scope = getTabScope(), account, strongFingerprint) {
+export function clearIdempotencyKey(chatId, action, payload, requestId, storage = getPersistentStorage(), scope = getSellerPendingTabScope(), account, strongFingerprint) {
   const weakFingerprint = payloadFingerprint(payload)
   const fingerprint = strongFingerprint??weakFingerprint
   const key = requestStorageKey(chatId, action, fingerprint, scope, account)
@@ -329,7 +330,7 @@ export function uncertainMessageRequestText(action = '发送') {
   return `${action}结果尚未确认。请先刷新并检查当前会话消息记录；如果已出现，请勿重发；确认未出现后再重试。`
 }
 
-export function listPendingIdempotencyKeys(chatId, storage = getPersistentStorage(), now = Date.now(), scope = getTabScope(), account) {
+export function listPendingIdempotencyKeys(chatId, storage = getPersistentStorage(), now = Date.now(), scope = getSellerPendingTabScope(), account) {
   const prefix = requestStoragePrefix(chatId, scope, account)
   const legacyPrefix = `koshop:pending-send:${String(chatId)}:`
   const records = new Map()
@@ -363,7 +364,7 @@ export function listPendingIdempotencyKeys(chatId, storage = getPersistentStorag
   return Array.from(records.values())
 }
 
-export function clearIdempotencyKeyByRequestId(chatId, action, requestId, storage = getPersistentStorage(), scope = getTabScope(), account) {
+export function clearIdempotencyKeyByRequestId(chatId, action, requestId, storage = getPersistentStorage(), scope = getSellerPendingTabScope(), account) {
   const prefix = `${requestStoragePrefix(chatId, scope, account)}${String(action)}:`
   const legacyPrefix = `koshop:pending-send:${String(chatId)}:${String(action)}:`
   let matched = false,removed = true
@@ -393,11 +394,11 @@ export function clearIdempotencyKeyByRequestId(chatId, action, requestId, storag
 // name. Capture it once, rather than consulting the newly logged-in seller
 // from a delayed acknowledgement. Session generations guard new dispatches;
 // persistence is stable across a legitimate logout/re-login of the same seller.
-function bindPendingRequests(account, valid, isCurrent, storage, tabScope, stableTab = false) {
+function bindPendingRequests(account, valid, isCurrent, storage, tabScope, stableTab = false, canClear = () => true) {
   let capturedTab=tabScope
   function activeTab() {
     if(!stableTab || tabScope!==undefined)return tabScope
-    const current=getTabScope()
+    const current=getSellerPendingTabScope()
     if(capturedTab===undefined)capturedTab=current
     if(capturedTab!==current){
       const error=new Error('浏览器发送会话标识已变更，上一条发送尚未确认；本次未发送。')
@@ -438,13 +439,13 @@ function bindPendingRequests(account, valid, isCurrent, storage, tabScope, stabl
       })
     },
     clearIdempotencyKey(chatId, action, payload, requestId) {
-      if(!valid)return false
+      if(!valid||!canClear())return false
       // A direct acknowledgement must match both the exact ID and strong
       // payload fingerprint. Known old weak records are cleared only via
       // exact status receipts. A hash/read failure preserves the old fence.
       if(stableTab) {
         const tab=acknowledgementTab()
-        return strongPayloadFingerprint(payload).then(fingerprint=>clearIdempotencyKey(chatId,action,payload,requestId,storage,tab,account,fingerprint)).catch(()=>false)
+        return strongPayloadFingerprint(payload).then(fingerprint=>canClear()&&clearIdempotencyKey(chatId,action,payload,requestId,storage,tab,account,fingerprint)).catch(()=>false)
       }
       return clearIdempotencyKey(chatId, action, payload, requestId, storage, acknowledgementTab(), account)
     },
@@ -453,7 +454,7 @@ function bindPendingRequests(account, valid, isCurrent, storage, tabScope, stabl
       return listPendingIdempotencyKeys(chatId, storage, now, activeTab(), account)
     },
     clearIdempotencyKeyByRequestId(chatId, action, requestId) {
-      return valid && clearIdempotencyKeyByRequestId(chatId, action, requestId, storage, acknowledgementTab(), account)
+      return valid && canClear() && clearIdempotencyKeyByRequestId(chatId, action, requestId, storage, acknowledgementTab(), account)
     },
   }
 }
@@ -462,9 +463,9 @@ function bindPendingRequests(account, valid, isCurrent, storage, tabScope, stabl
 export function bindSellerPendingRequests(account, isCurrent, storage, tabScope) {
   return bindPendingRequests(account,typeof account==='string'&&account.length>0&&account.trim()===account,isCurrent,storage,tabScope)
 }
-export function bindSellerVerifiedPendingRequests(stableScope, isCurrent, storage, tabScope) {
+export function bindSellerVerifiedPendingRequests(stableScope, isCurrent, storage, tabScope, canClear) {
   const valid=typeof stableScope==='string'&&/^[a-f0-9]{64}$/.test(stableScope)
-  return bindPendingRequests({stableScope},valid,isCurrent,storage,tabScope,true)
+  return bindPendingRequests({stableScope},valid,isCurrent,storage,tabScope,true,canClear)
 }
 
 

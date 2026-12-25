@@ -325,7 +325,7 @@ async function sendCard(item: any) {
     pendingOwner = pendingIdentity.current() ?? await pendingIdentity.get()
     if (!isCurrent() || operation.controller.signal.aborted) return
     requestId = await pendingOwner.requests.getOrCreateIdempotencyKey(id, 'card', requestPayload, undefined, undefined, () => isCurrent() && !operation.controller.signal.aborted, operation.controller.signal)
-    if (!isCurrent() || operation.controller.signal.aborted) return
+    if (!isCurrent() || pendingIdentity.current()!==pendingOwner || operation.controller.signal.aborted) return
     const requestBody = { ...requestPayload, requestId }
     const response = await fetch(`/api/koshop-seller/messages/conversations/${id}/cards`, {
       method: 'POST',
@@ -351,8 +351,8 @@ async function sendCard(item: any) {
       throw new Error('发送结果尚未确认')
     }
     const cleared = await pendingOwner?.requests.clearIdempotencyKey(id, 'card', requestPayload, requestId)
-    if(isCurrent())recordSellerCleanupResult(pendingCleanup.value,requestId,cleared)
-    if (isCurrent()) {
+    if(isCurrent()&&pendingIdentity.current()===pendingOwner)recordSellerCleanupResult(pendingCleanup.value,requestId,cleared)
+    if (isCurrent()&&pendingIdentity.current()===pendingOwner) {
       const newerPicker=choicesSequence!==pickerOwner
       if (!newerPicker) {
         cancelChoiceLoad()
@@ -610,7 +610,7 @@ async function send(content: string, complete: (success: boolean) => void = () =
     pendingOwner = pendingIdentity.current() ?? await pendingIdentity.get()
     if (!isCurrent() || operation.controller.signal.aborted) {complete(false);return}
     requestId = await pendingOwner.requests.getOrCreateIdempotencyKey(id, 'text', requestPayload, undefined, undefined, () => isCurrent() && !operation.controller.signal.aborted, operation.controller.signal)
-    if (!isCurrent() || operation.controller.signal.aborted) {complete(false);return}
+    if (!isCurrent() || pendingIdentity.current()!==pendingOwner || operation.controller.signal.aborted) {complete(false);return}
     const response = await fetch(`/api/koshop-seller/messages/conversations/${id}/messages`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-koshop-seller-pending-scope': pendingOwner.scope },
@@ -635,8 +635,8 @@ async function send(content: string, complete: (success: boolean) => void = () =
       throw new Error('发送结果尚未确认')
     }
     const cleared = await pendingOwner?.requests.clearIdempotencyKey(id, 'text', requestPayload, requestId)
-    if(isCurrent())recordSellerCleanupResult(pendingCleanup.value,requestId,cleared)
-    if (isCurrent()) {
+    if(isCurrent()&&pendingIdentity.current()===pendingOwner)recordSellerCleanupResult(pendingCleanup.value,requestId,cleared)
+    if (isCurrent()&&pendingIdentity.current()===pendingOwner) {
       complete(true)
       if (data.message) appendMessages([data.message], true, false)
     } else complete(false)
@@ -705,7 +705,7 @@ async function upload(file: File, done: () => void) {
     pendingOwner = pendingIdentity.current() ?? await pendingIdentity.get()
     if (!isCurrent() || operation.controller.signal.aborted) return
     requestId = await pendingOwner.requests.getOrCreateIdempotencyKey(id, 'media', requestPayload, undefined, undefined, () => isCurrent() && !operation.controller.signal.aborted, operation.controller.signal)
-    if (!isCurrent() || operation.controller.signal.aborted) return
+    if (!isCurrent() || pendingIdentity.current()!==pendingOwner || operation.controller.signal.aborted) return
     const form = new FormData()
     form.append('file', uploadFile, file.name)
     form.append('type', type)
@@ -737,8 +737,8 @@ async function upload(file: File, done: () => void) {
       throw new Error('发送结果尚未确认')
     }
     const cleared = await pendingOwner?.requests.clearIdempotencyKey(id, 'media', requestPayload, requestId)
-    if(isCurrent())recordSellerCleanupResult(pendingCleanup.value,requestId,cleared)
-    if (isCurrent()) {
+    if(isCurrent()&&pendingIdentity.current()===pendingOwner)recordSellerCleanupResult(pendingCleanup.value,requestId,cleared)
+    if (isCurrent()&&pendingIdentity.current()===pendingOwner) {
       if (error.value === '正在上传...') error.value = ''
       appendMessages([data.message], true, false)
     }
@@ -828,13 +828,14 @@ async function reconcilePendingSends(chatId: string | number, attempts = 1, back
   if (!sweep) return
   try {
     const owner = pendingIdentity.current() ?? await pendingIdentity.get()
-    if(!isCurrent() || sweep.remaining()<1)return
+    const ownsPendingView=()=>isCurrent()&&pendingIdentity.current()===owner
+    if(!ownsPendingView() || sweep.remaining()<1)return
     const pending = sweep.select(owner.requests.listPendingIdempotencyKeys(id))
     for (const record of pending) {
-      if (!isCurrent() || sweep.remaining()<1) return
+      if (!ownsPendingView() || sweep.remaining()<1) return
       sweep.advance(record)
       for (let attempt = 0; attempt < attempts; attempt++) {
-        if (!isCurrent() || sweep.remaining()<1) return
+        if (!ownsPendingView() || sweep.remaining()<1) return
         try {
           const query = new URLSearchParams({ kind: record.action, requestId: record.requestId })
           const response = await fetch(`/api/koshop-seller/messages/conversations/${encodeURIComponent(id)}/send-status?${query}`, {
@@ -847,20 +848,22 @@ async function reconcilePendingSends(chatId: string | number, attempts = 1, back
           }
           const data = await response.json().catch(() => ({}))
           if (response.ok && data?.ok === true && data.status === 'committed' && isCommittedSellerMessage(data.message, record.action)) {
+            // Exact old proof can still retire its own ID within this document;
+            // the bound request helper independently checks the captured lease.
             const cleared = owner.requests.clearIdempotencyKeyByRequestId(id, record.action, record.requestId)
-            if(isCurrent())recordSellerCleanupResult(pendingCleanup.value,record.requestId,cleared)
+            if(ownsPendingView())recordSellerCleanupResult(pendingCleanup.value,record.requestId,cleared)
             // A delayed status response may refer to an older send while the seller is
             // already composing another reply. Only clear the exact committed text.
-            if (isCurrent() && cleared && record.action === 'text' && data.message.type === 'text'
+            if (ownsPendingView() && cleared && record.action === 'text' && data.message.type === 'text'
               && typeof data.message.content === 'string'
               && getConversationDraft(draftsByConversation.value, id).trim() === data.message.content) {
               saveDraft(id, '')
             }
             // Background reconciliation must not close a newly opened card picker.
-            if (isCurrent()) appendMessages([data.message], false, false)
+            if (ownsPendingView()) appendMessages([data.message], false, false)
             break
           }
-          if (!isCurrent()) return
+          if (!ownsPendingView()) return
           if(response.ok&&data?.ok===true&&data.status==='archived'){
             const candidate=captureSellerArchivedCandidate(record,data,owner.scope)
             // A full review list should not starve later proven receipts:

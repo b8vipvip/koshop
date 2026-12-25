@@ -145,6 +145,19 @@ or unavailable dependency leaves the old identity in place. The optional
 pending-scope header is also verified for the read-only message preview.
 A subsequent new intentional message is a separate explicit send action.
 Actual authorized seller and mixed-client rollout acceptance remains required.
+The matching seller client holds a secure-context native Web Locks exclusive
+lease for its persisted tab namespace for the live document, because a
+duplicated page can inherit identical sessionStorage. A cloned live document
+is refused before the authority lookup or pending ID allocation; independent
+tabs retain their independent namespace. Navigation releases the lease and a
+restored document must reacquire a new claim; old callbacks may not reserve or
+clear durable records after losing that claim. A missing or replaced existing
+session namespace is not regenerated automatically within that document.
+Browsers lacking usable Web Locks fail closed for seller message sends/status
+instead of silently weakening duplicate protection. Verify secure HTTPS,
+supported browser/device capability and correct coordinated client rollout
+before release. Hosted CI exercises actual isolated Chromium documents; local
+browser skip is not actual production acceptance.
 
 Quick-reply list, export and import-preview reads also recheck live Dujiao
 authority before returning data. A quick-reply mutation rechecks after its
