@@ -1,6 +1,7 @@
 package service
 
 import (
+    "sort"
 	"strconv"
 	"strings"
 
@@ -71,7 +72,8 @@ func applyManualStockByItems(
 ) error {
 	summary := summarizeManualStockItems(items)
 	if productSKURepo != nil && updateSKU != nil {
-		for skuID, quantity := range summary.BySKU {
+		for _,skuID := range sortedManualStockIDs(summary.BySKU) {
+            quantity:=summary.BySKU[skuID]
 			sku, err := productSKURepo.GetByID(skuID)
 			if err != nil {
 				return err
@@ -79,9 +81,12 @@ func applyManualStockByItems(
 			if sku == nil || sku.ManualStockTotal == constants.ManualStockUnlimited {
 				continue
 			}
-			if _, err := updateSKU(skuID, quantity); err != nil {
-				return err
-			}
+            affected,err:=updateSKU(skuID,quantity)
+            if err!=nil{return err}
+            // Existing finite SKU with insufficient locked/available inventory is a
+            // reconciliation error, not a successful release/consumption.
+            // Roll back the caller's payment/cancellation transaction.
+            if affected!=1{return ErrManualStockInsufficient}
 		}
 	}
 
@@ -92,7 +97,8 @@ func applyManualStockByItems(
 	if productRepo == nil || updateProduct == nil {
 		return nil
 	}
-	for productID, quantity := range productSummary {
+	for _,productID := range sortedManualStockIDs(productSummary) {
+        quantity:=productSummary[productID]
 		product, err := productRepo.GetByID(strconv.FormatUint(uint64(productID), 10))
 		if err != nil {
 			return err
@@ -100,9 +106,17 @@ func applyManualStockByItems(
 		if product == nil || product.ManualStockTotal == constants.ManualStockUnlimited {
 			continue
 		}
-		if _, err := updateProduct(productID, quantity); err != nil {
-			return err
-		}
+        affected,err:=updateProduct(productID,quantity)
+        if err!=nil{return err}
+        if affected!=1{return ErrManualStockInsufficient}
 	}
 	return nil
+}
+
+// Use a stable stock-row order for multi-SKU/legacy reservations.
+func sortedManualStockIDs(values map[uint]int)[]uint{
+    ids:=make([]uint,0,len(values))
+    for id:=range values{ids=append(ids,id)}
+    sort.Slice(ids,func(i,j int)bool{return ids[i]<ids[j]})
+    return ids
 }
