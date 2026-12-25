@@ -6,6 +6,8 @@ const AFFILIATE_STORAGE_KEY = 'dj_affiliate_attribution'
 const AFFILIATE_VISITOR_KEY = 'dj_affiliate_visitor_key'
 const AFFILIATE_TTL_MS = 30 * 24 * 60 * 60 * 1000
 const VISITOR_KEY_PATTERN = /^[A-Za-z0-9_-]{1,128}$/
+const AFFILIATE_CLOCK_TOLERANCE_MS = 5 * 60 * 1000
+let attributionSuppressed = false
 
 type AffiliateAttribution = {
     code: string
@@ -36,6 +38,7 @@ const safeRemove = (key: string): boolean => {
 }
 
 export const clearAffiliateCode = () => {
+    attributionSuppressed = true
     safeRemove(AFFILIATE_STORAGE_KEY)
     safeRemove(AFFILIATE_VISITOR_KEY)
 }
@@ -48,6 +51,7 @@ const serverTime = (): number | null => {
 }
 
 const readAttribution = (): AffiliateAttribution | null => {
+    if (attributionSuppressed) return null
     const raw = safeGet(AFFILIATE_STORAGE_KEY)
     if (!raw) return null
     const now = serverTime()
@@ -56,7 +60,7 @@ const readAttribution = (): AffiliateAttribution | null => {
         const parsed = JSON.parse(raw) as Partial<AffiliateAttribution>
         const code = normalizeAffiliateCode(String(parsed.code || ''))
         const expiresAt = Number(parsed.expires_at || 0)
-        if (!code || !Number.isFinite(expiresAt) || expiresAt <= now) {
+        if (!code || !Number.isFinite(expiresAt) || expiresAt <= now || expiresAt > now + AFFILIATE_TTL_MS + AFFILIATE_CLOCK_TOLERANCE_MS) {
             clearAffiliateCode()
             return null
         }
@@ -69,8 +73,12 @@ const readAttribution = (): AffiliateAttribution | null => {
 
 const writeAttribution = (code: string): boolean => {
     const now = serverTime()
-    if (now === null || !Number.isFinite(now + AFFILIATE_TTL_MS)) return false
-    return safeSet(AFFILIATE_STORAGE_KEY, JSON.stringify({ code, expires_at: now + AFFILIATE_TTL_MS }))
+    if (now === null || !Number.isFinite(now + AFFILIATE_TTL_MS)) { attributionSuppressed = true; return false }
+    const persisted = safeSet(AFFILIATE_STORAGE_KEY, JSON.stringify({ code, expires_at: now + AFFILIATE_TTL_MS }))
+    // If a new chosen referral cannot replace an older stored one, do not
+    // silently fall back to that older promoter for the current page.
+    attributionSuppressed = !persisted
+    return persisted
 }
 
 const readVisitorKey = (): string => {
@@ -123,9 +131,10 @@ export const getAffiliateVisitorKey = () => readAttribution() ? readVisitorKey()
 export const captureAffiliateFromRoute = async (route: RouteLocationNormalizedLoaded | RouteLocationNormalized) => {
     try {
         const code = resolveQueryCode(route)
-        if (!code || typeof window === 'undefined' || serverTime() === null) return
+        if (!code || typeof window === 'undefined') return
+        if (serverTime() === null) { attributionSuppressed = true; return }
         const previous = readAttribution()
-        if (!previous && !safeRemove(AFFILIATE_VISITOR_KEY)) return
+        if (!previous && !safeRemove(AFFILIATE_VISITOR_KEY)) { attributionSuppressed = true; return }
         if (!writeAttribution(code)) return
         const visitorKey = ensureVisitorKey()
         if (!visitorKey) return

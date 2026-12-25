@@ -10,7 +10,7 @@ function fixture({storageMode='normal',now=1000,referrer='https://example.invali
  const storage={
   getItem(key){if(storageMode==='throw')throw Error('blocked storage');return memory.get(key)??null},
   setItem(key,value){if(storageMode==='throw')throw Error('blocked storage');if(storageMode!=='ignore-write')memory.set(key,value)},
-  removeItem(key){if(storageMode==='throw')throw Error('blocked storage');memory.delete(key)}
+  removeItem(key){if(storageMode==='throw')throw Error('blocked storage');if(storageMode!=='ignore-remove')memory.delete(key)}
  }
  const source=readFileSync(new URL('../src/utils/affiliate.ts',import.meta.url),'utf8').replace(/^import .*$/gm,'').replace(/export const /g,'const ')
  const scope={window:{},document:{referrer},localStorage:storage,crypto:cryptoApi,navigator:{},affiliateAPI:{trackClick:async payload=>{calls.push(payload)}},useAppStore:()=>({getServerTime:()=>now})}
@@ -93,4 +93,28 @@ test('unavailable server clock does not discard previous stored attribution or p
  assert.equal(f.calls.length,0)
  assert.equal(f.memory.get(CODE_KEY),existing)
  assert.equal(f.memory.get(VISITOR_KEY),'legacy-fixture')
+})
+
+
+test('failed new referral write never falls back to an older promoter',async()=>{
+ const old=JSON.stringify({code:'OLDREF12',expires_at:2000})
+ const f=fixture({storageMode:'ignore-write',seed:{[CODE_KEY]:old,[VISITOR_KEY]:'old-visitor'}})
+ assert.equal(f.getAffiliateCode(),'OLDREF12')
+ await f.captureAffiliateFromRoute(route)
+ assert.equal(f.memory.get(CODE_KEY),old,'old stored record is not proof of new intent')
+ assert.equal(f.getAffiliateCode(),'')
+ assert.equal(f.getAffiliateVisitorKey(),'')
+ assert.equal(f.calls.length,0)
+})
+test('an explicit clear suppresses stale attribution even when removal is ignored',()=>{
+ const f=fixture({storageMode:'ignore-remove',seed:{[CODE_KEY]:JSON.stringify({code:'ABCD1234',expires_at:2000}),[VISITOR_KEY]:'legacy-fixture'}})
+ f.clearAffiliateCode()
+ assert.equal(f.memory.has(CODE_KEY),true)
+ assert.equal(f.getAffiliateCode(),'')
+ assert.equal(f.getAffiliateVisitorKey(),'')
+})
+test('a corrupt far-future expiration is not a permanent tracking authorization',()=>{
+ const f=fixture({seed:{[CODE_KEY]:JSON.stringify({code:'ABCD1234',expires_at:1e15}),[VISITOR_KEY]:'legacy-fixture'}})
+ assert.equal(f.getAffiliateCode(),'')
+ assert.equal(f.getAffiliateVisitorKey(),'')
 })
