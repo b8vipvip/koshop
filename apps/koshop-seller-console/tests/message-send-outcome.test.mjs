@@ -1,3 +1,4 @@
+import { createSellerTextDraftReceipts } from '../src/utils/seller-text-draft-receipts.mjs'
 import { createSellerPendingTabLease } from '../src/utils/seller-pending-tab-lease.mjs'
 import { recordSellerCleanupResult } from '../src/utils/message-request-outcome.mjs'
 import { createSellerVerifiedPendingIdentity } from '../src/utils/seller-verified-pending-identity.mjs'
@@ -30,10 +31,11 @@ function fixture(fetchImpl, timedOut = false, keyFactory = null, identityFactory
   let archiveResetCount=0
   const owner={scope:'a'.repeat(64),requests:{getOrCreateIdempotencyKey:durableKey,clearIdempotencyKey:(id,action,payload,requestId)=>clearIdempotencyKey(id,action,payload,requestId,storage)}}
   const pendingIdentity=identityFactory?identityFactory(storage,()=>sellerPage.current):{current:()=>owner,rejectResponse:()=>false}
-  const controls = new Function('resetArchiveReview','recordSellerCleanupResult','pendingCleanup','pendingIdentity','pendingSendNotice','isSellerPageCurrent','route', 'readOnly', 'error', 'beginOperation', 'appendMessages', 'fetch',
+  const sellerTextDrafts=createSellerTextDraftReceipts()
+  const controls = new Function('sellerTextDrafts','settleSellerTextDraft','resetArchiveReview','recordSellerCleanupResult','pendingCleanup','pendingIdentity','pendingSendNotice','isSellerPageCurrent','route', 'readOnly', 'error', 'beginOperation', 'appendMessages', 'fetch',
     'isUncertainMessageRequest', 'uncertainMessageRequestText', 'getOrCreateIdempotencyKey', 'reconcilePendingSends', 'clearIdempotencyKey', 'isCommittedSellerMessage',
     'let readViewGeneration=0;'+outputText + '; return {send,advanceView(){readViewGeneration++}}')(
-    ()=>{archiveResetCount++},recordSellerCleanupResult,pendingCleanup,pendingIdentity,pendingSendNotice,()=>sellerPage.current, route, readOnly,error, beginOperation, appendMessages, fetchImpl,
+    sellerTextDrafts,(id,scope,requestId,content)=>sellerTextDrafts.settle(id,scope,requestId,content,''),()=>{archiveResetCount++},recordSellerCleanupResult,pendingCleanup,pendingIdentity,pendingSendNotice,()=>sellerPage.current, route, readOnly,error, beginOperation, appendMessages, fetchImpl,
     isUncertainMessageRequest, uncertainMessageRequestText, durableKey, () => {}, (id, action, payload, requestId) => clearIdempotencyKey(id, action, payload, requestId, storage), isCommittedSellerMessage,
   )
   return { ...controls, archiveResetCount:()=>archiveResetCount, pendingCleanup, sellerPage,pendingSendNotice,pendingIdentity,storage, route, readOnly,error, outcomes,appended }
@@ -304,3 +306,4 @@ test('a committed response arriving after releasing the document lease cannot cl
  await sending
  assert.deepEqual(view.storage.values,before);assert.deepEqual(view.outcomes,[false]);assert.deepEqual(view.appended,[])
 })
+

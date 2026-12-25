@@ -35,6 +35,7 @@ import { MessageSquare, Smile, Plus, Camera, Image, ShoppingBag, ClipboardList, 
 const props = defineProps<{ draft?: string }>()
 const emit = defineEmits(['send', 'upload', 'action', 'openQuick', 'draftChange'])
 const text = ref(props.draft || '')
+let draftRevision=0
 const sending = ref(false)
 const input = ref<HTMLTextAreaElement>()
 const camera = ref<HTMLInputElement>()
@@ -64,10 +65,12 @@ watch(() => props.draft, value => {
   if (typeof value === 'string' && value !== text.value) text.value = value
 })
 
+watch(text, () => {draftRevision++}, { flush: 'sync' })
 watch(text, value => emit('draftChange', value), { flush: 'sync' })
 
 function send() {
   const content = text.value.trim()
+  const revision=draftRevision
   if (!content || sending.value) return
   sending.value = true
   let completed = false
@@ -75,7 +78,7 @@ function send() {
     if (completed) return
     completed = true
     sending.value = false
-    if (success && text.value.trim() === content) text.value = ''
+    if (success && draftRevision===revision && text.value.trim() === content) text.value = ''
   })
 }
 
@@ -223,3 +226,4 @@ onBeforeUnmount(() => {
 
 defineExpose({ replace, send, openPhoto, openVideo })
 </script>
+
