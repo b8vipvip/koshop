@@ -38,10 +38,14 @@ async function fingerprint(cryptoApi,payload){
   const hash=await cryptoApi.subtle.digest('SHA-256',bytes)
   return Array.from(new Uint8Array(hash),v=>v.toString(16).padStart(2,'0')).join('')
 }
-export async function claimAffiliateWithdrawIdentity(storage,locks,cryptoApi,scope,payload){
+export async function claimAffiliateWithdrawIdentity(storage,locks,cryptoApi,scope,payload,isCurrent=()=>true){
+  const ensureCurrent=()=>{if(!isCurrent())throw new DOMException('Withdrawal scope changed','AbortError')}
+  ensureCurrent()
   const key=storageKey(scope),digest=await fingerprint(cryptoApi,payload)
+  ensureCurrent()
   if(!locks?.request||!cryptoApi?.randomUUID)throw unavailable()
   return await locks.request(key,async()=>{
+    ensureCurrent()
     const pending=readAffiliateWithdrawPending(storage,scope)
     if(pending){
       if(pending.fingerprint!==digest)throw Object.assign(new Error('Different pending withdrawal'),{code:'WITHDRAW_PENDING_MISMATCH'})
