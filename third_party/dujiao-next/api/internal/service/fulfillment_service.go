@@ -64,6 +64,39 @@ type CreateManualInput struct {
 	DeliveredAt  *time.Time
 }
 
+// lockFulfillmentOrder serializes fulfillment with order cancellation, payment
+// and refund paths. Lock the root before the child and reload current items;
+// an old paid snapshot must never authorize consuming inventory or delivery.
+func lockFulfillmentOrder(repo *repository.GormOrderRepository, snapshot *models.Order, auto bool) (*models.Order,error) {
+    if snapshot==nil{return nil,ErrOrderNotFound}
+    if snapshot.ParentID!=nil{
+        parent,err:=repo.GetByIDForUpdate(*snapshot.ParentID)
+        if err!=nil{return nil,ErrOrderFetchFailed}
+        if parent==nil||parent.ParentID!=nil||parent.UserID!=snapshot.UserID{return nil,ErrOrderStatusInvalid}
+        switch parent.Status{
+        case constants.OrderStatusPaid,constants.OrderStatusFulfilling,constants.OrderStatusPartiallyDelivered,constants.OrderStatusPartiallyRefunded:
+        default:return nil,ErrOrderStatusInvalid
+        }
+    }
+    current,err:=repo.GetByIDForUpdateWithChildren(snapshot.ID)
+    if err!=nil{return nil,ErrOrderFetchFailed}
+    if current==nil{return nil,ErrOrderNotFound}
+    if current.OrderNo!=snapshot.OrderNo||current.UserID!=snapshot.UserID||
+        (snapshot.ParentID==nil)!=(current.ParentID==nil)||
+        (snapshot.ParentID!=nil&&*snapshot.ParentID!=*current.ParentID){return nil,ErrOrderStatusInvalid}
+    if current.ParentID==nil&&len(current.Children)>0{return nil,ErrFulfillmentInvalid}
+    if auto{
+        if current.Status!=constants.OrderStatusPaid{return nil,ErrOrderStatusInvalid}
+        if len(current.Items)==0{return nil,ErrFulfillmentInvalid}
+        for _,item:=range current.Items{
+            if strings.TrimSpace(item.FulfillmentType)!=constants.FulfillmentTypeAuto{return nil,ErrFulfillmentNotAuto}
+        }
+    }else if current.Status!=constants.OrderStatusPaid&&current.Status!=constants.OrderStatusFulfilling{
+        return nil,ErrOrderStatusInvalid
+    }
+    return current,nil
+}
+
 // CreateManual 创建人工交付
 func (s *FulfillmentService) CreateManual(input CreateManualInput) (*models.Fulfillment, error) {
 	if input.OrderID == 0 || input.AdminID == 0 {
@@ -100,7 +133,12 @@ func (s *FulfillmentService) CreateManual(input CreateManualInput) (*models.Fulf
 	}
 
 	var created *models.Fulfillment
+    var parentStatus string
 	err = s.orderRepo.Transaction(func(tx *gorm.DB) error {
+        txRepo:=s.orderRepo.WithTx(tx)
+        current,err:=lockFulfillmentOrder(txRepo,order,false)
+        if err!=nil{return err}
+        order=current
 		if _, found, err := s.fulfillmentRepo.WithTx(tx).FindByOrderIDForUpdate(input.OrderID); err != nil {
 			return err
 		} else if found {
@@ -128,6 +166,11 @@ func (s *FulfillmentService) CreateManual(input CreateManualInput) (*models.Fulf
 		}); err != nil {
 			return ErrOrderUpdateFailed
 		}
+        if order.ParentID!=nil{
+            var syncErr error
+            parentStatus,syncErr=syncParentStatus(txRepo,*order.ParentID,now)
+            if syncErr!=nil{return ErrOrderUpdateFailed}
+        }
 		created = fulfillment
 		return nil
 	})
@@ -138,31 +181,16 @@ func (s *FulfillmentService) CreateManual(input CreateManualInput) (*models.Fulf
 		if errors.Is(err, ErrOrderUpdateFailed) {
 			return nil, ErrOrderUpdateFailed
 		}
+        if errors.Is(err,ErrOrderStatusInvalid)||errors.Is(err,ErrOrderNotFound)||errors.Is(err,ErrOrderFetchFailed)||errors.Is(err,ErrFulfillmentInvalid){return nil,err}
 		return nil, ErrFulfillmentCreateFailed
 	}
 	if s.queueClient != nil {
 		if order.ParentID != nil {
-			status, syncErr := syncParentStatus(s.orderRepo, *order.ParentID, now)
-			if syncErr != nil {
-				logger.Warnw("fulfillment_sync_parent_status_failed",
-					"order_id", order.ID,
-					"parent_order_id", *order.ParentID,
-					"target_status", constants.OrderStatusDelivered,
-					"error", syncErr,
-				)
-			} else {
-				if status == "" {
-					status = constants.OrderStatusDelivered
-				}
-				if _, err := enqueueOrderStatusEmailTaskIfEligible(s.orderRepo, s.queueClient, s.settingService, s.defaultEmailConfig, *order.ParentID, status); err != nil {
-					logger.Warnw("fulfillment_enqueue_status_email_failed",
-						"order_id", order.ID,
-						"target_order_id", *order.ParentID,
-						"status", status,
-						"error", err,
-					)
-				}
-			}
+            status:=parentStatus
+            if status==""{status=constants.OrderStatusDelivered}
+            if _,err:=enqueueOrderStatusEmailTaskIfEligible(s.orderRepo,s.queueClient,s.settingService,s.defaultEmailConfig,*order.ParentID,status);err!=nil{
+                logger.Warnw("fulfillment_enqueue_status_email_failed","order_id",order.ID,"target_order_id",*order.ParentID,"status",status,"error",err)
+            }
 		} else {
 			if _, err := enqueueOrderStatusEmailTaskIfEligible(s.orderRepo, s.queueClient, s.settingService, s.defaultEmailConfig, input.OrderID, constants.OrderStatusDelivered); err != nil {
 				logger.Warnw("fulfillment_enqueue_status_email_failed",
@@ -218,7 +246,12 @@ func (s *FulfillmentService) CreateAuto(orderID uint) (*models.Fulfillment, erro
 
 	now := time.Now()
 	var fulfillment *models.Fulfillment
+    var parentStatus string
 	err = s.orderRepo.Transaction(func(tx *gorm.DB) error {
+        txRepo:=s.orderRepo.WithTx(tx)
+        current,err:=lockFulfillmentOrder(txRepo,order,true)
+        if err!=nil{return err}
+        order=current
 		if _, found, err := s.fulfillmentRepo.WithTx(tx).FindByOrderIDForUpdate(orderID); err != nil {
 			return err
 		} else if found {
@@ -303,6 +336,11 @@ func (s *FulfillmentService) CreateAuto(orderID uint) (*models.Fulfillment, erro
 		}); err != nil {
 			return ErrOrderUpdateFailed
 		}
+        if order.ParentID!=nil{
+            var syncErr error
+            parentStatus,syncErr=syncParentStatus(txRepo,*order.ParentID,now)
+            if syncErr!=nil{return ErrOrderUpdateFailed}
+        }
 		return nil
 	})
 	if err != nil {
@@ -315,33 +353,19 @@ func (s *FulfillmentService) CreateAuto(orderID uint) (*models.Fulfillment, erro
 			return nil, ErrOrderUpdateFailed
 		case errors.Is(err, ErrFulfillmentNotAuto):
 			return nil, ErrFulfillmentNotAuto
+        case errors.Is(err,ErrOrderStatusInvalid),errors.Is(err,ErrOrderNotFound),errors.Is(err,ErrOrderFetchFailed),errors.Is(err,ErrFulfillmentInvalid):
+            return nil,err
 		default:
 			return nil, ErrFulfillmentCreateFailed
 		}
 	}
 	if s.queueClient != nil {
 		if order.ParentID != nil {
-			status, syncErr := syncParentStatus(s.orderRepo, *order.ParentID, now)
-			if syncErr != nil {
-				logger.Warnw("fulfillment_sync_parent_status_failed",
-					"order_id", order.ID,
-					"parent_order_id", *order.ParentID,
-					"target_status", constants.OrderStatusCompleted,
-					"error", syncErr,
-				)
-			} else {
-				if status == "" {
-					status = constants.OrderStatusCompleted
-				}
-				if _, err := enqueueOrderStatusEmailTaskIfEligible(s.orderRepo, s.queueClient, s.settingService, s.defaultEmailConfig, *order.ParentID, status); err != nil {
-					logger.Warnw("fulfillment_enqueue_status_email_failed",
-						"order_id", order.ID,
-						"target_order_id", *order.ParentID,
-						"status", status,
-						"error", err,
-					)
-				}
-			}
+            status:=parentStatus
+            if status==""{status=constants.OrderStatusCompleted}
+            if _,err:=enqueueOrderStatusEmailTaskIfEligible(s.orderRepo,s.queueClient,s.settingService,s.defaultEmailConfig,*order.ParentID,status);err!=nil{
+                logger.Warnw("fulfillment_enqueue_status_email_failed","order_id",order.ID,"target_order_id",*order.ParentID,"status",status,"error",err)
+            }
 		} else {
 			if _, err := enqueueOrderStatusEmailTaskIfEligible(s.orderRepo, s.queueClient, s.settingService, s.defaultEmailConfig, orderID, constants.OrderStatusCompleted); err != nil {
 				logger.Warnw("fulfillment_enqueue_status_email_failed",

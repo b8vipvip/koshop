@@ -76,6 +76,7 @@ type PaymentListFilter struct {
 	ProviderType string
 	ChannelType  string
 	Status       string
+    ReconciliationRequired *bool
 	CreatedFrom  *time.Time
 	CreatedTo    *time.Time
 	SkipCount    bool

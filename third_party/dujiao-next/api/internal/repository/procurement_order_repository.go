@@ -238,3 +238,16 @@ func (r *GormProcurementOrderRepository) ListByConnectionAndTimeRange(connection
 	}
 	return orders, nil
 }
+
+// AdvanceAcceptedPollIfCurrent changes only retry telemetry and only for the
+// exact generation of an accepted procurement row. A delayed query must not
+// restore "accepted" after a callback has fulfilled, canceled or refunded it.
+func (r *GormProcurementOrderRepository) AdvanceAcceptedPollIfCurrent(before *models.ProcurementOrder, at time.Time) (bool,error) {
+    if before == nil || before.ID == 0 || before.Status != "accepted" || before.UpstreamOrderID == 0 || at.IsZero() {
+        return false,nil
+    }
+    result:=r.db.Model(&models.ProcurementOrder{}).Where("id = ? AND status = ? AND connection_id = ? AND local_order_id = ? AND upstream_order_id = ? AND upstream_order_no = ? AND retry_count = ?",
+        before.ID,"accepted",before.ConnectionID,before.LocalOrderID,before.UpstreamOrderID,before.UpstreamOrderNo,before.RetryCount).
+        UpdateColumns(map[string]interface{}{"retry_count":gorm.Expr("retry_count + 1"),"updated_at":gorm.Expr("CASE WHEN updated_at < ? THEN ? ELSE updated_at END",at,at)})
+    return result.RowsAffected==1,result.Error
+}
