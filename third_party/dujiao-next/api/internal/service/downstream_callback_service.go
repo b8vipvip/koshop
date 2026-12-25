@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -22,6 +23,7 @@ import (
 
 var (
 	ErrDownstreamRefNotFound = errors.New("downstream order ref not found")
+	ErrDownstreamCallbackAuthority = errors.New("downstream callback credential or order authority unavailable")
 )
 
 // DownstreamCallbackService B 侧下游回调通知服务
@@ -93,7 +95,6 @@ func (s *DownstreamCallbackService) EnqueueCallback(orderID uint) {
 	logger.Infow("downstream_callback_enqueue",
 		"order_id", orderID,
 		"ref_id", ref.ID,
-		"callback_url", ref.CallbackURL,
 		"callback_status", ref.CallbackStatus,
 	)
 	if ref.CallbackStatus != constants.CallbackStatusPending {
@@ -141,15 +142,23 @@ func (s *DownstreamCallbackService) SendCallback(refID uint) error {
 	order, err := s.orderRepo.GetByID(ref.OrderID)
 	if err != nil || order == nil {
 		logger.Warnw("downstream_callback_order_not_found", "ref_id", ref.ID, "order_id", ref.OrderID)
-		return err
+        if err!=nil{return err}
+		return ErrOrderNotFound
 	}
 
-	// 查询 API 凭证获取 secret 用于签名
-	credential, err := s.credentialRepo.GetByID(ref.ApiCredentialID)
-	if err != nil || credential == nil {
-		logger.Warnw("downstream_callback_credential_not_found", "ref_id", ref.ID, "credential_id", ref.ApiCredentialID)
-		return fmt.Errorf("credential not found for ref %d", ref.ID)
-	}
+    // The original order reference and credential must have the same owner,
+    // and the currently approved key must still belong to an active account.
+    initial,err:=s.credentialRepo.GetByID(ref.ApiCredentialID)
+    if err!=nil{return ErrDownstreamCallbackAuthority}
+    if initial==nil||initial.ApiKey==""||initial.ApiSecret==""||order.UserID==0||order.UserID!=initial.UserID{return ErrDownstreamCallbackAuthority}
+    credential,err:=s.credentialRepo.GetByApiKey(initial.ApiKey)
+    if err!=nil||credential==nil||credential.ID!=initial.ID||credential.UserID!=order.UserID||credential.ApiSecret!=initial.ApiSecret||credential.Status!=constants.ApiCredentialStatusApproved||!credential.IsActive||credential.User==nil||credential.User.Status!=constants.UserStatusActive{return ErrDownstreamCallbackAuthority}
+    // Explicitly reapproved credentials must not notify older order
+    // references. A durable generation linkage for legacy refs is a
+    // separate migration; timestamps alone are not proof of generation.
+    if credential.ApprovedAt==nil||ref.CreatedAt.IsZero()||credential.ApprovedAt.After(ref.CreatedAt){return ErrDownstreamCallbackAuthority}
+    target,err:=url.Parse(ref.CallbackURL)
+    if err!=nil||target.Host==""||target.User!=nil||target.Fragment!=""||(target.Scheme!="http"&&target.Scheme!="https"){return fmt.Errorf("invalid callback destination")}
 
 	// 构建回调请求
 	event := "order.status_changed"
@@ -205,13 +214,12 @@ func (s *DownstreamCallbackService) SendCallback(refID uint) error {
 	logger.Infow("downstream_callback_sending",
 		"ref_id", ref.ID,
 		"order_id", order.ID,
-		"callback_url", ref.CallbackURL,
 		"event", event,
 		"status", order.Status,
 		"has_fulfillment", fulfillment != nil,
 	)
 
-	httpReq, err := http.NewRequest("POST", ref.CallbackURL, bytes.NewReader(bodyBytes))
+	httpReq, err := http.NewRequest("POST", target.String(), bytes.NewReader(bodyBytes))
 	if err != nil {
 		return err
 	}
@@ -220,14 +228,14 @@ func (s *DownstreamCallbackService) SendCallback(refID uint) error {
 	httpReq.Header.Set(upstream.HeaderTimestamp, fmt.Sprintf("%d", timestamp))
 	httpReq.Header.Set(upstream.HeaderSignature, signature)
 
-	resp, err := s.httpClient.Do(httpReq)
+    current,err:=s.credentialRepo.IsCurrentActive(credential)
+    if err!=nil||!current{return ErrDownstreamCallbackAuthority}
+    client:=*s.httpClient
+    client.CheckRedirect=func(*http.Request,[]*http.Request)error{return http.ErrUseLastResponse}
+	resp, err := client.Do(httpReq)
 	if err != nil {
-		logger.Warnw("downstream_callback_http_error",
-			"ref_id", ref.ID,
-			"callback_url", ref.CallbackURL,
-			"error", err,
-		)
-		return s.handleCallbackFailure(ref, &now, err)
+		logger.Warnw("downstream_callback_http_error","ref_id",ref.ID)
+		return s.handleCallbackFailure(ref,&now,fmt.Errorf("callback transport failed"))
 	}
 	defer resp.Body.Close()
 
@@ -244,7 +252,7 @@ func (s *DownstreamCallbackService) SendCallback(refID uint) error {
 		}
 	}
 
-	return s.handleCallbackFailure(ref, &now, fmt.Errorf("callback returned %d: %s", resp.StatusCode, string(respBody)))
+	return s.handleCallbackFailure(ref, &now, fmt.Errorf("callback returned status %d", resp.StatusCode))
 }
 
 func (s *DownstreamCallbackService) handleCallbackFailure(ref *models.DownstreamOrderRef, now *time.Time, callbackErr error) error {
