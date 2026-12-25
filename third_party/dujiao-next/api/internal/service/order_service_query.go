@@ -87,7 +87,7 @@ func (s *OrderService) ensureOrderCanceledIfExpired(order *models.Order) error {
 	if order.ExpiresAt.After(time.Now()) {
 		return nil
 	}
-	if err := s.cancelOrderWithChildren(order, true); err != nil {
+	if err := s.cancelOrderWithChildren(order, true,"order_expired_canceled"); err != nil {
         if errors.Is(err,ErrOrderCancelNotAllowed){
             current,lookupErr:=s.orderRepo.GetByID(order.ID)
             if lookupErr==nil&&current!=nil&&current.Status!=constants.OrderStatusPendingPayment&&current.UserID==order.UserID&&current.OrderNo==order.OrderNo&&(order.UserID!=0||(current.GuestEmail==order.GuestEmail&&current.GuestPassword==order.GuestPassword)){
