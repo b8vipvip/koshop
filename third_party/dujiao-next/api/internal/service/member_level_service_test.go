@@ -317,3 +317,7 @@ func (r *concurrentUserRepository) UpdateTOTPPendingIfCurrent(id uint,version ui
 func (r *concurrentUserRepository) ClearTOTPIfCurrent(id uint,version uint64,enabledAt time.Time,secret string)(bool,error){
     return r.base.ClearTOTPIfCurrent(id,version,enabledAt,secret)
 }
+
+func (r *concurrentUserRepository) ResetTOTPByAdminIfCurrent(operatorID uint,operatorVersion uint64,before *models.User)(bool,error){
+    return r.base.ResetTOTPByAdminIfCurrent(operatorID,operatorVersion,before)
+}
