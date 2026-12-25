@@ -332,6 +332,7 @@ jobs:
           node tests/order-refund-budget.cjs
           node tests/refund-request-identity.cjs
           node tests/admin-refund-auth-boundary.cjs
+          node tests/admin-client-body-timeout.cjs
 
       - name: Build admin console
         working-directory: third_party/dujiao-next/admin
