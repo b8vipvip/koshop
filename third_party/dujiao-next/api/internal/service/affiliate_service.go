@@ -2,6 +2,7 @@ package service
 
 import (
 	"crypto/rand"
+    "errors"
 	"math"
 	"math/big"
 	"strconv"
@@ -13,6 +14,7 @@ import (
 	"github.com/dujiao-next/internal/repository"
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
+    "gorm.io/gorm/clause"
 )
 
 const (
@@ -626,6 +628,18 @@ func (s *AffiliateService) ListUserWithdraws(userID uint, page, pageSize int, st
 
 // ApplyWithdraw 用户提交提现申请
 func (s *AffiliateService) ApplyWithdraw(userID uint, input AffiliateWithdrawApplyInput) (*models.AffiliateWithdrawRequest, error) {
+    return s.applyWithdraw(userID,input,nil)
+}
+
+// ApplyChannelWithdraw binds the authenticated channel authority to the
+// commission reservation transaction. A normal storefront request remains
+// on the existing user-authenticated path.
+func (s *AffiliateService) ApplyChannelWithdraw(userID uint,input AffiliateWithdrawApplyInput,scope *ChannelMutationScope)(*models.AffiliateWithdrawRequest,error){
+    if scope==nil{return nil,ErrChannelMutationAuthority}
+    return s.applyWithdraw(userID,input,scope)
+}
+
+func (s *AffiliateService) applyWithdraw(userID uint,input AffiliateWithdrawApplyInput,scope *ChannelMutationScope)(*models.AffiliateWithdrawRequest,error){
 	if userID == 0 || s.repo == nil {
 		return nil, ErrAffiliateNotOpened
 	}
@@ -653,23 +667,21 @@ func (s *AffiliateService) ApplyWithdraw(userID uint, input AffiliateWithdrawApp
 	if len(setting.WithdrawChannels) > 0 && !containsWithdrawChannel(setting.WithdrawChannels, channel) {
 		return nil, ErrAffiliateWithdrawChannelInvalid
 	}
-	if err := s.ConfirmDueCommissions(time.Now()); err != nil {
-		return nil, err
-	}
-
-	var createdID uint
-	err = s.repo.Transaction(func(tx *gorm.DB) error {
-		repoTx := s.repo.WithTx(tx)
-		profile, err := repoTx.GetProfileByUserID(userID)
-		if err != nil {
-			return err
-		}
-		if profile == nil {
-			return ErrAffiliateNotOpened
-		}
-		if strings.TrimSpace(profile.Status) != constants.AffiliateProfileStatusActive {
-			return ErrAffiliateNotOpened
-		}
+    var createdID uint
+    err=s.repo.Transaction(func(tx *gorm.DB)error{
+        if scope!=nil{if err:=guardChannelMutationTx(tx,scope,userID);err!=nil{return err}}
+        repoTx:=s.repo.WithTx(tx)
+        // Lock the current affiliate profile before reserving commissions;
+        // concurrent disable/review cannot silently race the reservation.
+        var profile models.AffiliateProfile
+        err:=tx.Clauses(clause.Locking{Strength:"UPDATE"}).Where("user_id = ?",userID).Take(&profile).Error
+        if errors.Is(err,gorm.ErrRecordNotFound){return ErrAffiliateNotOpened}
+        if err!=nil{return err}
+        if strings.TrimSpace(profile.Status)!=constants.AffiliateProfileStatusActive{return ErrAffiliateNotOpened}
+        // A request must not promote other accounts' due commissions, or
+        // mutate even its own before authentication/transaction succeeds.
+        at:=time.Now()
+        if err:=tx.Model(&models.AffiliateCommission{}).Where("affiliate_profile_id = ? AND status = ? AND confirm_at IS NOT NULL AND confirm_at <= ? AND withdraw_request_id IS NULL",profile.ID,constants.AffiliateCommissionStatusPendingConfirm,at).Updates(map[string]interface{}{"status":constants.AffiliateCommissionStatusAvailable,"available_at":at,"updated_at":at}).Error;err!=nil{return err}
 
 		commissions, err := repoTx.ListAvailableCommissionsForUpdate(profile.ID)
 		if err != nil {
