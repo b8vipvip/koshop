@@ -21,6 +21,7 @@ import (
 
     "github.com/google/uuid"
 	"github.com/hibiken/asynq"
+    "gorm.io/gorm"
 )
 
 var (
@@ -83,6 +84,32 @@ func (s *DownstreamCallbackService) EnqueueCallback(orderID uint) {
     staged,err:=s.stageCurrentCallback(ref,order,time.Now())
     if err!=nil{logger.Warnw("downstream_callback_stage_failed","ref_id",ref.ID);return}
     if err:=s.enqueueStagedCallback(staged);err!=nil{logger.Warnw("downstream_callback_enqueue_failed","ref_id",ref.ID)}
+}
+
+// StageOrderCallbackInTx stores the current root order event in the same
+// database transaction as the business transition. No network/queue operation
+// occurs before commit. A lost post-commit enqueue is repaired by the existing
+// due-event recovery scan, not by blindly resending historical references.
+func (s *DownstreamCallbackService) StageOrderCallbackInTx(tx *gorm.DB,orderID uint,at time.Time)error{
+    if s==nil||s.refRepo==nil||s.orderRepo==nil{return nil}
+    if tx==nil||orderID==0||at.IsZero(){return repository.ErrCallbackOutboxInvalid}
+    refs:=repository.NewDownstreamOrderRefRepository(tx)
+    orders:=s.orderRepo.WithTx(tx)
+    ref,err:=refs.GetByOrderID(orderID)
+    if err!=nil{return err}
+    // The caller passes the actual root order (or directly referenced leaf).
+    // Unrelated ordinary orders need no full order/fulfillment reload.
+    if ref==nil||strings.TrimSpace(ref.CallbackURL)==""{return nil}
+    order,err:=orders.GetByID(ref.OrderID)
+    if err!=nil{return err}
+    if order==nil{return ErrOrderNotFound}
+    key,err:=callbackEventDigest(ref,order)
+    if err!=nil{return err}
+    if ref.CallbackRevision>0&&ref.CallbackEventKey==key{return nil}
+    staged,err:=refs.StageCallbackEvent(ref.ID,key,at)
+    if err!=nil{return err}
+    if staged==nil{return repository.ErrCallbackOutboxInvalid}
+    return nil
 }
 
 func (s *DownstreamCallbackService) enqueueStagedCallback(ref *models.DownstreamOrderRef)error{

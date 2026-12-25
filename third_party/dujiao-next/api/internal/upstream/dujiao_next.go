@@ -140,9 +140,10 @@ func (a *DujiaoNextAdapter) ListProducts(ctx context.Context, opts ListProductsO
 // 旧版上游对下架商品也返回 404 product_unavailable → 返回 ErrUpstreamProductUnavailable
 // 新版上游下架商品改为 200 + is_active=false，调用方应根据 IsActive 字段判断
 func (a *DujiaoNextAdapter) GetProduct(ctx context.Context, productID uint) (*UpstreamProduct, error) {
+    if productID==0{return nil,fmt.Errorf("invalid upstream product reference")}
 	path := fmt.Sprintf("/api/v1/upstream/products/%d", productID)
 	var result struct {
-		OK      bool            `json:"ok"`
+		OK      *bool           `json:"ok"`
 		Product UpstreamProduct `json:"product"`
 	}
 	if err := a.doRequest(ctx, http.MethodGet, path, nil, &result); err != nil {
@@ -155,6 +156,9 @@ func (a *DujiaoNextAdapter) GetProduct(ctx context.Context, productID uint) (*Up
 		}
 		return nil, err
 	}
+    if (result.OK!=nil&&!*result.OK)||result.Product.ID!=productID{
+        return nil,fmt.Errorf("upstream product receipt identity mismatch")
+    }
 	return &result.Product, nil
 }
 
@@ -164,17 +168,29 @@ func (a *DujiaoNextAdapter) CreateOrder(ctx context.Context, req CreateUpstreamO
 	if err := a.doRequest(ctx, http.MethodPost, "/api/v1/upstream/orders", req, &result); err != nil {
 		return nil, err
 	}
+    if result.OK&&(result.OrderID==0||strings.TrimSpace(result.OrderNo)==""){
+        // Success without a usable reference is uncertain, not an accepted
+        // order. Caller retries using the original downstream reference.
+        return nil,fmt.Errorf("upstream creation receipt missing order reference")
+    }
 	return &result, nil
 }
 
 // GetOrder 查询上游订单状态
 func (a *DujiaoNextAdapter) GetOrder(ctx context.Context, orderID uint) (*UpstreamOrderDetail, error) {
+    if orderID==0{return nil,fmt.Errorf("invalid upstream order reference")}
 	path := fmt.Sprintf("/api/v1/upstream/orders/%d", orderID)
-	var result UpstreamOrderDetail
+    var result struct{
+        OK *bool `json:"ok"`
+        UpstreamOrderDetail
+    }
 	if err := a.doRequest(ctx, http.MethodGet, path, nil, &result); err != nil {
 		return nil, err
 	}
-	return &result, nil
+    if (result.OK!=nil&&!*result.OK)||result.OrderID!=orderID{
+        return nil,fmt.Errorf("upstream order receipt identity mismatch")
+    }
+	return &result.UpstreamOrderDetail, nil
 }
 
 // CancelOrder 取消采购单
