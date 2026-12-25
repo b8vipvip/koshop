@@ -47,6 +47,11 @@ func affiliateWithdrawScope(userID uint)string{
     sum:=sha256.Sum256([]byte(fmt.Sprintf("affiliate-withdraw-scope-v2:%d",userID)))
     return hex.EncodeToString(sum[:])
 }
+// AffiliateWithdrawScopeMatches binds a submitted UI intent to the
+// authenticated actor without trusting the client scope as a credential.
+func AffiliateWithdrawScopeMatches(userID uint,scope string)bool{
+    return userID!=0&&scope==affiliateWithdrawScope(userID)
+}
 type AffiliateWithdrawReceipt struct{
     ID uint `json:"id"`
     RequestID string `json:"request_id"`

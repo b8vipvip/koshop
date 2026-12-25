@@ -157,6 +157,7 @@ func (h *Handler) ListAffiliateWithdraws(c *gin.Context) {
 type AffiliateWithdrawApplyRequest struct {
     RequestID string `json:"request_id,omitempty"`
     RequestStorageVersion int `json:"request_storage_version"`
+    RequestScope string `json:"request_scope"`
 	Amount  string `json:"amount" binding:"required"`
 	Channel string `json:"channel" binding:"required"`
 	Account string `json:"account" binding:"required"`
@@ -180,7 +181,7 @@ func (h *Handler) ApplyAffiliateWithdraw(c *gin.Context) {
 		return
 	}
     // Reject obsolete browser writers before any financial mutation.
-    if req.RequestStorageVersion != affiliateWithdrawStorageProtocol || strings.TrimSpace(req.RequestID) == "" {
+    if req.RequestStorageVersion != affiliateWithdrawStorageProtocol || strings.TrimSpace(req.RequestID) == "" || !service.AffiliateWithdrawScopeMatches(uid,req.RequestScope) {
         shared.RespondError(c,response.CodeBadRequest,"error.bad_request",nil)
         return
     }

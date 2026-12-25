@@ -43,8 +43,18 @@ func TestPublicAffiliateWithdrawExplicitReceipt(t *testing.T){
 
     id:="7f16f8a3-0c35-4d05-a3fc-bb39418710b3"
     type envelope struct{StatusCode int `json:"status_code"`;Data struct{ID uint `json:"id"`;RequestID string `json:"request_id"`;Replay bool `json:"request_replay"`} `json:"data"`}
+    get:=func(url string)(map[string]any,*httptest.ResponseRecorder){
+        w:=httptest.NewRecorder();router.ServeHTTP(w,httptest.NewRequest(http.MethodGet,url,nil));var res map[string]any
+        if err:=json.Unmarshal(w.Body.Bytes(),&res);err!=nil{t.Fatal(err)}
+        return res,w
+    }
+    dashboard,dashboardResponse:=get("/affiliate/dashboard")
+    if dashboardResponse.Header().Get("Cache-Control")!="no-store"{t.Fatal("storage capability response cacheable")}
+    data,ok:=dashboard["data"].(map[string]any);if !ok{t.Fatalf("dashboard missing data %#v",dashboard)}
+    scope,_:=data["withdraw_request_scope"].(string)
+    if data["withdraw_request_id_supported"]!=true||len(scope)!=64||data["withdraw_request_scope_version"]!=float64(2)||data["withdraw_request_abandon_supported"]!=true||data["withdraw_request_storage_version"]!=float64(2){t.Fatal("receipt capability missing")}
     call:=func(amount string)envelope{
-        body,_:=json.Marshal(map[string]any{"amount":amount,"channel":"synthetic","account":"fixture","request_id":id,"request_storage_version":2})
+        body,_:=json.Marshal(map[string]any{"amount":amount,"channel":"synthetic","account":"fixture","request_id":id,"request_storage_version":2,"request_scope":scope})
         req:=httptest.NewRequest(http.MethodPost,"/affiliate/withdraw",bytes.NewReader(body));req.Header.Set("Content-Type","application/json")
         w:=httptest.NewRecorder();router.ServeHTTP(w,req);var res envelope
         if err:=json.Unmarshal(w.Body.Bytes(),&res);err!=nil{t.Fatal(err)}
@@ -58,7 +68,7 @@ func TestPublicAffiliateWithdrawExplicitReceipt(t *testing.T){
         {"amount":"1","channel":strings.Repeat("x",51),"account":"fixture"},
     }{
         bad["request_id"]=fmt.Sprintf("7f16f8a3-0c35-4d05-a3fc-%012x",i+1)
-        payload:=map[string]any{"request_storage_version":2};for key,value:=range bad{payload[key]=value};body,_:=json.Marshal(payload);req:=httptest.NewRequest(http.MethodPost,"/affiliate/withdraw",bytes.NewReader(body));req.Header.Set("Content-Type","application/json")
+        payload:=map[string]any{"request_storage_version":2,"request_scope":scope};for key,value:=range bad{payload[key]=value};body,_:=json.Marshal(payload);req:=httptest.NewRequest(http.MethodPost,"/affiliate/withdraw",bytes.NewReader(body));req.Header.Set("Content-Type","application/json")
         w:=httptest.NewRecorder();router.ServeHTTP(w,req)
         var res envelope;if err:=json.Unmarshal(w.Body.Bytes(),&res);err!=nil{t.Fatal(err)}
         if res.StatusCode==0{t.Errorf("invalid bounded input created withdrawal")}
@@ -68,7 +78,7 @@ func TestPublicAffiliateWithdrawExplicitReceipt(t *testing.T){
     legacyResponse:=httptest.NewRecorder();router.ServeHTTP(legacyResponse,legacyRequest)
     var legacyResult envelope;if err:=json.Unmarshal(legacyResponse.Body.Bytes(),&legacyResult);err!=nil||legacyResult.StatusCode==0{t.Fatal("obsolete storage protocol allowed a withdrawal")}
     for _,badVersion:=range []any{1,3,"2",0,2.5}{
-        raw,_:=json.Marshal(map[string]any{"amount":"7.00","channel":"synthetic","account":"fixture","request_id":id,"request_storage_version":badVersion})
+        raw,_:=json.Marshal(map[string]any{"amount":"7.00","channel":"synthetic","account":"fixture","request_id":id,"request_storage_version":badVersion,"request_scope":scope})
         req:=httptest.NewRequest(http.MethodPost,"/affiliate/withdraw",bytes.NewReader(raw));req.Header.Set("Content-Type","application/json")
         w:=httptest.NewRecorder();router.ServeHTTP(w,req);var res envelope
         if err:=json.Unmarshal(w.Body.Bytes(),&res);err!=nil||res.StatusCode==0{t.Fatalf("invalid storage protocol accepted: %v",badVersion)}
@@ -76,26 +86,22 @@ func TestPublicAffiliateWithdrawExplicitReceipt(t *testing.T){
     // The version is a compatibility capability, not a replacement for
     // the exact user request identity. Even a new client must supply an ID.
     for _,badID:=range []string{"","  ","not-a-uuid"}{
-        raw,_:=json.Marshal(map[string]any{"amount":"7.00","channel":"synthetic","account":"fixture","request_id":badID,"request_storage_version":2})
+        raw,_:=json.Marshal(map[string]any{"amount":"7.00","channel":"synthetic","account":"fixture","request_id":badID,"request_storage_version":2,"request_scope":scope})
         req:=httptest.NewRequest(http.MethodPost,"/affiliate/withdraw",bytes.NewReader(raw));req.Header.Set("Content-Type","application/json")
         w:=httptest.NewRecorder();router.ServeHTTP(w,req);var res envelope
         if err:=json.Unmarshal(w.Body.Bytes(),&res);err!=nil||res.StatusCode==0{t.Fatal("missing or invalid explicit withdrawal identity accepted")}
+    }
+    for _,badScope:=range []string{"",strings.Repeat("b",64),scope+"x"}{
+        raw,_:=json.Marshal(map[string]any{"amount":"7.00","channel":"synthetic","account":"fixture","request_id":id,"request_storage_version":2,"request_scope":badScope})
+        req:=httptest.NewRequest(http.MethodPost,"/affiliate/withdraw",bytes.NewReader(raw));req.Header.Set("Content-Type","application/json")
+        w:=httptest.NewRecorder();router.ServeHTTP(w,req);var res envelope
+        if err:=json.Unmarshal(w.Body.Bytes(),&res);err!=nil||res.StatusCode==0{t.Fatal("withdrawal with another or absent actor scope accepted")}
     }
     var invalidRows int64;if err:=db.Model(&models.AffiliateWithdrawRequest{}).Count(&invalidRows).Error;err!=nil||invalidRows!=0{t.Fatalf("invalid input created %d financial rows",invalidRows)}
     first:=call("7.00");if first.StatusCode!=0||first.Data.ID==0||first.Data.RequestID!=id||first.Data.Replay{t.Fatalf("invalid first receipt %#v",first)}
     again:=call("7");if again.StatusCode!=0||again.Data.ID!=first.Data.ID||again.Data.RequestID!=id||!again.Data.Replay{t.Fatalf("invalid retry receipt %#v",again)}
     conflict:=call("8");if conflict.StatusCode==0{t.Fatal("changed payload accepted")}
 
-    get:=func(url string)(map[string]any,*httptest.ResponseRecorder){
-        w:=httptest.NewRecorder();router.ServeHTTP(w,httptest.NewRequest(http.MethodGet,url,nil));var res map[string]any
-        if err:=json.Unmarshal(w.Body.Bytes(),&res);err!=nil{t.Fatal(err)}
-        return res,w
-    }
-    dashboard,dashboardResponse:=get("/affiliate/dashboard")
-    if dashboardResponse.Header().Get("Cache-Control")!="no-store"{t.Fatal("storage capability response cacheable")}
-    data,ok:=dashboard["data"].(map[string]any);if !ok{t.Fatalf("dashboard missing data %#v",dashboard)}
-    scope,_:=data["withdraw_request_scope"].(string)
-    if data["withdraw_request_id_supported"]!=true||len(scope)!=64||data["withdraw_request_scope_version"]!=float64(2)||data["withdraw_request_abandon_supported"]!=true||data["withdraw_request_storage_version"]!=float64(2){t.Fatal("receipt capability missing")}
     result,w:=get("/affiliate/withdraw?request_id="+id)
     if w.Header().Get("Cache-Control")!="no-store"{t.Fatal("receipt response cacheable")}
     receipt:=result["data"].(map[string]any)["withdraw_request_receipt"].(map[string]any)
@@ -125,7 +131,7 @@ func TestPublicAffiliateWithdrawExplicitReceipt(t *testing.T){
     againProof,_:=get("/affiliate/withdraw?request_id="+newID)
     got:=againProof["data"].(map[string]any)["withdraw_request_receipt"].(map[string]any)
     if got["abandoned"]!=true||got["id"]!=float64(0){t.Fatal("read-only fence proof missing")}
-    raw,_:=json.Marshal(map[string]any{"request_id":newID,"amount":"1.00","channel":"synthetic","account":"fixture","request_storage_version":2})
+    raw,_:=json.Marshal(map[string]any{"request_id":newID,"amount":"1.00","channel":"synthetic","account":"fixture","request_storage_version":2,"request_scope":scope})
     late:=httptest.NewRequest(http.MethodPost,"/affiliate/withdraw",bytes.NewReader(raw));late.Header.Set("Content-Type","application/json")
     w=httptest.NewRecorder();router.ServeHTTP(w,late);var lateResult envelope
     if err:=json.Unmarshal(w.Body.Bytes(),&lateResult);err!=nil||lateResult.StatusCode==0{t.Fatal("late request escaped fence")}

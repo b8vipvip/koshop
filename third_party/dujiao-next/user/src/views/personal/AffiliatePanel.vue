@@ -606,7 +606,7 @@ const handleApplyWithdraw = async () => {
     notifyWithdrawIdentity(scope)
     if(!beforeDispatch()){if(stillCurrent())await syncPendingWithdraw();return}
     pendingWithdrawId.value=intent.requestId
-    const response=await affiliateAPI.applyWithdraw({...payload,request_id:intent.requestId,request_storage_version:2})
+    const response=await affiliateAPI.applyWithdraw({...payload,request_id:intent.requestId,request_storage_version:2,request_scope:scope})
     if (!affiliateWithdrawReceiptMatches(response.data?.data, intent.requestId)) {
       if (stillCurrent()) panelAlert.value = { level: 'warning', message: t('personalCenter.affiliate.withdrawReceiptUnknown') }
       return

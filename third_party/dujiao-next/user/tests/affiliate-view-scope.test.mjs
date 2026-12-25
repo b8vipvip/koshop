@@ -135,6 +135,7 @@ test('unknown withdrawal keeps UUID, changed input blocks and exact retry confir
   assert.equal(requests.length,2)
   assert.equal(requests[0].request_id,requests[1].request_id)
   assert.equal(requests[0].request_storage_version,2)
+  assert.equal(requests[0].request_scope,fixtureScope)
   assert.equal(f.pendingWithdrawId.value,'')
   assert.equal(f.withdrawForm.amount,'')
 })

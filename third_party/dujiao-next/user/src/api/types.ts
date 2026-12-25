@@ -188,6 +188,7 @@ export interface AffiliateWithdrawData {
 export interface AffiliateWithdrawApplyPayload {
     request_id: string
     request_storage_version: 2
+    request_scope: string
     amount: string
     channel: string
     account: string
