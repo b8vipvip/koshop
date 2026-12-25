@@ -54,6 +54,7 @@ func (c *Consumer) Register(mux *asynq.ServeMux) {
 	mux.HandleFunc(queue.TaskProcurementPollStatus, withPanicRecovery(queue.TaskProcurementPollStatus, c.handleProcurementPollStatus))
 	mux.HandleFunc(queue.TaskProcurementSyncAccepted, withPanicRecovery(queue.TaskProcurementSyncAccepted, c.handleProcurementSyncAccepted))
 	mux.HandleFunc(queue.TaskDownstreamCallback, withPanicRecovery(queue.TaskDownstreamCallback, c.handleDownstreamCallback))
+    mux.HandleFunc(queue.TaskDownstreamCallbackRecovery,withPanicRecovery(queue.TaskDownstreamCallbackRecovery,c.handleDownstreamCallbackRecovery))
 	mux.HandleFunc(queue.TaskReconciliationRun, withPanicRecovery(queue.TaskReconciliationRun, c.handleReconciliationRun))
 	mux.HandleFunc(queue.TaskBotNotify, withPanicRecovery(queue.TaskBotNotify, c.handleBotNotify))
 	mux.HandleFunc(queue.TaskTelegramBroadcast, withPanicRecovery(queue.TaskTelegramBroadcast, c.handleTelegramBroadcast))
@@ -480,7 +481,7 @@ func (c *Consumer) handleDownstreamCallback(_ context.Context, task *asynq.Task)
 	if payload.DownstreamOrderRefID == 0 {
 		return nil
 	}
-	if err := c.DownstreamCallbackService.SendCallback(payload.DownstreamOrderRefID); err != nil {
+	if err := c.DownstreamCallbackService.SendCallback(payload.DownstreamOrderRefID,payload.Revision); err != nil {
 		logger.Warnw("worker_downstream_callback_failed",
 			"ref_id", payload.DownstreamOrderRefID,
 			"error", err,
@@ -488,6 +489,11 @@ func (c *Consumer) handleDownstreamCallback(_ context.Context, task *asynq.Task)
 		return err
 	}
 	return nil
+}
+
+func(c *Consumer)handleDownstreamCallbackRecovery(_ context.Context,_ *asynq.Task)error{
+    if c==nil||c.DownstreamCallbackService==nil{return nil}
+    return c.DownstreamCallbackService.RecoverDueCallbacks()
 }
 
 // handleReconciliationRun 处理对账任务执行。
