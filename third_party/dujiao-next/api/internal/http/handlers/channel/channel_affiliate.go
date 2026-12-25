@@ -52,17 +52,22 @@ func (h *Handler) OpenAffiliate(c *gin.Context) {
 		return
 	}
 
-	userID, err := h.provisionTelegramChannelUserID(input)
+	credentialValue,_:=c.Get(service.ChannelCredentialContextKey)
+    credential,_:=credentialValue.(*service.ChannelCredentialProof)
+    if err:=h.ChannelClientService.ValidateChannelCredential(credential);err!=nil{respondChannelMutationAuthorityError(c,err);return}
+    subject,identity,err:=h.provisionTelegramChannelUser(input)
 	if err != nil {
 		logger.Errorw("channel_affiliate_open_resolve_user", "channel_user_id", input.ChannelUserID, "error", err)
 		respondChannelIdentityServiceError(c, err)
 		return
 	}
 
-	profile, err := h.AffiliateService.OpenAffiliate(userID)
+	userID:=subject.ID
+    profile,err:=h.AffiliateService.OpenChannelAffiliate(userID,service.NewChannelMutationScope(credential,subject,identity))
 	if err != nil {
 		switch {
-		case errors.Is(err, service.ErrAffiliateDisabled):
+        case errors.Is(err,service.ErrChannelMutationAuthority):respondChannelMutationAuthorityError(c,err)
+        case errors.Is(err, service.ErrAffiliateDisabled):
 			respondChannelError(c, http.StatusBadRequest, response.CodeBadRequest, "affiliate_disabled", "error.forbidden", nil)
 		case errors.Is(err, service.ErrNotFound):
 			respondChannelError(c, http.StatusNotFound, response.CodeNotFound, "user_not_found", "error.user_not_found", nil)
@@ -75,7 +80,9 @@ func (h *Handler) OpenAffiliate(c *gin.Context) {
 		return
 	}
 
-	respondChannelSuccess(c, buildChannelAffiliateProfileResponse(profile))
+	if err:=h.ChannelClientService.ValidateChannelCredential(credential);err!=nil{respondChannelMutationAuthorityError(c,err);return}
+    if !h.ensureChannelOwner(c,subject,identity){return}
+    respondChannelSuccess(c, buildChannelAffiliateProfileResponse(profile))
 }
 
 // TrackAffiliateClick POST /api/v1/channel/affiliate/click

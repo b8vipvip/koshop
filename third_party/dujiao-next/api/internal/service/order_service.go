@@ -36,6 +36,7 @@ type OrderService struct {
 	memberLevelService    *MemberLevelService
 	riskControlSvc        *OrderRiskControlService
 	productMappingService *ProductMappingService
+    downstreamCallbackSvc *DownstreamCallbackService
 	expireMinutes         int
 }
 
@@ -61,6 +62,9 @@ type OrderServiceOptions struct {
 	ProductMappingService *ProductMappingService
 	ExpireMinutes         int
 }
+
+// SetDownstreamCallbackService injects durable order transition delivery.
+func(s *OrderService)SetDownstreamCallbackService(svc *DownstreamCallbackService){s.downstreamCallbackSvc=svc}
 
 // SetProductMappingService 注入商品映射服务（用于下单前上游库存兜底校验）。
 // 由 provider 在 ProductMappingService 构造之后调用，避免构造顺序耦合。

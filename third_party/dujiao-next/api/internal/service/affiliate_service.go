@@ -159,66 +159,49 @@ func (s *AffiliateService) BatchUpdateAffiliateProfileStatus(profileIDs []uint, 
 
 // OpenAffiliate 为用户开通推广返利
 func (s *AffiliateService) OpenAffiliate(userID uint) (*models.AffiliateProfile, error) {
-	if userID == 0 {
-		return nil, ErrUserDisabled
-	}
-	if s.repo == nil || s.userRepo == nil {
-		return nil, ErrNotFound
-	}
-	setting, err := s.settingService.GetAffiliateSetting()
-	if err != nil {
-		return nil, err
-	}
-	if !setting.Enabled {
-		return nil, ErrAffiliateDisabled
-	}
-
-	user, err := s.userRepo.GetByID(userID)
-	if err != nil {
-		return nil, err
-	}
-	if user == nil {
-		return nil, ErrNotFound
-	}
-	if strings.TrimSpace(user.Status) == constants.UserStatusDisabled {
-		return nil, ErrUserDisabled
-	}
-
-	existing, err := s.repo.GetProfileByUserID(userID)
-	if err != nil {
-		return nil, err
-	}
-	if existing != nil {
-		return existing, nil
-	}
-
-	const maxRetry = 8
-	for i := 0; i < maxRetry; i++ {
-		code, genErr := generateAffiliateCode()
-		if genErr != nil {
-			return nil, genErr
-		}
-		profile := &models.AffiliateProfile{
-			UserID:        userID,
-			AffiliateCode: code,
-			Status:        constants.AffiliateProfileStatusActive,
-		}
-		if err := s.repo.CreateProfile(profile); err != nil {
-			if isUniqueViolation(err) {
-				continue
-			}
-			return nil, err
-		}
-		created, err := s.repo.GetProfileByID(profile.ID)
-		if err != nil {
-			return nil, err
-		}
-		if created != nil {
-			return created, nil
-		}
-		return profile, nil
-	}
-	return nil, ErrAffiliateCodeInvalid
+    return s.openAffiliate(userID,nil)
+}
+func(s *AffiliateService)OpenChannelAffiliate(userID uint,scope *ChannelMutationScope)(*models.AffiliateProfile,error){
+    if scope==nil{return nil,ErrChannelMutationAuthority}
+    return s.openAffiliate(userID,scope)
+}
+func(s *AffiliateService)openAffiliate(userID uint,scope *ChannelMutationScope)(*models.AffiliateProfile,error){
+    if userID==0{return nil,ErrUserDisabled}
+    if s.repo==nil||s.userRepo==nil{return nil,ErrNotFound}
+    setting,err:=s.settingService.GetAffiliateSetting()
+    if err!=nil{return nil,err}
+    if !setting.Enabled{return nil,ErrAffiliateDisabled}
+    var result *models.AffiliateProfile
+    err=s.repo.Transaction(func(tx *gorm.DB)error{
+        if scope!=nil{if err:=guardChannelMutationTx(tx,scope,userID);err!=nil{return err}}
+        var user models.User
+        err:=tx.Clauses(clause.Locking{Strength:"UPDATE"}).Where("id = ?",userID).Take(&user).Error
+        if errors.Is(err,gorm.ErrRecordNotFound){return ErrNotFound}
+        if err!=nil{return err}
+        if strings.TrimSpace(user.Status)!=constants.UserStatusActive{return ErrUserDisabled}
+        repoTx:=s.repo.WithTx(tx)
+        existing,err:=repoTx.GetProfileByUserID(userID)
+        if err!=nil{return err}
+        if existing!=nil{result=existing;return nil}
+        for i:=0;i<8;i++{
+            code,err:=generateAffiliateCode();if err!=nil{return err}
+            profile:=&models.AffiliateProfile{UserID:userID,AffiliateCode:code,Status:constants.AffiliateProfileStatusActive}
+            // A collision on the random code does not poison the transaction.
+            // An overlapping open for the same user returns the existing row.
+            created:=tx.Clauses(clause.OnConflict{DoNothing:true}).Create(profile)
+            if created.Error!=nil{return created.Error}
+            if created.RowsAffected==1{
+                result,err=repoTx.GetProfileByID(profile.ID);if err!=nil{return err}
+                if result==nil{return ErrNotFound};return nil
+            }
+            result,err=repoTx.GetProfileByUserID(userID)
+            if err!=nil{return err}
+            if result!=nil{return nil}
+        }
+        return ErrAffiliateCodeInvalid
+    })
+    if err!=nil{return nil,err}
+    return result,nil
 }
 
 // ResolveOrderAffiliateSnapshot 解析下单归因快照（最近30天最后一次有效点击优先）
@@ -330,20 +313,45 @@ func (s *AffiliateService) HandleOrderPaid(orderID uint) error {
 		return nil
 	}
 
-	order, err := s.orderRepo.GetByID(orderID)
-	if err != nil {
-		return err
-	}
-	if order == nil {
-		return nil
-	}
-	profile, err := s.resolveAffiliateProfileForOrder(order)
+    return s.orderRepo.Transaction(func(tx *gorm.DB)error{
+        scoped:=*s
+        scoped.repo=s.repo.WithTx(tx)
+        if s.productRepo!=nil{scoped.productRepo=s.productRepo.WithTx(tx)}
+        repo:=s.orderRepo.WithTx(tx)
+        family,err:=lockOrderRefundFamily(repo,orderID)
+        if errors.Is(err,ErrOrderStatusInvalid)||errors.Is(err,ErrOrderNotFound){return nil}
+        if err!=nil{return err}
+        order,err:=repo.GetByID(family.root.ID)
+        if err!=nil{return err}
+        if order==nil||order.PaidAt==nil||!affiliateCommissionEligibleStatus(order.Status){return nil}
+        // A partially paid or inconsistent split must never mint a full
+        // family commission. Historical child rows are retained for audit,
+        // and block creating a second family-wide commission.
+        for _,child:=range order.Children{
+            if child.PaidAt==nil||(!affiliateCommissionEligibleStatus(child.Status)&&child.Status!=constants.OrderStatusRefunded){return nil}
+            rows,err:=scoped.repo.ListCommissionsByOrder(child.ID,nil)
+            if err!=nil{return err}
+            for _,row:=range rows{if row.CommissionType==constants.AffiliateCommissionTypeOrder{return nil}}
+        }
+        if order.Status==constants.OrderStatusPartiallyRefunded&&family.refunded.IsZero(){return nil}
+        total:=order.TotalAmount.Decimal.Round(2)
+        remaining:=total.Sub(family.refunded).Round(2)
+        if !total.IsPositive()||!remaining.IsPositive(){return nil}
+	profile, err := scoped.resolveAffiliateProfileForOrder(order)
 	if err != nil {
 		return err
 	}
 	if profile == nil {
 		return nil
 	}
+        // Revalidate the current promotion profile while locked; a stale
+        // post-payment callback may not mint commission after disablement.
+        var lockedProfile models.AffiliateProfile
+        if err:=tx.Clauses(clause.Locking{Strength:"UPDATE"}).First(&lockedProfile,profile.ID).Error;errors.Is(err,gorm.ErrRecordNotFound){return nil}else if err!=nil{return err}
+        if lockedProfile.UserID!=profile.UserID{return nil}
+        if order.AffiliateProfileID==nil&&strings.TrimSpace(lockedProfile.AffiliateCode)!=strings.TrimSpace(profile.AffiliateCode){return nil}
+        profile=&lockedProfile
+
 	if strings.TrimSpace(profile.Status) != constants.AffiliateProfileStatusActive {
 		return nil
 	}
@@ -352,7 +360,7 @@ func (s *AffiliateService) HandleOrderPaid(orderID uint) error {
 	}
 
 	commissionType := constants.AffiliateCommissionTypeOrder
-	existing, err := s.repo.GetCommissionByOrderAndProfile(order.ID, profile.ID, commissionType)
+	existing, err := scoped.repo.GetCommissionByOrderAndProfile(order.ID, profile.ID, commissionType)
 	if err != nil {
 		return err
 	}
@@ -360,10 +368,14 @@ func (s *AffiliateService) HandleOrderPaid(orderID uint) error {
 		return nil
 	}
 
-	baseAmount, err := s.calculateCommissionBaseAmount(order)
+	baseAmount, err := scoped.calculateCommissionBaseAmount(order)
 	if err != nil {
 		return err
 	}
+        // Refunds that committed before this delayed hook reduce the
+        // initial base using the same family-principal proportion as a
+        // subsequent refund. No historical ledger is reconstructed.
+        baseAmount=baseAmount.Mul(remaining).Div(total).Round(2)
 	if baseAmount.LessThanOrEqual(decimal.Zero) {
 		return nil
 	}
@@ -399,7 +411,15 @@ func (s *AffiliateService) HandleOrderPaid(orderID uint) error {
 		ConfirmAt:          confirmAt,
 		AvailableAt:        availableAt,
 	}
-	return s.repo.CreateCommission(commission)
+	return scoped.repo.CreateCommission(commission)
+    })
+}
+
+func affiliateCommissionEligibleStatus(status string)bool{
+    switch status{
+    case constants.OrderStatusPaid,constants.OrderStatusFulfilling,constants.OrderStatusPartiallyDelivered,constants.OrderStatusDelivered,constants.OrderStatusCompleted,constants.OrderStatusPartiallyRefunded:return true
+    default:return false
+    }
 }
 
 // ConfirmDueCommissions 将到期佣金转可提现
@@ -459,11 +479,35 @@ func (s *AffiliateService) HandleOrderRefundedTx(
 	if tx == nil || order == nil || order.ID == 0 || s.repo == nil {
 		return nil
 	}
+    delta:=refundDelta.Round(2)
+    if !delta.IsPositive(){return nil}
+    repo:=repository.NewOrderRepository(tx)
+    rootID:=order.ID;if order.ParentID!=nil{rootID=*order.ParentID}
+    root,err:=repo.GetByID(rootID);if err!=nil{return err}
+    if root==nil||root.ParentID!=nil||root.UserID!=order.UserID||root.Currency!=order.Currency{return ErrOrderStatusInvalid}
+    after:=root.RefundedAmount.Decimal.Round(2)
+    for _,child:=range root.Children{
+        if child.ParentID==nil||*child.ParentID!=rootID||child.UserID!=root.UserID||child.Currency!=root.Currency{return ErrOrderStatusInvalid}
+        after=after.Add(child.RefundedAmount.Decimal.Round(2))
+    }
+    before:=after.Sub(delta).Round(2)
+    if before.IsNegative(){return ErrOrderStatusInvalid}
+    // Current root and sibling amounts were updated under the refund
+    // family lock; using a child's local principal for the root ledger
+    // previously skipped or over-deducted the family commission.
+    if err:=s.adjustAffiliateRefundCommission(tx,root.ID,root.TotalAmount.Decimal,delta,before,reason);err!=nil{return err}
+    if order.ID!=root.ID{
+        return s.adjustAffiliateRefundCommission(tx,order.ID,order.TotalAmount.Decimal,delta,refundedBefore,reason)
+    }
+    return nil
+}
+
+func(s *AffiliateService)adjustAffiliateRefundCommission(tx *gorm.DB,orderID uint,principal,refundDelta,refundedBefore decimal.Decimal,reason string)error{
 	delta := refundDelta.Round(2)
 	if delta.LessThanOrEqual(decimal.Zero) {
 		return nil
 	}
-	totalAmount := order.TotalAmount.Decimal.Round(2)
+	totalAmount := principal.Round(2)
 	if totalAmount.LessThanOrEqual(decimal.Zero) {
 		return nil
 	}
@@ -483,7 +527,7 @@ func (s *AffiliateService) HandleOrderRefundedTx(
 	}
 
 	repoTx := s.repo.WithTx(tx)
-	rows, err := repoTx.ListCommissionsByOrderForUpdate(order.ID, []string{
+	rows, err := repoTx.ListCommissionsByOrderForUpdate(orderID, []string{
 		constants.AffiliateCommissionStatusPendingConfirm,
 		constants.AffiliateCommissionStatusAvailable,
 	})
