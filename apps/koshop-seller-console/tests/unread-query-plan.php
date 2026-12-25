@@ -267,3 +267,39 @@ $batchDb->fault='';
 checkPlan(koshopUnreadCounts([$chat])===[7=>1],'Verified fallback still returns actual unread count');
 checkPlan(koshopUnreadCounts([(object)['id'=>8,'user_status'=>0]])===[],'Verified no unread messages remains an empty count');
 echo "PASS aggregate and fallback distinguish unavailable query from genuine zero unread.\n";
+
+
+// Deterministic race at the lock acquisition boundary in the actual cache
+// function. SQLite models the current cache row; the scope is deliberately
+// synthetic and does not pretend to be a MariaDB lock timing measurement.
+class UnreadLockSnapshotFixture extends PDO {
+    private PDO $inner;
+    public function __construct(private string $mode) {
+        $this->inner=new PDO('sqlite::memory:',null,null,[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]);
+        $this->inner->exec('CREATE TABLE lh_koshop_unread_cache(id INTEGER PRIMARY KEY,unread_count TEXT,refreshed_at INTEGER,generation INTEGER)');
+        $this->inner->exec("INSERT INTO lh_koshop_unread_cache VALUES(1,'42',97,1)");
+    }
+    public function getAttribute(int $attribute):mixed {
+        return $attribute===PDO::ATTR_DRIVER_NAME?'mysql':$this->inner->getAttribute($attribute);
+    }
+    public function prepare(string $query,array $options=[]):PDOStatement|false {
+        if(str_starts_with($query,'SELECT GET_LOCK')){
+            if($this->mode==='invalidated')
+                $this->inner->exec('UPDATE lh_koshop_unread_cache SET refreshed_at=0,generation=2 WHERE id=1');
+            if($this->mode==='refreshed')
+                $this->inner->exec("UPDATE lh_koshop_unread_cache SET unread_count='41',refreshed_at=100,generation=2 WHERE id=1");
+            if($this->mode==='bad-count')
+                $this->inner->exec("UPDATE lh_koshop_unread_cache SET unread_count='-1' WHERE id=1");
+            return $this->inner->prepare('SELECT (? IS NULL) AND (? IS NULL)');
+        }
+        return $this->inner->prepare($query,$options);
+    }
+}
+foreach(['unchanged'=>42,'invalidated'=>null,'refreshed'=>41,'bad-count'=>null] as $mode=>$expected){
+    $stats=[];
+    $value=koshopGetCachedUnreadTotal(new UnreadLockSnapshotFixture($mode),100,0,$stats);
+    checkPlan($value===$expected,'Lock-failure fallback must read current generation/cache row: '.$mode);
+    checkPlan($stats['query_count']===3,'Lock-failure fallback must re-read exactly once');
+    checkPlan($stats['stale_fallback']===($mode==='unchanged'),'Only a valid current stale row may be reported as stale fallback');
+}
+echo "PASS unread lock fallback re-reads current generation, rejects invalidated or malformed snapshots.\n";
