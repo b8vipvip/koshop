@@ -204,6 +204,9 @@ func (r *GormPaymentRepository) ListAdmin(filter PaymentListFilter) ([]models.Pa
 	if filter.Status != "" {
 		query = query.Where("payments.status = ?", filter.Status)
 	}
+    if filter.ReconciliationRequired!=nil{
+        query=query.Where("payments.reconciliation_required = ?",*filter.ReconciliationRequired)
+    }
 	if filter.CreatedFrom != nil {
 		query = query.Where("payments.created_at >= ?", *filter.CreatedFrom)
 	}
@@ -230,6 +233,8 @@ func (r *GormPaymentRepository) ListAdmin(filter PaymentListFilter) ([]models.Pa
 			"payments.paid_at",
 			"payments.expired_at",
 			"payments.callback_at",
+            "payments.reconciliation_required",
+            "payments.reconciliation_reason",
 		)
 	}
 
