@@ -174,6 +174,18 @@ function verifyScopedLiveWindow(PDO $db,string $source){
         $h=runScopedHistoryPage($source,2);
         check($h['status']===503&&!isset($h['payload']['items'])&&!isset($h['payload']['pagination']),'Native history hydration outage must not silently consume the cursor');
     }finally{erLhcoreClassModelChat::$afterQuery=null;}
+    // The authoritative real SQL still selects id 37, but native ORM
+    // silently omits it. No history cursor or partial response may escape.
+    $healthyRows=erLhcoreClassModelChat::$rows;
+    erLhcoreClassModelChat::$rows=array_values(array_filter($healthyRows,static fn($row)=>$row->id!==37));
+    try{
+        $h=runScopedHistoryPage($source,2,['pageSize'=>10]);
+        check($h['status']===503&&!isset($h['payload']['items'])&&!isset($h['payload']['pagination']),
+            'Partial native hydration cannot skip an authorized SQL candidate');
+    }finally{erLhcoreClassModelChat::$rows=$healthyRows;}
+    $h=runScopedHistoryPage($source,2,['pageSize'=>10]);
+    check($h['status']===200&&array_column($h['payload']['items'],'id')===range(37,28),
+        'Same cursor retries without losing the omitted authorized candidate');
     erLhcoreClassModelChat::$afterQuery=function(){erLhcoreClassModelUser::$fault=true;};
     try{
         $h=runScopedHistoryPage($source,2);
@@ -256,3 +268,4 @@ $search=runPage($source,1,'online',false,500,1,'TAIL_NEEDLE');
 check(array_column($search['items'],'id')===[901]&&!str_contains($search['items'][0]['lastMessage'],'TAIL_NEEDLE'),
     'Search must match the original full text before bounding the serialized preview');
 echo "PASS live inbox preview response budget preserves full-text search.\n";
+
