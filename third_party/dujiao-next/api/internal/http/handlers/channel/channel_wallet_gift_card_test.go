@@ -40,6 +40,7 @@ func setupChannelGiftCardHandlerTest(t *testing.T) (*gorm.DB, *httptest.Server) 
 	if err := db.AutoMigrate(
 		&models.User{},
 		&models.UserOAuthIdentity{},
+        &models.ChannelClient{},
 		&models.EmailVerifyCode{},
 		&models.Order{},
 		&models.OrderItem{},
@@ -82,16 +83,23 @@ func setupChannelGiftCardHandlerTest(t *testing.T) (*gorm.DB, *httptest.Server) 
 		GiftCardService:       giftCardSvc,
 	})
 
-	ginRouter := newTestChannelRouter(handler)
+    channelRepo := repository.NewChannelClientRepository(db)
+    client := &models.ChannelClient{Name:"synthetic fixture", ChannelType:"telegram", ChannelKey:"fixture-key", ChannelSecret:"fixture-ciphertext", Status:1}
+    if err := channelRepo.Create(client); err != nil { t.Fatal(err) }
+    handler.ChannelClientService = service.NewChannelClientService(channelRepo, "fixture")
+    ginRouter := newTestChannelRouter(handler, service.NewChannelCredentialProof(client))
 	server := httptest.NewServer(ginRouter)
 	t.Cleanup(server.Close)
 	return db, server
 }
 
-func newTestChannelRouter(handler *Handler) http.Handler {
+func newTestChannelRouter(handler *Handler, proof *service.ChannelCredentialProof) http.Handler {
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
-	router.POST("/api/v1/channel/wallet/gift-card/redeem", handler.RedeemGiftCard)
+    // This handler-level fixture represents a credential already verified by
+    // middleware; transactional tests exercise revocation after verification.
+    router.Use(func(c *gin.Context) { c.Set(service.ChannelCredentialContextKey, proof); c.Next() })
+    router.POST("/api/v1/channel/wallet/gift-card/redeem", handler.RedeemGiftCard)
 	return router
 }
 
