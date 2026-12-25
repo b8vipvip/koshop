@@ -86,6 +86,7 @@ func ChannelAPIAuthMiddleware(container *provider.Container) gin.HandlerFunc {
 		c.Set(channelClientIDKey, client.ID)
 		c.Set(channelKeyCtxKey, client.ChannelKey)
 		c.Set(channelTypeCtxKey, client.ChannelType)
+        c.Set(service.ChannelCredentialContextKey, service.NewChannelCredentialProof(client))
 
 		c.Next()
 	}
