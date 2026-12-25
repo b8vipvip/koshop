@@ -274,7 +274,7 @@ func (s *TOTPService) VerifyChallengeRecoveryCode(adminID uint, tokenVersion uin
 }
 
 // AdminReset 超管强制清空目标管理员 2FA
-func (s *TOTPService) AdminReset(operatorID, targetID uint) error {
+func (s *TOTPService) AdminReset(operatorID uint, operatorVersion uint64, targetID uint) error {
 	if operatorID == targetID {
 		return ErrTOTPCannotResetSelf
 	}
@@ -285,12 +285,11 @@ func (s *TOTPService) AdminReset(operatorID, targetID uint) error {
 	if target == nil {
 		return ErrNotFound
 	}
-	if err := s.adminRepo.ClearTOTP(targetID); err != nil {
-		return err
-	}
+    changed,err:=s.adminRepo.ResetTOTPByAdminIfCurrent(operatorID,operatorVersion,target)
+    if err!=nil{return err}
+    if !changed{return ErrInvalidCredentials}
 	// 直接删除缓存，强制下次请求从 DB 加载新的 TokenVersion 并失效旧 token
 	_ = cache.DelAdminAuthState(context.Background(), targetID)
-	_ = target // target 仅用于上面的 nil 检查
 	return nil
 }
 

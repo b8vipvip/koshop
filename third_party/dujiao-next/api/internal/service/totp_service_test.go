@@ -201,21 +201,22 @@ func TestDisableWithRecoveryCode(t *testing.T) {
 func TestAdminResetRejectsSelf(t *testing.T) {
 	svc, repo, _ := newTOTPTestService(t)
 	admin := createTOTPTestAdmin(t, repo, "isaac")
-	if err := svc.AdminReset(admin.ID, admin.ID); err != ErrTOTPCannotResetSelf {
+	if err := svc.AdminReset(admin.ID, admin.TokenVersion,admin.ID); err != ErrTOTPCannotResetSelf {
 		t.Fatalf("expected cannot reset self, got %v", err)
 	}
 }
 
 func TestAdminResetClearsTarget(t *testing.T) {
 	svc, repo, _ := newTOTPTestService(t)
-	operator := createTOTPTestAdmin(t, repo, "operator")
+	operator := &models.Admin{Username:"operator",PasswordHash:"synthetic",IsSuper:true}
+    if err:=repo.Create(operator);err!=nil{t.Fatal(err)}
 	target := createTOTPTestAdmin(t, repo, "target")
 	setupRes, _ := svc.Setup(target.ID, currentAdminChallengeVersion(t, repo, target.ID))
 	code, _ := totp.GenerateCode(setupRes.Secret, time.Now())
 	if _, err := svc.Enable(target.ID, currentAdminChallengeVersion(t, repo, target.ID), code); err != nil {
 		t.Fatalf("enable: %v", err)
 	}
-	if err := svc.AdminReset(operator.ID, target.ID); err != nil {
+	if err := svc.AdminReset(operator.ID, operator.TokenVersion,target.ID); err != nil {
 		t.Fatalf("reset: %v", err)
 	}
 	updated, _ := repo.GetByID(target.ID)
