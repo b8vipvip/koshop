@@ -22,6 +22,7 @@ type AdminOrderListItem struct {
 
 // AdminOrderDetail 管理端订单详情返回
 type AdminOrderDetail struct {
+    RefundRequestIDSupported bool `json:"refund_request_id_supported"`
 	models.Order
 	UserEmail       string             `json:"user_email,omitempty"`
 	UserDisplayName string             `json:"user_display_name,omitempty"`
@@ -260,6 +261,7 @@ func (h *Handler) AdminGetOrder(c *gin.Context) {
     if err!=nil{shared.RespondError(c,response.CodeInternal,"error.order_fetch_failed",err);return}
     order.TruncateFulfillmentPayload()
     response.Success(c, AdminOrderDetail{
+        RefundRequestIDSupported:true,
         RefundableAmount:refundable,
 		Order:           *order,
 		UserEmail:       email,

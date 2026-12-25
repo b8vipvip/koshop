@@ -149,6 +149,7 @@ export interface AdminFulfillment {
 }
 
 export interface AdminOrder {
+  refund_request_id_supported?: boolean
   id: number
   order_no: string
   parent_id?: number

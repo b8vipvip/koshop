@@ -87,6 +87,7 @@ export const useAdminAuthStore = defineStore('adminAuth', {
     roles: readArrayStorage(ROLES_KEY),
     permissions: readArrayStorage(PERMISSIONS_KEY),
     permissionsLoaded: false,
+    adminId: 0,
     challengeToken: '' as string,
     challengeExpiresAt: '' as string,
     requiresTotp: false as boolean,
@@ -105,6 +106,7 @@ export const useAdminAuthStore = defineStore('adminAuth', {
           return { requiresTotp: true }
         }
         const ok = data as AdminLoginPasswordResponse
+        this.adminId = 0
         this.token = ok.token
         localStorage.setItem(TOKEN_KEY, ok.token)
         this.requiresTotp = false
@@ -128,6 +130,7 @@ export const useAdminAuthStore = defineStore('adminAuth', {
           ...payload,
         })
         const data = response.data.data as AdminLoginPasswordResponse
+        this.adminId = 0
         this.token = data.token
         localStorage.setItem(TOKEN_KEY, data.token)
         this.requiresTotp = false
@@ -150,8 +153,12 @@ export const useAdminAuthStore = defineStore('adminAuth', {
         this.clearAuthzCache()
         return
       }
-      const response = await adminAPI.getAuthzMe()
+      const token = this.token
+      const response = await adminAPI.getAuthzMe(token)
+      if (this.token !== token || localStorage.getItem(TOKEN_KEY) !== token) return
       const payload = response.data.data
+      const adminId = Number(payload?.admin_id)
+      this.adminId = Number.isSafeInteger(adminId) && adminId > 0 ? adminId : 0
       this.isSuper = Boolean(payload?.is_super)
       this.roles = Array.isArray(payload?.roles) ? payload.roles : []
       this.permissions = Array.isArray(payload?.policies) ? buildPermissionKeys(payload.policies) : []
@@ -181,6 +188,7 @@ export const useAdminAuthStore = defineStore('adminAuth', {
     },
 
     clearAuthzCache() {
+      this.adminId = 0
       this.isSuper = false
       this.roles = []
       this.permissions = []

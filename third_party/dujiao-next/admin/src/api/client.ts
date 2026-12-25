@@ -32,6 +32,7 @@ interface RequestOptions {
   params?: Record<string, any>
   headers?: Record<string, string>
   blob?: boolean
+  expectedAdminToken?: string
   data?: any
   [key: string]: any
 }
@@ -109,6 +110,10 @@ async function request(method: string, path: string, bodyOrOptions?: any, option
   }
 
   const token = localStorage.getItem('admin_token')
+  const sameToken = () => localStorage.getItem('admin_token') === token
+  if (opts.expectedAdminToken !== undefined && token !== opts.expectedAdminToken) {
+    return Promise.reject(createNotifiedError(t('common.api.unauthorized')))
+  }
   if (token) {
     headers['Authorization'] = `Bearer ${token}`
   }
@@ -137,6 +142,10 @@ async function request(method: string, path: string, bodyOrOptions?: any, option
     clearTimeout(timer)
   }
 
+  if (opts.expectedAdminToken !== undefined && localStorage.getItem('admin_token') !== opts.expectedAdminToken) {
+    return Promise.reject(createNotifiedError(t('common.api.unauthorized')))
+  }
+
   // Blob response
   if (opts.blob) {
     const contentType = response.headers.get('content-type') || ''
@@ -147,7 +156,7 @@ async function request(method: string, path: string, bodyOrOptions?: any, option
         ? await readBlobErrorMessage(blob, fallbackMessage)
         : fallbackMessage
       if (response.status === 401 && !isLoginEndpoint(path)) {
-        redirectToLogin()
+        if (sameToken()) redirectToLogin()
       }
       notifyError(message)
       return Promise.reject(createNotifiedError(message))
@@ -170,7 +179,7 @@ async function request(method: string, path: string, bodyOrOptions?: any, option
       const status = response.status
       const message = getHttpErrorMessage(status)
       if (status === 401 && !isLoginEndpoint(path)) {
-        redirectToLogin()
+        if (sameToken()) redirectToLogin()
       }
       notifyError(message)
       return Promise.reject(createNotifiedError(message))
@@ -180,12 +189,16 @@ async function request(method: string, path: string, bodyOrOptions?: any, option
     return Promise.reject(createNotifiedError(message))
   }
 
+  if (opts.expectedAdminToken !== undefined && !sameToken()) {
+    return Promise.reject(createNotifiedError(t('common.api.unauthorized')))
+  }
+
   // HTTP error with JSON body
   if (!response.ok) {
     const status = response.status
     const message = data?.msg || getHttpErrorMessage(status)
     if (status === 401 && !isLoginEndpoint(path)) {
-      redirectToLogin()
+      if (sameToken()) redirectToLogin()
     }
     notifyError(message)
     return Promise.reject(createNotifiedError(message))
@@ -197,7 +210,7 @@ async function request(method: string, path: string, bodyOrOptions?: any, option
     const message = data.msg || fallbackMessage
     if (data.status_code === 401 && !isLoginEndpoint(path)) {
       notifyError(message)
-      redirectToLogin()
+      if (sameToken()) redirectToLogin()
       return Promise.reject(createNotifiedError(message))
     }
     // 合规声明拦截：消息由路由守卫/页面 wrapper 处理，不展示通用 toast
