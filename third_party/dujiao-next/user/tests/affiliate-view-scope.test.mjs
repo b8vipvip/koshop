@@ -37,10 +37,10 @@ function fixture(overrides = {}, loadConfig = async () => {}) {
     window: { location: { origin: 'https://fixture.invalid' } },
     navigator: { clipboard: { writeText: async () => {} }, locks },
   }
-  const f = new Function(...Object.keys(args), stripTypeScriptTypes(code) + '\nreturn {dashboard,commissions,withdraws,loading,panelAlert,withdrawForm,loadDashboard,loadCommissions,loadWithdraws,initialize,openAffiliate,handleApplyWithdraw,handleCheckWithdrawReceipt,pendingWithdrawId,invalidate:typeof invalidateAffiliateView==="function"?invalidateAffiliateView:()=>{}}')(...Object.values(args))
+  const f = new Function(...Object.keys(args), stripTypeScriptTypes(code) + '\nreturn {dashboard,commissions,withdraws,loading,opening,panelAlert,withdrawForm,loadDashboard,loadCommissions,loadWithdraws,initialize,openAffiliate,handleApplyWithdraw,handleCheckWithdrawReceipt,pendingWithdrawId,invalidate:typeof invalidateAffiliateView==="function"?invalidateAffiliateView:()=>{}}')(...Object.values(args))
   f.dashboard.value = { ...fixtureDashboard, affiliate_code: 'initial' }
   Object.assign(f.withdrawForm, { amount: '1', channel: 'synthetic', account: 'synthetic' })
-  return { ...f, switchAccount: () => { userAuthStore.token = 'fixture-b'; f.invalidate() } }
+  return { ...f, locks, storage, switchAccount: () => { userAuthStore.token = 'fixture-b'; f.invalidate() } }
 }
 test('late dashboard, commissions and withdrawals cannot replace new account data', async () => {
   const pending = [deferred(), deferred(), deferred()]
@@ -173,4 +173,41 @@ test('new excessive or unavailable amount never reserves an identity; pending re
   f.dashboard.value={...fixtureDashboard,available_commission:'0.00'}
   await f.handleApplyWithdraw()
   assert.equal(sent,2)
+})
+
+test('account replacement may open immediately and stale completion cannot unlock the replacement',async()=>{
+  const old=deferred(),next=deferred()
+  let calls=0
+  const f=fixture({open:()=>++calls===1?old.promise:next.promise})
+  f.dashboard.value={opened:false};f.loading.value=false
+  const first=f.openAffiliate()
+  assert.equal(calls,1)
+  f.switchAccount()
+  f.dashboard.value={opened:false};f.loading.value=false
+  const second=f.openAffiliate()
+  assert.equal(calls,2,'replacement account must not wait on old network call')
+  old.resolve();await first
+  assert.equal(f.opening.value,true,'old completion must not clear new action owner')
+  await f.openAffiliate()
+  assert.equal(calls,2,'same-account duplicate open must remain blocked')
+  next.resolve();await second
+  assert.equal(f.opening.value,false)
+})
+
+test('account switch while native lock is queued does not reserve a never-submitted old withdrawal',async()=>{
+  let sent=0
+  const f=fixture({applyWithdraw:async()=>{sent++;throw Error('must not send')}})
+  const release=deferred(),acquired=deferred(),queued=deferred()
+  const request=f.locks.request
+  const lock='koshop_affiliate_withdraw_pending:'+fixtureScope
+  const holding=request(lock,async()=>{acquired.resolve();await release.promise})
+  await acquired.promise
+  f.locks.request=(...args)=>{queued.resolve();return request(...args)}
+  const old=f.handleApplyWithdraw()
+  await queued.promise
+  f.switchAccount()
+  release.resolve()
+  await Promise.all([holding,old])
+  assert.equal(sent,0)
+  assert.equal(readAffiliateWithdrawPending(f.storage,fixtureScope),null,'canceled local intent must not strand obsolete pending identity')
 })
