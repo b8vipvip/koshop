@@ -1,5 +1,8 @@
 const fs=require('fs'),assert=require('node:assert/strict'),ts=require('typescript');
 const src=fs.readFileSync(process.argv[2] || require('node:path').join(__dirname,'../src/views/admin/components/OrderDetailDialog.vue'),'utf8');
+const script=src.slice(src.indexOf('>',src.indexOf('<script'))+1,src.indexOf('</script>'));
+const syntax=ts.createSourceFile('OrderDetailDialog.ts',script,ts.ScriptTarget.ESNext,true,ts.ScriptKind.TS);
+assert.equal(syntax.parseDiagnostics.length,0,syntax.parseDiagnostics.map(x=>ts.flattenDiagnosticMessageText(x.messageText,' ')).join('; '));
 const candidate=src.includes('const submitScopedRefund');
 const code=src.slice(src.indexOf('const fetchOrderDetail = async'),src.indexOf(candidate?'const clearDetail =':'const handleClose ='));
 const transpiled=ts.transpileModule(code,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;

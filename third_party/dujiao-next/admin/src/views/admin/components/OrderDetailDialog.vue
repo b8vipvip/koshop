@@ -44,8 +44,8 @@ const selectedOrder = ref<AdminOrder | null>(null)
 const procurementOrder = ref<AdminProcurementOrder | null | undefined>(null)
 
 let detailEpoch = 0
-const pendingRefunds = reactive(new Map<number, { mode: 'manual' | 'wallet'; token: number }>()
-let refundToken = 0)
+const pendingRefunds = reactive(new Map<number, { mode: 'manual' | 'wallet'; token: number }>())
+let refundToken = 0
 const refundFamilyId = (order: AdminOrder | null) => Number(order?.parent_id || order?.id || 0)
 const currentPendingRefund = computed(() => pendingRefunds.get(refundFamilyId(selectedOrder.value)))
 const refundSubmitting = computed(() => currentPendingRefund.value?.mode === 'wallet')
