@@ -128,6 +128,18 @@ test('actual Chromium tabs preserve affiliate withdrawal identity and exact comp
    await eventually(()=>a.eval('location.origin === '+JSON.stringify(origin)+' && !window.withdrawReloadMarker && document.readyState === "complete"'),'reloaded fixture document')
    await a.eval("import('/pending.mjs').then(module=>{window.pendingFixture=module;return true})")
    assert.deepEqual(await a.eval(claim(scope,payload)),next)
+   // A genuinely queued native Web Lock must not allocate a formerly
+   // authorized account's pending UUID when its action owner is revoked.
+   const revoked='c'.repeat(64)
+   const key='koshop_affiliate_withdraw_pending:'+revoked
+   await a.eval(`window.holding=navigator.locks.request(${JSON.stringify(key)},()=>new Promise(resolve=>{window.releaseFixtureLock=resolve}));true`)
+   await eventually(()=>a.eval("typeof window.releaseFixtureLock === 'function'"),'native lock held')
+   await b.eval(`window.fixtureActionCurrent=true;window.queuedClaim=pendingFixture.claimAffiliateWithdrawIdentity(localStorage,navigator.locks,crypto,${JSON.stringify(revoked)},${JSON.stringify(payload)},()=>window.fixtureActionCurrent).then(()=> 'allocated',error=>error.name);true`)
+   await eventually(()=>b.eval(`navigator.locks.query().then(result=>result.pending.some(row=>row.name===${JSON.stringify(key)}))`),'native queued withdrawal')
+   await b.eval("window.fixtureActionCurrent=false;true")
+   await a.eval("window.releaseFixtureLock();true")
+   assert.equal(await b.eval('window.queuedClaim'),'AbortError')
+   assert.equal(await a.eval(read(revoked)),null,'revoked native claim must not allocate')
  }finally{
    for(const tab of tabs)tab.close()
    if(child&&!exited){child.kill('SIGTERM');await Promise.race([closed,delay(1500)]);if(!exited){child.kill('SIGKILL');await Promise.race([closed,delay(1500)])}}
