@@ -16,6 +16,7 @@
           {{ loadingOlder ? '正在加载…' : '加载更早消息' }}
         </button>
         <p v-if="error" class="error">{{ error }}</p>
+        <p v-if="pendingSendNotice && !readOnly" class="error" role="status">{{ pendingSendNotice }}</p>
         <div v-for="(m,i) in messages" :key="m.id" :data-message-id="m.id">
           <time v-if="i===0 || messages[i-1].createdAt!==m.createdAt">{{ formatBeijingDateTime(m.createdAt) }}</time>
           <MessageBubble :item="m" />
@@ -59,6 +60,7 @@ import { mergeMessages, latestMessageId } from '../utils/message-history.mjs'
 import { resolveChatAction } from '../utils/chatActionPolicy.mjs'
 import { getConversationDraft, loadConversationDrafts, persistConversationDrafts, setConversationDraft } from '../utils/conversation-drafts.mjs'
 import { currentUser, captureSellerLoginAttempt } from '../auth'
+import { createSellerPendingStatusSweep } from '../utils/seller-pending-status-sweep.mjs'
 import { bindSellerPendingRequests, isUncertainMessageRequest, uncertainMessageRequestText } from '../utils/message-request-outcome.mjs'
 import { compressImage, getVideoThumbnail, isImage, isVideo } from '../utils/chatMedia'
 import { isCommittedSellerMessage } from '../utils/seller-send-ack.mjs'
@@ -98,6 +100,8 @@ const hasOlder = ref(false)
 const loadingOlder = ref(false)
 const messageStream = ref<HTMLElement>()
 const initialLoaded = ref(false)
+const pendingStatusSweep = createSellerPendingStatusSweep()
+const pendingSendNotice = ref('')
 const lastMessageId = ref(0)
 // Both directions use fetched page boundaries, not locally acknowledged rows.
 let oldestFetchedMessageId: number | null = null
@@ -728,6 +732,7 @@ function start() {
       if (initialLoaded.value) {
         readPresentedTail()
         void pollNewer()
+        if(route.value.chatId)void reconcilePendingSends(route.value.chatId, 1, true)
       } else void load(true)
     }, 2000)
   }
@@ -747,47 +752,57 @@ function visibility() {
   }
 }
 
-async function reconcilePendingSends(chatId: string | number, attempts = 1) {
+async function reconcilePendingSends(chatId: string | number, attempts = 1, background = false) {
   const id = String(chatId)
   const viewOwner=readViewGeneration
   const isCurrent=()=>isSellerPageCurrent() && readViewGeneration===viewOwner && !readOnly.value && String(route.value.chatId || '')===id
-  const pending = listPendingIdempotencyKeys(id).slice(0, 20)
-  for (const record of pending) {
-    for (let attempt = 0; attempt < attempts; attempt++) {
-      if (!isCurrent()) return
-      try {
-        const query = new URLSearchParams({ kind: record.action, requestId: record.requestId })
-        const response = await fetch(`/api/koshop-seller/messages/conversations/${encodeURIComponent(id)}/send-status?${query}`, {
-          signal: AbortSignal.timeout(5000),
-        })
-        const data = await response.json().catch(() => ({}))
-        if (response.ok && data?.ok === true && data.status === 'committed' && isCommittedSellerMessage(data.message, record.action)) {
-          const cleared = clearIdempotencyKeyByRequestId(id, record.action, record.requestId)
-          // A delayed status response may refer to an older send while the seller is
-          // already composing another reply. Only clear the exact committed text.
-          if (isCurrent() && cleared && record.action === 'text' && data.message.type === 'text'
-            && typeof data.message.content === 'string'
-            && getConversationDraft(draftsByConversation.value, id).trim() === data.message.content) {
-            saveDraft(id, '')
+  if (!isCurrent()) return
+  const sweep = pendingStatusSweep.begin(`${viewOwner}:${id}`, background)
+  if (!sweep) return
+  try {
+    const pending = sweep.select(listPendingIdempotencyKeys(id))
+    for (const record of pending) {
+      if (!isCurrent() || sweep.remaining()<1) return
+      sweep.advance(record)
+      for (let attempt = 0; attempt < attempts; attempt++) {
+        if (!isCurrent() || sweep.remaining()<1) return
+        try {
+          const query = new URLSearchParams({ kind: record.action, requestId: record.requestId })
+          const response = await fetch(`/api/koshop-seller/messages/conversations/${encodeURIComponent(id)}/send-status?${query}`, {
+            signal: AbortSignal.timeout(Math.max(1,Math.floor(Math.min(5000,sweep.remaining())))),
+          })
+          const data = await response.json().catch(() => ({}))
+          if (response.ok && data?.ok === true && data.status === 'committed' && isCommittedSellerMessage(data.message, record.action)) {
+            const cleared = clearIdempotencyKeyByRequestId(id, record.action, record.requestId)
+            // A delayed status response may refer to an older send while the seller is
+            // already composing another reply. Only clear the exact committed text.
+            if (isCurrent() && cleared && record.action === 'text' && data.message.type === 'text'
+              && typeof data.message.content === 'string'
+              && getConversationDraft(draftsByConversation.value, id).trim() === data.message.content) {
+              saveDraft(id, '')
+            }
+            // Background reconciliation must not close a newly opened card picker.
+            if (isCurrent()) appendMessages([data.message], false, false)
+            break
           }
-          // Background reconciliation must not close a newly opened card picker.
-          if (isCurrent()) appendMessages([data.message], false, false)
+          if (!isCurrent()) return
+          if(response.ok&&data?.ok===true&&data.status==='archived'){
+            sweep.rememberArchived(record)
+            pendingSendNotice.value='旧发送回执已归档，请核实历史消息；未自动重发。'
+            break
+          }
+          if (attempt + 1 < attempts && sweep.remaining()>250*(attempt+1)) {
+            await new Promise(resolve => window.setTimeout(resolve, 250 * (attempt + 1)))
+          }
+        } catch {
+          // Keep the request ID. The seller can safely retry the same payload with the same ID.
           break
         }
-        if (!isCurrent()) return
-        if(response.ok&&data?.ok===true&&data.status==='archived'){
-          error.value='旧发送回执已归档，请核实历史消息；未自动重发。'
-          break
-        }
-        if (attempt + 1 < attempts) {
-          await new Promise(resolve => window.setTimeout(resolve, 250 * (attempt + 1)))
-        }
-      } catch {
-        // Keep the request ID. The seller can safely retry the same payload with the same ID.
-        break
       }
     }
-  }
+  } catch {
+    if(isCurrent()&&!pendingSendNotice.value)pendingSendNotice.value='无法读取待确认发送记录，请检查浏览器存储；未自动重发。'
+  } finally { sweep.finish() }
 }
 
 function open() {
@@ -801,6 +816,7 @@ function open() {
   keyword.value = ''
   more.value = false
   error.value = ''
+  pendingSendNotice.value = ''
   quickPage.value = false
   conversation.value = {}
   messages.value = []
