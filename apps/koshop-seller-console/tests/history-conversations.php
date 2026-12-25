@@ -6,6 +6,8 @@ class CapturedHistoryPage extends Exception {}
 class erLhcoreClassModelChat {
     public static array $rows = [];
     public static array $queries = [];
+    public static string $hydrationFault = '';
+    public static int $faultQuery = 1;
 
     public static function getList(array $params): array {
         self::$queries[] = $params;
@@ -20,7 +22,14 @@ class erLhcoreClassModelChat {
             $rows = array_values(array_filter($rows, fn($chat) => (int)$chat->id < (int)$params['filterlt']['id']));
         }
         usort($rows, fn($a, $b) => $b->id <=> $a->id);
-        return array_slice($rows, 0, (int)$params['limit']);
+        $rows=array_slice($rows,0,(int)$params['limit']);
+        if(count(self::$queries)===self::$faultQuery){
+            if(self::$hydrationFault==='missing')array_shift($rows);
+            elseif(self::$hydrationFault==='empty')$rows=[];
+            elseif(self::$hydrationFault==='duplicate'&&count($rows)>1)$rows[0]=$rows[1];
+            elseif(self::$hydrationFault==='foreign')$rows[0]=(object)['id'=>999999,'status'=>1];
+        }
+        return $rows;
     }
 }
 // This cursor fixture isolates history paging; the operator policy is tested separately.
@@ -117,6 +126,28 @@ historyCheck(count($search['payload']['items']) === 43, 'History search must sca
 historyCheck($search['payload']['pagination']['hasMore'] === false, 'Search should report no more pages after scanning the complete fixture.');
 
 
+// Native ORM can return partial or malformed arrays without throwing. SQL
+// selection is still complete, so the response must not consume the stable
+// history cursor or expose a partial successful page.
+foreach(['missing','empty','duplicate','foreign'] as $fault){
+    erLhcoreClassModelChat::$hydrationFault=$fault;
+    try{
+        $bad=runHistoryPage($branch,['history'=>'1','pageSize'=>50,'filter'=>'all']);
+        historyCheck($bad['status']===503&&!isset($bad['payload']['items'])&&!isset($bad['payload']['pagination']),
+            'Incomplete or invalid hydration must fail without advancing history: '.$fault);
+    }finally{erLhcoreClassModelChat::$hydrationFault='';}
+}
+erLhcoreClassModelChat::$hydrationFault='missing';erLhcoreClassModelChat::$faultQuery=2;
+try{
+    // First batch does not fill the requested page; the second is incomplete.
+    $bad=runHistoryPage($branch,['history'=>'1','pageSize'=>50,'filter'=>'all','keyword'=>'Buyer 1']);
+    historyCheck($bad['status']===503&&!isset($bad['payload']['pagination']),'Failure after a complete earlier batch cannot acknowledge a partial cursor');
+}finally{erLhcoreClassModelChat::$hydrationFault='';erLhcoreClassModelChat::$faultQuery=1;}
+$retry=runHistoryPage($branch,['history'=>'1','pageSize'=>50,'filter'=>'all']);
+historyCheck(array_column($retry['payload']['items'],'id')===range(131,82)&&$retry['payload']['pagination']['nextBeforeId']===82,
+    'Retrying the same history cursor recovers all original authorized rows');
+echo "PASS history incomplete, duplicated and foreign hydration fail without consuming cursor.\n";
+
 /* Restricted operators may see only a subset of every raw batch. A short
  * authorized batch must not be mistaken for the end of the archive. */
 erLhcoreClassModelChat::$rows = [];
@@ -196,3 +227,4 @@ if(in_array('--emit-history-contract',$argv??[],true)){
     $result=array_map(static fn($case)=>['name'=>$case[0],'beforeId'=>$case[1],'status'=>$case[2]['status'],'data'=>$case[2]['payload']],$cases);
     echo "\nKOSHOP_HISTORY_CONTRACT=",json_encode($result,JSON_THROW_ON_ERROR|JSON_UNESCAPED_UNICODE),"\n";
 }
+

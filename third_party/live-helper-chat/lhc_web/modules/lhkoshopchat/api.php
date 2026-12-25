@@ -934,8 +934,22 @@ try {
                 try{
                     $nativeRows=erLhcoreClassModelChat::getList($params);
                     if(!is_array($nativeRows))throw new RuntimeException('Invalid history hydration response');
-                    $batch=array_values(array_filter($nativeRows,
-                        static fn($chat)=>isset($selected[koshopOperatorNonNegativeId($chat->id??null)])));
+                    // A partial native response is not a short *SQL* page.
+                    // Advancing the selected cursor would permanently skip
+                    // still-visible IDs absent due to hydration failure.
+                    // A concurrent deletion/status change is safe to retry
+                    // from the same cursor; genuine policy filtering below
+                    // still advances by the raw selected batch.
+                    $hydrated=array();
+                    foreach($nativeRows as $chat){
+                        $nativeId=is_object($chat)?koshopOperatorNonNegativeId($chat->id??null):null;
+                        if(!$nativeId||!isset($selected[$nativeId])||isset($hydrated[$nativeId]))
+                            throw new RuntimeException('Invalid history hydration identity');
+                        $hydrated[$nativeId]=$chat;
+                    }
+                    if(count($hydrated)!==$rawBatchCount)
+                        throw new RuntimeException('Incomplete history hydration response');
+                    $batch=array_values($hydrated);
                 }catch(Throwable $e){out(array('ok'=>false,'message'=>'历史会话查询暂不可用，请稍后重试。'),503);}
                 $batch = koshopFilterChatsForOperator($batch, $operatorId);
                 usort($batch,static fn($a,$b)=>(int)$b->id<=>(int)$a->id);
@@ -1436,3 +1450,4 @@ try {
 }
 
 out(array('ok' => false, 'message' => '接口不存在'), 404);
+
