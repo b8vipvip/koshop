@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/dujiao-next/internal/config"
 	"github.com/dujiao-next/internal/i18n"
@@ -324,7 +325,32 @@ func TestLoginAuthRejectsInsecureRemoteConnection(t *testing.T) {
 func TestSMTPServerAuthExtensions(t *testing.T) {
 	host := strings.TrimSpace(os.Getenv("TEST_SMTP_HOST"))
 	if host == "" {
-		host = "smtp.office365.com"
+		// Normal CI and local runs always exercise actual SMTP STARTTLS
+		// and AUTH capability negotiation without an external dependency.
+		host, port, tlsConfig, done := startSMTPAuthFixture(t)
+		client, closeFn, err := newSMTPTestClient(fmt.Sprintf("%s:%d", host, port), host, port, true, tlsConfig)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer client.Close()
+		state, secured := client.TLSConnectionState()
+		if !secured || !state.HandshakeComplete || len(state.VerifiedChains) == 0 {
+			t.Fatal("SMTP fixture TLS was not verified")
+		}
+		ok, authLine := client.Extension("AUTH")
+		if !ok || authLine != "PLAIN LOGIN" {
+			t.Fatalf("SMTP fixture AUTH mechanisms missing: %q", authLine)
+		}
+		closeFn()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("SMTP fixture did not complete")
+		}
+		return
 	}
 
 	port := 587
@@ -349,7 +375,7 @@ func TestSMTPServerAuthExtensions(t *testing.T) {
 	}
 
 	addr := fmt.Sprintf("%s:%d", host, port)
-	client, closeFn, err := newSMTPTestClient(addr, host, port, useStartTLS, insecureSkipVerify)
+	client, closeFn, err := newSMTPTestClient(addr, host, port, useStartTLS, &tls.Config{ServerName: host, InsecureSkipVerify: insecureSkipVerify})
 	if err != nil {
 		t.Fatalf("connect smtp server failed: %v", err)
 	}
@@ -369,9 +395,9 @@ func TestSMTPServerAuthExtensions(t *testing.T) {
 	t.Logf("smtp server %s supports AUTH: %s", addr, strings.Join(mechanisms, ", "))
 }
 
-func newSMTPTestClient(addr, host string, port int, useStartTLS, insecureSkipVerify bool) (*smtp.Client, func(), error) {
+func newSMTPTestClient(addr, host string, port int, useStartTLS bool, tlsConfig *tls.Config) (*smtp.Client, func(), error) {
 	if port == 465 {
-		conn, err := tls.Dial("tcp", addr, &tls.Config{ServerName: host, InsecureSkipVerify: insecureSkipVerify})
+		conn, err := tls.Dial("tcp", addr, tlsConfig)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -392,7 +418,7 @@ func newSMTPTestClient(addr, host string, port int, useStartTLS, insecureSkipVer
 		return nil, nil, err
 	}
 	if useStartTLS {
-		if err := client.StartTLS(&tls.Config{ServerName: host, InsecureSkipVerify: insecureSkipVerify}); err != nil {
+		if err := client.StartTLS(tlsConfig); err != nil {
 			_ = client.Close()
 			return nil, nil, err
 		}

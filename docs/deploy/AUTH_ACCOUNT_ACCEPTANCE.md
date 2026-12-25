@@ -51,7 +51,13 @@ authentication or disable protections.
    and exact configuration isolation. Use only a dedicated test mailbox.
    Confirm positive SMTP DATA acknowledgement is not reclassified as rejection
    by a later cleanup failure. Use a controlled SMTP fixture for failure
-   injection; do not deliberately interrupt a production relay.
+   injection; do not deliberately interrupt a production relay. The normal
+   `TestSMTPServerAuthExtensions` suite now runs a loopback SMTP server with
+   certificate-verified STARTTLS and checks AUTH capability after TLS; it
+   sends no mail and requires no external network. To explicitly inspect an
+   authorized SMTP server's capabilities, set `TEST_SMTP_HOST` (and if needed
+   `TEST_SMTP_PORT` / `TEST_SMTP_USE_STARTTLS`) for that test; this is separate
+   from the controlled real-mail acceptance gate.
 6. **Concurrency:** measure 8 and 16 authorized concurrent requests across both
    API instances and record durable outcomes, conflicts, DB serialization
    retries, cache revocations and HTTP status. Exercise verification
