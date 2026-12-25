@@ -381,14 +381,8 @@ function koshopPublicIdempotencyExecuteInTransaction(PDO $db, $chatId, $kind, $r
 
 function koshopPublicIdempotencyExecute(PDO $db, $chatId, $kind, $requestId, $payloadHash, callable $createResponse, ?callable $authorize = null, $cardIntent = null) {
     if ($db->inTransaction()) throw new KoshopPublicIdempotencyException(503, '消息发送事务状态异常，请稍后重试。');
-    if ($db->getAttribute(PDO::ATTR_DRIVER_NAME) === 'mysql') {
-        try {
-            $cleanup = $db->prepare('DELETE FROM lh_koshop_message_idempotency WHERE created_at < ? ORDER BY created_at ASC LIMIT 100');
-            $cleanup->execute(array(time() - 2592000));
-        } catch (Throwable $e) {
-            // The indexed insert below reports a missing migration as a controlled 503.
-        }
-    }
+    // Retain exact request identity independent of client/server clocks.
+    // Never erase a possible committed send as a side effect of another send.
     try {
         if ($db->beginTransaction() !== true || !$db->inTransaction()) {
             throw new KoshopPublicIdempotencyException(503, '消息发送事务未启动，请稍后重试。');
