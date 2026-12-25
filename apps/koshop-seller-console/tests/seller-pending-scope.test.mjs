@@ -75,7 +75,7 @@ test('actual BFF issues current stable pending scope and fences old account disp
    const arrived=new Promise(resolve=>holds.set('late-preview',resolve))
    const pending=req('late-preview','/messages/conversations/7/messages?after_id=22&limit=1&fixture=late-preview','GET',scope)
    const release=await arrived;adminIds['late-preview']='9007199254740994';release()
-   const result=await pending;assert.equal(result.status,409)
+   const result=await pending;assert.equal(result.status,409);assert.equal(result.headers.get('x-koshop-seller-pending-scope-changed'),'1')
    assert.equal((await result.json()).items,undefined)
   })
   await t.test('same-name principal changed during receipt lookup cannot disclose old result; dispatched committed mutation keeps outcome',async()=>{
@@ -84,7 +84,7 @@ test('actual BFF issues current stable pending scope and fences old account disp
    const arrived=new Promise(resolve=>holds.set('late-read',resolve))
    const pending=req('late-read',route,'GET',scope)
    const release=await arrived;adminIds['late-read']='9007199254740994';release()
-   const r=await pending;assert.equal(r.status,409);assert.equal((await r.json()).message?.includes('synthetic prior receipt'),false)
+   const r=await pending;assert.equal(r.status,409);assert.equal(r.headers.get('x-koshop-seller-pending-scope-changed'),'1');assert.equal((await r.json()).message?.includes('synthetic prior receipt'),false)
    const writeScope=await obtain('late-write')
    const writing=new Promise(resolve=>holds.set('late-write',resolve))
    const write=req('late-write','/messages/conversations/7/messages?fixture=late-write','POST',writeScope)
@@ -94,3 +94,4 @@ test('actual BFF issues current stable pending scope and fences old account disp
   })
  }finally{clearTimeout(timer);child.kill();await closed;upstream.closeAllConnections();await new Promise(resolve=>upstream.close(resolve));await rm(dir,{recursive:true,force:true})}
 })
+
