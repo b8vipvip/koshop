@@ -109,10 +109,12 @@
             </button>
 
             <input
+              ref="chatInput"
+              :key="chatInputGeneration"
               :value="draft"
               @focus="closePanels"
               @input="onDraftInput"
-              @compositionstart="isComposing = true"
+              @compositionstart="onCompositionStart"
               @compositionend="onCompositionEnd"
               class="koshop-chat-input h-11 min-w-0 rounded-xl bg-gray-100 px-3 text-[15px] outline-none"
               placeholder="输入消息"
@@ -193,6 +195,11 @@ let confirmedDraftRevision=-1
 type TextDraftOwner={key:string;requestId:string;revision:number;content:string;identity:string;token:unknown;id:number;hash:string}
 let pendingTextDraftOwner:TextDraftOwner|null=null
 const isComposing = ref(false)
+const chatInputGeneration=ref(0)
+const chatInput=ref<HTMLInputElement>()
+let compositionBaseline:string|null=null
+let deferredTextReceipt:TextDraftOwner|null=null
+const compositionReceiptNotice='发送已确认，输入法尚在编辑；结束输入后将继续核对草稿，未自动重发。'
 const chatViewportHeight = ref('100dvh')
 const messages = ref<Message[]>([])
 const status = ref('正在连接店铺客服…')
@@ -460,20 +467,37 @@ const closePanels = () => {
   more.value = false
 }
 
+const ownsChatInput=(event:Event)=>typeof HTMLInputElement==='undefined'||event.target===chatInput.value
+const onCompositionStart = (event?:CompositionEvent) => {
+  if(event&&!ownsChatInput(event)||isComposing.value)return
+  compositionBaseline=draft.value
+  isComposing.value=true
+}
 const onDraftInput = (event: Event) => {
-  draftRevision++
-  draft.value = (event.target as HTMLInputElement).value
+  if(!ownsChatInput(event))return
+  const value=(event.target as HTMLInputElement).value
+  // Ignore a late composition input after close or identity reset. Intermediate
+  // candidate changes are not committed draft revisions.
+  if((event as InputEvent).isComposing&&!isComposing.value)return
+  if(value!==draft.value&&!isComposing.value)draftRevision++
+  draft.value=value
   if (hasDraft.value) more.value = false
 }
-
 const onCompositionEnd = (event: CompositionEvent) => {
-  draftRevision++
-  isComposing.value = false
-  draft.value = (event.target as HTMLInputElement).value
+  if(!ownsChatInput(event)||!isComposing.value||compositionBaseline===null)return
+  const value=(event.target as HTMLInputElement).value
+  if(value!==compositionBaseline)draftRevision++
+  draft.value=value
+  compositionBaseline=null
+  isComposing.value=false
   if (hasDraft.value) more.value = false
+  // Ask the normal status sweep to retire the exact retained ID, not a new
+  // physical send. Native input events finish before the async reply commits.
+  if(deferredTextReceipt&&textDraftOwnerFor(deferredTextReceipt)===deferredTextReceipt)void reconcilePendingRequests()
 }
 
 const appendEmoji = (value: string) => {
+  if(isComposing.value)return
   draftRevision++
   draft.value += value
   emoji.value = false
@@ -649,7 +673,15 @@ function textDraftOwnerFor(pending:{key:string;requestId:string}){
 }
 function settleTextDraft(pending:{key:string;requestId:string},message:any){
   const owner=textDraftOwnerFor(pending)
-  if(!owner||message?.type!=='text'||message.content!==owner.content)return
+  if(!owner)return true
+  if(message?.type!=='text'||message.content!==owner.content)return false
+  if(isComposing.value){
+    // v-model/DOM may still be between candidates. Keep the owned token
+    // until the final candidate or cancellation establishes a draft revision.
+    deferredTextReceipt=owner
+    return false
+  }
+  if(deferredTextReceipt===owner)deferredTextReceipt=null
   pendingTextDraftOwner=null
   if(owner.revision===draftRevision&&!isComposing.value&&draft.value.trim()===owner.content){
     // Retire the specific draft before releasing its durable request ID.
@@ -659,6 +691,7 @@ function settleTextDraft(pending:{key:string;requestId:string},message:any){
     draftRevision++
     draft.value=''
   }
+  return true
 }
 
 async function reconcilePendingRequest(kind: 'text' | 'card' | 'media', pending: { key: string; requestId: string }, expected?: any, budgetMs?: number) {
@@ -668,9 +701,11 @@ async function reconcilePendingRequest(kind: 'text' | 'card' | 'media', pending:
     const result = await request(`send-status?kind=${kind}&requestId=${encodeURIComponent(pending.requestId)}`,{},expected??(owner?{content:owner.content}:undefined),budgetMs)
     if (!isCurrent()) return false
     if (result.status === 'committed' && result.message) {
-      if(kind==='text')settleTextDraft(pending,result.message)
+      const retire=kind!=='text'||settleTextDraft(pending,result.message)
       messages.value = mergePublicChatMessages(messages.value, [result.message])
-      await clearPendingRequest(pending)
+      if(retire)await clearPendingRequest(pending)
+      else if(isComposing.value)status.value=compositionReceiptNotice
+      if(retire&&isCurrent()&&status.value===compositionReceiptNotice&&!isComposing.value&&!deferredTextReceipt)status.value='店铺客服在线，您可以直接留言'
       if(!isCurrent())return false
       await scroll()
       return isCurrent()
@@ -716,6 +751,12 @@ async function reconcilePendingRequests(background=false) {
       return
     }
     if(!mayContinue())return
+    const known=pendingTextDraftOwner
+    if(known&&textDraftOwnerFor(known)===known&&!pendingRequests.some(row=>row.kind==='text'&&row.key===known.key&&row.requestId===known.requestId)){
+      // A different tab may already have retired the durable record. Still
+      // reconcile the exact in-memory owner by status, never allocate anew.
+      pendingRequests=[...pendingRequests,{kind:'text',key:known.key,requestId:known.requestId}]
+    }
     const now=Date.now()
     const current=(record:any)=>Number.isSafeInteger(record.createdAt)&&now>=record.createdAt&&now-record.createdAt<30*24*60*60*1000
     const key=(record:any)=>JSON.stringify([current(record)?0:1,record.requestId,record.key])
@@ -1019,6 +1060,11 @@ const show = () => {
 }
 
 const close = () => {
+  // Some browsers remove the native input without a compositionend event.
+  // Preserve last committed text and never strand the send guard on reopen.
+  if(isComposing.value&&compositionBaseline!==null)draft.value=compositionBaseline
+  compositionBaseline=null
+  isComposing.value=false
   pendingStatusView=null
   contextFlight=null
   verifiedBuyerScope=null
@@ -1093,7 +1139,7 @@ const send = async (canRebuildSession: boolean | Event = true) => {
       }
       if (await reconcilePendingRequest('text', currentPending, {content})) {
         if (!isCurrent()) return
-        status.value = '店铺客服在线，您可以直接留言'
+        status.value = deferredTextReceipt&&isComposing.value?compositionReceiptNotice:'店铺客服在线，您可以直接留言'
         return
       }
       if (!isCurrent()) return
@@ -1126,12 +1172,12 @@ const send = async (canRebuildSession: boolean | Event = true) => {
     if (!isCurrent()) return
     if(!sameOrigin()){markUncertainTextSession();return}
     if (!data.ok || !data.message) throw new Error(data.message || '消息发送失败，请重试')
-    settleTextDraft(currentPending,data.message)
-    await clearPendingRequest(currentPending)
+    const retire=settleTextDraft(currentPending,data.message)
+    if(retire)await clearPendingRequest(currentPending)
     if(!isCurrent())return
     if(!sameOrigin()){markUncertainTextSession();return}
     messages.value = mergePublicChatMessages(messages.value, [data.message])
-    status.value = '店铺客服在线，您可以直接留言'
+    status.value = !retire&&isComposing.value?compositionReceiptNotice:'店铺客服在线，您可以直接留言'
     await scroll()
   } catch (e: any) {
     if (!isCurrent()) return
@@ -1145,13 +1191,13 @@ const send = async (canRebuildSession: boolean | Event = true) => {
       const reconciled=statusOnly&&sameOrigin()?await reconcilePendingRequest('text',statusOnly,{content}):false
       if(!isCurrent()||!sameOrigin())return
       if(reconciled){
-        status.value='店铺客服在线，您可以直接留言'
+        status.value=deferredTextReceipt&&isComposing.value?compositionReceiptNotice:'店铺客服在线，您可以直接留言'
       }else status.value=e.message
     } else if (e?.name !== 'AbortError') {
       const reconciled = pending ? await reconcilePendingRequest('text', pending, {content}) : false
       if (!isCurrent()) return
       if (reconciled) {
-        status.value = '店铺客服在线，您可以直接留言'
+        status.value = deferredTextReceipt&&isComposing.value?compositionReceiptNotice:'店铺客服在线，您可以直接留言'
       } else {
         console.warn('[KoshopChat]', 'send', { status: e?.status || 0 })
         status.value = '消息发送失败，请稍后重试'
@@ -1324,6 +1370,9 @@ watch([identityKey,()=>auth.token], () => {
   refreshUncertainTextNotice()
   draftRevision++
   pendingTextDraftOwner=null
+  deferredTextReceipt=null
+  compositionBaseline=null
+  chatInputGeneration.value++
   draft.value = ''
   isComposing.value = false
   emoji.value = false

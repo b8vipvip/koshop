@@ -137,7 +137,7 @@ function fixture({ firstSession = true, secondSession = true, compress = async f
     },
   }
   const component = new Function(...Object.keys(deps), stripTypeScriptTypes(script) +
-    '\nreturn { tools, context, loadContext, session, draft, onDraftInput, onCompositionEnd, appendEmoji, isComposing, sendingUpload, sendingCard, sending, messages, status, upload, send, sendCard, picker, choices, openPicker, loadMoreOrderChoices, nextOrderPickerPage, loadingOrderPickerPage, load, loadOlderMessages, hasOlderMessages, getCursor:()=>messageCursor, reconcilePendingRequests, more, emoji, open, show, close, start, uncertainTextSessionNotice, confirmUncertainTextRetry }')(...Object.values(deps))
+    '\nreturn { tools, context, loadContext, session, draft, onDraftInput, onCompositionStart:typeof onCompositionStart==="function"?onCompositionStart:()=>{isComposing.value=true}, onCompositionEnd, appendEmoji, isComposing, sendingUpload, sendingCard, sending, messages, status, upload, send, sendCard, picker, choices, openPicker, loadMoreOrderChoices, nextOrderPickerPage, loadingOrderPickerPage, load, loadOlderMessages, hasOlderMessages, getCursor:()=>messageCursor, reconcilePendingRequests, more, emoji, open, show, close, start, uncertainTextSessionNotice, confirmUncertainTextRetry }')(...Object.values(deps))
   function switchAccount(id = 202) {
     auth.user = { id }
     auth.token = 'fixture-token-b'
@@ -1526,4 +1526,46 @@ test('different durable receipt for same payload never replaces an in-memory exa
  assert.equal(f.calls.filter(call=>call.action==='send-status').at(-1).requestId,'fixture-request-1')
  assert.equal(f.cleared.length,0)
  assert.equal(f.draft.value,'uncertain text')
+})
+
+
+test('buyer direct receipt waits for native composition cancellation without releasing the original ID',async()=>{
+ const receipt=deferred()
+ const f=fixture({reply:call=>call.action==='send'?receipt.promise:{ok:true,status:'committed',message:buyerTextMessage('previous text')}})
+ editBuyerDraft(f,'previous text')
+ const sending=f.send();await waitForDispatch(f,'send')
+ f.onCompositionStart();f.onDraftInput({target:{value:'previous text 中'},isComposing:true})
+ receipt.resolve({ok:true,message:buyerTextMessage('previous text')});await sending
+ assert.deepEqual(f.cleared,[],'Native composition must retain exact committed send proof until input settles')
+ assert.equal(f.draft.value,'previous text 中')
+ f.onCompositionEnd({target:{value:'previous text'}})
+ await new Promise(setImmediate)
+ assert.equal(f.draft.value,'','Canceled composition is not a new revision')
+ assert.equal(f.cleared.length,1)
+ await f.send()
+ assert.equal(f.calls.filter(x=>x.action==='send').length,1,'No second physical send after canceling candidate input')
+})
+test('buyer committed receipt preserves newly finalized IME text and scopes cleanup to original identity',async()=>{
+ const receipt=deferred()
+ const f=fixture({reply:call=>call.action==='send'?receipt.promise:{ok:true,status:'committed',message:buyerTextMessage('old text')}})
+ editBuyerDraft(f,'old text')
+ const sending=f.send();await waitForDispatch(f,'send')
+ f.onCompositionStart();f.onDraftInput({target:{value:'old text 新'},isComposing:true})
+ receipt.resolve({ok:true,message:buyerTextMessage('old text')});await sending
+ assert.deepEqual(f.cleared,[])
+ f.onCompositionEnd({target:{value:'old text 新输入'}});await new Promise(setImmediate)
+ assert.equal(f.draft.value,'old text 新输入')
+ assert.equal(f.cleared.length,1)
+ f.onCompositionStart();f.switchAccount();f.onCompositionEnd({target:{value:'old private composing text'}})
+ assert.equal(f.draft.value,'','Stale native composition end cannot write into new identity')
+})
+test('buyer close during unfinished native composition restores committed input and does not strand the send guard',()=>{
+ const f=fixture()
+ editBuyerDraft(f,'committed input')
+ f.onCompositionStart();f.onDraftInput({target:{value:'committed input 未完成'},isComposing:true})
+ f.close()
+ assert.equal(f.isComposing.value,false)
+ assert.equal(f.draft.value,'committed input')
+ f.onCompositionEnd({target:{value:'late unmounted input'}})
+ assert.equal(f.draft.value,'committed input')
 })
