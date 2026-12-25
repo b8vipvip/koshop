@@ -326,7 +326,7 @@ import { amountToCents, basisPointsToPercent, centsToAmount, parseInteger, rateT
 import { buildSkuDisplayText, normalizeSkuId } from '../utils/sku'
 import { refreshCartStockSnapshots, cartItemPurchaseLimit as itemPurchaseLimit, cartItemPurchaseMin as itemPurchaseMin } from '../utils/cartStock'
 import { getImageUrl } from '../utils/image'
-import { getAffiliateCode, getAffiliateVisitorKey } from '../utils/affiliate'
+import { getAffiliateAttributionSnapshot } from '../utils/affiliate'
 import ImageCaptcha from '../components/captcha/ImageCaptcha.vue'
 import TurnstileCaptcha from '../components/captcha/TurnstileCaptcha.vue'
 import CheckoutManualForm from '../components/checkout/CheckoutManualForm.vue'
@@ -969,13 +969,16 @@ const buildItemsPayload = () => cartItems.value.map(item => ({
   fulfillment_type: item.fulfillmentType || undefined,
 }))
 
-const buildOrderPayload = () => ({
-  coupon_code: normalizedCouponCode.value || undefined,
-  affiliate_code: getAffiliateCode() || undefined,
-  affiliate_visitor_key: getAffiliateVisitorKey() || undefined,
-  items: buildItemsPayload(),
-  manual_form_data: buildManualFormDataPayload(),
-})
+const buildOrderPayload = () => {
+  const attribution = getAffiliateAttributionSnapshot()
+  return {
+    coupon_code: normalizedCouponCode.value || undefined,
+    affiliate_code: attribution.code || undefined,
+    affiliate_visitor_key: attribution.visitorKey || undefined,
+    items: buildItemsPayload(),
+    manual_form_data: buildManualFormDataPayload(),
+  }
+}
 
 // The checkout view owns an exact cart/buy-now, manual fields, quote and
 // buyer/guest proof. An older preview or create receipt cannot be adopted by
