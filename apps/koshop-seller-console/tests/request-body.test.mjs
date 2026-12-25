@@ -3,7 +3,7 @@ import { Readable, PassThrough } from 'node:stream'
 import test from 'node:test'
 import { readFileSync } from 'node:fs'
 import http from 'node:http'
-import { readBodyLimited, readJsonLimited } from '../server/request-body.mjs'
+import { createRequestBufferBudget, readBodyWithBudget, readBodyLimited, readJsonLimited } from '../server/request-body.mjs'
 
 test('reads a bounded request body and preserves bytes', async () => {
   const body = await readBodyLimited(Readable.from([Buffer.from('hello'), Buffer.from(' world')]), 11, 0)
@@ -97,4 +97,58 @@ test('HTTP chunked body over limit receives 413 before the request ends', {timeo
   req?.destroy()
   await new Promise(resolve=>server.close(resolve))
  }
+})
+
+test('tiny-chunk producer cannot retain a per-chunk array until concat',async()=>{
+ const original=Buffer.concat;let largest=0
+ Buffer.concat=function(list,...args){largest=Math.max(largest,list.length);return original.call(Buffer,list,...args)}
+ try{
+  const body=await readBodyLimited((async function*(){for(let i=0;i<16384;i++)yield Buffer.from([i%256])})(),16384)
+  assert.equal(body.length,16384)
+  assert.equal(body[0],0);assert.equal(body[16383],255)
+  assert.ok(largest<=2,'bounded reader must not retain 16k separate chunks')
+ }finally{Buffer.concat=original}
+})
+
+
+test('shared buffer budget accounts growth peak and releases after failed read', async()=>{
+ const budget=createRequestBufferBudget(20000)
+ await assert.rejects(readBodyWithBudget(Readable.from([Buffer.alloc(8192),Buffer.alloc(8192)]),16384,0,budget),error=>error.status===503&&error.closeConnection)
+ assert.equal(budget.usedBytes,0)
+ const lease=await readBodyWithBudget(Readable.from([Buffer.alloc(16384)]),16384,0,budget)
+ assert.equal(lease.body.length,16384)
+ assert.equal(budget.usedBytes,16384)
+ lease.release();lease.release()
+ assert.equal(budget.usedBytes,0)
+})
+test('upload budget remains held after input complete and is released explicitly once',async()=>{
+ const budget=createRequestBufferBudget(20)
+ const one=await readBodyWithBudget(Readable.from([Buffer.alloc(10)]),10,10,budget)
+ const two=await readBodyWithBudget(Readable.from([Buffer.alloc(10)]),10,10,budget)
+ assert.equal(budget.usedBytes,20)
+ await assert.rejects(readBodyWithBudget(Readable.from([Buffer.alloc(10)]),10,10,budget),e=>e.status===503&&e.code==='BFF_UPLOAD_BUFFER_BUSY')
+ assert.equal(budget.usedBytes,20)
+ one.release()
+ const three=await readBodyWithBudget(Readable.from([Buffer.alloc(10)]),10,10,budget)
+ assert.equal(budget.usedBytes,20)
+ one.release();two.release();three.release()
+ assert.equal(budget.usedBytes,0)
+})
+
+
+test('an aborted upload releases its partial buffer budget before retry',async()=>{
+ const budget=createRequestBufferBudget(16384)
+ const stream=new PassThrough()
+ const pending=readBodyWithBudget(stream,16384,0,budget)
+ const rejected=assert.rejects(pending,/fixture disconnect/)
+ stream.write(Buffer.alloc(4096))
+ await new Promise(resolve=>setImmediate(resolve))
+ assert.ok(budget.usedBytes>0)
+ stream.destroy(Error('fixture disconnect'))
+ await rejected
+ assert.equal(budget.usedBytes,0)
+ const retry=await readBodyWithBudget(Readable.from([Buffer.alloc(16384)]),16384,0,budget)
+ assert.equal(retry.body.length,16384)
+ retry.release()
+ assert.equal(budget.usedBytes,0)
 })
