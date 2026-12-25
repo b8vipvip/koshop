@@ -62,6 +62,8 @@ func NewAffiliateCommissionRespList(commissions []models.AffiliateCommission) []
 
 // AffiliateWithdrawResp 提现记录响应
 type AffiliateWithdrawResp struct {
+    RequestID string `json:"request_id,omitempty"`
+    RequestReplay bool `json:"request_replay,omitempty"`
 	ID           uint         `json:"id"`
 	Amount       models.Money `json:"amount"`
 	Channel      string       `json:"channel"`
@@ -75,6 +77,8 @@ type AffiliateWithdrawResp struct {
 func NewAffiliateWithdrawResp(w *models.AffiliateWithdrawRequest) AffiliateWithdrawResp {
 	return AffiliateWithdrawResp{
 		ID:           w.ID,
+        RequestID:w.RequestID,
+        RequestReplay:w.RequestReplay,
 		Amount:       w.Amount,
 		Channel:      w.Channel,
 		Account:      w.Account,

@@ -120,6 +120,17 @@ func (h *Handler) ListAffiliateWithdraws(c *gin.Context) {
 		shared.RespondError(c, response.CodeInternal, "error.user_fetch_failed", nil)
 		return
 	}
+    if ids,provided:=c.Request.URL.Query()["request_id"];provided{
+        c.Header("Cache-Control","no-store")
+        if len(ids)!=1{shared.RespondError(c,response.CodeBadRequest,"error.bad_request",nil);return}
+        receipt,err:=h.AffiliateService.GetAffiliateWithdrawReceipt(uid,ids[0])
+        if err!=nil{
+            if errors.Is(err,service.ErrAffiliateWithdrawRequestInvalid){shared.RespondError(c,response.CodeBadRequest,"error.bad_request",nil)}else{shared.RespondError(c,response.CodeInternal,"error.user_fetch_failed",err)}
+            return
+        }
+        response.Success(c,gin.H{"withdraw_request_receipt":receipt})
+        return
+    }
 	page, pageSize := shared.ParsePagination(c)
 	status := strings.TrimSpace(c.Query("status"))
 
@@ -133,6 +144,7 @@ func (h *Handler) ListAffiliateWithdraws(c *gin.Context) {
 
 // AffiliateWithdrawApplyRequest 提现申请请求
 type AffiliateWithdrawApplyRequest struct {
+    RequestID string `json:"request_id,omitempty"`
 	Amount  string `json:"amount" binding:"required"`
 	Channel string `json:"channel" binding:"required"`
 	Account string `json:"account" binding:"required"`
@@ -162,6 +174,7 @@ func (h *Handler) ApplyAffiliateWithdraw(c *gin.Context) {
 
 	row, err := h.AffiliateService.ApplyWithdraw(uid, service.AffiliateWithdrawApplyInput{
 		Amount:  amount,
+        RequestID:req.RequestID,
 		Channel: req.Channel,
 		Account: req.Account,
 	})
@@ -171,7 +184,9 @@ func (h *Handler) ApplyAffiliateWithdraw(c *gin.Context) {
 			shared.RespondError(c, response.CodeBadRequest, "error.forbidden", nil)
 		case errors.Is(err, service.ErrAffiliateNotOpened):
 			shared.RespondError(c, response.CodeBadRequest, "error.bad_request", nil)
-		case errors.Is(err, service.ErrAffiliateWithdrawAmountInvalid):
+		case errors.Is(err,service.ErrAffiliateWithdrawRequestInvalid),errors.Is(err,service.ErrAffiliateWithdrawRequestConflict):
+            shared.RespondError(c,response.CodeBadRequest,"error.bad_request",nil)
+        case errors.Is(err, service.ErrAffiliateWithdrawAmountInvalid):
 			shared.RespondError(c, response.CodeBadRequest, "error.bad_request", nil)
 		case errors.Is(err, service.ErrAffiliateWithdrawChannelInvalid):
 			shared.RespondError(c, response.CodeBadRequest, "error.bad_request", nil)

@@ -440,6 +440,7 @@ func TestChannelAffiliateApplyWithdraw(t *testing.T) {
 
 	raw, err := json.Marshal(map[string]any{
 		"channel_user_id": "667788",
+        "request_id":"7f16f8a3-0c35-4d05-a3fc-bb39418710b2",
 		"amount":          "12.00",
 		"channel":         "alipay",
 		"account":         "demo@pay.test",
@@ -468,6 +469,11 @@ func TestChannelAffiliateApplyWithdraw(t *testing.T) {
 		t.Fatalf("expected amount=12.00, got=%v", payload.Data["amount"])
 	}
 
+    replay,err:=http.Post(server.URL+"/api/v1/channel/affiliate/withdraws","application/json",bytes.NewReader(raw))
+    if err!=nil{t.Fatal(err)};defer replay.Body.Close()
+    if replay.StatusCode!=http.StatusOK{t.Fatalf("exact replay status=%d",replay.StatusCode)}
+    receipt:=decodeChannelAffiliateResponse(t,replay)
+    if receipt.StatusCode!=0||receipt.Data["id"]!=payload.Data["id"]||receipt.Data["request_id"]!="7f16f8a3-0c35-4d05-a3fc-bb39418710b2"||receipt.Data["request_replay"]!=true{t.Fatalf("wrong receipt %#v",receipt.Data)}
 	var withdrawCount int64
 	if err := db.Model(&models.AffiliateWithdrawRequest{}).Where("affiliate_profile_id = ?", profile.ID).Count(&withdrawCount).Error; err != nil {
 		t.Fatalf("count withdraw requests failed: %v", err)
