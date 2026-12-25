@@ -140,6 +140,20 @@ test('actual Chromium tabs coordinate buyer pending allocation and clearing',{ti
    const next=await b.eval("pendingFixture.getPendingPublicChatRequestAtomic(localStorage,998,'text',{content:'legacy fixture'},()=>'intentional-browser-token-998',{indexedDB})")
    assert.notEqual(next.requestId,legacy.requestId)
    assert.equal((await a.eval("pendingFixture.listPendingPublicChatRequestsAtomic(localStorage,998,{indexedDB})"))[0].requestId,next.requestId)
+   // Actual shared IndexedDB: an elapsed retention window never erases
+   // an unresolved attempt or permits either tab to allocate a replacement.
+   const expiryChat=997
+   const expiryPayload="{content:'old uncertain fixture'}"
+   const old=await a.eval(`pendingFixture.getPendingPublicChatRequestAtomic(localStorage,${expiryChat},'text',${expiryPayload},()=>'old-expiry-fixture',{indexedDB,now:()=>1000})`)
+   const tryExpired=token=>`(async()=>{try{await pendingFixture.getPendingPublicChatRequestAtomic(localStorage,${expiryChat},'text',${expiryPayload},()=>${JSON.stringify(token)},{indexedDB,now:()=>2678401000});return 'allocated'}catch(e){return {code:e.code,pending:e.pending}}})()`
+   const [expiredA,expiredB]=await Promise.all([a.eval(tryExpired('must-not-reissue-a')),b.eval(tryExpired('must-not-reissue-b'))])
+   assert.deepEqual(expiredA,{code:'IDEMPOTENCY_STORAGE_UNAVAILABLE',pending:old})
+   assert.deepEqual(expiredB,expiredA)
+   const oldRecords=await b.eval(`pendingFixture.listPendingPublicChatRequestsAtomic(localStorage,${expiryChat},{indexedDB,now:()=>2678401000})`)
+   assert.equal(oldRecords.length,1);assert.equal(oldRecords[0].requestId,old.requestId)
+   await b.eval(`pendingFixture.clearPendingPublicChatRequestAtomic(localStorage,${expiryChat},${JSON.stringify(old)},{indexedDB})`)
+   const intentional=await a.eval(`pendingFixture.getPendingPublicChatRequestAtomic(localStorage,${expiryChat},'text',${expiryPayload},()=>'new-confirmed-intent',{indexedDB,now:()=>2678401000})`)
+   assert.notEqual(intentional.requestId,old.requestId)
    // Keep a genuine readwrite transaction active in tab A while B waits.
    // Continuous get requests retain the store's exclusive transaction lock.
    await a.eval("(async()=>{const db=await new Promise((resolve,reject)=>{const open=indexedDB.open('koshop_public_chat_pending_v1',1);open.onsuccess=()=>resolve(open.result);open.onerror=reject});window.releaseFixture=false;return new Promise(start=>{const tx=db.transaction('state','readwrite'),store=tx.objectStore('state');tx.oncomplete=()=>db.close();let first=true;function pump(){const req=store.get('999');req.onsuccess=()=>{if(first){first=false;start(true)}if(!window.releaseFixture)pump()}}pump()})})()")

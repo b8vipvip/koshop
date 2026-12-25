@@ -93,7 +93,7 @@ test('pending request IDs survive the full 30-day server ledger window', () => {
   assert.equal(next, 1)
 })
 
-test('startup reconciliation prunes only expired pending keys without skipping adjacent entries', () => {
+test('startup reconciliation retains old and future pending keys for status without pruning', () => {
   const storage = memoryStorage()
   const prefix = 'koshop_public_chat_pending:7:text:'
   const stale = timestamp => JSON.stringify({
@@ -113,10 +113,10 @@ test('startup reconciliation prunes only expired pending keys without skipping a
   }))
 
   const pending = listPendingPublicChatRequests(storage, 7, 1000 + 31 * 24 * 60 * 60 * 1000)
-  assert.deepEqual(pending.map(item => item.requestId), [active.requestId, 'future-request-000000000000'],
-    'Future-dated unresolved requests remain available for status reconciliation.')
-  assert.equal(storage.getItem(prefix + 'expired-a'), null)
-  assert.equal(storage.getItem(prefix + 'expired-b'), null)
+  assert.deepEqual(pending.map(item => item.requestId), ['request-1000-000000000000','request-2000-000000000000',active.requestId,'future-request-000000000000'],
+    'Old and future-dated unresolved requests remain available for status reconciliation.')
+  assert.equal(storage.getItem(prefix + 'expired-a'),stale(1000))
+  assert.equal(storage.getItem(prefix + 'expired-b'),stale(2000))
   assert.ok(storage.getItem('koshop_public_chat_pending:8:text:expired-other-chat'))
   assert.ok(storage.getItem(futureKey))
 })
@@ -126,8 +126,9 @@ test('expired and storage-restricted pending entries fail safely', () => {
   let next = 0
   const createId = () => `request-${++next}-000000000000`
   const first = getPendingPublicChatRequest(storage, 7, 'media', { file: 'a' }, createId, 1000)
-  const expired = getPendingPublicChatRequest(storage, 7, 'media', { file: 'a' }, createId, 1000 + 30 * 24 * 60 * 60 * 1000 + 1)
-  assert.notEqual(first.requestId, expired.requestId)
+  assert.throws(()=>getPendingPublicChatRequest(storage,7,'media',{file:'a'},createId,1000+30*24*60*60*1000+1),e=>e.code==='IDEMPOTENCY_STORAGE_UNAVAILABLE')
+  assert.equal(next,1)
+  assert.equal(listPendingPublicChatRequests(storage,7,1000+30*24*60*60*1000+1)[0].requestId,first.requestId)
   const unavailable = { getItem() { throw new Error('blocked') }, setItem() { throw new Error('blocked') }, removeItem() { throw new Error('blocked') } }
   assert.throws(
     () => getPendingPublicChatRequest(unavailable, 7, 'text', { content: 'x' }, createId, 5000),
@@ -165,7 +166,7 @@ test('startup cleanup preserves unknown pending records even when their timestam
   const now = 1000 + 30 * 24 * 60 * 60 * 1000 + 1
   listPendingPublicChatRequests(storage, 7, now)
   assert.deepEqual(unknown.map((_, index) => storage.getItem(prefix + index)), unknown)
-  assert.equal(storage.getItem(prefix + 'recognized'), null)
+  assert.equal(storage.getItem(prefix+'recognized'),JSON.stringify(known))
 })
 
 
@@ -174,6 +175,7 @@ test('a delayed receipt cannot clear the pending record for another request at t
   const payload = { content: 'same retry content' }
   const first = getPendingPublicChatRequest(storage, 7, 'text', payload, () => 'first-request', 1000)
   const now = 1000 + 30 * 24 * 60 * 60 * 1000 + 1
+  clearPendingPublicChatRequest(storage,first) // verified completion, not age alone
   const second = getPendingPublicChatRequest(storage, 7, 'text', payload, () => 'second-request', now)
   assert.equal(first.key, second.key)
   clearPendingPublicChatRequest(storage, first)
@@ -225,7 +227,7 @@ test('failed storage write does not remove a pre-existing expired record', () =>
   assert.equal(backing.getItem(first.key), expired)
 })
 
-test('expiry cleanup pairs the expiration decision with the exact bytes observed by the scan', () => {
+test('status enumeration never deletes a replacement written while reading the old record', () => {
   const backing = memoryStorage()
   const payload = { content: 'retry after tab refresh' }
   const first = getPendingPublicChatRequest(backing, 7, 'text', payload, () => 'older-request', 1000)
@@ -239,7 +241,7 @@ test('expiry cleanup pairs the expiration decision with the exact bytes observed
     key: index => backing.key(index),
     getItem(key) {
       const value = backing.getItem(key)
-      if (key === first.key && ++reads === 2) {
+      if (key === first.key && ++reads === 1) {
         backing.setItem(key, freshValue)
         refreshed = true
       }
@@ -504,13 +506,14 @@ test('legacy pending record migrates once and late removal cannot delete a newer
  await assert.rejects(getPendingPublicChatRequestAtomic(storage,7,'text',{content:'different'},create,{}),e=>e.code==='IDEMPOTENCY_STORAGE_UNAVAILABLE')
  assert.equal(allocated,1)
 })
-test('expiry pruning uses authoritative transaction and does not delete legacy shadow',async()=>{
+test('expiry is status-only in authoritative transaction and does not delete legacy shadow',async()=>{
   const storage=memoryStorage(),indexedDB=fixtureIndexedDb()
   const old=getPendingPublicChatRequest(storage,7,'text',{content:'old'},()=> 'request-expired-fixture',1)
   assert.equal((await listPendingPublicChatRequestsAtomic(storage,7,{indexedDB,now:()=>2})).length,1)
   const expired=31*24*60*60*1000
-  assert.deepEqual(await listPendingPublicChatRequestsAtomic(storage,7,{indexedDB,now:()=>expired}),[])
+  assert.deepEqual((await listPendingPublicChatRequestsAtomic(storage,7,{indexedDB,now:()=>expired})).map(x=>x.requestId),[old.requestId])
   assert.ok(storage.getItem(old.key),'Legacy shadow is never destructively pruned')
+  await clearPendingPublicChatRequestAtomic(storage,7,old,{indexedDB}) // exact confirmed receipt
   assert.deepEqual(await listPendingPublicChatRequestsAtomic(storage,7,{indexedDB,now:()=>2}),[],'Empty authoritative state cannot re-import legacy shadow')
 })
 
@@ -571,4 +574,19 @@ test('legacy token value replacement at the same key rejects migration before an
   assert.equal(originalRead(prior.key),replacement)
   assert.deepEqual(await getPendingPublicChatRequestAtomic(storage,7,'text',payload,create,{indexedDB,now:()=>2000}),{key:prior.key,requestId:'new-legacy-fixture'})
   assert.equal(allocated,0)
+})
+
+test('authoritative IndexedDB never reissues a matching uncertain buyer send after ledger retention',async()=>{
+ const storage=memoryStorage(),indexedDB=fixtureIndexedDb(),payload={content:'synthetic unknown send'}
+ let created=0
+ const makeId=()=>`synthetic-expired-request-${++created}`
+ const old=await getPendingPublicChatRequestAtomic(storage,7,'text',payload,makeId,{indexedDB,now:()=>1000})
+ const expired=1000+31*24*60*60*1000
+ await assert.rejects(getPendingPublicChatRequestAtomic(storage,7,'text',payload,makeId,{indexedDB,now:()=>expired}),e=>e.code==='IDEMPOTENCY_STORAGE_UNAVAILABLE')
+ assert.equal(created,1)
+ const pending=await listPendingPublicChatRequestsAtomic(storage,7,{indexedDB,now:()=>expired})
+ assert.equal(pending.length,1)
+ assert.equal(pending[0].requestId,old.requestId)
+ await clearPendingPublicChatRequestAtomic(storage,7,old,{indexedDB})
+ assert.deepEqual(await listPendingPublicChatRequestsAtomic(storage,7,{indexedDB,now:()=>expired}),[])
 })

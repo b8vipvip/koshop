@@ -34,18 +34,17 @@ function pendingPayloadFingerprints(kind, payload) {
   return [...new Set([canonical,numeric,original])]
 }
 
-function validPendingRecord(record, now = Date.now()) {
+function validPendingRecord(record) {
   return Boolean(record && typeof record === 'object'
     && typeof record.requestId === 'string' && record.requestId
     && typeof record.signature === 'string' && record.signature
-    && Number.isSafeInteger(record.createdAt) && record.createdAt > 0
-    && now - Number(record.createdAt) <= MAX_PENDING_AGE_MS)
+    && Number.isSafeInteger(record.createdAt) && record.createdAt > 0)
 }
 
 function readStoredRecord(storage, key, now = Date.now()) {
   try {
     const value = JSON.parse(storage.getItem(key) || 'null')
-    if (!validPendingRecord(value, now)) return null
+    if (!validPendingRecord(value)) return null
     return { ...value, key }
   } catch {
     return null
@@ -56,47 +55,23 @@ function readStoredRecord(storage, key, now = Date.now()) {
  * List every unresolved buyer send for this chat. The old single-key format
  * (chatId/kind) is still recognized so upgrades do not lose pending retries.
  */
-export function listPendingPublicChatRequests(storage, chatId, now = Date.now(), prune = true) {
+export function listPendingPublicChatRequests(storage, chatId, now = Date.now(), _prune = false) {
   const prefix = `koshop_public_chat_pending:${Number(chatId)}:`
   const records = []
-  const expiredKeys = []
   try {
-    // Snapshot keys before deleting: Storage indices shift after removeItem().
+    // Snapshot keys; status lookup must be non-destructive even if the
+    // server retention window has passed, because absence is not proof
+    // that an old uncertain send was never committed.
     const keys = []
     for (let index = 0; index < storage.length; index++) {
       const key = storage.key(index)
       if (key && key.startsWith(prefix)) keys.push(key)
     }
-
-    for (const key of keys) {
-      const kind = key.slice(prefix.length).split(':', 1)[0]
-      if (!['text', 'card', 'media'].includes(kind)) continue
-      const record = readStoredRecord(storage, key, now)
-      if (record) {
-        records.push({ ...record, kind })
-        continue
-      }
-
-      // Prune only clearly expired records. Future timestamps are retained to
-      // tolerate a local clock moving backwards; malformed records are left
-      // untouched rather than risking deletion of an unknown legacy format.
-      try {
-        const storedValue = storage.getItem(key)
-        const raw = JSON.parse(storedValue || 'null')
-        const createdAt = raw?.createdAt
-        if (typeof raw?.requestId === 'string' && raw.requestId
-          && typeof raw.signature === 'string' && raw.signature
-          && Number.isSafeInteger(createdAt) && createdAt > 0 && now >= createdAt
-          && now - createdAt > MAX_PENDING_AGE_MS) {
-          expiredKeys.push({ key, raw: storedValue })
-        }
-      } catch {}
-    }
-
-    // Re-read before deletion: another tab may have refreshed the same key
-    // after the initial scan. Never delete a record that changed meanwhile.
-    for (const { key, raw } of prune?expiredKeys:[]) {
-      if (storage.getItem(key) === raw) storage.removeItem(key)
+    for(const key of keys){
+      const kind=key.slice(prefix.length).split(':',1)[0]
+      if(!['text','card','media'].includes(kind))continue
+      const record=readStoredRecord(storage,key,now)
+      if(record)records.push({...record,kind})
     }
   } catch {}
   return records.sort((a, b) => Number(a.createdAt) - Number(b.createdAt))
@@ -143,7 +118,7 @@ function readPendingForSend(storage, key, signature, legacy, now) {
   if (!recognized || (!legacy && !accepted.includes(value.signature))) {
     throw pendingStorageError('上一次发送凭证格式异常，请勿重复发送。')
   }
-  return { raw, record: accepted.includes(value.signature) && validPendingRecord(value, now) ? { ...value, key } : null }
+  return { raw, record: accepted.includes(value.signature) && validPendingRecord(value) ? { ...value, key } : null }
 }
 
 export function getPendingPublicChatRequest(storage, chatId, kind, payload, createId, now = Date.now()) {
@@ -164,7 +139,14 @@ export function getPendingPublicChatRequest(storage, chatId, kind, payload, crea
     // A clock rollback does not prove that the previous send failed. Retain
     // its ID for status reconciliation and do not issue another send yet.
     if (now < existing.createdAt) {
-      throw pendingStorageError('系统时间发生回退，上一条发送尚未确认，请校准时间或等待发送结果后重试。')
+      const error=pendingStorageError('系统时间发生回退，上一条发送尚未确认，请校准时间或等待发送结果后重试。')
+      error.pending={key:existing.key,requestId:existing.requestId}
+      throw error
+    }
+    if(!Number.isFinite(now-existing.createdAt)||now-existing.createdAt>=MAX_PENDING_AGE_MS){
+      const error=pendingStorageError('上一条发送已超过自动重试期限，请先核实消息记录；本次未发送。')
+      error.pending={key:existing.key,requestId:existing.requestId}
+      throw error
     }
     return { key: existing.key, requestId: existing.requestId }
   }
