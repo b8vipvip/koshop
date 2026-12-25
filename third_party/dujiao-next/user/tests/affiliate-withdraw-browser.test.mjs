@@ -123,11 +123,26 @@ test('actual Chromium tabs preserve affiliate withdrawal identity and exact comp
    assert.equal(await a.eval(complete(scope,first.requestId)),false,'late receipt cannot erase new request')
    assert.deepEqual(await a.eval(read(scope)),next)
    assert.deepEqual(await a.eval(read(other)),separate)
+   // Repeat the originally intermittent native cross-renderer transition
+   // in both directions rather than trusting one favorable cache timing.
+   let current=next
+   for(let index=0;index<24;index++){
+     const [older,writer]=index%2?[a,b]:[b,a]
+     assert.equal(await older.eval(complete(scope,current.requestId)),true)
+     const replacement=await writer.eval(claim(scope,payload))
+     assert.notEqual(replacement.requestId,current.requestId)
+     const [late,observed]=await Promise.all([older.eval(complete(scope,current.requestId)),writer.eval(read(scope))])
+     assert.equal(late,false,'late receipt cannot retire a replacement in native cycle '+index)
+     assert.deepEqual(observed,replacement)
+     assert.deepEqual(await older.eval(read(scope)),replacement)
+     current=replacement
+   }
+   assert.deepEqual(await b.eval(read(other)),separate)
    // A different tab relaunch retains the same durable pending record.
    await a.eval("window.withdrawReloadMarker=true; location.reload(); true").catch(()=>{})
    await eventually(()=>a.eval('location.origin === '+JSON.stringify(origin)+' && !window.withdrawReloadMarker && document.readyState === "complete"'),'reloaded fixture document')
    await a.eval("import('/pending.mjs').then(module=>{window.pendingFixture=module;return true})")
-   assert.deepEqual(await a.eval(claim(scope,payload)),next)
+   assert.deepEqual(await a.eval(claim(scope,payload)),current)
    // Native transaction is held over the same store by another document.
    // Revoking the captured action before release must never allocate.
    const revoked='c'.repeat(64)
