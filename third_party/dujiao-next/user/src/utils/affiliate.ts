@@ -5,6 +5,7 @@ import { useAppStore } from '../stores/app'
 const AFFILIATE_STORAGE_KEY = 'dj_affiliate_attribution'
 const AFFILIATE_VISITOR_KEY = 'dj_affiliate_visitor_key'
 const AFFILIATE_TTL_MS = 30 * 24 * 60 * 60 * 1000
+const VISITOR_KEY_PATTERN = /^[A-Za-z0-9_-]{1,128}$/
 
 type AffiliateAttribution = {
     code: string
@@ -13,89 +14,129 @@ type AffiliateAttribution = {
 
 const normalizeAffiliateCode = (raw: string) => {
     const value = String(raw || '').trim().toUpperCase()
-    if (!/^[A-Z0-9]{4,32}$/.test(value)) {
-        return ''
-    }
-    return value
+    return /^[A-Z0-9]{4,32}$/.test(value) ? value : ''
+}
+
+const safeGet = (key: string): string | null => {
+    if (typeof window === 'undefined') return null
+    try { return localStorage.getItem(key) } catch { return null }
+}
+
+const safeSet = (key: string, value: string): boolean => {
+    if (typeof window === 'undefined') return false
+    try {
+        localStorage.setItem(key, value)
+        return localStorage.getItem(key) === value
+    } catch { return false }
+}
+
+const safeRemove = (key: string): boolean => {
+    if (typeof window === 'undefined') return false
+    try { localStorage.removeItem(key); return localStorage.getItem(key) === null } catch { return false }
+}
+
+export const clearAffiliateCode = () => {
+    safeRemove(AFFILIATE_STORAGE_KEY)
+    safeRemove(AFFILIATE_VISITOR_KEY)
+}
+
+const serverTime = (): number | null => {
+    try {
+        const now = useAppStore().getServerTime()
+        return Number.isFinite(now) ? now : null
+    } catch { return null }
 }
 
 const readAttribution = (): AffiliateAttribution | null => {
-    if (typeof window === 'undefined') return null
-    const raw = localStorage.getItem(AFFILIATE_STORAGE_KEY)
+    const raw = safeGet(AFFILIATE_STORAGE_KEY)
     if (!raw) return null
+    const now = serverTime()
+    if (now === null) return null
     try {
         const parsed = JSON.parse(raw) as Partial<AffiliateAttribution>
         const code = normalizeAffiliateCode(String(parsed.code || ''))
         const expiresAt = Number(parsed.expires_at || 0)
-        const appStore = useAppStore()
-        if (!code || !Number.isFinite(expiresAt) || expiresAt <= appStore.getServerTime()) {
-            localStorage.removeItem(AFFILIATE_STORAGE_KEY)
+        if (!code || !Number.isFinite(expiresAt) || expiresAt <= now) {
+            clearAffiliateCode()
             return null
         }
-        return {
-            code,
-            expires_at: expiresAt,
-        }
+        return { code, expires_at: expiresAt }
     } catch {
-        localStorage.removeItem(AFFILIATE_STORAGE_KEY)
+        clearAffiliateCode()
         return null
     }
 }
 
-const writeAttribution = (code: string) => {
-    if (typeof window === 'undefined') return
-    const payload: AffiliateAttribution = {
-        code,
-        expires_at: useAppStore().getServerTime() + AFFILIATE_TTL_MS,
-    }
-    localStorage.setItem(AFFILIATE_STORAGE_KEY, JSON.stringify(payload))
+const writeAttribution = (code: string): boolean => {
+    const now = serverTime()
+    if (now === null || !Number.isFinite(now + AFFILIATE_TTL_MS)) return false
+    return safeSet(AFFILIATE_STORAGE_KEY, JSON.stringify({ code, expires_at: now + AFFILIATE_TTL_MS }))
 }
 
-const ensureVisitorKey = () => {
-    if (typeof window === 'undefined') return ''
-    const existing = String(localStorage.getItem(AFFILIATE_VISITOR_KEY) || '').trim()
+const readVisitorKey = (): string => {
+    const existing = String(safeGet(AFFILIATE_VISITOR_KEY) || '').trim()
+    return VISITOR_KEY_PATTERN.test(existing) ? existing : ''
+}
+
+// Stable, high-entropy ID only for a referral. Do not generate a tracking
+// identity for unrelated checkout or publish one that storage did not retain.
+const ensureVisitorKey = (): string => {
+    const existing = readVisitorKey()
     if (existing) return existing
-    const next = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 12)}`
-    localStorage.setItem(AFFILIATE_VISITOR_KEY, next)
-    return next
+    try {
+        if (typeof crypto === 'undefined') return ''
+        let next = ''
+        if (typeof crypto.randomUUID === 'function') next = crypto.randomUUID()
+        else if (typeof crypto.getRandomValues === 'function') {
+            next = Array.from(crypto.getRandomValues(new Uint8Array(16)), value => value.toString(16).padStart(2, '0')).join('')
+        }
+        if (!VISITOR_KEY_PATTERN.test(next)) return ''
+        return safeSet(AFFILIATE_VISITOR_KEY, next) ? next : ''
+    } catch { return '' }
 }
 
 const resolveQueryCode = (route: RouteLocationNormalizedLoaded | RouteLocationNormalized) => {
     const raw = Array.isArray(route.query.aff) ? route.query.aff[0] : route.query.aff
-    if (!raw) return ''
-    return normalizeAffiliateCode(String(raw))
+    return raw ? normalizeAffiliateCode(String(raw)) : ''
 }
 
-export const getAffiliateCode = () => {
-    const attribution = readAttribution()
-    return attribution?.code || ''
+// Analytics require the route kind, not query/hash or private dynamic IDs.
+const landingRouteKind = (route: RouteLocationNormalizedLoaded | RouteLocationNormalized): string => {
+    const matched = route.matched || []
+    const path = matched[matched.length - 1]?.path || '/'
+    if (!path.startsWith('/') || path.startsWith('//')) return '/'
+    return Array.from(path.split(/[?#]/, 1)[0] || '/').slice(0, 512).join('') || '/'
 }
 
-export const getAffiliateVisitorKey = () => {
-    if (typeof window === 'undefined') return ''
-    const existing = String(localStorage.getItem(AFFILIATE_VISITOR_KEY) || '').trim()
-    if (existing) return existing
-    return ensureVisitorKey()
+const safeReferrerOrigin = (): string => {
+    if (typeof document === 'undefined') return ''
+    try {
+        const url = new URL(document.referrer)
+        return url.protocol === 'http:' || url.protocol === 'https:' ? url.origin : ''
+    } catch { return '' }
 }
 
-export const clearAffiliateCode = () => {
-    if (typeof window === 'undefined') return
-    localStorage.removeItem(AFFILIATE_STORAGE_KEY)
-}
+export const getAffiliateCode = () => readAttribution()?.code || ''
+
+export const getAffiliateVisitorKey = () => readAttribution() ? readVisitorKey() : ''
 
 export const captureAffiliateFromRoute = async (route: RouteLocationNormalizedLoaded | RouteLocationNormalized) => {
-    const code = resolveQueryCode(route)
-    if (!code) return
-
-    writeAttribution(code)
-
     try {
+        const code = resolveQueryCode(route)
+        if (!code || typeof window === 'undefined' || serverTime() === null) return
+        const previous = readAttribution()
+        if (!previous && !safeRemove(AFFILIATE_VISITOR_KEY)) return
+        if (!writeAttribution(code)) return
+        const visitorKey = ensureVisitorKey()
+        if (!visitorKey) return
         await affiliateAPI.trackClick({
             affiliate_code: code,
-            visitor_key: ensureVisitorKey(),
-            landing_path: route.fullPath || route.path || '/',
-            referrer: typeof document !== 'undefined' ? document.referrer : '',
+            visitor_key: visitorKey,
+            landing_path: landingRouteKind(route),
+            referrer: safeReferrerOrigin(),
         })
     } catch {
+        // Attribution is best-effort; its storage/network must never break
+        // navigation, checkout, order submission, or payment.
     }
 }
