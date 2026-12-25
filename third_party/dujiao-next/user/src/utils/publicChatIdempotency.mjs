@@ -82,7 +82,8 @@ export function readPendingPublicChatRequest(storage, chatId, kind, payload, now
     const signatures=pendingPayloadFingerprints(kind,payload)
     const records=signatures.map(signature=>readStoredRecord(storage,publicChatPendingKey(chatId,kind,signature),now))
       .filter((record,index)=>record&&record.signature===signatures[index])
-    if (signatures.length===1&&records.length) return records[0]
+    // A keyed record does not disprove a separate legacy send for the
+    // same payload. Expose neither as the unique match when both exist.
     // Compatibility with the legacy one-record-per-kind key.
     const legacy=readStoredRecord(storage,publicChatPendingKey(chatId,kind),now)
     if (legacy&&signatures.includes(legacy.signature)) records.push(legacy)
@@ -131,9 +132,12 @@ export function getPendingPublicChatRequest(storage, chatId, kind, payload, crea
     return {key:candidateKey,...readPendingForSend(storage,candidateKey,sig,false,now)}
   })
   const keyed=candidates[0]
-  const legacy=keyed.record&&signatures.length===1?null:readPendingForSend(storage,legacyKey,signatures,true,now)
+  // Inspect legacy even when a keyed text/media record exists. Migration
+  // may import two distinct unresolved sends for exactly the same payload;
+  // selecting one token silently would permit an ambiguous retry.
+  const legacy=readPendingForSend(storage,legacyKey,signatures,true,now)
   const records=[...candidates.map(candidate=>candidate.record),legacy?.record].filter(Boolean)
-  if (records.length>1) throw pendingStorageError('同一张卡片存在多个未确认发送凭证，请先确认发送状态。')
+  if (records.length>1) throw pendingStorageError('同一内容存在多个未确认发送凭证，请先确认发送状态。')
   const existing=records[0]
   if (existing) {
     // A clock rollback does not prove that the previous send failed. Retain
@@ -315,3 +319,4 @@ export async function clearPendingPublicChatRequestAtomic(storage,chatId,pending
 export async function listPendingPublicChatRequestsAtomic(storage,chatId,options={}) {
   return withPendingRequestMutex(storage,chatId,state=>listPendingPublicChatRequests(state,chatId,options.now?.()??Date.now(),true),options)
 }
+
