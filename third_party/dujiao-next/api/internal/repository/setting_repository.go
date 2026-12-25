@@ -7,11 +7,13 @@ import (
 	"github.com/dujiao-next/internal/models"
 
 	"gorm.io/gorm"
+    "gorm.io/gorm/clause"
 )
 
 // SettingRepository 设置数据访问接口
 type SettingRepository interface {
 	GetByKey(key string) (*models.Setting, error)
+    GetByKeyForShare(tx *gorm.DB,key string) (*models.Setting,error)
 	Upsert(key string, value models.JSON) (*models.Setting, error)
 	Mutate(key string, transform func(models.JSON)(models.JSON,error)) (*models.Setting,error)
 }
@@ -36,6 +38,19 @@ func (r *GormSettingRepository) GetByKey(key string) (*models.Setting, error) {
 		return nil, err
 	}
 	return &setting, nil
+}
+
+// GetByKeyForShare reads the current configuration inside the caller's
+// financial transaction. PostgreSQL holds the shared row lock until commit;
+// SQLite's transaction snapshot either remains valid or fails on a write
+// after a competing commit. A missing setting remains absent and disabled.
+func (r *GormSettingRepository) GetByKeyForShare(tx *gorm.DB,key string)(*models.Setting,error){
+    if tx==nil{return nil,errors.New("setting authority requires transaction")}
+    var setting models.Setting
+    err:=tx.Clauses(clause.Locking{Strength:"SHARE"}).Where("key = ?",key).Take(&setting).Error
+    if errors.Is(err,gorm.ErrRecordNotFound){return nil,nil}
+    if err!=nil{return nil,err}
+    return &setting,nil
 }
 
 // Upsert 更新或创建设置
