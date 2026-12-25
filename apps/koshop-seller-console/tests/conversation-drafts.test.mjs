@@ -122,11 +122,11 @@ test('verified immutable scopes are disjoint even for the same displayed seller 
  assert.deepEqual([...storage.values],before)
 })
 
-function actualDraftBindingFixture(storage,scope='b'.repeat(64)){
+function actualDraftBindingFixture(storage,scope='b'.repeat(64),indexedDB=fixtureDraftIndexedDB()){
  const source=readFileSync(new URL('../src/pages/MessageDetailPage.vue',import.meta.url),'utf8')
  const slice=(start,end)=>source.slice(source.indexOf(start),source.indexOf(end))
  const script=stripTypeScriptTypes(slice('const pageSeller =','const keyword =')+slice('async function flushDraftWrites(','async function settleSellerTextDraft('))
- const owner={scope,requests:{}},state={current:true,owner:null},indexedDB=fixtureDraftIndexedDB()
+ const owner={scope,requests:{}},state={current:true,owner:null}
  let resolve
  const waiting=new Promise(done=>resolve=done)
  const auth={current:()=>state.owner,get:()=>waiting,rejectResponse:()=>{state.owner=null;return true}}
@@ -140,7 +140,7 @@ function actualDraftBindingFixture(storage,scope='b'.repeat(64)){
    hasUnverifiedConversationDrafts:name=>hasUnverifiedConversationDrafts(name,storage),
    sellerTextDrafts:createSellerTextDraftReceipts()
  }
- const view=new Function(...Object.keys(deps),script+`;return {currentDraft,draftsByConversation,pendingIdentity,saveDraft,
+ const view=new Function(...Object.keys(deps),script+`;return {currentDraft,draftsByConversation,pendingIdentity,saveDraft,currentDraftConflict,resolveDraftConflict,
    ensureDraftOwner:typeof ensureDraftOwner==='function'?ensureDraftOwner:async()=>{},
    draftAvailable:typeof draftAvailable!=='undefined'?draftAvailable:{value:true},
    draftScopeNotice:typeof draftScopeNotice!=='undefined'?draftScopeNotice:{value:''}}`)(...Object.values(deps))
@@ -203,4 +203,41 @@ test('queued seller draft write is rejected after authority reset without touchi
  release();assert.equal(await write,false)
  assert.equal((await loadVerifiedDraftsAtomic(scope,{indexedDB:view.indexedDB,storage})).get('same'),'old verified')
  assert.equal(view.currentDraft.value,'')
+})
+
+test('actual seller pages keep stale same-chat edits and require a fresh explicit decision',async()=>{
+ const storage=new DraftStorage(),scope='b'.repeat(64),indexedDB=fixtureDraftIndexedDB()
+ persistVerifiedConversationDrafts(setConversationDraft(new Map(),'same','initial'),scope,storage)
+ const a=actualDraftBindingFixture(storage,scope,indexedDB),b=actualDraftBindingFixture(storage,scope,indexedDB)
+ for(const view of [a,b]){const ready=view.ensureDraftOwner();view.authorize();await ready}
+ assert.equal(await a.saveDraft('same','A edit'),true)
+ assert.equal(await b.saveDraft('same','B edit'),false)
+ assert.equal(b.currentDraft.value,'B edit');assert.equal(b.currentDraftConflict.value,'A edit')
+ assert.equal(await b.saveDraft('same','B newer'),false)
+ assert.equal((await loadVerifiedDraftsAtomic(scope,{indexedDB,storage})).get('same'),'A edit')
+ assert.equal(await a.saveDraft('same','A newer'),true)
+ assert.equal(await b.resolveDraftConflict('overwrite'),false)
+ assert.equal(b.currentDraftConflict.value,'A newer');assert.equal(b.currentDraft.value,'B newer')
+ assert.equal(await b.resolveDraftConflict('overwrite'),true)
+ assert.equal(b.currentDraftConflict.value,undefined)
+ assert.equal((await loadVerifiedDraftsAtomic(scope,{indexedDB,storage})).get('same'),'B newer')
+ assert.equal(await a.saveDraft('same','A stale'),false)
+ assert.equal(a.currentDraftConflict.value,'B newer')
+ assert.equal(await a.resolveDraftConflict('adopt'),true)
+ assert.equal(a.currentDraft.value,'B newer');assert.equal(a.currentDraftConflict.value,undefined)
+})
+test('an edit during conflict resolution survives and revoked owner cannot show or resolve conflict',async()=>{
+ const storage=new DraftStorage(),scope='b'.repeat(64),indexedDB=fixtureDraftIndexedDB()
+ const a=actualDraftBindingFixture(storage,scope,indexedDB),b=actualDraftBindingFixture(storage,scope,indexedDB)
+ for(const view of [a,b]){const ready=view.ensureDraftOwner();view.authorize();await ready}
+ await a.saveDraft('same','A');await b.saveDraft('same','B')
+ const release=indexedDB.hold(),decision=b.resolveDraftConflict('adopt')
+ await b.saveDraft('same','B even newer');release()
+ assert.equal(await decision,false)
+ assert.equal(b.currentDraft.value,'B even newer');assert.equal(b.currentDraftConflict.value,'A')
+ const release2=indexedDB.hold(),overwrite=b.resolveDraftConflict('overwrite')
+ assert.equal(b.pendingIdentity.rejectResponse({status:409},b.owner),true)
+ release2();assert.equal(await overwrite,false)
+ assert.equal(b.currentDraftConflict.value,undefined);assert.equal(b.currentDraft.value,'')
+ assert.equal((await loadVerifiedDraftsAtomic(scope,{indexedDB,storage})).get('same'),'A')
 })

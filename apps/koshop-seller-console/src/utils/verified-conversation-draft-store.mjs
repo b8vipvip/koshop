@@ -89,7 +89,7 @@ function transact(scope,mutate,options={}){
             result=new Map(rows.map(([id,content])=>[id,content]))
             const write=store.put({version:1,rows},scope)
             write.onerror=()=>finish(error())
-          }catch(e){finish(e?.name==='AbortError'?e:error())}
+          }catch(e){finish(e?.name==='AbortError'||e?.code==='DRAFT_CONFLICT'?e:error())}
         }
       }catch{finish(error())}
     }
@@ -100,8 +100,16 @@ export function loadVerifiedDraftsAtomic(scope,options){
 }
 export function editVerifiedDraftAtomic(scope,chatId,value,options){
   const id=typeof chatId==='number'&&Number.isSafeInteger(chatId)?String(chatId):chatId
-  if(!validChatId(id)||typeof value!=='string')return Promise.reject(error())
+  const expected=options?.expectedContent
+  if(!validChatId(id)||typeof value!=='string'||expected!==undefined&&typeof expected!=='string')return Promise.reject(error())
   return transact(scope,(map,now)=>{
+    const current=map.get(id)?.content??''
+    if(expected!==undefined&&current!==expected&&current!==value){
+      // The stored text and new text are intentionally not placed in the
+      // exception message/logs; the exact verified view can present the
+      // saved text for an explicit conflict resolution decision.
+      throw Object.assign(Error('另一标签页已经修改此会话草稿，请核对后选择。'),{code:'DRAFT_CONFLICT',savedContent:current})
+    }
     map.delete(id)
     if(value)map.set(id,{content:value,savedAt:now})
     while(map.size>MAX_DRAFTS)map.delete(map.keys().next().value)

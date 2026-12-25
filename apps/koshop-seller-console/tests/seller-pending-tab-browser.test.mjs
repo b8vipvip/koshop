@@ -137,6 +137,18 @@ test('native Chromium documents cannot simultaneously own a cloned seller pendin
     assert.deepEqual(await c.eval(load(scope)),[['chat-b','newer B']])
     assert.deepEqual(await c.eval(load(other)),[])
     assert.ok((await c.eval("localStorage.getItem("+JSON.stringify(legacyKey)+")")).includes('stale old page edit'))
+    // Actual native IDB transactions: a stale same-chat edit must not
+    // silently replace the other document, even with concurrent attempts.
+    const cas=(next,expected)=>"(async()=>{try{await window.draftStore.editVerifiedDraftAtomic("+JSON.stringify(scope)+",'chat-b',"+JSON.stringify(next)+",{expectedContent:"+JSON.stringify(expected)+"});return {ok:true}}catch(e){return {ok:false,code:e.code,savedContent:e.savedContent}}})()"
+    const outcomes=await Promise.all([a.eval(cas('A same chat','newer B')),b.eval(cas('B same chat','newer B'))])
+    assert.equal(outcomes.filter(x=>x.ok).length,1)
+    const winner=outcomes[0].ok?'A same chat':'B same chat'
+    assert.deepEqual(outcomes.find(x=>!x.ok),{ok:false,code:'DRAFT_CONFLICT',savedContent:winner})
+    assert.deepEqual(await c.eval(load(scope)),[['chat-b',winner]])
+    assert.deepEqual(await c.eval(cas('third edit',winner)),{ok:true})
+    assert.deepEqual(await b.eval(cas('approved stale overwrite',winner)),{ok:false,code:'DRAFT_CONFLICT',savedContent:'third edit'})
+    assert.deepEqual(await b.eval(cas('explicit overwrite','third edit')),{ok:true})
+    assert.deepEqual(await c.eval(load(scope)),[['chat-b','explicit overwrite']])
    })
  }finally{
   for(const tab of tabs)tab.close()

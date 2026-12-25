@@ -56,3 +56,21 @@ test('draft transaction storage is bounded, preserves recent edit order and reje
  await assert.rejects(loadVerifiedDraftsAtomic(scope,{...options,now:()=>now-1}),e=>e.code==='DRAFT_STORAGE_UNAVAILABLE')
  assert.equal((await loadVerifiedDraftsAtomic(scope,options)).get('1'),'recent')
 })
+
+test('same-chat stale draft edit cannot overwrite another document without exact rechecked choice',async()=>{
+ const s=storage(),indexedDB=fixtureDraftIndexedDB(),options={storage:s,indexedDB,now:()=>now}
+ await editVerifiedDraftAtomic(scope,'same','initial',options)
+ const [a,b]=await Promise.all([loadVerifiedDraftsAtomic(scope,options),loadVerifiedDraftsAtomic(scope,options)])
+ await editVerifiedDraftAtomic(scope,'same','A edited',{...options,expectedContent:a.get('same')})
+ await assert.rejects(editVerifiedDraftAtomic(scope,'same','B edited',{...options,expectedContent:b.get('same')}),
+   e=>e.code==='DRAFT_CONFLICT'&&e.savedContent==='A edited')
+ assert.equal((await loadVerifiedDraftsAtomic(scope,options)).get('same'),'A edited')
+ await assert.rejects(editVerifiedDraftAtomic(scope,'same','',{...options,expectedContent:'initial'}),
+   e=>e.code==='DRAFT_CONFLICT'&&e.savedContent==='A edited')
+ // Conflicting edits to the same chat need a fresh explicit decision;
+ // different chats and convergent values are not falsely blocked.
+ await editVerifiedDraftAtomic(scope,'other-chat','unrelated',{...options,expectedContent:''})
+ await editVerifiedDraftAtomic(scope,'same','A edited',{...options,expectedContent:'initial'})
+ await editVerifiedDraftAtomic(scope,'same','B edited',{...options,expectedContent:'A edited'})
+ assert.deepEqual([...await loadVerifiedDraftsAtomic(scope,options)],[['other-chat','unrelated'],['same','B edited']])
+})
