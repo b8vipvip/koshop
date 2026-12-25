@@ -46,6 +46,7 @@ type AdminRepository interface {
 	ReplaceRecoveryCodesIfCurrent(adminID uint, expectedJSON string, enabledAt time.Time, tokenVersion uint64, replacementJSON string) (bool, error)
 	ClearTOTP(adminID uint) error
 	ClearTOTPIfCurrent(id uint, version uint64, enabledAt time.Time, secret string) (bool,error)
+	ResetTOTPByAdminIfCurrent(operatorID uint, operatorVersion uint64, before *models.Admin) (bool,error)
 
 	// 密码重置（CLI 运维场景）
 	UpdatePassword(adminID uint, passwordHash string) error
