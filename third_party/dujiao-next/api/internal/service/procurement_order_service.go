@@ -20,6 +20,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
+    "gorm.io/gorm/clause"
 )
 
 var (
@@ -445,7 +446,26 @@ func (s *ProcurementOrderService) handleSubmitFailure(procOrder *models.Procurem
 // effects together. A delayed status may be obsolete but never regresses an
 // already delivered, canceled or refunded procurement.
 func (s *ProcurementOrderService) HandleUpstreamCallback(procurementOrderID uint, upstreamStatus string, fulfillment *upstream.UpstreamFulfillment) error {
-    change,err:=s.applyProcurementCallback(procurementOrderID,upstreamStatus,fulfillment)
+    return s.handleProcurementCallback(procurementOrderID,upstreamStatus,fulfillment,nil)
+}
+
+// HandleAuthorizedUpstreamCallback consumes the connection and purchase
+// reference already verified by HTTP signature middleware. A second check
+// inside the business transaction prevents a rotation/reassignment race.
+func (s *ProcurementOrderService) HandleAuthorizedUpstreamCallback(before *models.ProcurementOrder,conn *models.SiteConnection,upstreamStatus string,fulfillment *upstream.UpstreamFulfillment)error{
+    scope:=newProcurementReceiptScope(before,conn,true)
+    if scope==nil{return ErrProcurementCallbackAuthority}
+    return s.handleProcurementCallback(before.ID,upstreamStatus,fulfillment,scope)
+}
+
+func (s *ProcurementOrderService) handleObservedProcurementCallback(before *models.ProcurementOrder,conn *models.SiteConnection,detail *upstream.UpstreamOrderDetail,status string)error{
+    scope:=newProcurementReceiptScope(before,conn,false)
+    if scope==nil||!matchesProcurementOrderDetail(before,detail){return ErrProcurementCallbackAuthority}
+    return s.handleProcurementCallback(before.ID,status,detail.Fulfillment,scope)
+}
+
+func (s *ProcurementOrderService) handleProcurementCallback(procurementOrderID uint,upstreamStatus string,fulfillment *upstream.UpstreamFulfillment,scope *procurementReceiptScope)error{
+    change,err:=s.applyProcurementCallback(procurementOrderID,upstreamStatus,fulfillment,scope)
     if err!=nil{return err}
     if change==nil{return nil}
     if change.canceled{
@@ -512,14 +532,15 @@ func (s *ProcurementOrderService) PollUpstreamStatus(procurementOrderID uint) er
 		return s.requeuePoll(procOrder, conn)
 	}
 
+    if !matchesProcurementOrderDetail(procOrder,detail){return ErrProcurementCallbackAuthority}
 	mappedStatus := mapProcurementUpstreamStatus(detail.Status)
 	switch mappedStatus {
 	case "delivered":
-		return s.HandleUpstreamCallback(procOrder.ID, mappedStatus, detail.Fulfillment)
+		return s.handleObservedProcurementCallback(procOrder,conn,detail,mappedStatus)
 	case "canceled":
-		return s.HandleUpstreamCallback(procOrder.ID, mappedStatus, nil)
+		return s.handleObservedProcurementCallback(procOrder,conn,detail,mappedStatus)
 	case "refunded", "partially_refunded":
-		return s.HandleUpstreamCallback(procOrder.ID, mappedStatus, detail.Fulfillment)
+		return s.handleObservedProcurementCallback(procOrder,conn,detail,mappedStatus)
 	default:
 		// 状态未变，继续轮询
 		return s.requeuePoll(procOrder, conn)
@@ -615,10 +636,14 @@ func (s *ProcurementOrderService) SyncAcceptedOrders() {
 			continue
 		}
 
+        if !matchesProcurementOrderDetail(procOrder,detail){
+            logger.Warnw("procurement_sync_receipt_identity_mismatch","procurement_order_id",procOrder.ID)
+            continue
+        }
 		mappedStatus := mapProcurementUpstreamStatus(detail.Status)
 		switch mappedStatus {
 		case "delivered":
-			if cbErr := s.HandleUpstreamCallback(procOrder.ID, mappedStatus, detail.Fulfillment); cbErr != nil {
+			if cbErr := s.handleObservedProcurementCallback(procOrder,conn,detail,mappedStatus); cbErr != nil {
 				logger.Warnw("procurement_sync_accepted_deliver_failed",
 					"procurement_order_id", procOrder.ID,
 					"error", cbErr,
@@ -629,12 +654,12 @@ func (s *ProcurementOrderService) SyncAcceptedOrders() {
 				)
 			}
 		case "canceled":
-			_ = s.HandleUpstreamCallback(procOrder.ID, mappedStatus, nil)
+			_ = s.handleObservedProcurementCallback(procOrder,conn,detail,mappedStatus)
 			logger.Infow("procurement_sync_accepted_canceled",
 				"procurement_order_id", procOrder.ID,
 			)
 		case "refunded", "partially_refunded":
-			if cbErr := s.HandleUpstreamCallback(procOrder.ID, mappedStatus, detail.Fulfillment); cbErr != nil {
+			if cbErr := s.handleObservedProcurementCallback(procOrder,conn,detail,mappedStatus); cbErr != nil {
 				logger.Warnw("procurement_sync_accepted_refund_failed",
 					"procurement_order_id", procOrder.ID,
 					"upstream_status", mappedStatus,
@@ -895,39 +920,39 @@ func (s *ProcurementOrderService) fillUpstreamRefundRecordsForProcurementOrder(o
 	if err != nil || detail == nil {
 		return
 	}
-	upstreamRefundRecords := buildUpstreamRefundRecords(detail.RefundRecords)
-	upstreamRefundedAmount := strings.TrimSpace(detail.RefundedAmount)
-	hasRefundRecords := len(upstreamRefundRecords) > 0
-	hasRefundedAmount := isPositiveUpstreamRefundAmount(upstreamRefundedAmount)
-	if hasRefundRecords {
-		order.UpstreamRefundRecords = upstreamRefundRecords
-	}
-	if hasRefundedAmount {
-		order.UpstreamRefundedAmount = upstreamRefundedAmount
-	}
+    scope:=newProcurementReceiptScope(order,conn,false)
+    if scope==nil||!matchesProcurementOrderDetail(order,detail){return}
+    // A read may discover a new refund, but may not expose a receipt from a
+    // rotated connection or roll back a newer terminal state. Lock and
+    // revalidate the exact source before using the remote data.
+    currentStatus:=""
+    accepted:=false
+    err=s.procRepo.Transaction(func(tx *gorm.DB)error{
+        var current models.ProcurementOrder
+        if err:=tx.Clauses(clause.Locking{Strength:"UPDATE"}).First(&current,order.ID).Error;err!=nil{return err}
+        if err:=guardProcurementReceiptTx(tx,scope,&current);err!=nil{return err}
+        currentStatus=current.Status
+        if !shouldSyncUpstreamRefundStatus(current.Status){return nil}
+        remote:=normalizeProcurementUpstreamStatus(detail.Status)
+        if remote!="refunded"&&remote!="partially_refunded"{return nil}
+        target:=constants.ProcurementStatusPartiallyRefunded
+        if remote=="refunded"{target=constants.ProcurementStatusRefunded}
+        if current.Status==constants.ProcurementStatusRefunded&&target!=current.Status{return nil}
+        // A delayed partial snapshot may not substitute for a subsequently
+        // observed full refund. Commit the status before exposing evidence.
+        if current.Status!=target{
+            if err:=s.procRepo.WithTx(tx).UpdateStatus(current.ID,target,map[string]interface{}{"updated_at":time.Now()});err!=nil{return err}
+        }
+        currentStatus=target
+        accepted=true
+        return nil
+    })
+    if err!=nil{return}
+    if currentStatus!=""{order.Status=currentStatus}
+    if !accepted{return}
+    order.UpstreamRefundRecords=buildUpstreamRefundRecords(detail.RefundRecords)
+    if amount:=strings.TrimSpace(detail.RefundedAmount);isPositiveUpstreamRefundAmount(amount){order.UpstreamRefundedAmount=amount}
 
-	upstreamStatus := normalizeProcurementUpstreamStatus(detail.Status)
-	if upstreamStatus != "refunded" && upstreamStatus != "partially_refunded" {
-		return
-	}
-	targetStatus := constants.ProcurementStatusPartiallyRefunded
-	if upstreamStatus == "refunded" {
-		targetStatus = constants.ProcurementStatusRefunded
-	}
-	if strings.EqualFold(strings.TrimSpace(order.Status), targetStatus) {
-		order.Status = targetStatus
-		return
-	}
-	if err := s.procRepo.UpdateStatus(order.ID, targetStatus, map[string]interface{}{"updated_at": time.Now()}); err != nil {
-		logger.Warnw("procurement_sync_refund_status_failed",
-			"procurement_order_id", order.ID,
-			"upstream_order_id", order.UpstreamOrderID,
-			"upstream_status", upstreamStatus,
-			"error", err,
-		)
-		return
-	}
-	order.Status = targetStatus
 }
 
 // isPositiveUpstreamRefundAmount 判断上游退款金额字符串是否为正数。
