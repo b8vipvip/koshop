@@ -186,3 +186,23 @@ test('DB359 applies the exact request-token collation to install, upgrade and re
   assert.ok(updater.includes('koshopRequestIdCollationMigration'))
   assert.ok(checker.includes('request_token_collation_'))
 })
+
+test('ledger receipt compaction is explicit, bounded and replaces only exact receipt bytes while retaining identity columns',()=>{
+ const helper=read('third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/ledger-receipt-compaction.php')
+ const cli=read('third_party/live-helper-chat/lhc_web/modules/lhcron/koshop_ledger_compact.php')
+ const seller=read('third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/api.php')
+ const buyer=read('third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/public-idempotency.php')
+ assert.match(helper,/bool \$apply = false/)
+ assert.match(helper,/WHERE id > \? ORDER BY id ASC LIMIT/)
+ assert.match(helper,/\$limit>100/)
+ assert.match(helper,/UPDATE lh_koshop_message_idempotency SET response_json=\? WHERE id=\? AND chat_id=\?/)
+ assert.match(helper,/BINARY response_json = BINARY \?/)
+ assert.match(helper,/EXISTS \(SELECT 1 FROM lh_msg/)
+ assert.doesNotMatch(helper,/DELETE FROM lh_koshop_message_idempotency/i)
+ assert.match(cli,/\$apply==='1'/)
+ for(const writer of [seller,buyer]){
+  assert.match(writer,/"koshopLedgerArchived":1/)
+  assert.match(writer,/status'=>'archived'/)
+  assert.match(writer,/旧发送回执已归档/)
+ }
+})

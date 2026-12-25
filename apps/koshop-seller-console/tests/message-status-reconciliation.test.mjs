@@ -16,6 +16,7 @@ function fixture(action = 'text', draft = '旧回复', cleared = true) {
   const draftsByConversation = { value: new Map([['chat-a', draft], ['chat-b', 'B 的草稿']]) }
   const picker = { value: 'products' }
   const choices = { value: [{ id: 'new-card' }] }
+  const error={value:''}
   const appended = []
   const removals = []
   let respond
@@ -30,15 +31,15 @@ function fixture(action = 'text', draft = '旧回复', cleared = true) {
   }
   const appendMessages = messages => appended.push(...messages)
   const names = ['route', 'readOnly', 'draftsByConversation', 'picker', 'choices', 'fetch',
-    'listPendingIdempotencyKeys', 'clearIdempotencyKeyByRequestId', 'getConversationDraft', 'saveDraft', 'appendMessages', 'isCommittedSellerMessage']
+    'listPendingIdempotencyKeys', 'clearIdempotencyKeyByRequestId', 'getConversationDraft', 'saveDraft', 'appendMessages', 'isCommittedSellerMessage','error']
   const controls = new Function(...names, 'let readViewGeneration=0;'+implementation + '; return {reconcile:reconcilePendingSends,advanceView(){readViewGeneration++}}')(
     route, readOnly, draftsByConversation, picker, choices, fetch, listPendingIdempotencyKeys,
-    clearIdempotencyKeyByRequestId, getConversationDraft, saveDraft, appendMessages, isCommittedSellerMessage,
+    clearIdempotencyKeyByRequestId, getConversationDraft, saveDraft, appendMessages, isCommittedSellerMessage,error,
   )
   const finish = (message = { id: 1, sender: 'seller', type: 'text', content: '旧回复' }) => {
     respond({ ok: true, json: async () => ({ ok: true, status: 'committed', message }) })
   }
-  return { ...controls, route, readOnly, picker, choices, appended, removals, finish, saveDraft,
+  return { ...controls, route, readOnly, picker, choices, appended, removals, finish, saveDraft,error,finishArchived:()=>respond({ok:true,json:async()=>({ok:true,status:'archived',messageId:'7'})}),
     draft: id => getConversationDraft(draftsByConversation.value, id) }
 }
 
@@ -136,4 +137,14 @@ test('earlier A status acknowledgement removes exact old proof but never clears 
  assert.deepEqual(view.removals,[['chat-a','text','old-request']])
  assert.equal(view.draft('chat-a'),'旧回复')
  assert.deepEqual(view.appended,[])
+})
+
+
+test('archived receipt status retains the original pending ID and draft without fabricating a message',async()=>{
+  const view=fixture(),pending=view.reconcile('chat-a')
+  view.finishArchived();await pending
+  assert.deepEqual(view.removals,[])
+  assert.deepEqual(view.appended,[])
+  assert.equal(view.draft('chat-a'),'旧回复')
+  assert.match(view.error.value,/已归档.*未自动重发/)
 })

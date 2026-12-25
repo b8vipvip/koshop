@@ -79,6 +79,61 @@ if ($mode === 'retention') {
     }
     echo json_encode(['retained'=>true,'seller'=>1,'buyer'=>1]);exit;
 }
+if ($mode === 'compact-retention') {
+    require_once $root . '/modules/lhkoshopchat/public-idempotency.php';
+    require_once $root . '/modules/lhkoshopchat/ledger-receipt-compaction.php';
+    // Reuse only the two aged real MariaDB synthetic receipts from the
+    // retention fixture. Protect both keys while compacting message content.
+    $rows=$db->query('SELECT * FROM lh_koshop_message_idempotency WHERE chat_id IN (9101,9102) ORDER BY id')->fetchAll(PDO::FETCH_ASSOC);
+    if(count($rows)!==2)throw new RuntimeException('Missing retention fixture');
+    $cursor=(string)((int)$rows[0]['id']-1);
+    $before=$rows;
+    $snapshot=fn()=>$db->query('SELECT * FROM lh_koshop_message_idempotency WHERE chat_id IN (9101,9102) ORDER BY id')->fetchAll(PDO::FETCH_ASSOC);
+    $dry=koshopCompactChatLedgerReceipts($db,time(),$cursor,2,false);
+    if(!$dry['dry_run']||$dry['scanned']!==2||$dry['eligible']!==2||$dry['compacted']!==0||$snapshot()!==$before)
+        throw new RuntimeException('Dry run changed the durable ledger');
+    $apply=koshopCompactChatLedgerReceipts($db,time(),$cursor,2,true);
+    if($apply['dry_run']||$apply['compacted']!==2||$apply['scanned']!==2||$apply['next_after_id']!==(string)$rows[1]['id'])
+        throw new RuntimeException('Bounded old receipt compaction incomplete');
+    $again=koshopCompactChatLedgerReceipts($db,time(),$cursor,2,true);
+    if($again['already_archived']!==2||$again['compacted']!==0)throw new RuntimeException('Archived receipt changed during repeat');
+    $after=$snapshot();
+    foreach($after as $i=>$row){
+        if($row['response_json']!==KOSHOP_LEDGER_ARCHIVED_JSON)throw new RuntimeException('Archived receipt still carries content');
+        $original=$before[$i];unset($original['response_json']);unset($row['response_json']);
+        if($row!==$original)throw new RuntimeException('Identity fence or audit times changed');
+    }
+    $seller=koshopGetSellerReplyStatus(9101,'text','synthetic-retention-seller-0001');
+    $buyer=koshopPublicIdempotencyStatus($db,9102,'text','synthetic-retention-buyer-0001');
+    if($seller!==['status'=>'archived','messageId'=>(string)$rows[0]['message_id']]||$buyer!==['status'=>'archived','messageId'=>(string)$rows[1]['message_id']])
+        throw new RuntimeException('Archive status leaked data or lost native message reference');
+    $noWriter=fn()=>throw new RuntimeException('Archived replay called physical writer');
+    $content=['content'=>'synthetic retention fixture'];
+    try{koshopExecuteIdempotentSellerReply(9101,'text','synthetic-retention-seller-0001',koshopSellerReplyPayloadHash('text',$content),$noWriter);throw new RuntimeException('Archived seller replay accepted');}
+    catch(KoshopIdempotencyException $e){if($e->httpStatus!==409)throw $e;}
+    try{koshopPublicIdempotencyExecute($db,9102,'text','synthetic-retention-buyer-0001',koshopPublicIdempotencyPayloadHash('text',$content),$noWriter);throw new RuntimeException('Archived buyer replay accepted');}
+    catch(KoshopPublicIdempotencyException $e){if($e->httpStatus!==409)throw $e;}
+    // Aged malformed, foreign, unconfirmed and oversized receipts all remain
+    // unchanged for separate investigation; recent valid receipts stay full.
+    $native=$db->prepare('INSERT INTO lh_msg(chat_id,msg,user_id) VALUES(?,?,7)');
+    $native->execute([9201,'synthetic oversized']);$largeId=(int)$db->lastInsertId();
+    $native->execute([9202,'synthetic malformed']);$badId=(int)$db->lastInsertId();
+    $age=time()-2678400;
+    $insert=$db->prepare('INSERT INTO lh_koshop_message_idempotency(chat_id,action,request_id,payload_hash,message_id,response_json,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)');
+    $extra=[
+       [9201,'text','synthetic-compact-oversized-1',str_repeat('a',64),$largeId,json_encode(['ok'=>true,'message'=>['id'=>$largeId,'content'=>str_repeat('x',1048576)]],JSON_THROW_ON_ERROR),$age,$age],
+       [9202,'text','synthetic-compact-malformed-1',str_repeat('a',64),$badId,'{}',$age,$age],
+       [9203,'text','synthetic-compact-foreign-1',str_repeat('a',64),$badId,json_encode(['ok'=>true,'message'=>['id'=>$badId]],JSON_THROW_ON_ERROR),$age,$age],
+       [9204,'text','synthetic-compact-pending-1',str_repeat('a',64),0,null,$age,$age],
+    ];
+    foreach($extra as $row)$insert->execute($row);
+    $others=fn()=>$db->query('SELECT * FROM lh_koshop_message_idempotency WHERE chat_id IN (9103,9104,9201,9202,9203,9204) ORDER BY id')->fetchAll(PDO::FETCH_ASSOC);
+    $otherBefore=$others();
+    $blocked=koshopCompactChatLedgerReceipts($db,time(),$apply['next_after_id'],100,true);
+    if($blocked['compacted']!==0||$blocked['blocked']!==4||$others()!==$otherBefore)
+        throw new RuntimeException('Invalid, unconfirmed or recent row was changed');
+    echo json_encode(['archived'=>true,'seller'=>1,'buyer'=>1,'blocked'=>4]);exit;
+}
 if ($mode === 'status-seed') {
     $response = ['ok' => true, 'message' => ['id' => 77, 'content' => 'Committed synthetic reply']];
     $db->prepare('INSERT INTO lh_msg(id,chat_id,msg,user_id) VALUES(77,?,?,7)')->execute([(int)$case,'Committed synthetic reply']);
