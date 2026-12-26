@@ -46,6 +46,8 @@ func (h *Handler) TrackAffiliateClick(c *gin.Context) {
 
 // OpenAffiliate 开通推广返利
 func (h *Handler) OpenAffiliate(c *gin.Context) {
+	// Opening an affiliate profile changes account state; do not cache its receipt.
+	c.Header("Cache-Control", "no-store")
 	uid, ok := shared.GetUserID(c)
 	if !ok {
 		return
@@ -102,6 +104,8 @@ func (h *Handler) GetAffiliateDashboard(c *gin.Context) {
 
 // ListAffiliateCommissions 查询我的推广佣金记录
 func (h *Handler) ListAffiliateCommissions(c *gin.Context) {
+	// Commission history is private financial data, like withdrawal history.
+	c.Header("Cache-Control", "no-store")
 	uid, ok := shared.GetUserID(c)
 	if !ok {
 		return
