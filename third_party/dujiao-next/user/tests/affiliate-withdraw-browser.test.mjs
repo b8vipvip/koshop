@@ -157,6 +157,40 @@ test('actual Chromium tabs preserve affiliate withdrawal identity and exact comp
    await b.eval('IDBDatabase.prototype.transaction=window.fixtureOriginalTransaction;true')
    assert.equal(await a.eval(read(revoked)),null,'revoked native claim must not allocate')
 
+   // Native storage failures must never fall back to a cached renderer
+   // snapshot or allocate a second financial identity.
+   const failureScope='d'.repeat(64)
+   const failedOpen=await b.eval(`(async()=>{try{
+     await pendingFixture.claimAffiliateWithdrawIdentityAtomic(localStorage,crypto,${JSON.stringify(failureScope)},${JSON.stringify(payload)},{indexedDB:{open(){throw Error('synthetic IDB open failure')}}})
+     return 'allocated'
+   }catch(error){return error.code}})()`)
+   assert.equal(failedOpen,'WITHDRAW_IDENTITY_UNAVAILABLE','native IDB open failure must fail closed')
+   assert.equal(await a.eval(read(failureScope)),null,'failed open must not allocate an identity')
+
+   // Abort a real native read/write transaction after it is created. The
+   // failure must be surfaced, and the next healthy transaction must see
+   // no partially committed request.
+   await b.eval(`window.originalWithdrawTransaction=IDBDatabase.prototype.transaction
+     window.abortNextWithdrawTransaction=true
+     IDBDatabase.prototype.transaction=function(...args){
+       const tx=window.originalWithdrawTransaction.apply(this,args)
+       if(window.abortNextWithdrawTransaction&&args[1]==='readwrite'){
+         window.abortNextWithdrawTransaction=false
+         setTimeout(()=>{try{tx.abort()}catch{}},0)
+       }
+       return tx
+     };true`)
+   const aborted=await b.eval(`(async()=>{try{
+     await pendingFixture.claimAffiliateWithdrawIdentityAtomic(localStorage,crypto,${JSON.stringify(failureScope)},${JSON.stringify(payload)})
+     return 'allocated'
+   }catch(error){return error.code}})()`)
+   assert.equal(aborted,'WITHDRAW_IDENTITY_UNAVAILABLE','aborted native transaction must fail closed')
+   await b.eval('IDBDatabase.prototype.transaction=window.originalWithdrawTransaction;true')
+   assert.equal(await a.eval(read(failureScope)),null,'aborted transaction must not leave a pending identity')
+   const recovered=await a.eval(claim(failureScope,payload))
+   assert.match(recovered.requestId,/^[0-9a-f-]{36}$/,'a later healthy transaction may recover explicitly')
+   assert.deepEqual(await b.eval(read(failureScope)),recovered)
+
  }finally{
    for(const tab of tabs)tab.close()
    if(child&&!exited){child.kill('SIGTERM');await Promise.race([closed,delay(1500)]);if(!exited){child.kill('SIGKILL');await Promise.race([closed,delay(1500)])}}
