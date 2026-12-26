@@ -12,6 +12,92 @@ import (
 	"github.com/shopspring/decimal"
 )
 
+
+func TestCIPostgresAdminRefundOutboxCommitIsAtomic(t *testing.T) {
+	for _, mode := range []string{"wallet", "manual"} {
+		t.Run(mode, func(t *testing.T) {
+			db := testsupport.OpenIsolatedPostgres(t,
+				&models.User{}, &models.Order{}, &models.OrderItem{}, &models.Fulfillment{},
+				&models.WalletAccount{}, &models.WalletTransaction{}, &models.OrderRefundRecord{},
+				&models.DownstreamOrderRef{},
+			)
+			createTestUser(t, db, 861)
+			orders := repository.NewOrderRepository(db)
+			records := repository.NewOrderRefundRecordRepository(db)
+			users := repository.NewUserRepository(db)
+			order := createTestOrder(t, db, 861, fmt.Sprintf("ci-refund-outbox-commit-%s", mode), decimal.NewFromInt(100))
+			if err := db.Model(order).Updates(map[string]interface{}{
+				"paid_at": time.Now(), "status": constants.OrderStatusCompleted,
+			}).Error; err != nil {
+				t.Fatal(err)
+			}
+			refs := repository.NewDownstreamOrderRefRepository(db)
+			ref := models.DownstreamOrderRef{
+				OrderID: order.ID, ApiCredentialID: 1,
+				DownstreamOrderNo: order.OrderNo,
+				CallbackURL: "https://example.invalid/refund-callback",
+				CallbackStatus: constants.CallbackStatusPending,
+			}
+			if err := refs.Create(&ref); err != nil {
+				t.Fatal(err)
+			}
+			callbacks := NewDownstreamCallbackService(refs, orders, nil, nil)
+			amount := models.NewMoneyFromDecimal(decimal.NewFromInt(20))
+			requestID := "7f16f8a3-0c35-4d05-a3fc-bb39418710b2"
+			if mode == "wallet" {
+				wallet := NewWalletService(repository.NewWalletRepository(db), orders, records, users, nil, nil)
+				wallet.SetDownstreamCallbackService(callbacks)
+				if _, _, _, err := wallet.AdminRefundToWallet(AdminRefundToWalletInput{
+					AdminID: 11, RequestID: requestID, OrderID: order.ID, Amount: amount,
+					Remark: "synthetic PostgreSQL outbox commit",
+				}); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				manual := NewOrderRefundService(orders, users, records, nil, nil)
+				manual.SetDownstreamCallbackService(callbacks)
+				if _, _, err := manual.AdminManualRefund(AdminManualRefundInput{
+					AdminID: 11, RequestID: requestID, OrderID: order.ID, Amount: amount,
+					Remark: "synthetic PostgreSQL outbox commit",
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var current models.Order
+			if err := db.First(&current, order.ID).Error; err != nil {
+				t.Fatal(err)
+			}
+			if current.Status != constants.OrderStatusPartiallyRefunded || current.RefundedAmount.StringFixed(2) != "20.00" {
+				t.Fatalf("committed refund missing from order: status=%s refunded=%s", current.Status, current.RefundedAmount.StringFixed(2))
+			}
+			var refundCount, walletTxnCount, walletAccountCount int64
+			if err := db.Model(&models.OrderRefundRecord{}).Count(&refundCount).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Model(&models.WalletTransaction{}).Count(&walletTxnCount).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Model(&models.WalletAccount{}).Count(&walletAccountCount).Error; err != nil {
+				t.Fatal(err)
+			}
+			wantWalletRows := int64(0)
+			if mode == "wallet" {
+				wantWalletRows, walletAccountCount = 1, 1
+			}
+			if refundCount != 1 || walletTxnCount != wantWalletRows || walletAccountCount != wantWalletRows {
+				t.Fatalf("committed financial rows mismatch: refunds=%d wallet_txns=%d wallet_accounts=%d", refundCount, walletTxnCount, walletAccountCount)
+			}
+			savedRef, err := refs.GetByID(ref.ID)
+			if err != nil || savedRef == nil {
+				t.Fatalf("load callback ref: %v", err)
+			}
+			if savedRef.CallbackRevision != 1 || savedRef.CallbackStatus != constants.CallbackStatusPending || savedRef.CallbackEventKey == "" {
+				t.Fatalf("committed outbox event missing: revision=%d status=%s key=%q", savedRef.CallbackRevision, savedRef.CallbackStatus, savedRef.CallbackEventKey)
+			}
+		})
+	}
+}
+
 func TestCIPostgresAdminRefundOutboxFailureRollsBackFinancialMutation(t *testing.T) {
 	for _, mode := range []string{"wallet", "manual"} {
 		t.Run(mode, func(t *testing.T) {
