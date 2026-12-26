@@ -1,0 +1,149 @@
+<?php
+declare(strict_types=1);
+
+$dsn = getenv('KOSHOP_WITHDRAW_SCHEMA_DSN') ?: '';
+$user = getenv('KOSHOP_WITHDRAW_SCHEMA_USER') ?: '';
+$password = getenv('KOSHOP_WITHDRAW_SCHEMA_PASSWORD') ?: '';
+if ($dsn === '' || $user === '') {
+    fwrite(STDERR, "KOSHOP_WITHDRAW_SCHEMA_DSN and KOSHOP_WITHDRAW_SCHEMA_USER are required.\n");
+    exit(2);
+}
+
+$pdo = new PDO($dsn, $user, $password, [
+    PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+    PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+    PDO::MYSQL_ATTR_MULTI_STATEMENTS => true,
+]);
+$schema = 'koshop_withdraw_schema_ci_' . bin2hex(random_bytes(6));
+if (!preg_match('/^[a-z0-9_]+$/', $schema)) {
+    throw new RuntimeException('Generated fixture schema name is invalid.');
+}
+$pdo->exec("CREATE DATABASE `{$schema}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
+try {
+    $pdo->exec("USE `{$schema}`");
+    $pdo->exec(<<<'SQL'
+CREATE TABLE affiliate_withdraw_requests (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    request_key VARCHAR(64) NULL,
+    request_digest VARCHAR(64) NOT NULL DEFAULT '',
+    amount DECIMAL(20,2) NOT NULL DEFAULT 0,
+    channel VARCHAR(50) NOT NULL DEFAULT '',
+    account VARCHAR(255) NOT NULL DEFAULT '',
+    status VARCHAR(32) NOT NULL,
+    deleted_at DATETIME NULL,
+    processed_by BIGINT UNSIGNED NULL,
+    processed_at DATETIME NULL,
+    UNIQUE KEY idx_affiliate_withdraw_request_key (request_key)
+) ENGINE=InnoDB
+SQL);
+    $pdo->exec(<<<'SQL'
+CREATE TABLE affiliate_commissions (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    withdraw_request_id BIGINT UNSIGNED NULL
+) ENGINE=InnoDB
+SQL);
+
+    $legacy = $pdo->prepare("INSERT INTO affiliate_withdraw_requests (request_key, request_digest, amount, channel, account, status) VALUES (NULL, '', 7, 'bank', 'legacy-fixture', 'pending_review')");
+    $legacy->execute();
+    $key = str_repeat('a', 64);
+    $digest = str_repeat('b', 64);
+    $keyed = $pdo->prepare("INSERT INTO affiliate_withdraw_requests (request_key, request_digest, amount, channel, account, status) VALUES (?, ?, 1, 'bank', 'keyed-fixture', 'pending_review')");
+    $keyed->execute([$key, $digest]);
+    $fenceKey = str_repeat('c', 64);
+    $fence = $pdo->prepare("INSERT INTO affiliate_withdraw_requests (request_key, request_digest, amount, channel, account, status, deleted_at) VALUES (?, 'withdraw_abandon_fence_v1', 0, '', '', 'abandoned_before_submit', UTC_TIMESTAMP())");
+    $fence->execute([$fenceKey]);
+    $validFenceId = (int)$pdo->lastInsertId();
+
+    $sql = file_get_contents(__DIR__ . '/../docs/deploy/AFFILIATE_WITHDRAW_SCHEMA_CHECK.sql');
+    if ($sql === false || trim($sql) === '') {
+        throw new RuntimeException('Unable to read the withdrawal schema-check SQL.');
+    }
+
+    $runCheck = static function () use ($pdo, $sql): array {
+        $before = [
+            (int)$pdo->query('SELECT COUNT(*) FROM affiliate_withdraw_requests')->fetchColumn(),
+            (int)$pdo->query('SELECT COUNT(*) FROM affiliate_commissions')->fetchColumn(),
+        ];
+        $statement = $pdo->query($sql);
+        $sets = [];
+        do {
+            $rows = $statement->fetchAll();
+            if ($rows !== []) {
+                $sets[] = $rows;
+            }
+        } while ($statement->nextRowset());
+        $after = [
+            (int)$pdo->query('SELECT COUNT(*) FROM affiliate_withdraw_requests')->fetchColumn(),
+            (int)$pdo->query('SELECT COUNT(*) FROM affiliate_commissions')->fetchColumn(),
+        ];
+        if ($before !== $after) {
+            throw new RuntimeException('Read-only schema checker changed fixture row counts.');
+        }
+        if (count($sets) !== 3) {
+            throw new RuntimeException('Expected three result sets from schema checker; got ' . count($sets));
+        }
+        return $sets;
+    };
+    $resultMap = static function (array $rows): array {
+        $out = [];
+        foreach ($rows as $row) {
+            $out[(string)($row['check_name'] ?? $row['metric'] ?? '')] = $row['result'] ?? $row['row_count'] ?? null;
+        }
+        return $out;
+    };
+    $assert = static function (bool $condition, string $message): void {
+        if (!$condition) {
+            throw new RuntimeException($message);
+        }
+    };
+
+    $baseline = $runCheck();
+    $schemaResults = $resultMap($baseline[0]);
+    $integrity = $resultMap($baseline[1]);
+    $assert(count($schemaResults) === 3, 'Expected three schema checks.');
+    foreach ($schemaResults as $name => $result) {
+        $assert($result === 'PASS', "Baseline schema check failed: {$name}={$result}");
+    }
+    $assert((int)$integrity['legacy_null_request_keys'] === 1, 'Legacy NULL request key was not preserved.');
+    $assert((int)$integrity['malformed_keyed_request_identity'] === 0, 'Valid keyed identity was flagged.');
+    $assert((int)$integrity['duplicate_non_null_request_keys'] === 0, 'Valid unique key was flagged duplicate.');
+    $assert((int)$integrity['malformed_or_commission_bound_abandon_fences'] === 0, 'Valid abandon fence was flagged.');
+
+    // Corrupt identity and fence fixtures must be reported without modifying them.
+    $badKey = str_repeat('d', 64);
+    $keyed->execute([$badKey, 'not-a-sha256-digest']);
+    $badFenceKey = str_repeat('e', 64);
+    $fence->execute([$badFenceKey]);
+    $badFenceId = (int)$pdo->lastInsertId();
+    $pdo->exec("UPDATE affiliate_withdraw_requests SET deleted_at = NULL, amount = 1 WHERE id = {$badFenceId}");
+    $boundFenceKey = str_repeat('f', 64);
+    $fence->execute([$boundFenceKey]);
+    $boundFenceId = (int)$pdo->lastInsertId();
+    $bind = $pdo->prepare('INSERT INTO affiliate_commissions (withdraw_request_id) VALUES (?)');
+    $bind->execute([$boundFenceId]);
+    $corrupt = $runCheck();
+    $corruptIntegrity = $resultMap($corrupt[1]);
+    $assert((int)$corruptIntegrity['malformed_keyed_request_identity'] === 1, 'Malformed keyed digest was not detected.');
+    $assert((int)$corruptIntegrity['malformed_or_commission_bound_abandon_fences'] === 2, 'Malformed and commission-bound fences were not both detected.');
+
+    // Duplicate identities and a missing unique index must fail the preflight.
+    $pdo->exec('ALTER TABLE affiliate_withdraw_requests DROP INDEX idx_affiliate_withdraw_request_key');
+    $duplicateKey = str_repeat('1', 64);
+    $keyed->execute([$duplicateKey, str_repeat('2', 64)]);
+    $keyed->execute([$duplicateKey, str_repeat('3', 64)]);
+    $duplicates = $runCheck();
+    $duplicateSchema = $resultMap($duplicates[0]);
+    $duplicateIntegrity = $resultMap($duplicates[1]);
+    $assert($duplicateSchema['unique_index_exactly_request_key'] === 'FAIL', 'Missing unique index was not rejected.');
+    $assert((int)$duplicateIntegrity['duplicate_non_null_request_keys'] === 1, 'Duplicate request key was not counted.');
+
+    // A non-transactional commission table must fail the InnoDB gate.
+    $pdo->exec('ALTER TABLE affiliate_commissions ENGINE=MyISAM');
+    $engine = $runCheck();
+    $engineSchema = $resultMap($engine[0]);
+    $assert($engineSchema['withdrawal_and_commission_tables_innodb'] === 'FAIL', 'Non-InnoDB commission table was not rejected.');
+
+    echo "PASS MariaDB withdrawal schema checker: clean legacy baseline, keyed identity validation, malformed/commission-bound fences, duplicate-key detection, unique-index enforcement, InnoDB enforcement, and read-only row-count invariance.\n";
+} finally {
+    $pdo->exec("DROP DATABASE IF EXISTS `{$schema}`");
+}
