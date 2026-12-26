@@ -138,7 +138,7 @@ SQL);
     $bind->execute([$boundFenceId]);
     $corrupt = $runCheck();
     $corruptIntegrity = $resultMap($corrupt[2]);
-    $assert((int)$corruptIntegrity['malformed_keyed_request_identity'] === 5, 'Malformed digest, uppercase key/digest, or an abandon marker on a financial request was not detected.');
+    $assert((int)$corruptIntegrity['malformed_keyed_request_identity'] === 6, 'Malformed digest, uppercase key/digest/status, or an abandon marker on a financial request was not detected.');
     $assert((int)$corruptIntegrity['malformed_or_commission_bound_abandon_fences'] === 3, 'Malformed, commission-bound, or noncanonical-status fences were not all detected.');
 
     // Duplicate identities and a missing unique index must fail the preflight.
