@@ -90,6 +90,16 @@ func TestPublicAffiliateWithdrawExplicitReceipt(t *testing.T){
     anonymousAbandon:=httptest.NewRecorder()
     router.ServeHTTP(anonymousAbandon,httptest.NewRequest(http.MethodPost,"/affiliate/withdraw/abandon/anonymous",nil))
     if anonymousAbandon.Header().Get("Cache-Control")!="no-store"{t.Fatal("unauthenticated withdrawal abandon response cacheable")}
+    malformedApply:=httptest.NewRecorder()
+    malformedApplyRequest:=httptest.NewRequest(http.MethodPost,"/affiliate/withdraw",strings.NewReader("{"))
+    malformedApplyRequest.Header.Set("Content-Type","application/json")
+    router.ServeHTTP(malformedApply,malformedApplyRequest)
+    if malformedApply.Header().Get("Cache-Control")!="no-store"{t.Fatal("malformed withdrawal submission response cacheable")}
+    malformedAbandon:=httptest.NewRecorder()
+    malformedAbandonRequest:=httptest.NewRequest(http.MethodPost,"/affiliate/withdraw/abandon",strings.NewReader("{"))
+    malformedAbandonRequest.Header.Set("Content-Type","application/json")
+    router.ServeHTTP(malformedAbandon,malformedAbandonRequest)
+    if malformedAbandon.Header().Get("Cache-Control")!="no-store"{t.Fatal("malformed withdrawal abandon response cacheable")}
     data,ok:=dashboard["data"].(map[string]any);if !ok{t.Fatalf("dashboard missing data %#v",dashboard)}
     scope,_:=data["withdraw_request_scope"].(string)
     if data["withdraw_request_id_supported"]!=true||len(scope)!=64||data["withdraw_request_scope_version"]!=float64(2)||data["withdraw_request_abandon_supported"]!=true||data["withdraw_request_storage_version"]!=float64(2){t.Fatal("receipt capability missing")}
@@ -173,7 +183,8 @@ func TestPublicAffiliateWithdrawExplicitReceipt(t *testing.T){
     if receipt["request_id"]!=id||uint(receipt["id"].(float64))!=first.Data.ID||receipt["account"]!=nil{t.Fatalf("wrong receipt %#v",receipt)}
     unknown,_:=get("/affiliate/withdraw?request_id=7f16f8a3-0c35-4d05-a3fc-bb39418710ff")
     if unknown["data"].(map[string]any)["withdraw_request_receipt"]!=nil{t.Fatal("unknown key resolved")}
-    invalid,_:=get("/affiliate/withdraw?request_id="+id+"&request_id="+id)
+    invalid,invalidResponse:=get("/affiliate/withdraw?request_id="+id+"&request_id="+id)
+    if invalidResponse.Header().Get("Cache-Control")!="no-store"{t.Fatal("duplicate receipt query rejection response cacheable")}
     if invalid["status_code"]==float64(0){t.Fatal("duplicate query accepted")}
     var count int64;if err:=db.Model(&models.AffiliateWithdrawRequest{}).Count(&count).Error;err!=nil||count!=1{t.Fatal("duplicate withdrawal")}
     abandon:=func(requestID string)(map[string]any,*httptest.ResponseRecorder){
