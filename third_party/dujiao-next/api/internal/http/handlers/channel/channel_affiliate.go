@@ -305,6 +305,13 @@ func (h *Handler) ApplyAffiliateWithdraw(c *gin.Context) {
 		return
 	}
 
+	// Channel withdrawal writes must use the v2 request identity contract.
+	// Never fall back to the legacy unkeyed reservation path.
+	if strings.TrimSpace(req.RequestID) == "" {
+		respondChannelError(c, http.StatusBadRequest, response.CodeBadRequest, "affiliate_withdraw_request_invalid", "error.bad_request", nil)
+		return
+	}
+
 	amount, err := service.ParseAffiliateWithdrawalAmount(req.Amount)
 	if err != nil {
 		respondChannelError(c, http.StatusBadRequest, response.CodeBadRequest, "affiliate_withdraw_amount_invalid", "error.bad_request", nil)
