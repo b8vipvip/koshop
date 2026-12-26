@@ -60,10 +60,10 @@ SQL);
     }
 
     $runCheck = static function () use ($pdo, $sql): array {
-        $before = [
-            (int)$pdo->query('SELECT COUNT(*) FROM affiliate_withdraw_requests')->fetchColumn(),
-            (int)$pdo->query('SELECT COUNT(*) FROM affiliate_commissions')->fetchColumn(),
-        ];
+        $before = serialize([
+            $pdo->query('SELECT * FROM affiliate_withdraw_requests ORDER BY id')->fetchAll(PDO::FETCH_ASSOC),
+            $pdo->query('SELECT * FROM affiliate_commissions ORDER BY id')->fetchAll(PDO::FETCH_ASSOC),
+        ]);
         $statement = $pdo->query($sql);
         $sets = [];
         do {
@@ -72,12 +72,12 @@ SQL);
                 $sets[] = $rows;
             }
         } while ($statement->nextRowset());
-        $after = [
-            (int)$pdo->query('SELECT COUNT(*) FROM affiliate_withdraw_requests')->fetchColumn(),
-            (int)$pdo->query('SELECT COUNT(*) FROM affiliate_commissions')->fetchColumn(),
-        ];
+        $after = serialize([
+            $pdo->query('SELECT * FROM affiliate_withdraw_requests ORDER BY id')->fetchAll(PDO::FETCH_ASSOC),
+            $pdo->query('SELECT * FROM affiliate_commissions ORDER BY id')->fetchAll(PDO::FETCH_ASSOC),
+        ]);
         if ($before !== $after) {
-            throw new RuntimeException('Read-only schema checker changed fixture row counts.');
+            throw new RuntimeException('Read-only schema checker changed fixture row contents.');
         }
         if (count($sets) !== 3) {
             throw new RuntimeException('Expected three result sets from schema checker; got ' . count($sets));
@@ -158,7 +158,24 @@ SQL);
     $engineSchema = $resultMap($engine[1]);
     $assert($engineSchema['withdrawal_and_commission_tables_innodb'] === 'FAIL', 'Non-InnoDB commission table was not rejected.');
 
-    echo "PASS MariaDB withdrawal schema checker: clean legacy baseline, keyed identity validation, malformed/commission-bound fences, duplicate-key detection, unique-index enforcement, InnoDB enforcement, and read-only row-count invariance.\n";
+    // Schema metadata must fail closed when either identity column drifts.
+    $pdo->exec('DELETE FROM affiliate_withdraw_requests');
+    $pdo->exec('ALTER TABLE affiliate_withdraw_requests MODIFY request_key VARCHAR(63) NULL');
+    $shortKey = $runCheck();
+    $shortKeySchema = $resultMap($shortKey[0]);
+    $assert($shortKeySchema['request_key_nullable_varchar_64'] === 'FAIL', 'Short request-key column was not rejected.');
+
+    $pdo->exec('ALTER TABLE affiliate_withdraw_requests MODIFY request_key VARCHAR(64) NOT NULL');
+    $nonNullableKey = $runCheck();
+    $nonNullableSchema = $resultMap($nonNullableKey[0]);
+    $assert($nonNullableSchema['request_key_nullable_varchar_64'] === 'FAIL', 'Non-nullable request-key column was not rejected.');
+
+    $pdo->exec("ALTER TABLE affiliate_withdraw_requests MODIFY request_digest VARCHAR(63) NOT NULL DEFAULT ''");
+    $shortDigest = $runCheck();
+    $shortDigestSchema = $resultMap($shortDigest[0]);
+    $assert($shortDigestSchema['request_digest_varchar_64'] === 'FAIL', 'Short request-digest column was not rejected.');
+
+    echo "PASS MariaDB withdrawal schema checker: legacy/keyed identity, case-sensitive hashes, malformed fences, duplicate keys, index/engine/column drift, and full-row read-only invariance.\n";
 } finally {
     $pdo->exec("DROP DATABASE IF EXISTS `{$schema}`");
 }

@@ -78,3 +78,6 @@ The CI fixture executes the exact read-only `AFFILIATE_WITHDRAW_SCHEMA_CHECK.sql
 
 
 MariaDB uses case-insensitive collations by default for common text columns. The schema preflight therefore applies binary/case-sensitive checks to SHA-256 keys, digests, the abandon marker and the fence status. CI includes uppercase-key/digest/marker/status fixtures so a case-insensitive collation cannot silently accept noncanonical identity data.
+
+
+The MariaDB CI fixture also deliberately alters the disposable table metadata to a short request-key column, a non-nullable request-key column, and a short digest column. Each schema drift must produce `FAIL`. The fixture compares complete row snapshots before and after every checker invocation, not only row counts, so an in-place value mutation cannot pass as read-only.
