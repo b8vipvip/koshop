@@ -35,7 +35,7 @@ assert.match(withdrawalSchemaCheck, /information_schema\.STATISTICS/i, 'withdraw
 assert.match(withdrawalSchemaCheck, /MAX\(SUB_PART\) IS NULL/i, 'withdrawal unique index must cover the full request key');
 assert.match(withdrawalSchemaCheck, /withdrawal_and_commission_tables_innodb/i, 'withdrawal reservation and commission tables must support transactional row locks');
 assert.match(withdrawalSchemaCheck, /malformed_keyed_request_identity/i, 'withdrawal schema check must validate keyed request and digest formats');
-assert.match(withdrawalSchemaCheck, /status <> 'abandoned_before_submit'/i, 'abandon digest marker must not be accepted on a financial request');
+assert.match(withdrawalSchemaCheck, /BINARY status <> BINARY 'abandoned_before_submit'/i, 'abandon digest marker must not be accepted on a financial request');
 assert.match(withdrawalSchemaCheck, /BINARY request_key NOT REGEXP/i, 'request keys must be checked case-sensitively as lowercase SHA-256 hex');
 assert.match(withdrawalSchemaCheck, /BINARY COALESCE\(request_digest/i, 'request digests and abandon marker must be checked case-sensitively');
 assert.match(withdrawalSchemaCheck, /BINARY w\.status <> BINARY/i, 'abandon status must be canonical and case-sensitive');
