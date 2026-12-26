@@ -27,11 +27,20 @@ SELECT
   'unique_index_exactly_request_key',
   CASE WHEN COUNT(*) = 1 AND MAX(NON_UNIQUE) = 0
          AND MAX(COLUMN_NAME) = 'request_key' AND MAX(SEQ_IN_INDEX) = 1
+         AND MAX(SUB_PART) IS NULL
        THEN 'PASS' ELSE 'FAIL' END
 FROM information_schema.STATISTICS
 WHERE TABLE_SCHEMA = DATABASE()
   AND TABLE_NAME = 'affiliate_withdraw_requests'
   AND INDEX_NAME = 'idx_affiliate_withdraw_request_key';
+
+SELECT
+  'withdrawal_and_commission_tables_innodb' AS check_name,
+  CASE WHEN COUNT(*) = 2 AND SUM(ENGINE = 'InnoDB') = 2
+       THEN 'PASS' ELSE 'FAIL' END AS result
+FROM information_schema.TABLES
+WHERE TABLE_SCHEMA = DATABASE()
+  AND TABLE_NAME IN ('affiliate_withdraw_requests', 'affiliate_commissions');
 
 SELECT
   'legacy_null_request_keys' AS metric,
