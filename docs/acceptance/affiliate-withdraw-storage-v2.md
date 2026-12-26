@@ -52,3 +52,10 @@
 - Every private response must retain `Cache-Control: no-store` even when rejected before identity resolution.
 - The missing-identity and malformed-body cases must not provision a user or Telegram OAuth identity and must not create a withdrawal row.
 - These are isolated HTTP/SQLite tests only; they do not verify production gateway caching or replace live deployment checks.
+
+
+### Channel mutation credential rotation boundary
+
+- The withdrawal reservation transaction must reject an authenticated channel proof if the channel key, channel secret, channel type, or enabled status changes after request authentication but before the reservation transaction begins.
+- The rejection must leave the target and unrelated affiliate commission rows unchanged and create no withdrawal request. User token-generation changes and Telegram identity transfers remain covered by the same stale-authority suite.
+- Tests use synthetic credentials and isolated SQLite fixtures; they do not mutate a production channel client.
