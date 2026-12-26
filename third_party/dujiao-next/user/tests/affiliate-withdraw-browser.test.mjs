@@ -157,6 +157,24 @@ test('actual Chromium tabs preserve affiliate withdrawal identity and exact comp
    await b.eval('IDBDatabase.prototype.transaction=window.fixtureOriginalTransaction;true')
    assert.equal(await a.eval(read(revoked)),null,'revoked native claim must not allocate')
 
+   // If the authenticated account changes while WebCrypto is still
+   // resolving, the stale action must stop before opening an IDB transaction.
+   const switchedScope='e'.repeat(64)
+   await b.eval(`window.accountDigestStarted=false;window.releaseAccountDigest=null
+     window.delayedAccountCrypto={
+       subtle:{digest:async(algorithm,bytes)=>{
+         window.accountDigestStarted=true
+         await new Promise(resolve=>window.releaseAccountDigest=resolve)
+         return crypto.subtle.digest(algorithm,bytes)
+       }},
+       randomUUID:()=>crypto.randomUUID()
+     };window.accountActionCurrent=true
+     window.accountSwitchClaim=pendingFixture.claimAffiliateWithdrawIdentityAtomic(localStorage,window.delayedAccountCrypto,${JSON.stringify(switchedScope)},${JSON.stringify(payload)},{isCurrent:()=>window.accountActionCurrent}).then(()=> 'allocated',error=>error.name);true`)
+   await eventually(()=>b.eval('window.accountDigestStarted===true'),'withdrawal digest pending during account switch')
+   await b.eval('window.accountActionCurrent=false;window.releaseAccountDigest();true')
+   assert.equal(await b.eval('window.accountSwitchClaim'),'AbortError','account switch during fingerprint must cancel the stale action')
+   assert.equal(await a.eval(read(switchedScope)),null,'account switch must not reserve an identity for the previous account')
+
    // Native storage failures must never fall back to a cached renderer
    // snapshot or allocate a second financial identity.
    const failureScope='d'.repeat(64)
