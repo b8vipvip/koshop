@@ -603,3 +603,40 @@ func TestChannelAffiliateApplyWithdraw(t *testing.T) {
     if err:=db.Model(&models.AffiliateWithdrawRequest{}).Where("affiliate_profile_id = ?",profile.ID).Count(&withdrawCount).Error;err!=nil||withdrawCount!=1{t.Fatal("stale credential created another reservation")}
 
 }
+
+
+func TestChannelAffiliatePrivateEndpointsSetNoStoreOnEarlyRejections(t *testing.T) {
+    db, server := setupChannelAffiliateHandlerTest(t)
+    cases := []struct {
+        name string
+        method string
+        path string
+        body []byte
+        wantStatus int
+    }{
+        {name:"dashboard missing channel identity", method:http.MethodGet, path:"/api/v1/channel/affiliate/dashboard", wantStatus:http.StatusBadRequest},
+        {name:"commission history missing channel identity", method:http.MethodGet, path:"/api/v1/channel/affiliate/commissions", wantStatus:http.StatusBadRequest},
+        {name:"withdrawal history missing channel identity", method:http.MethodGet, path:"/api/v1/channel/affiliate/withdraws", wantStatus:http.StatusBadRequest},
+        {name:"affiliate enrollment malformed JSON", method:http.MethodPost, path:"/api/v1/channel/affiliate/open", body:[]byte("{"), wantStatus:http.StatusBadRequest},
+        {name:"withdrawal malformed JSON", method:http.MethodPost, path:"/api/v1/channel/affiliate/withdraws", body:[]byte("{"), wantStatus:http.StatusBadRequest},
+        {name:"withdrawal missing channel identity", method:http.MethodPost, path:"/api/v1/channel/affiliate/withdraws", body:[]byte(`{"request_id":"7f16f8a3-0c35-4d05-a3fc-bb39418710b1","amount":"12.00","channel":"alipay","account":"fixture"}`), wantStatus:http.StatusBadRequest},
+    }
+    for _, tc := range cases {
+        t.Run(tc.name, func(t *testing.T) {
+            req := httptest.NewRequest(tc.method, server.URL+tc.path, bytes.NewReader(tc.body))
+            if tc.method == http.MethodPost { req.Header.Set("Content-Type", "application/json") }
+            resp, err := http.DefaultClient.Do(req)
+            if err != nil { t.Fatal(err) }
+            defer resp.Body.Close()
+            if resp.StatusCode != tc.wantStatus { t.Fatalf("HTTP status=%d want=%d", resp.StatusCode, tc.wantStatus) }
+            if got := resp.Header.Get("Cache-Control"); got != "no-store" { t.Fatalf("private rejection Cache-Control=%q", got) }
+        })
+    }
+    var users, identities, withdrawals int64
+    if err := db.Model(&models.User{}).Count(&users).Error; err != nil { t.Fatal(err) }
+    if err := db.Model(&models.UserOAuthIdentity{}).Count(&identities).Error; err != nil { t.Fatal(err) }
+    if err := db.Model(&models.AffiliateWithdrawRequest{}).Count(&withdrawals).Error; err != nil { t.Fatal(err) }
+    if users != 0 || identities != 0 || withdrawals != 0 {
+        t.Fatalf("early rejected requests created side effects: users=%d identities=%d withdrawals=%d", users, identities, withdrawals)
+    }
+}
