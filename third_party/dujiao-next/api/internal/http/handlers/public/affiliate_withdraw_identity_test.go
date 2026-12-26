@@ -42,6 +42,10 @@ func TestPublicAffiliateWithdrawExplicitReceipt(t *testing.T){
     router.POST("/affiliate/withdraw/abandon",func(c *gin.Context){c.Set("user_id",user.ID);handler.AbandonPendingAffiliateWithdrawal(c)})
     router.GET("/affiliate/withdraw",func(c *gin.Context){c.Set("user_id",user.ID);handler.ListAffiliateWithdraws(c)})
     router.GET("/affiliate/dashboard",func(c *gin.Context){c.Set("user_id",user.ID);handler.GetAffiliateDashboard(c)})
+    router.GET("/affiliate/dashboard/anonymous",handler.GetAffiliateDashboard)
+    router.GET("/affiliate/withdraw/anonymous",handler.ListAffiliateWithdraws)
+    router.POST("/affiliate/withdraw/anonymous",handler.ApplyAffiliateWithdraw)
+    router.POST("/affiliate/withdraw/abandon/anonymous",handler.AbandonPendingAffiliateWithdrawal)
     router.GET("/affiliate/commissions",func(c *gin.Context){c.Set("user_id",user.ID);handler.ListAffiliateCommissions(c)})
     router.GET("/affiliate/commissions/anonymous",handler.ListAffiliateCommissions)
     router.POST("/affiliate/open/anonymous",handler.OpenAffiliate)
@@ -69,6 +73,23 @@ func TestPublicAffiliateWithdrawExplicitReceipt(t *testing.T){
     anonymousOpen:=httptest.NewRecorder()
     router.ServeHTTP(anonymousOpen,httptest.NewRequest(http.MethodPost,"/affiliate/open/anonymous",nil))
     if anonymousOpen.Header().Get("Cache-Control")!="no-store"{t.Fatal("unauthenticated enrollment response cacheable")}
+    // Every private affiliate finance endpoint must set no-store before
+    // authentication, including history, exact receipts, submissions and
+    // non-financial abandon fences.
+    anonymousDashboard:=httptest.NewRecorder()
+    router.ServeHTTP(anonymousDashboard,httptest.NewRequest(http.MethodGet,"/affiliate/dashboard/anonymous",nil))
+    if anonymousDashboard.Header().Get("Cache-Control")!="no-store"{t.Fatal("unauthenticated dashboard response cacheable")}
+    for _,path:=range []string{"/affiliate/withdraw/anonymous","/affiliate/withdraw/anonymous?request_id="+id} {
+        response:=httptest.NewRecorder()
+        router.ServeHTTP(response,httptest.NewRequest(http.MethodGet,path,nil))
+        if response.Header().Get("Cache-Control")!="no-store"{t.Fatalf("unauthenticated withdrawal read response cacheable: %s",path)}
+    }
+    anonymousApply:=httptest.NewRecorder()
+    router.ServeHTTP(anonymousApply,httptest.NewRequest(http.MethodPost,"/affiliate/withdraw/anonymous",nil))
+    if anonymousApply.Header().Get("Cache-Control")!="no-store"{t.Fatal("unauthenticated withdrawal submission response cacheable")}
+    anonymousAbandon:=httptest.NewRecorder()
+    router.ServeHTTP(anonymousAbandon,httptest.NewRequest(http.MethodPost,"/affiliate/withdraw/abandon/anonymous",nil))
+    if anonymousAbandon.Header().Get("Cache-Control")!="no-store"{t.Fatal("unauthenticated withdrawal abandon response cacheable")}
     data,ok:=dashboard["data"].(map[string]any);if !ok{t.Fatalf("dashboard missing data %#v",dashboard)}
     scope,_:=data["withdraw_request_scope"].(string)
     if data["withdraw_request_id_supported"]!=true||len(scope)!=64||data["withdraw_request_scope_version"]!=float64(2)||data["withdraw_request_abandon_supported"]!=true||data["withdraw_request_storage_version"]!=float64(2){t.Fatal("receipt capability missing")}
