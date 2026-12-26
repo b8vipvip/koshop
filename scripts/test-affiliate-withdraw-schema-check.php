@@ -99,7 +99,8 @@ SQL);
 
     $baseline = $runCheck();
     $schemaResults = $resultMap($baseline[0]);
-    $integrity = $resultMap($baseline[1]);
+    $engine = $resultMap($baseline[1]);
+    $integrity = $resultMap($baseline[2]);
     $assert(count($schemaResults) === 3, 'Expected three schema checks.');
     foreach ($schemaResults as $name => $result) {
         $assert($result === 'PASS', "Baseline schema check failed: {$name}={$result}");
@@ -122,7 +123,7 @@ SQL);
     $bind = $pdo->prepare('INSERT INTO affiliate_commissions (withdraw_request_id) VALUES (?)');
     $bind->execute([$boundFenceId]);
     $corrupt = $runCheck();
-    $corruptIntegrity = $resultMap($corrupt[1]);
+    $corruptIntegrity = $resultMap($corrupt[2]);
     $assert((int)$corruptIntegrity['malformed_keyed_request_identity'] === 1, 'Malformed keyed digest was not detected.');
     $assert((int)$corruptIntegrity['malformed_or_commission_bound_abandon_fences'] === 2, 'Malformed and commission-bound fences were not both detected.');
 
@@ -133,14 +134,14 @@ SQL);
     $keyed->execute([$duplicateKey, str_repeat('3', 64)]);
     $duplicates = $runCheck();
     $duplicateSchema = $resultMap($duplicates[0]);
-    $duplicateIntegrity = $resultMap($duplicates[1]);
+    $duplicateIntegrity = $resultMap($duplicates[2]);
     $assert($duplicateSchema['unique_index_exactly_request_key'] === 'FAIL', 'Missing unique index was not rejected.');
     $assert((int)$duplicateIntegrity['duplicate_non_null_request_keys'] === 1, 'Duplicate request key was not counted.');
 
     // A non-transactional commission table must fail the InnoDB gate.
     $pdo->exec('ALTER TABLE affiliate_commissions ENGINE=MyISAM');
     $engine = $runCheck();
-    $engineSchema = $resultMap($engine[0]);
+    $engineSchema = $resultMap($engine[1]);
     $assert($engineSchema['withdrawal_and_commission_tables_innodb'] === 'FAIL', 'Non-InnoDB commission table was not rejected.');
 
     echo "PASS MariaDB withdrawal schema checker: clean legacy baseline, keyed identity validation, malformed/commission-bound fences, duplicate-key detection, unique-index enforcement, InnoDB enforcement, and read-only row-count invariance.\n";
