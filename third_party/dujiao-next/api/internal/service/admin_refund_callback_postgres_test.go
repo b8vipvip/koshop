@@ -81,10 +81,11 @@ func TestCIPostgresAdminRefundOutboxCommitIsAtomic(t *testing.T) {
 				t.Fatal(err)
 			}
 			wantWalletRows := int64(0)
+			wantWalletAccounts := int64(0)
 			if mode == "wallet" {
-				wantWalletRows, walletAccountCount = 1, 1
+				wantWalletRows, wantWalletAccounts = 1, 1
 			}
-			if refundCount != 1 || walletTxnCount != wantWalletRows || walletAccountCount != wantWalletRows {
+			if refundCount != 1 || walletTxnCount != wantWalletRows || walletAccountCount != wantWalletAccounts {
 				t.Fatalf("committed financial rows mismatch: refunds=%d wallet_txns=%d wallet_accounts=%d", refundCount, walletTxnCount, walletAccountCount)
 			}
 			savedRef, err := refs.GetByID(ref.ID)
