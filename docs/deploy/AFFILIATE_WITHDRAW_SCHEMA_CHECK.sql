@@ -48,14 +48,14 @@ SELECT
 FROM affiliate_withdraw_requests
 WHERE request_key IS NOT NULL
   AND (
-    request_key NOT REGEXP '^[0-9a-f]{64}$'
+    BINARY request_key NOT REGEXP '^[0-9a-f]{64}$'
     OR (
-      COALESCE(request_digest, '') = 'withdraw_abandon_fence_v1'
-      AND status <> 'abandoned_before_submit'
+      BINARY COALESCE(request_digest, '') = BINARY 'withdraw_abandon_fence_v1'
+      AND BINARY status <> BINARY 'abandoned_before_submit'
     )
     OR (
-      COALESCE(request_digest, '') <> 'withdraw_abandon_fence_v1'
-      AND COALESCE(request_digest, '') NOT REGEXP '^[0-9a-f]{64}$'
+      BINARY COALESCE(request_digest, '') <> BINARY 'withdraw_abandon_fence_v1'
+      AND BINARY COALESCE(request_digest, '') NOT REGEXP '^[0-9a-f]{64}$'
     )
   )
 UNION ALL
@@ -84,10 +84,11 @@ LEFT JOIN affiliate_commissions AS c
   ON c.withdraw_request_id = w.id
 WHERE w.status = 'abandoned_before_submit'
   AND (
-    w.deleted_at IS NULL
+    BINARY w.status <> BINARY 'abandoned_before_submit'
+    OR w.deleted_at IS NULL
     OR w.request_key IS NULL
-    OR w.request_key NOT REGEXP '^[0-9a-f]{64}$'
-    OR COALESCE(w.request_digest, '') <> 'withdraw_abandon_fence_v1'
+    OR BINARY w.request_key NOT REGEXP '^[0-9a-f]{64}$'
+    OR BINARY COALESCE(w.request_digest, '') <> BINARY 'withdraw_abandon_fence_v1'
     OR COALESCE(w.amount, -1) <> 0
     OR w.channel IS NULL OR w.channel <> ''
     OR w.account IS NULL OR w.account <> ''

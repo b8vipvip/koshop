@@ -117,6 +117,16 @@ SQL);
     $misusedFenceKey = str_repeat('9', 64);
     $misusedFence = $pdo->prepare("INSERT INTO affiliate_withdraw_requests (request_key, request_digest, amount, channel, account, status) VALUES (?, 'withdraw_abandon_fence_v1', 1, 'bank', 'misused-fence', 'pending_review')");
     $misusedFence->execute([$misusedFenceKey]);
+    $uppercaseKey = str_repeat('B', 64);
+    $keyed->execute([$uppercaseKey, str_repeat('4', 64)]);
+    $uppercaseDigestKey = str_repeat('8', 64);
+    $keyed->execute([$uppercaseDigestKey, str_repeat('C', 64)]);
+    $uppercaseMarkerKey = str_repeat('7', 64);
+    $uppercaseMarker = $pdo->prepare("INSERT INTO affiliate_withdraw_requests (request_key, request_digest, amount, channel, account, status) VALUES (?, 'WITHDRAW_ABANDON_FENCE_V1', 1, 'bank', 'uppercase-marker', 'pending_review')");
+    $uppercaseMarker->execute([$uppercaseMarkerKey]);
+    $uppercaseStatusKey = str_repeat('6', 64);
+    $uppercaseStatus = $pdo->prepare("INSERT INTO affiliate_withdraw_requests (request_key, request_digest, amount, channel, account, status, deleted_at) VALUES (?, 'withdraw_abandon_fence_v1', 0, '', '', 'ABANDONED_BEFORE_SUBMIT', UTC_TIMESTAMP())");
+    $uppercaseStatus->execute([$uppercaseStatusKey]);
     $badFenceKey = str_repeat('e', 64);
     $fence->execute([$badFenceKey]);
     $badFenceId = (int)$pdo->lastInsertId();
@@ -128,8 +138,8 @@ SQL);
     $bind->execute([$boundFenceId]);
     $corrupt = $runCheck();
     $corruptIntegrity = $resultMap($corrupt[2]);
-    $assert((int)$corruptIntegrity['malformed_keyed_request_identity'] === 2, 'Malformed digest or an abandon marker on a financial request was not detected.');
-    $assert((int)$corruptIntegrity['malformed_or_commission_bound_abandon_fences'] === 2, 'Malformed and commission-bound fences were not both detected.');
+    $assert((int)$corruptIntegrity['malformed_keyed_request_identity'] === 6, 'Malformed digest, uppercase key/digest/status, or an abandon marker on a financial request was not detected.');
+    $assert((int)$corruptIntegrity['malformed_or_commission_bound_abandon_fences'] === 3, 'Malformed, commission-bound, or noncanonical-status fences were not all detected.');
 
     // Duplicate identities and a missing unique index must fail the preflight.
     $pdo->exec('ALTER TABLE affiliate_withdraw_requests DROP INDEX idx_affiliate_withdraw_request_key');
