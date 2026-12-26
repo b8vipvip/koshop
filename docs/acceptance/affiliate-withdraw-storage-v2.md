@@ -41,6 +41,6 @@
 
 ### Channel / Telegram withdrawal request identity enforcement
 
-- Channel withdrawal submissions must include a non-empty v2 UUID `request_id`; missing IDs are rejected before identity provisioning or any financial reservation.
-- The Channel handler must never use the service's legacy unkeyed withdrawal path. Malformed non-empty IDs remain rejected by the service identity validator.
+- Channel withdrawal submissions must include a canonical v2 UUID `request_id`; missing and malformed IDs are rejected by a shared syntax validator before Telegram OAuth identity provisioning or any financial reservation.
+- The Channel handler must never use the service's legacy unkeyed withdrawal path. The service repeats identity validation at its own boundary as defense in depth.
 - Regression coverage verifies missing-ID requests return HTTP 400 with `Cache-Control: no-store`, create no withdrawal row, and leave the available commission ledger unchanged.
