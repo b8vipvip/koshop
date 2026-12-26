@@ -623,7 +623,8 @@ func TestChannelAffiliatePrivateEndpointsSetNoStoreOnEarlyRejections(t *testing.
     }
     for _, tc := range cases {
         t.Run(tc.name, func(t *testing.T) {
-            req := httptest.NewRequest(tc.method, server.URL+tc.path, bytes.NewReader(tc.body))
+            req, err := http.NewRequest(tc.method, server.URL+tc.path, bytes.NewReader(tc.body))
+            if err != nil { t.Fatal(err) }
             if tc.method == http.MethodPost { req.Header.Set("Content-Type", "application/json") }
             resp, err := http.DefaultClient.Do(req)
             if err != nil { t.Fatal(err) }
