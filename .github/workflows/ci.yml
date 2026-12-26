@@ -450,6 +450,44 @@ jobs:
           KOSHOP_TEST_POSTGRES_DSN: postgres://koshop_ci:koshop_ci_synthetic_only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/koshop_ci_ephemeral?sslmode=disable
         run: go test -count=1 -v -run '^TestCIPostgresAdminRefundOutbox(CommitIsAtomic|FailureRollsBackFinancialMutation)$' ./internal/service
 
+      - name: Verify concurrent refund callback generations against isolated PostgreSQL
+        working-directory: third_party/dujiao-next/api
+        env:
+          KOSHOP_TEST_POSTGRES_DSN: postgres://koshop_ci:koshop_ci_synthetic_only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/koshop_ci_ephemeral?sslmode=disable
+        run: go test -count=1 -v -run '^TestCIPostgresAdminRefundCallbackRevisionIsIdempotentUnderReplay        working-directory: third_party/dujiao-next/api
+        env:
+          KOSHOP_TEST_POSTGRES_DSN: postgres://koshop_ci:koshop_ci_synthetic_only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/koshop_ci_ephemeral?sslmode=disable
+        run: go test -count=1 -v -run '^TestCIPostgresAffiliatePaidRefundFamilyRace$' ./internal/service
+      - name: Verify affiliate withdrawal replay and submit-abandon race against isolated PostgreSQL
+        working-directory: third_party/dujiao-next/api
+        env:
+          KOSHOP_TEST_POSTGRES_DSN: postgres://koshop_ci:koshop_ci_synthetic_only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/koshop_ci_ephemeral?sslmode=disable
+        run: go test -count=1 -v -run '^TestCIPostgresAffiliateWithdraw(SameRequestReplay|AbandonRace)$' ./internal/service
+      - name: Verify withdrawal policy linearization against isolated PostgreSQL
+        working-directory: third_party/dujiao-next/api
+        env:
+          KOSHOP_TEST_POSTGRES_DSN: postgres://koshop_ci:koshop_ci_synthetic_only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/koshop_ci_ephemeral?sslmode=disable
+        run: go test -count=1 -v -run '^TestCIPostgresAffiliateWithdrawalPolicyLinearization$' ./internal/service
+      - name: Verify affiliate click deduplication against isolated PostgreSQL
+        working-directory: third_party/dujiao-next/api
+        env:
+          KOSHOP_TEST_POSTGRES_DSN: postgres://koshop_ci:koshop_ci_synthetic_only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/koshop_ci_ephemeral?sslmode=disable
+        run: go test -count=1 -v -run '^TestCIPostgresAffiliateClickDedupe$' ./internal/service
+
+      - name: Verify provider attempt reservation and receipt races against isolated PostgreSQL
+        working-directory: third_party/dujiao-next/api
+        env:
+          KOSHOP_TEST_POSTGRES_DSN: postgres://koshop_ci:koshop_ci_synthetic_only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/koshop_ci_ephemeral?sslmode=disable
+        run: go test -count=1 -v -run '^TestCIPostgres(ProviderAttemptReservationHasSingleWinner|ProviderReceiptCannotRegressConcurrentCallback|ProviderReceiptPreservesDifferentObservedReference|ReconciliationFenceRejectsNewProviderAttemptReservation|ReconciliationFenceRejectsLateProviderReceiptCommit|ReconciliationReservationSurvivesExpiredStatus)$' ./internal/service
+
+      - name: Run API tests
+        working-directory: third_party/dujiao-next/api
+        env:
+          KOSHOP_TEST_REDIS_ADDR: 127.0.0.1:${{ job.services.redis.ports[6379] }}
+        run: go test ./...
+
+ ./internal/service
+
       - name: Verify affiliate paid-hook and family refund race against isolated PostgreSQL
         working-directory: third_party/dujiao-next/api
         env:
