@@ -130,6 +130,7 @@ func TestPublicAffiliateWithdrawExplicitReceipt(t *testing.T){
         raw,_:=json.Marshal(map[string]any{"amount":"7.00","channel":"synthetic","account":"fixture","request_id":id,"request_storage_version":badVersion,"request_scope":scope})
         req:=httptest.NewRequest(http.MethodPost,"/affiliate/withdraw",bytes.NewReader(raw));req.Header.Set("Content-Type","application/json")
         w:=httptest.NewRecorder();router.ServeHTTP(w,req);var res envelope
+        if w.Header().Get("Cache-Control")!="no-store"{t.Fatalf("invalid storage protocol response cacheable: %v",badVersion)}
         if err:=json.Unmarshal(w.Body.Bytes(),&res);err!=nil||res.StatusCode==0{t.Fatalf("invalid storage protocol accepted: %v",badVersion)}
     }
     // The version is a compatibility capability, not a replacement for
@@ -138,12 +139,14 @@ func TestPublicAffiliateWithdrawExplicitReceipt(t *testing.T){
         raw,_:=json.Marshal(map[string]any{"amount":"7.00","channel":"synthetic","account":"fixture","request_id":badID,"request_storage_version":2,"request_scope":scope})
         req:=httptest.NewRequest(http.MethodPost,"/affiliate/withdraw",bytes.NewReader(raw));req.Header.Set("Content-Type","application/json")
         w:=httptest.NewRecorder();router.ServeHTTP(w,req);var res envelope
+        if w.Header().Get("Cache-Control")!="no-store"{t.Fatal("invalid request ID rejection response cacheable")}
         if err:=json.Unmarshal(w.Body.Bytes(),&res);err!=nil||res.StatusCode==0{t.Fatal("missing or invalid explicit withdrawal identity accepted")}
     }
     for _,badScope:=range []string{"",strings.Repeat("b",64),scope+"x"}{
         raw,_:=json.Marshal(map[string]any{"amount":"7.00","channel":"synthetic","account":"fixture","request_id":id,"request_storage_version":2,"request_scope":badScope})
         req:=httptest.NewRequest(http.MethodPost,"/affiliate/withdraw",bytes.NewReader(raw));req.Header.Set("Content-Type","application/json")
         w:=httptest.NewRecorder();router.ServeHTTP(w,req);var res envelope
+        if w.Header().Get("Cache-Control")!="no-store"{t.Fatal("invalid actor scope rejection response cacheable")}
         if err:=json.Unmarshal(w.Body.Bytes(),&res);err!=nil||res.StatusCode==0{t.Fatal("withdrawal with another or absent actor scope accepted")}
     }
 
