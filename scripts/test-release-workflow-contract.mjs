@@ -18,6 +18,12 @@ assert.match(releaseWorkflow, /contents:\s*write[\s\S]*actions:\s*read/, 'releas
 assert.match(gate, /gh run list --workflow ci\.yml --commit "\$sha" --branch main --event push/, 'release requires main-push CI for the exact tagged commit');
 assert.match(gate, /git merge-base --is-ancestor "\$sha" refs\/remotes\/origin\/main/, 'release commit must be reachable from main');
 assert.equal((releaseWorkflow.match(/bash scripts\/verify-release-github-ci\.sh/g)||[]).length, 2, 'release checks both before build and before publish');
+const blockingIssueGate = read('scripts/verify-release-blocking-issues.sh');
+const blockingIssueVerifier = read('scripts/verify-release-blocking-issues.mjs');
+assert.match(releaseWorkflow, /issues:\s*read/, 'release workflow needs read-only issue state permission');
+assert.equal((releaseWorkflow.match(/bash scripts\/verify-release-blocking-issues\.sh/g)||[]).length, 2, 'blocking P0 issue state must be checked before build and before publication');
+assert.match(blockingIssueGate, /gh api "repos\/\$repo\/issues\/\$number"/, 'release gate must query the exact repository issue');
+assert.match(blockingIssueVerifier, /state !== 'closed'/, 'an open P0 issue must block release');
 assert.match(gate, /gh run view "\$run_id" --json databaseId,headSha,headBranch,event,status,conclusion,jobs/, 'release checks exact run and required job evidence');
 assert.match(releaseWorkflow, /product_version="\$\(tr -d '\\r\\n' < \.\.\/\.\.\/\.\.\/VERSION\)"/, 'Go build must read the root product VERSION from the API working directory');
 assert.match(releaseWorkflow, /-X github\.com\/dujiao-next\/internal\/version\.Version=v\$\{product_version\}/, 'Go API binary must embed the coordinated product version');
@@ -94,3 +100,37 @@ exit 99
   assert.notEqual(runGate({FIXTURE_VIEW:JSON.stringify({...verified,status:'in_progress'})}).status,0,'run changed between list and view must fail');
 } finally { fs.rmSync(tmp,{recursive:true,force:true}); }
 console.log('PASS release shell integration with isolated git/GitHub CLI fixtures.');
+
+
+const verifyBlockingIssue=(issue)=>spawnSync(process.execPath,['scripts/verify-release-blocking-issues.mjs','verify','614'],{input:JSON.stringify(issue),encoding:'utf8'});
+assert.equal(verifyBlockingIssue({number:614,title:'withdrawal protocol rollout',state:'closed'}).status,0);
+for(const invalid of [
+  {number:614,title:'withdrawal protocol rollout',state:'open'},
+  {number:615,title:'wrong issue',state:'closed'},
+  {number:614,title:'pull request',state:'closed',pull_request:{url:'https://example.invalid'}},
+  {number:614,title:'missing state'},
+  null,
+]) assert.notEqual(verifyBlockingIssue(invalid).status,0,'open or malformed blocker evidence must fail closed');
+
+const blockerTmp=fs.mkdtempSync(path.join(os.tmpdir(),'koshop-release-blocker-'));
+try {
+  const issueFile=path.join(blockerTmp,'issue.json');
+  const fakeGh = [
+    '#!/usr/bin/env bash',
+    'set -eu',
+    '[[ "$1" == api && "$2" == "repos/$GITHUB_REPOSITORY/issues/614" ]] || exit 99',
+    'cat "$FIXTURE_ISSUE_FILE"',
+  ].join('\n');
+  fs.writeFileSync(path.join(blockerTmp,'gh'),fakeGh,{mode:0o700});
+  const runBlocker=(issue)=> {
+    fs.writeFileSync(issueFile,JSON.stringify(issue));
+    return spawnSync('bash',['scripts/verify-release-blocking-issues.sh'],{
+      encoding:'utf8',
+      env:{...process.env,PATH:blockerTmp+path.delimiter+process.env.PATH,GITHUB_REPOSITORY:'b8vipvip/koshop',FIXTURE_ISSUE_FILE:issueFile}
+    });
+  };
+  assert.equal(runBlocker({number:614,title:'withdrawal protocol rollout',state:'closed'}).status,0);
+  assert.notEqual(runBlocker({number:614,title:'withdrawal protocol rollout',state:'open'}).status,0);
+  assert.notEqual(runBlocker({number:614,title:'wrong response',state:'closed',pull_request:{}}).status,0);
+} finally { fs.rmSync(blockerTmp,{recursive:true,force:true}); }
+console.log('PASS blocking P0 issue gate rejects open or malformed issue state.');
