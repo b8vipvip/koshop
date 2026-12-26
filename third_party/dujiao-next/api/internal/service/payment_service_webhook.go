@@ -55,6 +55,7 @@ func (s *PaymentService) HandleSyncCallback(
 
 	callbackInput := PaymentCallbackInput{
 		PaymentID:   payment.ID,
+		OrderNo:     result.OrderNo,
 		ChannelID:   channel.ID,
 		Status:      result.Status,
 		ProviderRef: pickFirstNonEmpty(result.ProviderRef, payment.ProviderRef),
@@ -254,6 +255,7 @@ func (s *PaymentService) commitVerifiedWebhook(
 
 	callbackInput := PaymentCallbackInput{
 		PaymentID:   payment.ID,
+		OrderNo:     result.OrderNo,
 		ChannelID:   channel.ID,
 		Status:      result.Status,
 		ProviderRef: pickFirstNonEmpty(result.ProviderRef, payment.ProviderRef),
@@ -306,21 +308,46 @@ func (s *PaymentService) findWebhookPayment(channelID uint, result *provider.Web
 	if result == nil {
 		return nil, ErrPaymentNotFound
 	}
+
+	// When a provider supplies both identifiers, they must resolve to the
+	// same payment. Silently preferring OrderNo (or falling back to ProviderRef)
+	// can otherwise attach a signed receipt to the wrong order.
+	var byOrderNo, byProviderRef *models.Payment
 	if orderNo := strings.TrimSpace(result.OrderNo); orderNo != "" {
 		payment, err := s.paymentRepo.GetByGatewayOrderNo(orderNo)
-		if err == nil && payment != nil && payment.ChannelID == channelID {
-			return payment, nil
+		if err != nil {
+			return nil, err
+		}
+		if payment != nil {
+			if payment.ChannelID != channelID {
+				return nil, ErrPaymentInvalid
+			}
+			byOrderNo = payment
 		}
 	}
 	if providerRef := strings.TrimSpace(result.ProviderRef); providerRef != "" {
 		payment, err := s.paymentRepo.GetLatestByProviderRef(providerRef)
-		if err == nil && payment != nil && payment.ChannelID == channelID {
-			return payment, nil
+		if err != nil {
+			return nil, err
 		}
+		if payment != nil {
+			if payment.ChannelID != channelID {
+				return nil, ErrPaymentInvalid
+			}
+			byProviderRef = payment
+		}
+	}
+	if byOrderNo != nil && byProviderRef != nil && byOrderNo.ID != byProviderRef.ID {
+		return nil, ErrPaymentInvalid
+	}
+	if byOrderNo != nil {
+		return byOrderNo, nil
+	}
+	if byProviderRef != nil {
+		return byProviderRef, nil
 	}
 	return nil, ErrPaymentNotFound
 }
-
 // HandleWechatWebhook 处理微信支付回调。
 // P1.2c Task 6: 退化为 thin wrapper，通过 handleWebhookViaRegistry 路由解析。
 func (s *PaymentService) HandleWechatWebhook(input WebhookCallbackInput) (*models.Payment, string, error) {
