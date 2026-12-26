@@ -2,7 +2,7 @@ import fs from 'node:fs';
 
 try {
   const [mode, rawNumber] = process.argv.slice(2);
-  if (mode !== 'verify' || !/^[1-9]\\d*$/.test(rawNumber ?? '')) {
+  if (mode !== 'verify' || !/^[1-9]\d*$/.test(rawNumber ?? '')) {
     throw new Error('Expected: verify <issue-number>.');
   }
   const expected = Number(rawNumber);
