@@ -98,6 +98,7 @@ func TestCIPostgresAdminRefundCallbackRevisionIsIdempotentUnderReplay(t *testing
 			// A genuinely new refund request changes the order state again and
 			// must stage exactly one new callback generation.
 			input.RequestID = "7f16f8a3-0c35-4d05-a3fc-bb39418710c2"
+			input.Amount = models.NewMoneyFromDecimal(decimal.NewFromInt(80))
 			if _, _, _, err := wallet.AdminRefundToWallet(input); err != nil { t.Fatal(err) }
 			saved, err = refs.GetByID(ref.ID)
 			if err != nil || saved == nil { t.Fatalf("reload callback reference: %v", err) }
@@ -107,7 +108,7 @@ func TestCIPostgresAdminRefundCallbackRevisionIsIdempotentUnderReplay(t *testing
 
 			var current models.Order
 			if err := db.First(&current, order.ID).Error; err != nil { t.Fatal(err) }
-			if current.RefundedAmount.StringFixed(2) != "40.00" || current.Status != constants.OrderStatusPartiallyRefunded {
+			if current.RefundedAmount.StringFixed(2) != "100.00" || current.Status != constants.OrderStatusRefunded {
 				t.Fatalf("unexpected cumulative refund: status=%s amount=%s", current.Status, current.RefundedAmount.StringFixed(2))
 			}
 			var refundCount, walletTxnCount int64
