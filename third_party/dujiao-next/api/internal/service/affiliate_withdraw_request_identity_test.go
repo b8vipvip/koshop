@@ -105,3 +105,28 @@ func TestAffiliateWithdrawStableScopeMatchesUserIdentity(t *testing.T){
     a:=affiliateWithdrawScope(11)
     if len(a)!=64||a!=affiliateWithdrawScope(11)||a==affiliateWithdrawScope(12){t.Fatal("withdrawal scope is not stable per authenticated actor")}
 }
+
+func TestValidateAffiliateWithdrawRequestIDCanonicalContract(t *testing.T) {
+    cases := []struct {
+        name string
+        value string
+        valid bool
+    }{
+        {name:"canonical lowercase UUID", value:"7f16f8a3-0c35-4d05-a3fc-bb39418710b1", valid:true},
+        {name:"uppercase UUID normalizes", value:"7F16F8A3-0C35-4D05-A3FC-BB39418710B1", valid:true},
+        {name:"surrounding whitespace normalizes", value:"  7f16f8a3-0c35-4d05-a3fc-bb39418710b1  ", valid:true},
+        {name:"empty", value:"", valid:false},
+        {name:"whitespace only", value:"   ", valid:false},
+        {name:"nil UUID", value:"00000000-0000-0000-0000-000000000000", valid:false},
+        {name:"missing hyphens", value:"7f16f8a30c354d05a3fcbb39418710b1", valid:false},
+        {name:"truncated UUID", value:"7f16f8a3-0c35-4d05-a3fc", valid:false},
+        {name:"non UUID", value:"not-a-uuid", valid:false},
+    }
+    for _,tc:=range cases {
+        t.Run(tc.name,func(t *testing.T) {
+            err:=ValidateAffiliateWithdrawRequestID(tc.value)
+            if tc.valid && err!=nil { t.Fatalf("valid request ID rejected: %v",err) }
+            if !tc.valid && !errors.Is(err,ErrAffiliateWithdrawRequestInvalid) { t.Fatalf("invalid request ID error=%v",err) }
+        })
+    }
+}

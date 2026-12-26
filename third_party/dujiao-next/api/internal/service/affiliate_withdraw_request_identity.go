@@ -31,8 +31,7 @@ func ValidateAffiliateWithdrawRequestID(requestID string) error {
 func newAffiliateWithdrawIdentity(userID uint,requestID string,amount decimal.Decimal,channel,account string)(*affiliateWithdrawIdentity,error){
     normalized:=strings.ToLower(strings.TrimSpace(requestID))
     if normalized==""{return nil,nil}
-    id,err:=uuid.Parse(normalized)
-    if userID==0||err!=nil||id==uuid.Nil||id.String()!=normalized{return nil,ErrAffiliateWithdrawRequestInvalid}
+    if userID==0||ValidateAffiliateWithdrawRequestID(normalized)!=nil{return nil,ErrAffiliateWithdrawRequestInvalid}
     key:=sha256.Sum256([]byte(fmt.Sprintf("affiliate-withdraw:%d:%s",userID,normalized)))
     raw,err:=json.Marshal(struct{User uint;Amount,Channel,Account string}{userID,amount.Round(2).StringFixed(2),strings.TrimSpace(channel),strings.TrimSpace(account)})
     if err!=nil{return nil,err}
