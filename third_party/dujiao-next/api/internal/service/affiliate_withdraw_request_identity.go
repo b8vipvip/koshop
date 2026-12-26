@@ -17,11 +17,22 @@ var ErrAffiliateWithdrawRequestInvalid=errors.New("affiliate withdraw request id
 var ErrAffiliateWithdrawRequestConflict=errors.New("affiliate withdraw request identity conflict")
 type affiliateWithdrawIdentity struct{id,key,digest string}
 
+// ValidateAffiliateWithdrawRequestID checks the canonical request identity
+// without requiring an authenticated actor. Channel handlers call it before
+// provisioning an OAuth-backed user so malformed intents have no side effects.
+func ValidateAffiliateWithdrawRequestID(requestID string) error {
+    normalized:=strings.ToLower(strings.TrimSpace(requestID))
+    if normalized==""{return ErrAffiliateWithdrawRequestInvalid}
+    id,err:=uuid.Parse(normalized)
+    if err!=nil||id==uuid.Nil||id.String()!=normalized{return ErrAffiliateWithdrawRequestInvalid}
+    return nil
+}
+
 func newAffiliateWithdrawIdentity(userID uint,requestID string,amount decimal.Decimal,channel,account string)(*affiliateWithdrawIdentity,error){
     normalized:=strings.ToLower(strings.TrimSpace(requestID))
     if normalized==""{return nil,nil}
-    id,err:=uuid.Parse(normalized)
-    if userID==0||err!=nil||id==uuid.Nil||id.String()!=normalized{return nil,ErrAffiliateWithdrawRequestInvalid}
+    if userID==0||ValidateAffiliateWithdrawRequestID(normalized)!=nil{return nil,ErrAffiliateWithdrawRequestInvalid}
+    id,_:=uuid.Parse(normalized)
     key:=sha256.Sum256([]byte(fmt.Sprintf("affiliate-withdraw:%d:%s",userID,normalized)))
     raw,err:=json.Marshal(struct{User uint;Amount,Channel,Account string}{userID,amount.Round(2).StringFixed(2),strings.TrimSpace(channel),strings.TrimSpace(account)})
     if err!=nil{return nil,err}
