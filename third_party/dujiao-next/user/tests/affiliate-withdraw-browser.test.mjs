@@ -176,7 +176,7 @@ test('actual Chromium tabs preserve affiliate withdrawal identity and exact comp
        const tx=window.originalWithdrawTransaction.apply(this,args)
        if(window.abortNextWithdrawTransaction&&args[1]==='readwrite'){
          window.abortNextWithdrawTransaction=false
-         setTimeout(()=>{try{tx.abort()}catch{}},0)
+         queueMicrotask(()=>{try{tx.abort()}catch{}})
        }
        return tx
      };true`)
