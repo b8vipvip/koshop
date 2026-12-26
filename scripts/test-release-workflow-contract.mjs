@@ -18,6 +18,13 @@ assert.match(releaseWorkflow, /contents:\s*write[\s\S]*actions:\s*read/, 'releas
 assert.match(gate, /gh run list --workflow ci\.yml --commit "\$sha" --branch main --event push/, 'release requires main-push CI for the exact tagged commit');
 assert.match(gate, /git merge-base --is-ancestor "\$sha" refs\/remotes\/origin\/main/, 'release commit must be reachable from main');
 assert.equal((releaseWorkflow.match(/bash scripts\/verify-release-github-ci\.sh/g)||[]).length, 2, 'release checks both before build and before publish');
+
+const blockingIssueGate = read('scripts/verify-release-blocking-issues.sh');
+const blockingIssueVerifier = read('scripts/verify-release-blocking-issues.mjs');
+assert.match(releaseWorkflow, /issues:\\s*read/, 'release workflow needs read-only issue state permission');
+assert.equal((releaseWorkflow.match(/bash scripts\\/verify-release-blocking-issues\\.sh/g)||[]).length, 2, 'blocking P0 issue state must be checked before build and before publication');
+assert.match(blockingIssueGate, /gh api "repos\\/\\$repo\\/issues\\/\\$number"/, 'release gate must query the exact repository issue');
+assert.match(blockingIssueVerifier, /state !== 'closed'/, 'an open P0 issue must block release');
 assert.match(gate, /gh run view "\$run_id" --json databaseId,headSha,headBranch,event,status,conclusion,jobs/, 'release checks exact run and required job evidence');
 assert.match(releaseWorkflow, /product_version="\$\(tr -d '\\r\\n' < \.\.\/\.\.\/\.\.\/VERSION\)"/, 'Go build must read the root product VERSION from the API working directory');
 assert.match(releaseWorkflow, /-X github\.com\/dujiao-next\/internal\/version\.Version=v\$\{product_version\}/, 'Go API binary must embed the coordinated product version');
