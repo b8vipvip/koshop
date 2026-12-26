@@ -105,6 +105,7 @@ SQL);
     foreach ($schemaResults as $name => $result) {
         $assert($result === 'PASS', "Baseline schema check failed: {$name}={$result}");
     }
+    $assert(($engine['withdrawal_and_commission_tables_innodb'] ?? null) === 'PASS', 'Baseline transaction engine check failed.');
     $assert((int)$integrity['legacy_null_request_keys'] === 1, 'Legacy NULL request key was not preserved.');
     $assert((int)$integrity['malformed_keyed_request_identity'] === 0, 'Valid keyed identity was flagged.');
     $assert((int)$integrity['duplicate_non_null_request_keys'] === 0, 'Valid unique key was flagged duplicate.');
