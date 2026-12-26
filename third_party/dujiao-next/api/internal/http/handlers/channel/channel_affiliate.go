@@ -35,6 +35,8 @@ type channelAffiliateApplyWithdrawRequest struct {
 
 // OpenAffiliate POST /api/v1/channel/affiliate/open
 func (h *Handler) OpenAffiliate(c *gin.Context) {
+	// Channel enrollment changes account state; never cache its response.
+	c.Header("Cache-Control", "no-store")
 	if h.AffiliateService == nil {
 		respondChannelError(c, http.StatusInternalServerError, response.CodeInternal, "internal_error", "error.internal_error", nil)
 		return
@@ -127,6 +129,8 @@ func (h *Handler) TrackAffiliateClick(c *gin.Context) {
 
 // GetAffiliateDashboard GET /api/v1/channel/affiliate/dashboard
 func (h *Handler) GetAffiliateDashboard(c *gin.Context) {
+	// Dashboard includes private balances and payout capabilities.
+	c.Header("Cache-Control", "no-store")
 	if h.AffiliateService == nil {
 		respondChannelError(c, http.StatusInternalServerError, response.CodeInternal, "internal_error", "error.internal_error", nil)
 		return
@@ -173,6 +177,8 @@ func (h *Handler) GetAffiliateDashboard(c *gin.Context) {
 
 // ListAffiliateCommissions GET /api/v1/channel/affiliate/commissions
 func (h *Handler) ListAffiliateCommissions(c *gin.Context) {
+	// Commission history is private financial information.
+	c.Header("Cache-Control", "no-store")
 	if h.AffiliateService == nil {
 		respondChannelError(c, http.StatusInternalServerError, response.CodeInternal, "internal_error", "error.internal_error", nil)
 		return
@@ -228,6 +234,8 @@ func (h *Handler) ListAffiliateCommissions(c *gin.Context) {
 
 // ListAffiliateWithdraws GET /api/v1/channel/affiliate/withdraws
 func (h *Handler) ListAffiliateWithdraws(c *gin.Context) {
+	// Withdrawal history contains payout details and review state.
+	c.Header("Cache-Control", "no-store")
 	if h.AffiliateService == nil {
 		respondChannelError(c, http.StatusInternalServerError, response.CodeInternal, "internal_error", "error.internal_error", nil)
 		return
@@ -278,6 +286,8 @@ func (h *Handler) ListAffiliateWithdraws(c *gin.Context) {
 
 // ApplyAffiliateWithdraw POST /api/v1/channel/affiliate/withdraws
 func (h *Handler) ApplyAffiliateWithdraw(c *gin.Context) {
+	// A submission or replay receipt must not be stored by any cache.
+	c.Header("Cache-Control", "no-store")
 	if h.AffiliateService == nil {
 		respondChannelError(c, http.StatusInternalServerError, response.CodeInternal, "internal_error", "error.internal_error", nil)
 		return
