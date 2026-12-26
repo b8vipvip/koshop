@@ -30,6 +30,7 @@ assert.match(releaseWorkflow, /-X github\.com\/dujiao-next\/internal\/version\.V
 
 assert.match(read('docs/deploy/AFFILIATE_WITHDRAW_IDENTITY.md'), /AFFILIATE_WITHDRAW_SCHEMA_CHECK\.sql/, 'withdrawal deployment guide must link the read-only schema evidence');
 const withdrawalSchemaCheck = read('docs/deploy/AFFILIATE_WITHDRAW_SCHEMA_CHECK.sql');
+assert.equal((withdrawalSchemaCheck.match(/CHARACTER_MAXIMUM_LENGTH = 64/g)||[]).length, 2, 'both withdrawal identity columns must retain exact 64-character widths');
 assert.match(withdrawalSchemaCheck, /information_schema\.COLUMNS/i, 'withdrawal schema check must verify columns read-only');
 assert.match(withdrawalSchemaCheck, /information_schema\.STATISTICS/i, 'withdrawal schema check must verify the unique request-key index');
 assert.match(withdrawalSchemaCheck, /MAX\(SUB_PART\) IS NULL/i, 'withdrawal unique index must cover the full request key');
