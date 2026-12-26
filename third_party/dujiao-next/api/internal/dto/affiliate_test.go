@@ -39,6 +39,7 @@ func TestAffiliateCommissionRespOmitsSensitiveFields(t *testing.T) {
 		ID:                 1,
 		AffiliateProfileID: 5,
 		OrderID:            10,
+		Order:              models.Order{OrderNo: "AFF-ORDER-2026-001"},
 		CommissionType:     "order",
 		BaseAmount:         newMoney("100.00"),
 		RatePercent:        newMoney("10.00"),
@@ -60,6 +61,9 @@ func TestAffiliateCommissionRespOmitsSensitiveFields(t *testing.T) {
 
 	if !strings.Contains(jsonStr, `"commission_amount"`) {
 		t.Error("commission_amount should appear")
+	}
+	if resp.OrderNo != "AFF-ORDER-2026-001" || !strings.Contains(jsonStr, `"order_no":"AFF-ORDER-2026-001"`) {
+		t.Errorf("order_no should be exposed from the preloaded order, got %q: %s", resp.OrderNo, jsonStr)
 	}
 }
 
