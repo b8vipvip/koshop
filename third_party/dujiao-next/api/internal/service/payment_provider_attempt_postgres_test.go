@@ -11,6 +11,7 @@ import (
 	"github.com/dujiao-next/internal/repository"
 	"github.com/dujiao-next/internal/testsupport"
 	"github.com/shopspring/decimal"
+	"gorm.io/gorm"
 )
 
 type providerAttemptRaceResult struct {
@@ -124,7 +125,8 @@ func TestCIPostgresProviderAttemptReservationHasSingleWinner(t *testing.T) {
 				t.Fatalf("inconsistent reserved attempt: %+v", current)
 			}
 			var unsettled []models.Payment
-			if err := repo.ListUnsettledAttempts(order.ID); err != nil {
+			unsettled, err := repo.ListUnsettledAttempts(order.ID)
+			if err != nil {
 				t.Fatal(err)
 			}
 			if len(unsettled) != 1 || unsettled[0].ID != payment.ID {
