@@ -29,12 +29,12 @@ assert.match(releaseWorkflow, /product_version="\$\(tr -d '\\r\\n' < \.\.\/\.\.\
 assert.match(releaseWorkflow, /-X github\.com\/dujiao-next\/internal\/version\.Version=v\$\{product_version\}/, 'Go API binary must embed the coordinated product version');
 
 assert.match(read('docs/deploy/AFFILIATE_WITHDRAW_IDENTITY.md'), /AFFILIATE_WITHDRAW_SCHEMA_CHECK\.sql/, 'withdrawal deployment guide must link the read-only schema evidence');
+const withdrawalSchemaCheck = read('docs/deploy/AFFILIATE_WITHDRAW_SCHEMA_CHECK.sql');
 assert.match(withdrawalSchemaCheck, /information_schema\.COLUMNS/i, 'withdrawal schema check must verify columns read-only');
 assert.match(withdrawalSchemaCheck, /information_schema\.STATISTICS/i, 'withdrawal schema check must verify the unique request-key index');
 assert.match(withdrawalSchemaCheck, /duplicate_non_null_request_keys/i, 'withdrawal schema check must report duplicate request keys');
 assert.match(withdrawalSchemaCheck, /malformed_or_commission_bound_abandon_fences/i, 'withdrawal schema check must verify permanent abandon fences');
 assert.doesNotMatch(withdrawalSchemaCheck, /\b(INSERT|UPDATE|DELETE|REPLACE|ALTER|DROP|CREATE|TRUNCATE|CALL|LOCK|UNLOCK)\b/i, 'withdrawal schema evidence must remain read-only');
-assert.match(read('docs/deploy/AFFILIATE_WITHDRAW_IDENTITY.md'), /AFFILIATE_WITHDRAW_SCHEMA_CHECK\.sql/, 'withdrawal deployment guide must link the read-only schema evidence');
 const moduleName = goMod.match(/^module\s+(\S+)/m)?.[1];
 const dbVersion = Number(updater.match(/const DB_VERSION\s*=\s*(\d+)/)?.[1]);
 const lhcRelease = Number(updater.match(/const LHC_RELEASE\s*=\s*(\d+)/)?.[1]);
