@@ -281,7 +281,7 @@ func (r *GormPaymentRepository) ListUnsettledAttempts(orderID uint)([]models.Pay
 // before the request; provider_ref initially holds the business/gateway number.
 func (r *GormPaymentRepository) PrepareProviderAttempt(p *models.Payment,number string)(bool,error){
     if p==nil||p.ID==0||strings.TrimSpace(number)==""{return false,errors.New("invalid payment attempt")}
-    result:=r.db.Model(&models.Payment{}).Where("id = ? AND order_id = ? AND channel_id = ? AND status = ? AND COALESCE(provider_ref,'') = '' AND COALESCE(gateway_order_no,'') = ''",p.ID,p.OrderID,p.ChannelID,constants.PaymentStatusInitiated).
+    result:=r.db.Model(&models.Payment{}).Where("id = ? AND order_id = ? AND channel_id = ? AND status = ? AND COALESCE(provider_ref,'') = '' AND COALESCE(gateway_order_no,'') = '' AND reconciliation_required = ?",p.ID,p.OrderID,p.ChannelID,constants.PaymentStatusInitiated,false).
         Updates(map[string]interface{}{"gateway_order_no":p.GatewayOrderNo,"provider_ref":number})
     return result.RowsAffected==1,result.Error
 }
@@ -296,6 +296,6 @@ func (r *GormPaymentRepository) CommitProviderReceipt(p *models.Payment,number s
         "status":constants.PaymentStatusPending,
     }
     if p.ProviderPayload!=nil{fields["provider_payload"]=gorm.Expr("CASE WHEN provider_payload IS NULL THEN ? ELSE provider_payload END",p.ProviderPayload)}
-    result:=r.db.Model(&models.Payment{}).Where("id = ? AND order_id = ? AND channel_id = ? AND COALESCE(gateway_order_no,'') = ? AND status IN ?",p.ID,p.OrderID,p.ChannelID,p.GatewayOrderNo,[]string{constants.PaymentStatusInitiated,constants.PaymentStatusPending}).Updates(fields)
+    result:=r.db.Model(&models.Payment{}).Where("id = ? AND order_id = ? AND channel_id = ? AND COALESCE(gateway_order_no,'') = ? AND status IN ?",p.ID,p.OrderID,p.ChannelID,p.GatewayOrderNo,[]string{constants.PaymentStatusInitiated,constants.PaymentStatusPending}).Where("reconciliation_required = ?", false).Updates(fields)
     return result.RowsAffected==1,result.Error
 }
