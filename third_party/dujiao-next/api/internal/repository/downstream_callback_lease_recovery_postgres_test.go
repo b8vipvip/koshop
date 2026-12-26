@@ -68,7 +68,7 @@ func TestCIPostgresListDueCallbacksExcludesLegacyFutureAndActiveLease(t *testing
 	due := create(903)
 	future := create(904)
 	if _, err := repo.StageCallbackEvent(due.ID, strings.Repeat("d", 64), now); err != nil { t.Fatal(err) }
-	if _, err := repo.StageCallbackEvent(future.ID, strings.Repeat("e", 64), now.Add(time.Minute)); err != nil { t.Fatal(err) }
+	if _, err := repo.StageCallbackEvent(future.ID, strings.Repeat("e", 64), now.Add(10*time.Minute)); err != nil { t.Fatal(err) }
 	claimed, err := repo.ClaimCallback(due.ID, 1, "lease-recovery", now, now.Add(2*time.Minute))
 	if err != nil || claimed == nil { t.Fatalf("claim due event: %#v %v", claimed, err) }
 
