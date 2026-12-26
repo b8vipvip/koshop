@@ -120,7 +120,7 @@ try {
     'set -eu',
     '[[ "$1" == api && "$2" == "repos/$GITHUB_REPOSITORY/issues/614" ]] || exit 99',
     'cat "$FIXTURE_ISSUE_FILE"',
-  ].join('\\n');
+  ].join('\n');
   fs.writeFileSync(path.join(blockerTmp,'gh'),fakeGh,{mode:0o700});
   const runBlocker=(issue)=> {
     fs.writeFileSync(issueFile,JSON.stringify(issue));
