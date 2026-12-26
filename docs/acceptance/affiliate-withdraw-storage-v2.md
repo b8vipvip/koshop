@@ -32,3 +32,9 @@
 - 无效 JSON 请求体，以及重复的精确回执查询参数。
 
 这些检查仅验证响应不可缓存，不得放宽鉴权或改变拒绝语义；任何失败响应均不得产生提现记录或改变余额。
+
+### Channel / Telegram API 私有财务响应缓存边界
+
+- `POST /api/v1/channel/affiliate/open`、`GET /api/v1/channel/affiliate/dashboard`、`GET /api/v1/channel/affiliate/commissions`、`GET /api/v1/channel/affiliate/withdraws` 和 `POST /api/v1/channel/affiliate/withdraws` 必须在任何身份解析、凭证检查或业务处理前设置 `Cache-Control: no-store`。
+- 覆盖成功、幂等重放、无效金额拒绝及失效 Channel Credential 拒绝响应；不得让浏览器、Service Worker 或共享代理缓存账户余额、提现收款信息、佣金明细或提交回执。
+- 公开点击归因接口只记录匿名/渠道来源事件，不返回账户财务状态，不属于本条私有财务缓存范围。

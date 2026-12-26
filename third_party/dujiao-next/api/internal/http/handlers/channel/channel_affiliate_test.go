@@ -138,6 +138,7 @@ func TestChannelAffiliateOpenAndDashboard(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("expected http status 200, got %d", resp.StatusCode)
 	}
+	if got:=resp.Header.Get("Cache-Control");got!="no-store"{t.Fatalf("affiliate open response Cache-Control=%q",got)}
 
 	payload := decodeChannelAffiliateResponse(t, resp)
 	if payload.StatusCode != 0 {
@@ -160,6 +161,7 @@ func TestChannelAffiliateOpenAndDashboard(t *testing.T) {
 	if dashboardResp.StatusCode != http.StatusOK {
 		t.Fatalf("expected dashboard http status 200, got %d", dashboardResp.StatusCode)
 	}
+	if got:=dashboardResp.Header.Get("Cache-Control");got!="no-store"{t.Fatalf("affiliate dashboard Cache-Control=%q",got)}
 
 	dashboardPayload := decodeChannelAffiliateResponse(t, dashboardResp)
 	if opened, ok := dashboardPayload.Data["opened"].(bool); !ok || !opened {
@@ -260,6 +262,7 @@ func TestChannelAffiliateListsCommissionAndWithdrawRecords(t *testing.T) {
 	if commissionResp.StatusCode != http.StatusOK {
 		t.Fatalf("expected commissions http status 200, got %d", commissionResp.StatusCode)
 	}
+	if got:=commissionResp.Header.Get("Cache-Control");got!="no-store"{t.Fatalf("affiliate commissions Cache-Control=%q",got)}
 	commissionPayload := decodeChannelAffiliateResponse(t, commissionResp)
 	items, ok := commissionPayload.Data["items"].([]any)
 	if !ok || len(items) != 1 {
@@ -284,6 +287,7 @@ func TestChannelAffiliateListsCommissionAndWithdrawRecords(t *testing.T) {
 	if withdrawResp.StatusCode != http.StatusOK {
 		t.Fatalf("expected withdraws http status 200, got %d", withdrawResp.StatusCode)
 	}
+	if got:=withdrawResp.Header.Get("Cache-Control");got!="no-store"{t.Fatalf("affiliate withdraw history Cache-Control=%q",got)}
 	withdrawPayload := decodeChannelAffiliateResponse(t, withdrawResp)
 	withdrawItems, ok := withdrawPayload.Data["items"].([]any)
 	if !ok || len(withdrawItems) != 1 {
@@ -457,6 +461,7 @@ func TestChannelAffiliateApplyWithdraw(t *testing.T) {
     if err!=nil{t.Fatal(err)}
     defer invalidResp.Body.Close()
     if invalidResp.StatusCode!=http.StatusBadRequest{t.Errorf("invalid scale HTTP status=%d",invalidResp.StatusCode)}
+    if got:=invalidResp.Header.Get("Cache-Control");got!="no-store"{t.Fatalf("invalid withdrawal rejection Cache-Control=%q",got)}
     var invalidCount int64
     if err:=db.Model(&models.AffiliateWithdrawRequest{}).Count(&invalidCount).Error;err!=nil||invalidCount!=0{t.Fatalf("invalid scale created %d financial rows",invalidCount)}
 	resp, err := http.Post(server.URL+"/api/v1/channel/affiliate/withdraws", "application/json", bytes.NewReader(raw))
@@ -467,6 +472,7 @@ func TestChannelAffiliateApplyWithdraw(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("expected withdraw apply http status 200, got %d", resp.StatusCode)
 	}
+	if got:=resp.Header.Get("Cache-Control");got!="no-store"{t.Fatalf("affiliate withdrawal receipt Cache-Control=%q",got)}
 
 	payload := decodeChannelAffiliateResponse(t, resp)
 	if payload.StatusCode != 0 {
@@ -482,6 +488,7 @@ func TestChannelAffiliateApplyWithdraw(t *testing.T) {
     replay,err:=http.Post(server.URL+"/api/v1/channel/affiliate/withdraws","application/json",bytes.NewReader(raw))
     if err!=nil{t.Fatal(err)};defer replay.Body.Close()
     if replay.StatusCode!=http.StatusOK{t.Fatalf("exact replay status=%d",replay.StatusCode)}
+    if got:=replay.Header.Get("Cache-Control");got!="no-store"{t.Fatalf("affiliate withdrawal replay Cache-Control=%q",got)}
     receipt:=decodeChannelAffiliateResponse(t,replay)
     if receipt.StatusCode!=0||receipt.Data["id"]!=payload.Data["id"]||receipt.Data["request_id"]!="7f16f8a3-0c35-4d05-a3fc-bb39418710b2"||receipt.Data["request_replay"]!=true{t.Fatalf("wrong receipt %#v",receipt.Data)}
 	var withdrawCount int64
@@ -495,6 +502,7 @@ func TestChannelAffiliateApplyWithdraw(t *testing.T) {
     rejected,err:=http.Post(server.URL+"/api/v1/channel/affiliate/withdraws","application/json",bytes.NewReader(raw))
     if err!=nil{t.Fatal(err)};defer rejected.Body.Close()
     if rejected.StatusCode!=http.StatusForbidden{t.Fatalf("stale credential status %d",rejected.StatusCode)}
+    if got:=rejected.Header.Get("Cache-Control");got!="no-store"{t.Fatalf("stale credential rejection Cache-Control=%q",got)}
     if err:=db.Model(&models.AffiliateWithdrawRequest{}).Where("affiliate_profile_id = ?",profile.ID).Count(&withdrawCount).Error;err!=nil||withdrawCount!=1{t.Fatal("stale credential created another reservation")}
 
 }
