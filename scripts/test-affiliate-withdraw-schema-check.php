@@ -114,6 +114,9 @@ SQL);
     // Corrupt identity and fence fixtures must be reported without modifying them.
     $badKey = str_repeat('d', 64);
     $keyed->execute([$badKey, 'not-a-sha256-digest']);
+    $misusedFenceKey = str_repeat('9', 64);
+    $misusedFence = $pdo->prepare("INSERT INTO affiliate_withdraw_requests (request_key, request_digest, amount, channel, account, status) VALUES (?, 'withdraw_abandon_fence_v1', 1, 'bank', 'misused-fence', 'pending_review')");
+    $misusedFence->execute([$misusedFenceKey]);
     $badFenceKey = str_repeat('e', 64);
     $fence->execute([$badFenceKey]);
     $badFenceId = (int)$pdo->lastInsertId();
@@ -125,7 +128,7 @@ SQL);
     $bind->execute([$boundFenceId]);
     $corrupt = $runCheck();
     $corruptIntegrity = $resultMap($corrupt[2]);
-    $assert((int)$corruptIntegrity['malformed_keyed_request_identity'] === 1, 'Malformed keyed digest was not detected.');
+    $assert((int)$corruptIntegrity['malformed_keyed_request_identity'] === 2, 'Malformed digest or an abandon marker on a financial request was not detected.');
     $assert((int)$corruptIntegrity['malformed_or_commission_bound_abandon_fences'] === 2, 'Malformed and commission-bound fences were not both detected.');
 
     // Duplicate identities and a missing unique index must fail the preflight.
