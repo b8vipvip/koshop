@@ -42,6 +42,7 @@ func TestPublicAffiliateWithdrawExplicitReceipt(t *testing.T){
     router.POST("/affiliate/withdraw/abandon",func(c *gin.Context){c.Set("user_id",user.ID);handler.AbandonPendingAffiliateWithdrawal(c)})
     router.GET("/affiliate/withdraw",func(c *gin.Context){c.Set("user_id",user.ID);handler.ListAffiliateWithdraws(c)})
     router.GET("/affiliate/dashboard",func(c *gin.Context){c.Set("user_id",user.ID);handler.GetAffiliateDashboard(c)})
+    router.GET("/affiliate/dashboard/other",func(c *gin.Context){c.Set("user_id",otherUser.ID);handler.GetAffiliateDashboard(c)})
     router.POST("/affiliate/withdraw/other",func(c *gin.Context){c.Set("user_id",otherUser.ID);handler.ApplyAffiliateWithdraw(c)})
 
     id:="7f16f8a3-0c35-4d05-a3fc-bb39418710b3"
@@ -56,6 +57,12 @@ func TestPublicAffiliateWithdrawExplicitReceipt(t *testing.T){
     data,ok:=dashboard["data"].(map[string]any);if !ok{t.Fatalf("dashboard missing data %#v",dashboard)}
     scope,_:=data["withdraw_request_scope"].(string)
     if data["withdraw_request_id_supported"]!=true||len(scope)!=64||data["withdraw_request_scope_version"]!=float64(2)||data["withdraw_request_abandon_supported"]!=true||data["withdraw_request_storage_version"]!=float64(2){t.Fatal("receipt capability missing")}
+    unopened,unopenedResponse:=get("/affiliate/dashboard/other")
+    if unopenedResponse.Header().Get("Cache-Control")!="no-store"{t.Fatal("unopened dashboard response cacheable")}
+    unopenedData,ok:=unopened["data"].(map[string]any);if !ok{t.Fatalf("unopened dashboard missing data %#v",unopened)}
+    if unopenedData["opened"]!=false||unopenedData["withdraw_request_storage_version"]!=nil||unopenedData["withdraw_request_scope"]!=nil {
+        t.Fatalf("unopened account advertised withdrawal storage capability: %#v",unopenedData)
+    }
     call:=func(amount string)envelope{
         body,_:=json.Marshal(map[string]any{"amount":amount,"channel":"synthetic","account":"fixture","request_id":id,"request_storage_version":2,"request_scope":scope})
         req:=httptest.NewRequest(http.MethodPost,"/affiliate/withdraw",bytes.NewReader(body));req.Header.Set("Content-Type","application/json")
@@ -116,6 +123,8 @@ func TestPublicAffiliateWithdrawExplicitReceipt(t *testing.T){
     again:=call("7");if again.StatusCode!=0||again.Data.ID!=first.Data.ID||again.Data.RequestID!=id||!again.Data.Replay{t.Fatalf("invalid retry receipt %#v",again)}
     conflict:=call("8");if conflict.StatusCode==0{t.Fatal("changed payload accepted")}
 
+    _,historyResponse:=get("/affiliate/withdraw")
+    if historyResponse.Header().Get("Cache-Control")!="no-store"{t.Fatal("withdrawal history response cacheable")}
     result,w:=get("/affiliate/withdraw?request_id="+id)
     if w.Header().Get("Cache-Control")!="no-store"{t.Fatal("receipt response cacheable")}
     receipt:=result["data"].(map[string]any)["withdraw_request_receipt"].(map[string]any)
