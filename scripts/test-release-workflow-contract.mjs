@@ -116,11 +116,13 @@ for(const invalid of [
 const blockerTmp=fs.mkdtempSync(path.join(os.tmpdir(),'koshop-release-blocker-'));
 try {
   const issueFile=path.join(blockerTmp,'issue.json');
-  fs.writeFileSync(path.join(blockerTmp,'gh'),`#!/usr/bin/env bash
-set -eu
-[[ "${1-}" == api && "${2-}" == repos/"${GITHUB_REPOSITORY}"/issues/614 ]] || exit 99
-cat "${FIXTURE_ISSUE_FILE}"
-`,{mode:0o700});
+  const fakeGh = [
+    '#!/usr/bin/env bash',
+    'set -eu',
+    '[[ "$1" == api && "$2" == "repos/$GITHUB_REPOSITORY/issues/614" ]] || exit 99',
+    'cat "$FIXTURE_ISSUE_FILE"',
+  ].join('\\n');
+  fs.writeFileSync(path.join(blockerTmp,'gh'),fakeGh,{mode:0o700});
   const runBlocker=(issue)=> {
     fs.writeFileSync(issueFile,JSON.stringify(issue));
     return spawnSync('bash',['scripts/verify-release-blocking-issues.sh'],{
