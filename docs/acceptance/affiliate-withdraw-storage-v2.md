@@ -58,3 +58,15 @@
 - The withdrawal reservation transaction must reject an authenticated channel proof if the channel key, channel secret, channel type, or enabled status changes after request authentication but before the reservation transaction begins.
 - The rejection must leave the target and unrelated affiliate commission rows unchanged and create no withdrawal request. User token-generation changes and Telegram identity transfers remain covered by the same stale-authority suite.
 - Tests use synthetic credentials and isolated SQLite fixtures; they do not mutate a production channel client.
+
+
+## Release gate linkage
+
+The production rollout and release checklists must remain blocked until the following are evidenced on an authorized staging/production-like environment:
+
+- Public withdrawal writes enforce protocol v2, exact account scope, and canonical UUID; Channel/Telegram writes validate the canonical UUID before OAuth identity creation.
+- Current and cached browser clients are verified: current clients use the strict IndexedDB transaction; obsolete clients cannot create new requests but can perform exact read-only receipt lookup.
+- Backup/restore preserves legacy NULL request keys, the unique request-key index, and permanent soft-deleted abandon fences. Rollback cannot restore an unkeyed writer while withdrawal creation remains enabled.
+- All checks are read-only or use synthetic records. No real payout is permitted as a release test.
+
+CI success alone does not satisfy these production gates.
