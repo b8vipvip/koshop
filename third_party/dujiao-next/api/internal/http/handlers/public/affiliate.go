@@ -70,8 +70,14 @@ func (h *Handler) OpenAffiliate(c *gin.Context) {
 	response.Success(c, dto.NewAffiliateProfileResp(profile))
 }
 
+// Storage protocol is separate from the stable scope version so legacy
+// unresolved IDs can still be imported and checked. Old clients may read
+// receipts but cannot create a new financial withdrawal after migration.
+const affiliateWithdrawStorageProtocol = 2
+
 // GetAffiliateDashboard 获取推广返利看板
 func (h *Handler) GetAffiliateDashboard(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
 	uid, ok := shared.GetUserID(c)
 	if !ok {
 		return
@@ -85,10 +91,13 @@ func (h *Handler) GetAffiliateDashboard(c *gin.Context) {
 		shared.RespondError(c, response.CodeInternal, "error.user_fetch_failed", err)
 		return
 	}
-	response.Success(c, struct{
+	storageVersion:=0
+    if data.Opened { storageVersion=affiliateWithdrawStorageProtocol }
+    response.Success(c, struct{
         service.AffiliateDashboard
         WithdrawRequestAbandonSupported bool `json:"withdraw_request_abandon_supported,omitempty"`
-    }{data,data.Opened})
+        WithdrawRequestStorageVersion int `json:"withdraw_request_storage_version,omitempty"`
+    }{data,data.Opened,storageVersion})
 }
 
 // ListAffiliateCommissions 查询我的推广佣金记录
@@ -147,6 +156,8 @@ func (h *Handler) ListAffiliateWithdraws(c *gin.Context) {
 // AffiliateWithdrawApplyRequest 提现申请请求
 type AffiliateWithdrawApplyRequest struct {
     RequestID string `json:"request_id,omitempty"`
+    RequestStorageVersion int `json:"request_storage_version"`
+    RequestScope string `json:"request_scope"`
 	Amount  string `json:"amount" binding:"required"`
 	Channel string `json:"channel" binding:"required"`
 	Account string `json:"account" binding:"required"`
@@ -154,6 +165,7 @@ type AffiliateWithdrawApplyRequest struct {
 
 // ApplyAffiliateWithdraw 提交提现申请
 func (h *Handler) ApplyAffiliateWithdraw(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
 	uid, ok := shared.GetUserID(c)
 	if !ok {
 		return
@@ -168,6 +180,11 @@ func (h *Handler) ApplyAffiliateWithdraw(c *gin.Context) {
 		shared.RespondBindError(c, err)
 		return
 	}
+    // Reject obsolete browser writers before any financial mutation.
+    if req.RequestStorageVersion != affiliateWithdrawStorageProtocol || strings.TrimSpace(req.RequestID) == "" || !service.AffiliateWithdrawScopeMatches(uid,req.RequestScope) {
+        shared.RespondError(c,response.CodeBadRequest,"error.bad_request",nil)
+        return
+    }
 	amount, err := service.ParseAffiliateWithdrawalAmount(req.Amount)
 	if err != nil {
 		shared.RespondError(c, response.CodeBadRequest, "error.bad_request", nil)

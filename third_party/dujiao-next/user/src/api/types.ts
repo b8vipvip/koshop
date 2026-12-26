@@ -150,6 +150,7 @@ export interface AffiliateDashboardData {
     withdraw_request_id_supported?: boolean
     withdraw_request_scope?: string
     withdraw_request_scope_version?: number
+    withdraw_request_storage_version?: number
     withdraw_request_abandon_supported?: boolean
     opened: boolean
     affiliate_code: string
@@ -185,7 +186,9 @@ export interface AffiliateWithdrawData {
 }
 
 export interface AffiliateWithdrawApplyPayload {
-    request_id?: string
+    request_id: string
+    request_storage_version: 2
+    request_scope: string
     amount: string
     channel: string
     account: string
