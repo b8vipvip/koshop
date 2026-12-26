@@ -17,6 +17,17 @@ var ErrAffiliateWithdrawRequestInvalid=errors.New("affiliate withdraw request id
 var ErrAffiliateWithdrawRequestConflict=errors.New("affiliate withdraw request identity conflict")
 type affiliateWithdrawIdentity struct{id,key,digest string}
 
+// ValidateAffiliateWithdrawRequestID checks the canonical request identity
+// without requiring an authenticated actor. Channel handlers call it before
+// provisioning an OAuth-backed user so malformed intents have no side effects.
+func ValidateAffiliateWithdrawRequestID(requestID string) error {
+    normalized:=strings.ToLower(strings.TrimSpace(requestID))
+    if normalized==""{return ErrAffiliateWithdrawRequestInvalid}
+    id,err:=uuid.Parse(normalized)
+    if err!=nil||id==uuid.Nil||id.String()!=normalized{return ErrAffiliateWithdrawRequestInvalid}
+    return nil
+}
+
 func newAffiliateWithdrawIdentity(userID uint,requestID string,amount decimal.Decimal,channel,account string)(*affiliateWithdrawIdentity,error){
     normalized:=strings.ToLower(strings.TrimSpace(requestID))
     if normalized==""{return nil,nil}
