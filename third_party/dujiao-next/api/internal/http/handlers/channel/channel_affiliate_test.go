@@ -536,6 +536,20 @@ func TestChannelAffiliateApplyWithdraw(t *testing.T) {
         t.Fatalf("malformed request_id mutated commission ledger: status=%q withdraw_id=%v", missingIDCommission.Status, missingIDCommission.WithdrawRequestID)
     }
 
+    // Nil UUIDs are syntactically shaped but are not valid request identities.
+    nilIDRaw,err:=json.Marshal(map[string]any{"channel_user_id":"669900","request_id":"00000000-0000-0000-0000-000000000000","amount":"12.00","channel":"alipay","account":"demo@pay.test"})
+    if err!=nil{t.Fatal(err)}
+    nilIDResp,err:=http.Post(server.URL+"/api/v1/channel/affiliate/withdraws","application/json",bytes.NewReader(nilIDRaw))
+    if err!=nil{t.Fatal(err)}
+    defer nilIDResp.Body.Close()
+    if nilIDResp.StatusCode!=http.StatusBadRequest{t.Fatalf("nil UUID HTTP status=%d",nilIDResp.StatusCode)}
+    if nilIDResp.Header.Get("Cache-Control")!="no-store"{t.Fatal("nil UUID rejection response cacheable")}
+    nilPayload:=decodeChannelAffiliateResponse(t,nilIDResp)
+    if nilPayload.ErrorCode!="affiliate_withdraw_request_invalid"{t.Fatalf("nil UUID error_code=%q",nilPayload.ErrorCode)}
+    var nilIdentity models.UserOAuthIdentity
+    err=db.Where("provider = ? AND provider_user_id = ?",constants.UserOAuthProviderTelegram,"669900").First(&nilIdentity).Error
+    if !errors.Is(err,gorm.ErrRecordNotFound){t.Fatalf("nil UUID provisioned channel identity: %#v err=%v",nilIdentity,err)}
+
     // This is the same valid authenticated route with an out-of-contract
     // decimal scale; parsing must reject before provisioning/reservation.
     invalidRaw,err:=json.Marshal(map[string]any{"channel_user_id":"667788","request_id":"7f16f8a3-0c35-4d05-a3fc-bb39418710f2","amount":"12.0000000000000000000","channel":"alipay","account":"demo@pay.test"})
