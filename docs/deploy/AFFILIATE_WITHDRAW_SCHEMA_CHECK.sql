@@ -43,8 +43,25 @@ WHERE TABLE_SCHEMA = DATABASE()
   AND TABLE_NAME IN ('affiliate_withdraw_requests', 'affiliate_commissions');
 
 SELECT
-  'legacy_null_request_keys' AS metric,
+  'malformed_keyed_request_identity' AS metric,
   COUNT(*) AS row_count
+FROM affiliate_withdraw_requests
+WHERE request_key IS NOT NULL
+  AND (
+    request_key NOT REGEXP '^[0-9a-f]{64}$'
+    OR (
+      COALESCE(request_digest, '') = 'withdraw_abandon_fence_v1'
+      AND status <> 'abandoned_before_submit'
+    )
+    OR (
+      COALESCE(request_digest, '') <> 'withdraw_abandon_fence_v1'
+      AND COALESCE(request_digest, '') NOT REGEXP '^[0-9a-f]{64}$'
+    )
+  )
+UNION ALL
+SELECT
+  'legacy_null_request_keys',
+  COUNT(*)
 FROM affiliate_withdraw_requests
 WHERE request_key IS NULL
 UNION ALL
@@ -69,10 +86,11 @@ WHERE w.status = 'abandoned_before_submit'
   AND (
     w.deleted_at IS NULL
     OR w.request_key IS NULL
+    OR w.request_key NOT REGEXP '^[0-9a-f]{64}$'
     OR COALESCE(w.request_digest, '') <> 'withdraw_abandon_fence_v1'
-    OR w.amount <> 0
-    OR w.channel <> ''
-    OR w.account <> ''
+    OR COALESCE(w.amount, -1) <> 0
+    OR w.channel IS NULL OR w.channel <> ''
+    OR w.account IS NULL OR w.account <> ''
     OR w.processed_by IS NOT NULL
     OR w.processed_at IS NOT NULL
     OR c.id IS NOT NULL

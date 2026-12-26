@@ -70,3 +70,8 @@ The production rollout and release checklists must remain blocked until the foll
 - All checks are read-only or use synthetic records. No real payout is permitted as a release test.
 
 CI success alone does not satisfy these production gates.
+
+
+## MariaDB schema-check integration regression
+
+The CI fixture executes the exact read-only `AFFILIATE_WITHDRAW_SCHEMA_CHECK.sql` against a disposable MariaDB database. It verifies the clean legacy/keyed/fence baseline, then injects duplicate keys, malformed keyed digests, NULL-valued abandon fields, commission-bound fences, a missing unique index, and a non-InnoDB commission table. Each corruption must be reported; the checker itself must not mutate fixture rows. This is a synthetic database test and is not production acceptance.
