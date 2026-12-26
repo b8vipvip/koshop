@@ -1,0 +1,70 @@
+-- Read-only MariaDB schema and integrity evidence for affiliate withdrawal identity v2.
+-- Run with a read-only database account against the authorized staging database.
+-- Results contain aggregate counts only; no request IDs, payout accounts, or user data.
+
+SELECT
+  'request_key_nullable_varchar_64' AS check_name,
+  CASE WHEN COUNT(*) = 1 THEN 'PASS' ELSE 'FAIL' END AS result
+FROM information_schema.COLUMNS
+WHERE TABLE_SCHEMA = DATABASE()
+  AND TABLE_NAME = 'affiliate_withdraw_requests'
+  AND COLUMN_NAME = 'request_key'
+  AND DATA_TYPE = 'varchar'
+  AND CHARACTER_MAXIMUM_LENGTH = 64
+  AND IS_NULLABLE = 'YES'
+UNION ALL
+SELECT
+  'request_digest_varchar_64',
+  CASE WHEN COUNT(*) = 1 THEN 'PASS' ELSE 'FAIL' END
+FROM information_schema.COLUMNS
+WHERE TABLE_SCHEMA = DATABASE()
+  AND TABLE_NAME = 'affiliate_withdraw_requests'
+  AND COLUMN_NAME = 'request_digest'
+  AND DATA_TYPE = 'varchar'
+  AND CHARACTER_MAXIMUM_LENGTH = 64
+UNION ALL
+SELECT
+  'unique_index_exactly_request_key',
+  CASE WHEN COUNT(*) = 1 AND MAX(NON_UNIQUE) = 0
+         AND MAX(COLUMN_NAME) = 'request_key' AND MAX(SEQ_IN_INDEX) = 1
+       THEN 'PASS' ELSE 'FAIL' END
+FROM information_schema.STATISTICS
+WHERE TABLE_SCHEMA = DATABASE()
+  AND TABLE_NAME = 'affiliate_withdraw_requests'
+  AND INDEX_NAME = 'idx_affiliate_withdraw_request_key';
+
+SELECT
+  'legacy_null_request_keys' AS metric,
+  COUNT(*) AS row_count
+FROM affiliate_withdraw_requests
+WHERE request_key IS NULL
+UNION ALL
+SELECT
+  'duplicate_non_null_request_keys',
+  COUNT(*)
+FROM (
+  SELECT request_key
+  FROM affiliate_withdraw_requests
+  WHERE request_key IS NOT NULL
+  GROUP BY request_key
+  HAVING COUNT(*) > 1
+) AS duplicate_keys
+UNION ALL
+SELECT
+  'malformed_or_commission_bound_abandon_fences',
+  COUNT(*)
+FROM affiliate_withdraw_requests AS w
+LEFT JOIN affiliate_commissions AS c
+  ON c.withdraw_request_id = w.id
+WHERE w.status = 'abandoned_before_submit'
+  AND (
+    w.deleted_at IS NULL
+    OR w.request_key IS NULL
+    OR COALESCE(w.request_digest, '') <> 'withdraw_abandon_fence_v1'
+    OR w.amount <> 0
+    OR w.channel <> ''
+    OR w.account <> ''
+    OR w.processed_by IS NOT NULL
+    OR w.processed_at IS NOT NULL
+    OR c.id IS NOT NULL
+  );
