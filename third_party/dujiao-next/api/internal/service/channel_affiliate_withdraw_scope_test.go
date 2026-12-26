@@ -21,7 +21,7 @@ func(r *affiliateWithdrawBeforeTxRepo)Transaction(fn func(*gorm.DB)error)error{
     return r.AffiliateRepository.Transaction(fn)
 }
 func TestChannelAffiliateWithdrawRejectsStaleAuthorityBeforeReservation(t *testing.T){
-    for _,scenario:=range []string{"identity-transfer","credential-rotation","disabled-channel","user-generation","valid","ordinary"}{
+    for _,scenario:=range []string{"identity-transfer","credential-rotation","credential-key-rotation","channel-type-change","disabled-channel","user-generation","valid","ordinary"}{
         t.Run(scenario,func(t *testing.T){
             svc,db:=setupAffiliateServiceTest(t)
             if err:=db.AutoMigrate(&models.UserOAuthIdentity{},&models.ChannelClient{},&models.AffiliateWithdrawRequest{},&models.AffiliateCommission{},&models.Order{},&models.OrderItem{});err!=nil{t.Fatal(err)}
@@ -44,6 +44,8 @@ func TestChannelAffiliateWithdrawRejectsStaleAuthorityBeforeReservation(t *testi
                 switch scenario{
                 case "identity-transfer":return db.Model(identity).Update("user_id",other.ID).Error
                 case "credential-rotation":return db.Model(client).Update("channel_secret","replaced-synthetic").Error
+                case "credential-key-rotation":return db.Model(client).Update("channel_key","rotated-synthetic-key").Error
+                case "channel-type-change":return db.Model(client).Update("channel_type","discord").Error
                 case "disabled-channel":return db.Model(client).Update("status",0).Error
                 case "user-generation":return db.Model(&user).Update("token_version",user.TokenVersion+1).Error
                 default:return nil

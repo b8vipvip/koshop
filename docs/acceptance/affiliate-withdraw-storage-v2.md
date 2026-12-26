@@ -44,3 +44,17 @@
 - Channel withdrawal submissions must include a canonical v2 UUID `request_id`; missing and malformed IDs are rejected by a shared syntax validator before Telegram OAuth identity provisioning or any financial reservation.
 - The Channel handler must never use the service's legacy unkeyed withdrawal path. The service repeats identity validation at its own boundary as defense in depth.
 - Regression coverage verifies missing, malformed, and nil UUID requests return HTTP 400 with `Cache-Control: no-store` before Telegram identity provisioning; no withdrawal row is created and the available commission ledger remains unchanged. A service unit table also locks down canonical UUID, normalization, empty, nil, and malformed cases.
+
+
+### Channel / Telegram private affiliate early-rejection regression
+
+- Exercise dashboard, commission history, and withdrawal history with a missing channel identity; exercise affiliate enrollment and withdrawal submission with malformed JSON; and exercise a syntactically valid withdrawal intent with no channel identity.
+- Every private response must retain `Cache-Control: no-store` even when rejected before identity resolution.
+- The missing-identity and malformed-body cases must not provision a user or Telegram OAuth identity and must not create a withdrawal row.
+- These are isolated HTTP/SQLite tests only; they do not verify production gateway caching or replace live deployment checks.
+
+### Channel mutation credential rotation boundary
+
+- The withdrawal reservation transaction must reject an authenticated channel proof if the channel key, channel secret, channel type, or enabled status changes after request authentication but before the reservation transaction begins.
+- The rejection must leave the target and unrelated affiliate commission rows unchanged and create no withdrawal request. User token-generation changes and Telegram identity transfers remain covered by the same stale-authority suite.
+- Tests use synthetic credentials and isolated SQLite fixtures; they do not mutate a production channel client.
