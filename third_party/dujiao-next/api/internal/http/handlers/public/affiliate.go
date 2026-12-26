@@ -123,6 +123,9 @@ func (h *Handler) ListAffiliateCommissions(c *gin.Context) {
 
 // ListAffiliateWithdraws 查询我的提现申请记录
 func (h *Handler) ListAffiliateWithdraws(c *gin.Context) {
+	// Withdrawal history and exact receipts are private financial state.
+	// Never allow browsers, service workers, or shared proxies to reuse it.
+	c.Header("Cache-Control", "no-store")
 	uid, ok := shared.GetUserID(c)
 	if !ok {
 		return
