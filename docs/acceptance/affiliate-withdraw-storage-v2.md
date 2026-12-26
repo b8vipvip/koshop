@@ -38,3 +38,9 @@
 - `POST /api/v1/channel/affiliate/open`、`GET /api/v1/channel/affiliate/dashboard`、`GET /api/v1/channel/affiliate/commissions`、`GET /api/v1/channel/affiliate/withdraws` 和 `POST /api/v1/channel/affiliate/withdraws` 必须在任何身份解析、凭证检查或业务处理前设置 `Cache-Control: no-store`。
 - 覆盖成功、幂等重放、无效金额拒绝及失效 Channel Credential 拒绝响应；不得让浏览器、Service Worker 或共享代理缓存账户余额、提现收款信息、佣金明细或提交回执。
 - 公开点击归因接口只记录匿名/渠道来源事件，不返回账户财务状态，不属于本条私有财务缓存范围。
+
+### Channel / Telegram withdrawal request identity enforcement
+
+- Channel withdrawal submissions must include a non-empty v2 UUID `request_id`; missing IDs are rejected before identity provisioning or any financial reservation.
+- The Channel handler must never use the service's legacy unkeyed withdrawal path. Malformed non-empty IDs remain rejected by the service identity validator.
+- Regression coverage verifies missing-ID requests return HTTP 400 with `Cache-Control: no-store`, create no withdrawal row, and leave the available commission ledger unchanged.
