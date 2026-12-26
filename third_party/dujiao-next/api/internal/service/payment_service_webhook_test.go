@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"github.com/dujiao-next/internal/constants"
+	"github.com/dujiao-next/internal/models"
+	"github.com/dujiao-next/internal/payment/provider"
 )
 
 func TestSupportsBlindWebhookCandidateMatching(t *testing.T) {
@@ -54,5 +56,38 @@ func TestHandlePaypalWebhookRequiresChannelID(t *testing.T) {
 	})
 	if !errors.Is(err, ErrPaymentInvalid) {
 		t.Fatalf("expected ErrPaymentInvalid for paypal without channel_id, got: %v", err)
+	}
+}
+
+
+func TestFindWebhookPaymentRejectsConflictingSignedIdentifiers(t *testing.T) {
+	svc, db := setupPaymentServiceWalletTest(t)
+	first := &models.Payment{
+		OrderID: 101, ChannelID: 7, GatewayOrderNo: "gateway-order-first",
+		ProviderRef: "provider-ref-first", Status: constants.PaymentStatusPending,
+	}
+	second := &models.Payment{
+		OrderID: 202, ChannelID: 7, GatewayOrderNo: "gateway-order-second",
+		ProviderRef: "provider-ref-second", Status: constants.PaymentStatusPending,
+	}
+	if err := db.Create(first).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(second).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := svc.findWebhookPayment(7, &provider.WebhookResult{
+		OrderNo: "gateway-order-first", ProviderRef: "provider-ref-second",
+	})
+	if !errors.Is(err, ErrPaymentInvalid) {
+		t.Fatalf("conflicting order number/provider reference: got %v, want ErrPaymentInvalid", err)
+	}
+
+	_, err = svc.findWebhookPayment(7, &provider.WebhookResult{
+		OrderNo: "gateway-order-first", ProviderRef: "provider-ref-first",
+	})
+	if err != nil {
+		t.Fatalf("matching identifiers should resolve: %v", err)
 	}
 }
