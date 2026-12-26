@@ -66,7 +66,9 @@ func TestPublicAffiliateWithdrawExplicitReceipt(t *testing.T){
     call:=func(amount string)envelope{
         body,_:=json.Marshal(map[string]any{"amount":amount,"channel":"synthetic","account":"fixture","request_id":id,"request_storage_version":2,"request_scope":scope})
         req:=httptest.NewRequest(http.MethodPost,"/affiliate/withdraw",bytes.NewReader(body));req.Header.Set("Content-Type","application/json")
-        w:=httptest.NewRecorder();router.ServeHTTP(w,req);var res envelope
+        w:=httptest.NewRecorder();router.ServeHTTP(w,req)
+        if w.Header().Get("Cache-Control")!="no-store"{t.Fatal("withdrawal submission response cacheable")}
+        var res envelope
         if err:=json.Unmarshal(w.Body.Bytes(),&res);err!=nil{t.Fatal(err)}
         return res
     }
@@ -86,6 +88,7 @@ func TestPublicAffiliateWithdrawExplicitReceipt(t *testing.T){
     legacyBody,_:=json.Marshal(map[string]string{"amount":"7.00","channel":"synthetic","account":"fixture","request_id":id})
     legacyRequest:=httptest.NewRequest(http.MethodPost,"/affiliate/withdraw",bytes.NewReader(legacyBody));legacyRequest.Header.Set("Content-Type","application/json")
     legacyResponse:=httptest.NewRecorder();router.ServeHTTP(legacyResponse,legacyRequest)
+    if legacyResponse.Header().Get("Cache-Control")!="no-store"{t.Fatal("obsolete-client rejection cacheable")}
     var legacyResult envelope;if err:=json.Unmarshal(legacyResponse.Body.Bytes(),&legacyResult);err!=nil||legacyResult.StatusCode==0{t.Fatal("obsolete storage protocol allowed a withdrawal")}
     for _,badVersion:=range []any{1,3,"2",0,2.5}{
         raw,_:=json.Marshal(map[string]any{"amount":"7.00","channel":"synthetic","account":"fixture","request_id":id,"request_storage_version":badVersion,"request_scope":scope})
