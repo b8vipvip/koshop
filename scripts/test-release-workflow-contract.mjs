@@ -39,6 +39,8 @@ assert.match(withdrawalSchemaCheck, /malformed_keyed_request_identity/i, 'withdr
 assert.match(withdrawalSchemaCheck, /BINARY status <> BINARY 'abandoned_before_submit'/i, 'abandon digest marker must not be accepted on a financial request');
 assert.match(withdrawalSchemaCheck, /BINARY request_key NOT REGEXP/i, 'request keys must be checked case-sensitively as lowercase SHA-256 hex');
 assert.match(withdrawalSchemaCheck, /BINARY COALESCE\(request_digest/i, 'request digests and abandon marker must be checked case-sensitively');
+assert.match(read('scripts/test-affiliate-withdraw-schema-check.php'), /request_digest VARCHAR\\(64\\) NULL/, 'MariaDB fixture must model the nullable digest column from the ORM');
+assert.match(read('scripts/test-affiliate-withdraw-schema-check.php'), /VALUES \\(\\?, NULL, 1/, 'nullable digest on a keyed request must be covered as malformed identity data');
 assert.match(withdrawalSchemaCheck, /BINARY w\.status <> BINARY/i, 'abandon status must be canonical and case-sensitive');
 assert.match(withdrawalSchemaCheck, /COALESCE\(w\.amount, -1\) <> 0/i, 'abandon fence integrity must fail closed on NULL amount');
 assert.match(withdrawalSchemaCheck, /duplicate_non_null_request_keys/i, 'withdrawal schema check must report duplicate request keys');
