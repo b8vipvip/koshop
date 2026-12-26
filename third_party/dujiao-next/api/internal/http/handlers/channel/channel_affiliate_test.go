@@ -3,6 +3,7 @@ package channel
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -494,7 +495,7 @@ func TestChannelAffiliateApplyWithdraw(t *testing.T) {
     // A present but malformed request identity is also rejected before
     // any reservation or commission mutation.
     malformedIDRaw, err := json.Marshal(map[string]any{
-        "channel_user_id": "667788",
+        "channel_user_id": "668899",
         "request_id": "not-a-uuid",
         "amount": "12.00",
         "channel": "alipay",
@@ -517,6 +518,13 @@ func TestChannelAffiliateApplyWithdraw(t *testing.T) {
     malformedIDPayload := decodeChannelAffiliateResponse(t, malformedIDResp)
     if malformedIDPayload.ErrorCode != "affiliate_withdraw_request_invalid" {
         t.Fatalf("malformed request_id error_code=%q", malformedIDPayload.ErrorCode)
+    }
+    // Malformed identities must be rejected before Telegram OAuth identity
+    // provisioning, not merely before the commission reservation.
+    var malformedIdentity models.UserOAuthIdentity
+    err = db.Where("provider = ? AND provider_user_id = ?", constants.UserOAuthProviderTelegram, "668899").First(&malformedIdentity).Error
+    if !errors.Is(err, gorm.ErrRecordNotFound) {
+        t.Fatalf("malformed request_id provisioned a channel identity: identity=%#v err=%v", malformedIdentity, err)
     }
     if err := db.Model(&models.AffiliateWithdrawRequest{}).Count(&missingIDWithdrawCount).Error; err != nil || missingIDWithdrawCount != 0 {
         t.Fatalf("malformed request_id created %d withdrawal rows (err=%v)", missingIDWithdrawCount, err)
