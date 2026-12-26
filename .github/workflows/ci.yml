@@ -205,6 +205,14 @@ jobs:
           $pdo->exec("GRANT ALL PRIVILEGES ON koshop_send_ci.* TO 'send_fixture'@'%'");
           PHP
 
+      - name: Run affiliate withdrawal schema-check MariaDB regression
+        if: matrix.php-version == '8.2'
+        env:
+          KOSHOP_WITHDRAW_SCHEMA_DSN: mysql:host=127.0.0.1;port=3306;dbname=koshop_bench;charset=utf8mb4
+          KOSHOP_WITHDRAW_SCHEMA_USER: root
+          KOSHOP_WITHDRAW_SCHEMA_PASSWORD: root
+        run: php scripts/test-affiliate-withdraw-schema-check.php
+
       - name: Run MariaDB seller-send concurrency regression (required gate)
         if: matrix.php-version == '8.2'
         run: python3 apps/koshop-seller-console/tests/seller-message-idempotency-mariadb.py
