@@ -43,6 +43,87 @@ WHERE TABLE_SCHEMA = DATABASE()
   AND TABLE_NAME IN ('affiliate_withdraw_requests', 'affiliate_commissions');
 
 SELECT
+  'malformed_keyed_request_identity' AS metric,
+  COUNT(*) AS row_count
+FROM affiliate_withdraw_requests
+WHERE request_key IS NOT NULL
+  AND (
+    request_key NOT REGEXP '^[0-9a-f]{64}
+  COUNT(*) AS row_count
+FROM affiliate_withdraw_requests
+WHERE request_key IS NULL
+UNION ALL
+SELECT
+  'duplicate_non_null_request_keys',
+  COUNT(*)
+FROM (
+  SELECT request_key
+  FROM affiliate_withdraw_requests
+  WHERE request_key IS NOT NULL
+  GROUP BY request_key
+  HAVING COUNT(*) > 1
+) AS duplicate_keys
+UNION ALL
+SELECT
+  'malformed_or_commission_bound_abandon_fences',
+  COUNT(*)
+FROM affiliate_withdraw_requests AS w
+LEFT JOIN affiliate_commissions AS c
+  ON c.withdraw_request_id = w.id
+WHERE w.status = 'abandoned_before_submit'
+  AND (
+    w.deleted_at IS NULL
+    OR w.request_key IS NULL
+    OR COALESCE(w.request_digest, '') <> 'withdraw_abandon_fence_v1'
+    OR w.amount <> 0
+    OR w.channel <> ''
+    OR w.account <> ''
+    OR w.processed_by IS NOT NULL
+    OR w.processed_at IS NOT NULL
+    OR c.id IS NOT NULL
+  );
+
+    OR (
+      COALESCE(request_digest, '') <> 'withdraw_abandon_fence_v1'
+      AND COALESCE(request_digest, '') NOT REGEXP '^[0-9a-f]{64}
+  COUNT(*) AS row_count
+FROM affiliate_withdraw_requests
+WHERE request_key IS NULL
+UNION ALL
+SELECT
+  'duplicate_non_null_request_keys',
+  COUNT(*)
+FROM (
+  SELECT request_key
+  FROM affiliate_withdraw_requests
+  WHERE request_key IS NOT NULL
+  GROUP BY request_key
+  HAVING COUNT(*) > 1
+) AS duplicate_keys
+UNION ALL
+SELECT
+  'malformed_or_commission_bound_abandon_fences',
+  COUNT(*)
+FROM affiliate_withdraw_requests AS w
+LEFT JOIN affiliate_commissions AS c
+  ON c.withdraw_request_id = w.id
+WHERE w.status = 'abandoned_before_submit'
+  AND (
+    w.deleted_at IS NULL
+    OR w.request_key IS NULL
+    OR COALESCE(w.request_digest, '') <> 'withdraw_abandon_fence_v1'
+    OR w.amount <> 0
+    OR w.channel <> ''
+    OR w.account <> ''
+    OR w.processed_by IS NOT NULL
+    OR w.processed_at IS NOT NULL
+    OR c.id IS NOT NULL
+  );
+
+    )
+  )
+UNION ALL
+SELECT
   'legacy_null_request_keys' AS metric,
   COUNT(*) AS row_count
 FROM affiliate_withdraw_requests
