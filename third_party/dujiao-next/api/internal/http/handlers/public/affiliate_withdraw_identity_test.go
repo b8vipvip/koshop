@@ -25,6 +25,8 @@ func TestPublicAffiliateWithdrawExplicitReceipt(t *testing.T){
     if err:=db.AutoMigrate(&models.User{},&models.Setting{},&models.Order{},&models.AffiliateProfile{},&models.AffiliateClick{},&models.AffiliateCommission{},&models.AffiliateWithdrawRequest{});err!=nil{t.Fatal(err)}
     user:=models.User{Email:"public-fixture@example.invalid",PasswordHash:"fixture",Status:constants.UserStatusActive}
     if err:=db.Create(&user).Error;err!=nil{t.Fatal(err)}
+    otherUser:=models.User{Email:"public-fixture-other@example.invalid",PasswordHash:"fixture",Status:constants.UserStatusActive}
+    if err:=db.Create(&otherUser).Error;err!=nil{t.Fatal(err)}
     profile:=models.AffiliateProfile{UserID:user.ID,AffiliateCode:"fixture-public",Status:constants.AffiliateProfileStatusActive}
     if err:=db.Create(&profile).Error;err!=nil{t.Fatal(err)}
     order:=models.Order{UserID:user.ID,OrderNo:"fixture-public-withdraw",Status:constants.OrderStatusPaid,Currency:"CNY",TotalAmount:models.NewMoneyFromDecimal(decimal.NewFromInt(100))}
@@ -40,6 +42,7 @@ func TestPublicAffiliateWithdrawExplicitReceipt(t *testing.T){
     router.POST("/affiliate/withdraw/abandon",func(c *gin.Context){c.Set("user_id",user.ID);handler.AbandonPendingAffiliateWithdrawal(c)})
     router.GET("/affiliate/withdraw",func(c *gin.Context){c.Set("user_id",user.ID);handler.ListAffiliateWithdraws(c)})
     router.GET("/affiliate/dashboard",func(c *gin.Context){c.Set("user_id",user.ID);handler.GetAffiliateDashboard(c)})
+    router.POST("/affiliate/withdraw/other",func(c *gin.Context){c.Set("user_id",otherUser.ID);handler.ApplyAffiliateWithdraw(c)})
 
     id:="7f16f8a3-0c35-4d05-a3fc-bb39418710b3"
     type envelope struct{StatusCode int `json:"status_code"`;Data struct{ID uint `json:"id"`;RequestID string `json:"request_id"`;Replay bool `json:"request_replay"`} `json:"data"`}
@@ -97,6 +100,17 @@ func TestPublicAffiliateWithdrawExplicitReceipt(t *testing.T){
         w:=httptest.NewRecorder();router.ServeHTTP(w,req);var res envelope
         if err:=json.Unmarshal(w.Body.Bytes(),&res);err!=nil||res.StatusCode==0{t.Fatal("withdrawal with another or absent actor scope accepted")}
     }
+
+    // A scope issued to one authenticated account must not authorize a
+    // delayed request after the browser switches to another account.
+    switchedBody,_:=json.Marshal(map[string]any{"amount":"7.00","channel":"synthetic","account":"fixture","request_id":id,"request_storage_version":2,"request_scope":scope})
+    switchedRequest:=httptest.NewRequest(http.MethodPost,"/affiliate/withdraw/other",bytes.NewReader(switchedBody));switchedRequest.Header.Set("Content-Type","application/json")
+    switchedResponse:=httptest.NewRecorder();router.ServeHTTP(switchedResponse,switchedRequest)
+    var switchedResult envelope
+    if err:=json.Unmarshal(switchedResponse.Body.Bytes(),&switchedResult);err!=nil||switchedResult.StatusCode==0{t.Fatal("account-switched request reused previous account scope")}
+    var switchedRows int64
+    if err:=db.Model(&models.AffiliateWithdrawRequest{}).Count(&switchedRows).Error;err!=nil||switchedRows!=0{t.Fatal("account-switched request created a financial row")}
+
     var invalidRows int64;if err:=db.Model(&models.AffiliateWithdrawRequest{}).Count(&invalidRows).Error;err!=nil||invalidRows!=0{t.Fatalf("invalid input created %d financial rows",invalidRows)}
     first:=call("7.00");if first.StatusCode!=0||first.Data.ID==0||first.Data.RequestID!=id||first.Data.Replay{t.Fatalf("invalid first receipt %#v",first)}
     again:=call("7");if again.StatusCode!=0||again.Data.ID!=first.Data.ID||again.Data.RequestID!=id||!again.Data.Replay{t.Fatalf("invalid retry receipt %#v",again)}
