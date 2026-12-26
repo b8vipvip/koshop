@@ -491,6 +491,43 @@ func TestChannelAffiliateApplyWithdraw(t *testing.T) {
         t.Fatalf("missing request_id mutated commission ledger: status=%q withdraw_id=%v", missingIDCommission.Status, missingIDCommission.WithdrawRequestID)
     }
 
+    // A present but malformed request identity is also rejected before
+    // any reservation or commission mutation.
+    malformedIDRaw, err := json.Marshal(map[string]any{
+        "channel_user_id": "667788",
+        "request_id": "not-a-uuid",
+        "amount": "12.00",
+        "channel": "alipay",
+        "account": "demo@pay.test",
+    })
+    if err != nil {
+        t.Fatal(err)
+    }
+    malformedIDResp, err := http.Post(server.URL+"/api/v1/channel/affiliate/withdraws", "application/json", bytes.NewReader(malformedIDRaw))
+    if err != nil {
+        t.Fatal(err)
+    }
+    defer malformedIDResp.Body.Close()
+    if malformedIDResp.StatusCode != http.StatusBadRequest {
+        t.Fatalf("malformed request_id HTTP status=%d", malformedIDResp.StatusCode)
+    }
+    if got := malformedIDResp.Header.Get("Cache-Control"); got != "no-store" {
+        t.Fatalf("malformed request_id rejection Cache-Control=%q", got)
+    }
+    malformedIDPayload := decodeChannelAffiliateResponse(t, malformedIDResp)
+    if malformedIDPayload.ErrorCode != "affiliate_withdraw_request_invalid" {
+        t.Fatalf("malformed request_id error_code=%q", malformedIDPayload.ErrorCode)
+    }
+    if err := db.Model(&models.AffiliateWithdrawRequest{}).Count(&missingIDWithdrawCount).Error; err != nil || missingIDWithdrawCount != 0 {
+        t.Fatalf("malformed request_id created %d withdrawal rows (err=%v)", missingIDWithdrawCount, err)
+    }
+    if err := db.First(&missingIDCommission, commission.ID).Error; err != nil {
+        t.Fatal(err)
+    }
+    if missingIDCommission.Status != constants.AffiliateCommissionStatusAvailable || missingIDCommission.WithdrawRequestID != nil {
+        t.Fatalf("malformed request_id mutated commission ledger: status=%q withdraw_id=%v", missingIDCommission.Status, missingIDCommission.WithdrawRequestID)
+    }
+
     // This is the same valid authenticated route with an out-of-contract
     // decimal scale; parsing must reject before provisioning/reservation.
     invalidRaw,err:=json.Marshal(map[string]any{"channel_user_id":"667788","request_id":"7f16f8a3-0c35-4d05-a3fc-bb39418710f2","amount":"12.0000000000000000000","channel":"alipay","account":"demo@pay.test"})
