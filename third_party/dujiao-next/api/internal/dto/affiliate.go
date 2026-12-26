@@ -28,6 +28,7 @@ func NewAffiliateProfileResp(p *models.AffiliateProfile) AffiliateProfileResp {
 // AffiliateCommissionResp 佣金记录响应
 type AffiliateCommissionResp struct {
 	ID               uint         `json:"id"`
+	OrderNo          string       `json:"order_no"`
 	CommissionType   string       `json:"commission_type"`
 	CommissionAmount models.Money `json:"commission_amount"`
 	Status           string       `json:"status"`
@@ -40,6 +41,7 @@ type AffiliateCommissionResp struct {
 func NewAffiliateCommissionResp(c *models.AffiliateCommission) AffiliateCommissionResp {
 	return AffiliateCommissionResp{
 		ID:               c.ID,
+		OrderNo:          c.Order.OrderNo,
 		CommissionType:   c.CommissionType,
 		CommissionAmount: c.CommissionAmount,
 		Status:           c.Status,
