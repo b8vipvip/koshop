@@ -32,6 +32,8 @@ assert.match(read('docs/deploy/AFFILIATE_WITHDRAW_IDENTITY.md'), /AFFILIATE_WITH
 const withdrawalSchemaCheck = read('docs/deploy/AFFILIATE_WITHDRAW_SCHEMA_CHECK.sql');
 assert.match(withdrawalSchemaCheck, /information_schema\.COLUMNS/i, 'withdrawal schema check must verify columns read-only');
 assert.match(withdrawalSchemaCheck, /information_schema\.STATISTICS/i, 'withdrawal schema check must verify the unique request-key index');
+assert.match(withdrawalSchemaCheck, /MAX\\(SUB_PART\\) IS NULL/i, 'withdrawal unique index must cover the full request key');
+assert.match(withdrawalSchemaCheck, /withdrawal_and_commission_tables_innodb/i, 'withdrawal reservation and commission tables must support transactional row locks');
 assert.match(withdrawalSchemaCheck, /duplicate_non_null_request_keys/i, 'withdrawal schema check must report duplicate request keys');
 assert.match(withdrawalSchemaCheck, /malformed_or_commission_bound_abandon_fences/i, 'withdrawal schema check must verify permanent abandon fences');
 assert.doesNotMatch(withdrawalSchemaCheck, /\b(INSERT|UPDATE|DELETE|REPLACE|ALTER|DROP|CREATE|TRUNCATE|CALL|LOCK|UNLOCK)\b/i, 'withdrawal schema evidence must remain read-only');
