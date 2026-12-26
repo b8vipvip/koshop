@@ -211,6 +211,67 @@ func TestCIPostgresProviderReceiptPreservesDifferentObservedReference(t *testing
 	}
 }
 
+
+func TestCIPostgresReconciliationFenceRejectsNewProviderAttemptReservation(t *testing.T) {
+	db, _, _, payment := newPostgresProviderAttemptFixture(t)
+	if err := db.Model(&models.Payment{}).Where("id = ?", payment.ID).Update("reconciliation_required", true).Error; err != nil {
+		t.Fatal(err)
+	}
+	candidate := *payment
+	candidate.GatewayOrderNo = fmt.Sprintf("must-not-reserve-%d", payment.ID)
+	reserved, err := repository.NewPaymentRepository(db).PrepareProviderAttempt(&candidate, candidate.GatewayOrderNo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reserved {
+		t.Fatal("reconciliation-held payment accepted a new provider attempt")
+	}
+	var current models.Payment
+	if err := db.First(&current, payment.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if current.GatewayOrderNo != "" || current.ProviderRef != "" || !current.ReconciliationRequired {
+		t.Fatalf("reconciliation-held attempt mutated: gateway=%q ref=%q", current.GatewayOrderNo, current.ProviderRef)
+	}
+}
+
+func TestCIPostgresReconciliationFenceRejectsLateProviderReceiptCommit(t *testing.T) {
+	db, _, _, payment := newPostgresProviderAttemptFixture(t)
+	gatewayNo := fmt.Sprintf("merchant-held-%d", payment.ID)
+	if err := db.Model(&models.Payment{}).Where("id = ?", payment.ID).Updates(map[string]interface{}{
+		"status": constants.PaymentStatusPending,
+		"gateway_order_no": gatewayNo,
+		"provider_ref": "observed-provider-receipt",
+		"pay_url": "https://gateway.example.invalid/observed",
+		"reconciliation_required": true,
+		"reconciliation_reason": "late_provider_success",
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	delayed := *payment
+	delayed.GatewayOrderNo = gatewayNo
+	delayed.ProviderRef = gatewayNo
+	delayed.PayURL = "https://gateway.example.invalid/stale-create-response"
+	delayed.QRCode = "synthetic://stale"
+	committed, err := repository.NewPaymentRepository(db).CommitProviderReceipt(&delayed, gatewayNo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if committed {
+		t.Fatal("late provider receipt overwrote a reconciliation-held payment")
+	}
+	var current models.Payment
+	if err := db.First(&current, payment.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if current.Status != constants.PaymentStatusPending || !current.ReconciliationRequired ||
+		current.ReconciliationReason != "late_provider_success" ||
+		current.ProviderRef != "observed-provider-receipt" ||
+		current.PayURL != "https://gateway.example.invalid/observed" {
+		t.Fatalf("reconciliation hold changed after late receipt: %+v", current)
+	}
+}
+
 func TestCIPostgresReconciliationReservationSurvivesExpiredStatus(t *testing.T) {
 	db, _, order, payment := newPostgresProviderAttemptFixture(t)
 	if err := db.Model(&models.Payment{}).Where("id = ?", payment.ID).Updates(map[string]interface{}{
