@@ -14,6 +14,8 @@ Before rollout of the downstream callback network boundary, inventory configured
 Do not create a release tag until every production gate below has evidence attached to the release issue / deployment record:
 
 - [ ] All required GitHub CI checks pass on the exact tagged commit.
+
+- [ ] All repository-configured blocking P0 issues are closed with production evidence attached. The release workflow independently checks blocking issue state before building assets and again before publication; currently the withdrawal protocol v2 rollout issue #614 is a mandatory blocker.
 - [ ] Production database backup is complete and restore has been rehearsed.
 - [ ] LHC database updater reports no pending required migrations or blocking index conflicts; stored DB_VERSION is 359. Capture the [read-only schema evidence](deploy/LHC_SCHEMA_ACCEPTANCE.md) from the actual authorized runtime.
 - [ ] Ledger and media request-token columns use `utf8mb4_bin` (DB359, schedule the index rebuild during an approved maintenance window after backup). Idempotency ledger has the exact unique key `(chat_id, action, request_id)`; media manifest and unread cache tables/indexes match the deployment guide.
