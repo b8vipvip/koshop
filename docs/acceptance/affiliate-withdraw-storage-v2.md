@@ -44,3 +44,15 @@
 - Channel withdrawal submissions must include a canonical v2 UUID `request_id`; missing and malformed IDs are rejected by a shared syntax validator before Telegram OAuth identity provisioning or any financial reservation.
 - The Channel handler must never use the service's legacy unkeyed withdrawal path. The service repeats identity validation at its own boundary as defense in depth.
 - Regression coverage verifies missing, malformed, and nil UUID requests return HTTP 400 with `Cache-Control: no-store` before Telegram identity provisioning; no withdrawal row is created and the available commission ledger remains unchanged. A service unit table also locks down canonical UUID, normalization, empty, nil, and malformed cases.
+
+
+## Release gate linkage
+
+The production rollout and release checklists must remain blocked until the following are evidenced on an authorized staging/production-like environment:
+
+- Public withdrawal writes enforce protocol v2, exact account scope, and canonical UUID; Channel/Telegram writes validate the canonical UUID before OAuth identity creation.
+- Current and cached browser clients are verified: current clients use the strict IndexedDB transaction; obsolete clients cannot create new requests but can perform exact read-only receipt lookup.
+- Backup/restore preserves legacy NULL request keys, the unique request-key index, and permanent soft-deleted abandon fences. Rollback cannot restore an unkeyed writer while withdrawal creation remains enabled.
+- All checks are read-only or use synthetic records. No real payout is permitted as a release test.
+
+CI success alone does not satisfy these production gates.
