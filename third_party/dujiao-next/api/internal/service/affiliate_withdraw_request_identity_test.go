@@ -153,6 +153,10 @@ func TestAffiliateWithdrawIdentityORMColumnsRemainNullable(t *testing.T) {
         if !known || !nullable {
             t.Errorf("%s must be nullable in ORM-generated schema (nullable=%v known=%v)", name, nullable, known)
         }
+        length, lengthKnown := column.Length()
+        if !lengthKnown || length != 64 {
+            t.Errorf("%s must be VARCHAR(64) in ORM-generated schema (length=%d known=%v)", name, length, lengthKnown)
+        }
         expected[name] = true
     }
     for name, found := range expected {
