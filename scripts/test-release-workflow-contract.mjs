@@ -45,7 +45,7 @@ assert.ok(read('scripts/test-affiliate-withdraw-schema-check.php').includes('VAL
 assert.ok(read('scripts/test-affiliate-withdraw-schema-check.php').includes('MODIFY request_digest VARCHAR(64) NOT NULL'), 'MariaDB fixture must reject a non-nullable digest schema drift');
 assert.match(read('third_party/dujiao-next/api/internal/service/affiliate_withdraw_request_identity_test.go'), /TestAffiliateWithdrawIdentityORMColumnsRemainNullable/, 'ORM-generated withdrawal identity columns must remain nullable');
 assert.match(read('third_party/dujiao-next/api/internal/service/affiliate_withdraw_request_identity_test.go'), /column\.Length\(\)[\s\S]*length != 64/, 'ORM-generated withdrawal identity columns must retain exact VARCHAR(64) widths');
-assert.match(read('third_party/dujiao-next/api/internal/service/affiliate_withdraw_request_identity_test.go'), /repeated AutoMigrate changed legacy NULL identities[\s\S]*repeated migration changed permanent abandon fence/, 'repeated ORM migrations must preserve legacy NULL rows and permanent abandon fences');
+assert.match(read('third_party/dujiao-next/api/internal/service/affiliate_withdraw_request_identity_test.go'), /repeated migration changed legacy NULL identities[\s\S]*repeated migration changed permanent abandon fence/, 'repeated ORM migrations must preserve legacy NULL rows and permanent abandon fences');
 assert.match(withdrawalSchemaCheck, /BINARY w\.status <> BINARY/i, 'abandon status must be canonical and case-sensitive');
 assert.match(withdrawalSchemaCheck, /COALESCE\(w\.amount, -1\) <> 0/i, 'abandon fence integrity must fail closed on NULL amount');
 assert.match(withdrawalSchemaCheck, /duplicate_non_null_request_keys/i, 'withdrawal schema check must report duplicate request keys');
