@@ -14,7 +14,7 @@ WHERE TABLE_SCHEMA = DATABASE()
   AND IS_NULLABLE = 'YES'
 UNION ALL
 SELECT
-  'request_digest_varchar_64',
+  'request_digest_nullable_varchar_64',
   CASE WHEN COUNT(*) = 1 THEN 'PASS' ELSE 'FAIL' END
 FROM information_schema.COLUMNS
 WHERE TABLE_SCHEMA = DATABASE()
@@ -22,6 +22,7 @@ WHERE TABLE_SCHEMA = DATABASE()
   AND COLUMN_NAME = 'request_digest'
   AND DATA_TYPE = 'varchar'
   AND CHARACTER_MAXIMUM_LENGTH = 64
+  AND IS_NULLABLE = 'YES'
 UNION ALL
 SELECT
   'unique_index_exactly_request_key',

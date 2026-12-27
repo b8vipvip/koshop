@@ -178,7 +178,12 @@ SQL);
     $pdo->exec("ALTER TABLE affiliate_withdraw_requests MODIFY request_digest VARCHAR(63) NOT NULL DEFAULT ''");
     $shortDigest = $runCheck();
     $shortDigestSchema = $resultMap($shortDigest[0]);
-    $assert($shortDigestSchema['request_digest_varchar_64'] === 'FAIL', 'Short request-digest column was not rejected.');
+    $assert($shortDigestSchema['request_digest_nullable_varchar_64'] === 'FAIL', 'Short request-digest column was not rejected.');
+
+    $pdo->exec("ALTER TABLE affiliate_withdraw_requests MODIFY request_digest VARCHAR(64) NOT NULL DEFAULT ''");
+    $nonNullableDigest = $runCheck();
+    $nonNullableDigestSchema = $resultMap($nonNullableDigest[0]);
+    $assert($nonNullableDigestSchema['request_digest_nullable_varchar_64'] === 'FAIL', 'Non-nullable request-digest column was not rejected.');
 
     echo "PASS MariaDB withdrawal schema checker: legacy/keyed identity, case-sensitive hashes, malformed fences, duplicate keys, index/engine/column drift, and full-row read-only invariance.\n";
 } finally {

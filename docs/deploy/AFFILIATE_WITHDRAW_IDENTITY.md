@@ -20,3 +20,8 @@ No new schema is required beyond the keyed request rollout. Backups and cleanup 
 ### Read-only schema and identity-fence evidence
 
 Before any rollout, run [`AFFILIATE_WITHDRAW_SCHEMA_CHECK.sql`](AFFILIATE_WITHDRAW_SCHEMA_CHECK.sql) with a read-only MariaDB account on the authorized staging database (and on production only through the approved read-only procedure). Attach the aggregate output to the acceptance record. All schema checks must report `PASS`, including InnoDB on both transaction-participating tables and a full-column unique request-key index; duplicate non-NULL request keys, malformed or non-lowercase keyed request/digest identities, and malformed or commission-bound abandon fences must all be zero. The legacy NULL-key count is informational and must be preserved, never backfilled with guessed identities. The query emits counts only and performs no writes. A failed check blocks rollout; do not repair rows from this report or delete fences.
+
+
+### Nullable digest schema compatibility gate
+
+`request_digest` must remain `VARCHAR(64) NULL`, matching the ORM model and preserving the documented legacy NULL-key/NULL-digest rows. The read-only schema preflight checks both the exact width and `IS_NULLABLE = 'YES'`; CI also alters its disposable MariaDB schema to `VARCHAR(64) NOT NULL` and requires the preflight to fail. This is a schema compatibility check only: it never backfills or changes production rows.
