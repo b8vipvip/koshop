@@ -100,6 +100,34 @@ func TestAffiliateWithdrawIdentityNullableLegacyMigration(t *testing.T){
     if err:=db.Create(&request).Error;err!=nil{t.Fatal(err)}
     duplicate:=request;duplicate.ID=0
     if err:=db.Create(&duplicate).Error;err==nil{t.Fatal("post-migration non-null duplicate accepted")}
+
+    // A later application startup must not rewrite legacy NULL identities or
+    // remove the permanent non-financial fence when AutoMigrate runs again.
+    fenceKey := "fixture-permanent-abandon-fence"
+    if err := db.Exec("INSERT INTO affiliate_withdraw_requests (affiliate_profile_id, request_key, request_digest, amount, channel, account, status, deleted_at) VALUES (?, ?, ?, 0, '', '', ?, CURRENT_TIMESTAMP)", profile.ID, fenceKey, "withdraw_abandon_fence_v1", "abandoned_before_submit").Error; err != nil {
+        t.Fatal(err)
+    }
+    fenceID := uint(0)
+    if err := db.Raw("SELECT id FROM affiliate_withdraw_requests WHERE request_key = ?", fenceKey).Scan(&fenceID).Error; err != nil || fenceID == 0 {
+        t.Fatalf("abandon fence fixture missing: id=%d err=%v", fenceID, err)
+    }
+    if err := db.AutoMigrate(&models.AffiliateWithdrawRequest{}); err != nil {
+        t.Fatalf("repeated AutoMigrate failed: %v", err)
+    }
+    var legacyNullRows int64
+    if err := db.Model(&models.AffiliateWithdrawRequest{}).Where("request_key IS NULL AND request_digest IS NULL").Count(&legacyNullRows).Error; err != nil || legacyNullRows != 2 {
+        t.Fatalf("repeated migration changed legacy NULL identities: count=%d err=%v", legacyNullRows, err)
+    }
+    var retainedFence models.AffiliateWithdrawRequest
+    if err := db.Unscoped().First(&retainedFence, fenceID).Error; err != nil ||
+        retainedFence.RequestKey == nil || *retainedFence.RequestKey != fenceKey ||
+        retainedFence.RequestDigest != "withdraw_abandon_fence_v1" || !retainedFence.DeletedAt.Valid ||
+        retainedFence.Status != "abandoned_before_submit" {
+        t.Fatalf("repeated migration changed permanent abandon fence: %#v err=%v", retainedFence, err)
+    }
+    if !db.Migrator().HasIndex(&models.AffiliateWithdrawRequest{}, "idx_affiliate_withdraw_request_key") {
+        t.Fatal("repeated migration removed unique request-key index")
+    }
 }
 
 func TestAffiliateWithdrawStableScopeMatchesUserIdentity(t *testing.T){
