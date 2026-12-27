@@ -2,6 +2,7 @@ package service
 
 import(
     "errors"
+    "strings"
     "testing"
     "github.com/dujiao-next/internal/constants"
     "github.com/dujiao-next/internal/models"
@@ -130,3 +131,34 @@ func TestValidateAffiliateWithdrawRequestIDCanonicalContract(t *testing.T) {
         })
     }
 }
+
+// The ORM model is the migration source of truth. Keep both identity columns
+// nullable so historical rows with no keyed identity survive AutoMigrate.
+func TestAffiliateWithdrawIdentityORMColumnsRemainNullable(t *testing.T) {
+    _, db := setupAffiliateServiceTest(t)
+    if err := db.AutoMigrate(&models.AffiliateWithdrawRequest{}); err != nil {
+        t.Fatal(err)
+    }
+    columns, err := db.Migrator().ColumnTypes(&models.AffiliateWithdrawRequest{})
+    if err != nil {
+        t.Fatal(err)
+    }
+    expected := map[string]bool{"request_key": false, "request_digest": false}
+    for _, column := range columns {
+        name := strings.ToLower(column.Name())
+        if _, ok := expected[name]; !ok {
+            continue
+        }
+        nullable, known := column.Nullable()
+        if !known || !nullable {
+            t.Errorf("%s must be nullable in ORM-generated schema (nullable=%v known=%v)", name, nullable, known)
+        }
+        expected[name] = true
+    }
+    for name, found := range expected {
+        if !found {
+            t.Errorf("ORM-generated schema is missing %s", name)
+        }
+    }
+}
+
