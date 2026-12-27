@@ -81,3 +81,8 @@ MariaDB uses case-insensitive collations by default for common text columns. The
 
 
 The MariaDB CI fixture also deliberately alters the disposable table metadata to a short request-key column, a non-nullable request-key column, and a short digest column. Each schema drift must produce `FAIL`. The fixture compares complete row snapshots before and after every checker invocation, not only row counts, so an in-place value mutation cannot pass as read-only.
+
+
+### Nullable request digest compatibility gate
+
+The `affiliate_withdraw_requests.request_digest` column must remain exactly `VARCHAR(64) NULL`, matching the ORM and preserving legacy rows whose request key and digest are both NULL. The read-only MariaDB schema preflight checks the width and `IS_NULLABLE = 'YES'`; the disposable CI fixture deliberately changes the column to `VARCHAR(64) NOT NULL` and requires the preflight to return `FAIL`. This check is schema-only and must never backfill legacy identities or modify existing financial rows. The release-contract regression also locks both nullable identity columns and the NOT NULL drift fixture. CI evidence does not replace authorized backup/restore and production-equivalent verification.
