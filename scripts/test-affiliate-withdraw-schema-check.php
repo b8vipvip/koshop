@@ -45,6 +45,8 @@ SQL);
 
     $legacy = $pdo->prepare("INSERT INTO affiliate_withdraw_requests (request_key, request_digest, amount, channel, account, status) VALUES (NULL, '', 7, 'bank', 'legacy-fixture', 'pending_review')");
     $legacy->execute();
+    $legacyNullDigest = $pdo->prepare("INSERT INTO affiliate_withdraw_requests (request_key, request_digest, amount, channel, account, status) VALUES (NULL, NULL, 7, 'bank', 'legacy-null-digest-fixture', 'pending_review')");
+    $legacyNullDigest->execute();
     $key = str_repeat('a', 64);
     $digest = str_repeat('b', 64);
     $keyed = $pdo->prepare("INSERT INTO affiliate_withdraw_requests (request_key, request_digest, amount, channel, account, status) VALUES (?, ?, 1, 'bank', 'keyed-fixture', 'pending_review')");
@@ -106,7 +108,7 @@ SQL);
         $assert($result === 'PASS', "Baseline schema check failed: {$name}={$result}");
     }
     $assert(($engine['withdrawal_and_commission_tables_innodb'] ?? null) === 'PASS', 'Baseline transaction engine check failed.');
-    $assert((int)$integrity['legacy_null_request_keys'] === 1, 'Legacy NULL request key was not preserved.');
+    $assert((int)$integrity['legacy_null_request_keys'] === 2, 'Legacy NULL request keys with blank and NULL digests were not preserved.');
     $assert((int)$integrity['malformed_keyed_request_identity'] === 0, 'Valid keyed identity was flagged.');
     $assert((int)$integrity['duplicate_non_null_request_keys'] === 0, 'Valid unique key was flagged duplicate.');
     $assert((int)$integrity['malformed_or_commission_bound_abandon_fences'] === 0, 'Valid abandon fence was flagged.');
