@@ -44,6 +44,7 @@ assert.ok(read('scripts/test-affiliate-withdraw-schema-check.php').includes('req
 assert.ok(read('scripts/test-affiliate-withdraw-schema-check.php').includes('VALUES (?, NULL, 1'), 'nullable digest on a keyed request must be covered as malformed identity data');
 assert.ok(read('scripts/test-affiliate-withdraw-schema-check.php').includes('MODIFY request_digest VARCHAR(64) NOT NULL'), 'MariaDB fixture must reject a non-nullable digest schema drift');
 assert.match(read('third_party/dujiao-next/api/internal/service/affiliate_withdraw_request_identity_test.go'), /TestAffiliateWithdrawIdentityORMColumnsRemainNullable/, 'ORM-generated withdrawal identity columns must remain nullable');
+assert.match(read('third_party/dujiao-next/api/internal/service/affiliate_withdraw_request_identity_test.go'), /column\.Length\(\)[\s\S]*length != 64/, 'ORM-generated withdrawal identity columns must retain exact VARCHAR(64) widths');
 assert.match(withdrawalSchemaCheck, /BINARY w\.status <> BINARY/i, 'abandon status must be canonical and case-sensitive');
 assert.match(withdrawalSchemaCheck, /COALESCE\(w\.amount, -1\) <> 0/i, 'abandon fence integrity must fail closed on NULL amount');
 assert.match(withdrawalSchemaCheck, /duplicate_non_null_request_keys/i, 'withdrawal schema check must report duplicate request keys');
