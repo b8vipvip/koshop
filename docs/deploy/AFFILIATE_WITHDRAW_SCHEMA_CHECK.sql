@@ -67,6 +67,13 @@ FROM affiliate_withdraw_requests
 WHERE request_key IS NULL
 UNION ALL
 SELECT
+  'orphaned_legacy_request_digests',
+  COUNT(*)
+FROM affiliate_withdraw_requests
+WHERE request_key IS NULL
+  AND COALESCE(request_digest, '') <> ''
+UNION ALL
+SELECT
   'duplicate_non_null_request_keys',
   COUNT(*)
 FROM (
