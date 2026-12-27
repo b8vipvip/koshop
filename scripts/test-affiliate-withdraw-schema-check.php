@@ -109,6 +109,7 @@ SQL);
     }
     $assert(($engine['withdrawal_and_commission_tables_innodb'] ?? null) === 'PASS', 'Baseline transaction engine check failed.');
     $assert((int)$integrity['legacy_null_request_keys'] === 2, 'Legacy NULL request keys with blank and NULL digests were not preserved.');
+    $assert((int)$integrity['orphaned_legacy_request_digests'] === 0, 'Legacy NULL request keys must not carry a non-empty digest.');
     $assert((int)$integrity['malformed_keyed_request_identity'] === 0, 'Valid keyed identity was flagged.');
     $assert((int)$integrity['duplicate_non_null_request_keys'] === 0, 'Valid unique key was flagged duplicate.');
     $assert((int)$integrity['malformed_or_commission_bound_abandon_fences'] === 0, 'Valid abandon fence was flagged.');
@@ -122,6 +123,8 @@ SQL);
     $nullDigestKey = str_repeat('5', 64);
     $nullDigest = $pdo->prepare("INSERT INTO affiliate_withdraw_requests (request_key, request_digest, amount, channel, account, status) VALUES (?, NULL, 1, 'bank', 'null-digest', 'pending_review')");
     $nullDigest->execute([$nullDigestKey]);
+    $orphanedLegacyDigest = $pdo->prepare("INSERT INTO affiliate_withdraw_requests (request_key, request_digest, amount, channel, account, status) VALUES (NULL, ?, 1, 'bank', 'orphaned-legacy-digest', 'pending_review')");
+    $orphanedLegacyDigest->execute([str_repeat('9', 64)]);
     $uppercaseKey = str_repeat('B', 64);
     $keyed->execute([$uppercaseKey, str_repeat('4', 64)]);
     $uppercaseDigestKey = str_repeat('8', 64);
@@ -144,6 +147,7 @@ SQL);
     $corrupt = $runCheck();
     $corruptIntegrity = $resultMap($corrupt[2]);
     $assert((int)$corruptIntegrity['malformed_keyed_request_identity'] === 7, 'Malformed digest including NULL, uppercase key/digest/status, or an abandon marker on a financial request was not detected.');
+    $assert((int)$corruptIntegrity['orphaned_legacy_request_digests'] === 1, 'A legacy NULL request key with a non-empty digest was not detected.');
     $assert((int)$corruptIntegrity['malformed_or_commission_bound_abandon_fences'] === 3, 'Malformed, commission-bound, or noncanonical-status fences were not all detected.');
 
     // Duplicate identities and a missing unique index must fail the preflight.
