@@ -43,7 +43,7 @@
 
 - Channel withdrawal submissions must include a canonical v2 UUID `request_id`; missing and malformed IDs are rejected by a shared syntax validator before Telegram OAuth identity provisioning or any financial reservation.
 - The Channel handler must never use the service's legacy unkeyed withdrawal path. The service repeats identity validation at its own boundary as defense in depth.
-- Regression coverage verifies missing, malformed, and nil UUID requests return HTTP 400 with `Cache-Control: no-store` before Telegram identity provisioning; no withdrawal row is created and the available commission ledger remains unchanged. A service unit table also locks down canonical UUID, normalization, empty, nil, and malformed cases. The Channel HTTP regression supplies a valid channel identity together with missing, malformed, and nil request IDs, then asserts that no user, OAuth identity, or withdrawal row was provisioned.
+- Regression coverage verifies missing, malformed, and nil UUID requests return HTTP 400 with `Cache-Control: no-store` before Telegram identity provisioning; no withdrawal row is created and the available commission ledger remains unchanged. A service unit table also locks down canonical UUID, normalization, empty, nil, and malformed cases. The Channel HTTP regression supplies a valid channel identity together with missing, malformed, and nil request IDs, then asserts that no user, OAuth identity, or withdrawal row was provisioned. The public storefront HTTP regression also rejects the nil UUID at the authenticated request boundary and verifies that invalid identities create no financial row.
 
 
 ### Channel / Telegram private affiliate early-rejection regression
