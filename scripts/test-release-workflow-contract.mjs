@@ -31,6 +31,7 @@ assert.match(releaseWorkflow, /-X github\.com\/dujiao-next\/internal\/version\.V
 assert.match(read('docs/deploy/AFFILIATE_WITHDRAW_IDENTITY.md'), /AFFILIATE_WITHDRAW_SCHEMA_CHECK\.sql/, 'withdrawal deployment guide must link the read-only schema evidence');
 const withdrawalSchemaCheck = read('docs/deploy/AFFILIATE_WITHDRAW_SCHEMA_CHECK.sql');
 assert.equal((withdrawalSchemaCheck.match(/CHARACTER_MAXIMUM_LENGTH = 64/g)||[]).length, 2, 'both withdrawal identity columns must retain exact 64-character widths');
+assert.equal((withdrawalSchemaCheck.match(/IS_NULLABLE = 'YES'/g)||[]).length, 2, 'both withdrawal identity columns must preserve nullable legacy compatibility');
 assert.match(withdrawalSchemaCheck, /information_schema\.COLUMNS/i, 'withdrawal schema check must verify columns read-only');
 assert.match(withdrawalSchemaCheck, /information_schema\.STATISTICS/i, 'withdrawal schema check must verify the unique request-key index');
 assert.match(withdrawalSchemaCheck, /MAX\(SUB_PART\) IS NULL/i, 'withdrawal unique index must cover the full request key');
@@ -41,6 +42,7 @@ assert.match(withdrawalSchemaCheck, /BINARY request_key NOT REGEXP/i, 'request k
 assert.match(withdrawalSchemaCheck, /BINARY COALESCE\(request_digest/i, 'request digests and abandon marker must be checked case-sensitively');
 assert.ok(read('scripts/test-affiliate-withdraw-schema-check.php').includes('request_digest VARCHAR(64) NULL'), 'MariaDB fixture must model the nullable digest column from the ORM');
 assert.ok(read('scripts/test-affiliate-withdraw-schema-check.php').includes('VALUES (?, NULL, 1'), 'nullable digest on a keyed request must be covered as malformed identity data');
+assert.ok(read('scripts/test-affiliate-withdraw-schema-check.php').includes('MODIFY request_digest VARCHAR(64) NOT NULL'), 'MariaDB fixture must reject a non-nullable digest schema drift');
 assert.match(withdrawalSchemaCheck, /BINARY w\.status <> BINARY/i, 'abandon status must be canonical and case-sensitive');
 assert.match(withdrawalSchemaCheck, /COALESCE\(w\.amount, -1\) <> 0/i, 'abandon fence integrity must fail closed on NULL amount');
 assert.match(withdrawalSchemaCheck, /duplicate_non_null_request_keys/i, 'withdrawal schema check must report duplicate request keys');
