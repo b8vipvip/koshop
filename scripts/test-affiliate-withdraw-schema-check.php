@@ -33,7 +33,7 @@ CREATE TABLE affiliate_withdraw_requests (
     deleted_at DATETIME NULL,
     processed_by BIGINT UNSIGNED NULL,
     processed_at DATETIME NULL,
-    reject_reason TEXT NOT NULL,
+    reject_reason VARCHAR(255) NULL,
     UNIQUE KEY idx_affiliate_withdraw_request_key (request_key)
 ) ENGINE=InnoDB
 SQL);
