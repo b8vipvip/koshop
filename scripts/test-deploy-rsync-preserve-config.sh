@@ -10,7 +10,8 @@ grep -Fq 'sync_lhc_customizations "$REPO/third_party/live-helper-chat/lhc_web" "
   exit 1
 }
 grep -Fq 'Never delete live settings, uploads, logs, cache, or runtime data' "$RUNTIME_HELPER"
-if grep -Fq 'rsync -a --delete' "$RUNTIME_HELPER"; then
+lhc_sync_function=$(sed -n '/^sync_lhc_customizations() {/,/^}/p' "$RUNTIME_HELPER")
+if grep -Fq 'rsync -a --delete' <<<"$lhc_sync_function"; then
   echo "LHC runtime source sync must never use rsync --delete" >&2
   exit 1
 fi
