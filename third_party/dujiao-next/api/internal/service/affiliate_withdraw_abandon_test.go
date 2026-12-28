@@ -124,7 +124,7 @@ func TestAffiliateWithdrawalAbandonFenceAndReceipt(t *testing.T) {
 		t.Fatal(err)
 	}
 	if r, e := svc.GetAffiliateWithdrawReceipt(user.ID, input.RequestID); r != nil || !errors.Is(e, ErrAffiliateWithdrawRequestConflict) {
-		t.Fatal("receipt lookup accepted a mismatched payload digest")
+		t.Fatal("receipt lookup accepted a malformed payload digest")
 	}
 	if err := db.Model(&models.AffiliateWithdrawRequest{}).Where("id = ?", first.ID).Update("request_digest", meta.digest).Error; err != nil {
 		t.Fatal(err)
