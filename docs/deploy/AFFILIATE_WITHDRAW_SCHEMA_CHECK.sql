@@ -94,6 +94,7 @@ WHERE w.status = 'abandoned_before_submit'
   AND (
     BINARY w.status <> BINARY 'abandoned_before_submit'
     OR w.deleted_at IS NULL
+    OR w.affiliate_profile_id IS NULL OR w.affiliate_profile_id = 0
     OR w.request_key IS NULL
     OR BINARY w.request_key NOT REGEXP '^[0-9a-f]{64}$'
     OR BINARY COALESCE(w.request_digest, '') <> BINARY 'withdraw_abandon_fence_v1'
@@ -102,5 +103,6 @@ WHERE w.status = 'abandoned_before_submit'
     OR w.account IS NULL OR w.account <> ''
     OR w.processed_by IS NOT NULL
     OR w.processed_at IS NOT NULL
+    OR COALESCE(w.reject_reason, '') <> ''
     OR c.id IS NOT NULL
   );
