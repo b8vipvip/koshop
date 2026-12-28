@@ -100,11 +100,16 @@ def main() -> int:
                     length(request_key) <> 64
                     OR request_key GLOB '*[^0-9a-f]*'
                     OR request_digest IS NULL
-                    OR length(request_digest) <> 64
-                    OR request_digest GLOB '*[^0-9a-f]*'
                     OR (
                         request_digest = 'withdraw_abandon_fence_v1'
                         AND status <> 'abandoned_before_submit'
+                    )
+                    OR (
+                        request_digest <> 'withdraw_abandon_fence_v1'
+                        AND (
+                            length(request_digest) <> 64
+                            OR request_digest GLOB '*[^0-9a-f]*'
+                        )
                     )
                 )
                 """
