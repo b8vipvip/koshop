@@ -46,6 +46,12 @@
 - Regression coverage verifies missing, malformed, and nil UUID requests return HTTP 400 with `Cache-Control: no-store` before Telegram identity provisioning; no withdrawal row is created and the available commission ledger remains unchanged. A service unit table also locks down canonical UUID, normalization, empty, nil, and malformed cases. The Channel HTTP regression supplies a valid channel identity together with missing, malformed, and nil request IDs, then asserts that no user, OAuth identity, or withdrawal row was provisioned. The public storefront HTTP regression also rejects the nil UUID at the authenticated request boundary and verifies that invalid identities create no financial row.
 
 
+### Malformed abandon-fence receipt fail-closed behavior
+
+- An exact request-key row is either a positive, non-deleted withdrawal or a fully valid zero-value, soft-deleted abandon fence; malformed rows must return a conflict, never an empty/unknown receipt.
+- An abandon fence must keep its rejection reason empty in addition to the existing zero-value, empty payout fields, unprocessed state, exact marker, and no-bound-commission checks.
+- Regression coverage corrupts the rejection reason and confirms both exact receipt lookup and repeated abandon fail closed without returning a safe/empty result.
+
 ### Channel / Telegram private affiliate early-rejection regression
 
 - Exercise dashboard, commission history, and withdrawal history with a missing channel identity; exercise affiliate enrollment and withdrawal submission with malformed JSON; and exercise a syntactically valid withdrawal intent with no channel identity.
