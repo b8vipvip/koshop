@@ -52,14 +52,17 @@ if [[ "$buyer_deploy_changed" == true ]]; then
 fi
 
 if [[ "$seller_deploy_changed" == true ]]; then
-  echo '[koshop] building seller console'
-  cd "$REPO/apps/koshop-seller-console"
-  npm ci
-  npm run build
-
   compose_file=${KOSHOP_COMPOSE_FILE:-$REPO/runtime/compose.yml}
   seller_bff_runtime=$(resolve_seller_bff_runtime "${KOSHOP_SELLER_BFF_RUNTIME:-auto}" "$compose_file")
   echo "[koshop] seller BFF runtime: $seller_bff_runtime"
+  echo '[koshop] building seller console'
+  if [[ "$seller_bff_runtime" == compose ]]; then
+    docker run --rm --network=host -v "$REPO/apps/koshop-seller-console:/app" -w /app node:24-alpine sh -lc 'npm ci && npm run build'
+  else
+    cd "$REPO/apps/koshop-seller-console"
+    npm ci
+    npm run build
+  fi
 
   if [[ "$seller_bff_runtime" == compose ]]; then
     compose_project_dir=$(dirname "$compose_file")
