@@ -167,7 +167,7 @@ build_node_project() {
   fi
   command -v docker >/dev/null 2>&1 || { echo "Node/npm is absent and Docker is unavailable for Node 24 build" >&2; return 1; }
   if ! docker image inspect node:24-alpine >/dev/null 2>&1; then docker pull node:24-alpine; fi
-  docker run --rm -v "$project_root:/app" -w /app node:24-alpine sh -lc 'npm ci && npm run build'
+  docker run --rm --network=host -v "$project_root:/app" -w /app node:24-alpine sh -lc 'npm ci && npm run build'
 }
 
 sync_public_web_artifacts() {
