@@ -32,5 +32,8 @@ $publicModuleSource = file_get_contents($publicModuleSourcePath);
 koshopPublicOriginCheck(is_string($publicModuleSource), 'Unable to read the public chat module source.');
 koshopPublicOriginCheck(strpos($publicModuleSource, "require_once __DIR__") === false, 'Compiled public chat module still resolves helper includes from the compiled cache directory.');
 koshopPublicOriginCheck(strpos($publicModuleSource, "dirname(__DIR__, 2) . '/modules/lhkoshopchat/identity.php'") !== false, 'Public chat helper includes are not anchored to the LHC application root.');
+koshopPublicOriginCheck(strpos($publicModuleSource, "dirname(__DIR__,2).'/var/koshop_rate_limits'") !== false, 'Rate-limit storage fallback is not anchored to the LHC application root.');
+koshopPublicOriginCheck(strpos($publicModuleSource, "dirname(__DIR__,2).'/var/koshop_uploads'") !== false, 'Upload storage fallback is not anchored to the LHC application root.');
+
 
 echo "Koshop public chat origin configuration regression: ok\n";
