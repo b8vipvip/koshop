@@ -28,7 +28,7 @@ function koshopPublicBuyerOrderPageFromResponse($httpCode,$raw,$page,$pageSize) 
     $envelope=json_decode((string)$raw,true,512,JSON_BIGINT_AS_STRING);
     $business=is_array($envelope)?($envelope['status_code']??null):null;
     if(in_array($business,array(401,'401',403,'403'),true))throw new KoshopPublicIdempotencyException((int)$business,'登录状态已失效，请重新登录。');
-    if(in_array($business,array(404,'404'),true))return null;
+    if(in_array($business,array(404,'404'),true))throw new KoshopPublicIdempotencyException(503,'订单列表暂时不可用，请稍后重试。');
     $result=koshopPublicDujiaoOrderPage($httpCode,$raw,$page,$pageSize);
     if($result===null)throw new KoshopPublicIdempotencyException(503,'订单列表暂时不可用，请稍后重试。');
     return $result;
