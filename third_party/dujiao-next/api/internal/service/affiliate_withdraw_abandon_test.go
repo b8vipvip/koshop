@@ -45,6 +45,21 @@ func TestAffiliateWithdrawalAbandonFenceAndReceipt(t *testing.T) {
 	if err != nil || stored == nil || !stored.Abandoned || stored.ID != 0 {
 		t.Fatal("durable fence not recoverable")
 	}
+	// Unexpected financial metadata makes the fence malformed; it must not
+	// be reported as an empty receipt or accepted as a safe abandon result.
+	fenceFilter := db.Unscoped().Model(&models.AffiliateWithdrawRequest{}).Where("affiliate_profile_id = ? AND status = ?", profile.ID, affiliateWithdrawAbandonStatus)
+	if err := fenceFilter.Update("reject_reason", "corrupt-fixture").Error; err != nil {
+		t.Fatal(err)
+	}
+	if r, e := svc.GetAffiliateWithdrawReceipt(user.ID, input.RequestID); r != nil || !errors.Is(e, ErrAffiliateWithdrawRequestConflict) {
+		t.Fatal("malformed fence was reported as an empty receipt")
+	}
+	if r, e := svc.AbandonPendingAffiliateWithdrawal(user.ID, input.RequestID); r != nil || !errors.Is(e, ErrAffiliateWithdrawRequestConflict) {
+		t.Fatal("malformed fence was accepted as safe")
+	}
+	if err := db.Unscoped().Model(&models.AffiliateWithdrawRequest{}).Where("affiliate_profile_id = ? AND status = ?", profile.ID, affiliateWithdrawAbandonStatus).Update("reject_reason", "").Error; err != nil {
+		t.Fatal(err)
+	}
 	if _, err := svc.ApplyWithdraw(user.ID, input); !errors.Is(err, ErrAffiliateWithdrawRequestConflict) {
 		t.Fatalf("late same identity not fenced: %v", err)
 	}
@@ -100,6 +115,19 @@ func TestAffiliateWithdrawalAbandonFenceAndReceipt(t *testing.T) {
 	first, err := svc.ApplyWithdraw(user.ID, input)
 	if err != nil || first == nil {
 		t.Fatalf("new intent failed %v", err)
+	}
+	meta, err := newAffiliateWithdrawIdentity(user.ID, input.RequestID, input.Amount, input.Channel, input.Account)
+	if err != nil || meta == nil {
+		t.Fatal("could not derive fixture receipt digest")
+	}
+	if err := db.Model(&models.AffiliateWithdrawRequest{}).Where("id = ?", first.ID).Update("request_digest", "corrupt-fixture").Error; err != nil {
+		t.Fatal(err)
+	}
+	if r, e := svc.GetAffiliateWithdrawReceipt(user.ID, input.RequestID); r != nil || !errors.Is(e, ErrAffiliateWithdrawRequestConflict) {
+		t.Fatal("receipt lookup accepted a malformed payload digest")
+	}
+	if err := db.Model(&models.AffiliateWithdrawRequest{}).Where("id = ?", first.ID).Update("request_digest", meta.digest).Error; err != nil {
+		t.Fatal(err)
 	}
 	receipt, err := svc.AbandonPendingAffiliateWithdrawal(user.ID, input.RequestID)
 	if err != nil || receipt == nil || receipt.Abandoned || receipt.ID != first.ID {
