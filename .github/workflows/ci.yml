@@ -160,6 +160,7 @@ jobs:
           php apps/koshop-seller-console/tests/public-buyer-unread-cache-invalidation.php
           php apps/koshop-seller-console/tests/public-chat-idempotency-routes.php
           php apps/koshop-seller-console/tests/public-buyer-product-card-policy.php
+          php apps/koshop-seller-console/tests/public-buyer-jwt-api-policy.php
           php apps/koshop-seller-console/tests/public-chat-origin-config.php
           php apps/koshop-seller-console/tests/public-upstream-budget.php
           php apps/koshop-seller-console/tests/public-order-card.php
