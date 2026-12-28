@@ -139,4 +139,26 @@ func TestAffiliateFinanceNoStoreRunsBeforeUserJWTAuth(t *testing.T) {
 	if ordinary.Header().Get("Cache-Control") == "no-store" {
 		t.Fatal("affiliate finance cache policy unexpectedly changed unrelated user route")
 	}
+
+	channel := apiV1.Group("/channel")
+	channel.Use(AffiliateFinanceNoStoreMiddleware(), func(c *gin.Context) {
+		c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "invalid channel credential"})
+	})
+	channel.GET("/affiliate/dashboard", func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{"ok": true})
+	})
+	channel.GET("/me", func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{"ok": true})
+	})
+
+	channelFinance := httptest.NewRecorder()
+	r.ServeHTTP(channelFinance, httptest.NewRequest(http.MethodGet, "/api/v1/channel/affiliate/dashboard", nil))
+	if channelFinance.Code != http.StatusUnauthorized || channelFinance.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("unauthenticated channel finance response must remain rejected and no-store, status=%d cache=%q", channelFinance.Code, channelFinance.Header().Get("Cache-Control"))
+	}
+	channelOrdinary := httptest.NewRecorder()
+	r.ServeHTTP(channelOrdinary, httptest.NewRequest(http.MethodGet, "/api/v1/channel/me", nil))
+	if channelOrdinary.Header().Get("Cache-Control") == "no-store" {
+		t.Fatal("affiliate finance cache policy unexpectedly changed unrelated channel route")
+	}
 }
