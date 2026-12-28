@@ -16,7 +16,7 @@ foreach (array('api.php', 'dashboard.php', 'public.php') as $controller) {
     koshopLhcPathCheck(is_string($source), 'Unable to read module controller ' . $controller);
     koshopLhcPathCheck(strpos($source, '__DIR__') === false, $controller . ' still depends on the compiled-template directory.');
     koshopLhcPathCheck(strpos($source, "\$_SERVER['DOCUMENT_ROOT']") !== false, $controller . ' does not resolve the live document root.');
-    koshopLhcPathCheck(strpos($source, "\$koshopLhcRoot === ''") !== false && strpos($source, 'getcwd()') !== false, $controller . ' does not fall back when DOCUMENT_ROOT is empty.');
+    koshopLhcPathCheck(strpos($source, "\$koshopLhcRoot === ''") !== false && strpos($source, 'getenv(\'KOSHOP_LHC_ROOT\')') !== false && strpos($source, 'dirname(__DIR__, 2)') !== false, $controller . ' does not fall back when DOCUMENT_ROOT is empty.');
     koshopLhcPathCheck(strpos($source, "\$koshopModuleDir . '/") !== false, $controller . ' does not use the runtime module directory.');
     koshopLhcPathCheck(strpos($source, "modules/lhkoshopchat") !== false, $controller . ' does not target the installed module directory.');
 }

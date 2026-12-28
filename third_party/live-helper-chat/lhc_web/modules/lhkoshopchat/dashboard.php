@@ -1,6 +1,6 @@
 <?php
 $koshopLhcRoot = rtrim((string)($_SERVER['DOCUMENT_ROOT'] ?? ''), '/');
-if ($koshopLhcRoot === '') { $koshopLhcRoot = rtrim((string)getcwd(), '/'); }
+if ($koshopLhcRoot === '') { $koshopLhcRoot = rtrim((string)(getenv('KOSHOP_LHC_ROOT') ?: dirname(__DIR__, 2)), '/'); }
 $koshopModuleDir = $koshopLhcRoot . '/modules/lhkoshopchat';
 require_once $koshopModuleDir . '/dashboard-access.php';
 
