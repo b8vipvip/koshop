@@ -101,6 +101,9 @@ jobs:
           php -l apps/koshop-seller-console/tests/history-conversations.php
           php -l apps/koshop-seller-console/tests/public-order-card.php
           php -l third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/public.php
+          php -l third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/api.php
+          php -l third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/dashboard.php
+          php -l apps/koshop-seller-console/tests/lhc-compiled-module-paths.php
           php -l third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/public-origin.php
           php -l apps/koshop-seller-console/tests/public-chat-origin-config.php
           php -l third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/public-product-policy.php
@@ -159,6 +162,7 @@ jobs:
           php apps/koshop-seller-console/tests/public-chat-idempotency-routes.php
           php apps/koshop-seller-console/tests/public-buyer-product-card-policy.php
           php apps/koshop-seller-console/tests/public-chat-origin-config.php
+          php apps/koshop-seller-console/tests/lhc-compiled-module-paths.php
           php apps/koshop-seller-console/tests/public-upstream-budget.php
           php apps/koshop-seller-console/tests/public-order-card.php
           php apps/koshop-seller-console/tests/unread-query-plan.php
