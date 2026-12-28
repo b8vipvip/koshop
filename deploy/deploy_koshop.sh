@@ -2,7 +2,8 @@
 set -euo pipefail
 
 REPO=${REPO:-/opt/koshop}
-DEPLOY_ROOT=/var/www/koshop
+DEPLOY_ROOT=${KOSHOP_DEPLOY_ROOT:-/var/www/koshop}
+SELLER_WEB_ROOT=${KOSHOP_SELLER_WEB_ROOT:-$DEPLOY_ROOT/apps/koshop-seller-console/dist}
 BFF_USER=${BFF_USER:-www-data}
 BFF_GROUP=${BFF_GROUP:-www-data}
 BASE_REF=${BASE_REF:-HEAD~1}
@@ -121,4 +122,15 @@ if [[ "$seller_deploy_changed" == true ]]; then
     rm -f "$health_header_file"
     printf '%s' "$health_response" | node -e 'let raw="";process.stdin.on("data",c=>raw+=c);process.stdin.on("end",()=>{const h=JSON.parse(raw);if(h.ok!==true||h.stateWritable!==true||h.integrations?.dujiao?.reachable!==true||h.integrations?.lhc?.authenticated!==true)process.exit(1)})'
   fi
+
+  # Deploy the seller SPA only after the BFF runtime has passed its deep
+  # health check. Preserve host-managed .user.ini while replacing stale assets.
+  if [[ -d "$SELLER_WEB_ROOT" ]]; then
+    install -d -m 700 /var/backups/koshop
+    seller_web_backup="/var/backups/koshop/seller-webroot-$(date -u +%Y%m%dT%H%M%SZ).tar.gz"
+    tar --numeric-owner -czpf "$seller_web_backup" -C "$SELLER_WEB_ROOT" --exclude='./.user.ini' .
+  else
+    install -d -m 755 "$SELLER_WEB_ROOT"
+  fi
+  rsync -a --delete --exclude='/.user.ini' "$REPO/apps/koshop-seller-console/dist/" "$SELLER_WEB_ROOT/"
 fi
