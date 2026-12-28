@@ -51,6 +51,8 @@ assert.match(read('third_party/dujiao-next/api/internal/service/affiliate_withdr
 assert.match(withdrawalSchemaCheck, /BINARY w\.status <> BINARY/i, 'abandon status must be canonical and case-sensitive');
 assert.match(withdrawalSchemaCheck, /COALESCE\(w\.amount, -1\) <> 0/i, 'abandon fence integrity must fail closed on NULL amount');
 assert.match(withdrawalSchemaCheck, /COALESCE\(w\.reject_reason, ''\) <> ''/i, 'abandon fence integrity must reject unexpected rejection metadata');
+assert.match(withdrawalSchemaCheck, /w\.affiliate_profile_id IS NULL OR w\.affiliate_profile_id = 0/i, 'abandon fence integrity must require a valid affiliate profile identity');
+assert.ok(read('scripts/test-affiliate-withdraw-schema-check.php').includes('$zeroProfileFenceKey'), 'MariaDB fixture must reject an abandon fence without a profile identity');
 assert.ok(read('scripts/test-affiliate-withdraw-schema-check.php').includes('unexpected rejection metadata'), 'MariaDB fixture must reject a non-empty abandon fence rejection reason');
 assert.match(withdrawalSchemaCheck, /duplicate_non_null_request_keys/i, 'withdrawal schema check must report duplicate request keys');
 assert.match(withdrawalSchemaCheck, /malformed_or_commission_bound_abandon_fences/i, 'withdrawal schema check must verify permanent abandon fences');
