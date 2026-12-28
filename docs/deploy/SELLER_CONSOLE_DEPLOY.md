@@ -44,3 +44,9 @@ files, the same LHC API token as PHP-FPM, a non-empty
 `SELLER_BFF_HEALTH_TOKEN`, and the expected writable state bind mount. The
 script deliberately does not rewrite Compose-managed secrets or synthesize
 missing production tokens. A failed deep health check stops deployment.
+
+For sites whose Nginx document root is outside the legacy `/var/www/koshop`
+tree, set `KOSHOP_SELLER_WEB_ROOT` to the active seller SPA document root.
+The deployment script backs up the existing document root before replacing
+hashed assets and preserves a host-managed `.user.ini`. The default remains
+`$DEPLOY_ROOT/apps/koshop-seller-console/dist`.
