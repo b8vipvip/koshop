@@ -1,10 +1,12 @@
 <?php
-header('Content-Type: application/json; charset=utf-8'); require_once __DIR__ . '/media-upload-reconciliation.php'; require_once __DIR__ . '/media-upload-validation.php'; require_once __DIR__ . '/unread-query-plan.php'; require_once __DIR__ . '/unread-cache.php'; require_once __DIR__ . '/conversation-filters.php'; require_once __DIR__ . '/conversation-flags.php'; require_once __DIR__ . '/chat-content-url.php'; require_once __DIR__ . '/message-page-request.php';
+$koshopLhcRoot = rtrim((string)($_SERVER['DOCUMENT_ROOT'] ?? getcwd()), '/');
+$koshopModuleDir = $koshopLhcRoot . '/modules/lhkoshopchat';
+header('Content-Type: application/json; charset=utf-8'); require_once $koshopModuleDir . '/media-upload-reconciliation.php'; require_once $koshopModuleDir . '/media-upload-validation.php'; require_once $koshopModuleDir . '/unread-query-plan.php'; require_once $koshopModuleDir . '/unread-cache.php'; require_once $koshopModuleDir . '/conversation-filters.php'; require_once $koshopModuleDir . '/conversation-flags.php'; require_once $koshopModuleDir . '/chat-content-url.php'; require_once $koshopModuleDir . '/message-page-request.php';
 header('Cache-Control: no-store');
 
-require_once __DIR__ . '/auth.php';
-require_once __DIR__ . '/json-response.php';
-require_once __DIR__ . '/operator-access.php';
+require_once $koshopModuleDir . '/auth.php';
+require_once $koshopModuleDir . '/json-response.php';
+require_once $koshopModuleDir . '/operator-access.php';
 $expected = getenv('KOSHOP_CHAT_API_TOKEN');
 $auth = isset($_SERVER['HTTP_AUTHORIZATION']) && is_string($_SERVER['HTTP_AUTHORIZATION'])
     ? $_SERVER['HTTP_AUTHORIZATION']
@@ -1133,7 +1135,7 @@ try {
             'fileName' => $fileName, 'size' => (int)$f['size']
         ));
         $db = ezcDbInstance::get();
-        $dir = getenv('KOSHOP_UPLOAD_DIR') ?: dirname(__DIR__, 3) . '/var/koshop_uploads';
+        $dir = getenv('KOSHOP_UPLOAD_DIR') ?: $koshopLhcRoot . '/var/koshop_uploads';
         $storedName = bin2hex(random_bytes(20)) . '.' . $validated['extension'];
         $thumbnailName = $thumbnailFile !== null ? bin2hex(random_bytes(20)) . $thumbnailExtension : null;
         // Commit a durable manifest before entering the message transaction. If
