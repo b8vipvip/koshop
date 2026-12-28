@@ -1569,3 +1569,15 @@ test('buyer close during unfinished native composition restores committed input 
  f.onCompositionEnd({target:{value:'late unmounted input'}})
  assert.equal(f.draft.value,'committed input')
 })
+
+test('buyer chat startup carries the exact product slug for public product-card verification', async () => {
+  const productDetail = readFileSync(new URL('../src/views/ProductDetail.vue', import.meta.url), 'utf8')
+  assert.match(productDetail, /slug:value\.slug/, 'Product detail must persist the authoritative product slug with its ID')
+  const f = fixture({ firstSession: false })
+  f.localStorage.setItem('koshop_last_product', JSON.stringify({ id: 42, slug: 'verified-product', title: 'untrusted display title' }))
+  await f.start()
+  const start = f.calls.find(call => call.action === 'start')
+  assert.ok(start, 'Expected buyer chat start request')
+  assert.equal(JSON.parse(start.body).product.slug, 'verified-product')
+  assert.equal(JSON.parse(start.body).product.id, 42)
+})

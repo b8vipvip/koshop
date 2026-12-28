@@ -27,8 +27,8 @@ require_once __DIR__ . '/public-money.php';
 require_once __DIR__ . '/public-dujiao-policy.php';
 
 /**
- * Build a buyer-visible product card exclusively from an authoritative admin
- * product detail response. Never use browser-supplied title, price or media.
+ * Build a buyer-visible product card exclusively from an authoritative product
+ * detail response; publication is verified by the public-by-slug API route. Never use browser-supplied title, price or media.
  */
 function koshopBuildVerifiedPublicProductCard($requestedProductId, $product)
 {
