@@ -1,5 +1,5 @@
 <?php
-require_once __DIR__ . '/dashboard-access.php';
+require_once dirname(__DIR__, 2) . '/modules/lhkoshopchat/dashboard-access.php';
 
 $tpl = erLhcoreClassTemplate::getInstance('lhkoshopchat/dashboard.tpl.php');
 
