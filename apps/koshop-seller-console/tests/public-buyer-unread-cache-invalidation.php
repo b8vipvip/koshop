@@ -14,7 +14,7 @@ function buyerUnreadSection(string $source, string $start, string $end): string 
     return $to === false ? '' : substr($source, $from, $to - $from);
 }
 
-buyerUnreadCheck(strpos($source, "require_once dirname(__DIR__, 2) . '/modules/lhkoshopchat/unread-cache.php';") !== false, 'shared unread cache helper is loaded');
+buyerUnreadCheck(strpos($source, "require_once \\$koshopModuleDir . '/unread-cache.php';") !== false, 'shared unread cache helper is loaded');
 buyerUnreadCheck(strpos($source, 'function invalidatePublicBuyerUnreadCache(') !== false, 'buyer invalidation helper exists');
 
 $card = buyerUnreadSection($source, "if(\$action==='send-card')", "if(\$action==='upload')");
