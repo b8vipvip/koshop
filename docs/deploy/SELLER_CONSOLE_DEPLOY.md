@@ -46,6 +46,8 @@ The active seller vhost must:
 - Proxy `/api/koshop-seller/` to `http://127.0.0.1:18100` without adding a trailing URI slash.
 - Preserve `Host: $host` and `X-Forwarded-Proto: $scheme`.
 
+The legacy systemd / Cloudflare-Tunnel template uses the explicit directive `proxy_set_header X-Forwarded-Proto https;` when TLS is terminated before the origin Nginx. The current production Compose vhost terminates TLS at Nginx and uses `$scheme`, which resolves to `https` on its TLS listener. Keep the directive aligned with the actual TLS termination point.
+
 The deployment script checks these directives before publishing the new static build.
 
 ## Configuration
