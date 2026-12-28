@@ -39,6 +39,12 @@ $apiModuleSource = file_get_contents($apiModuleSourcePath);
 koshopPublicOriginCheck(is_string($apiModuleSource), 'Unable to read the seller chat module source.');
 koshopPublicOriginCheck(strpos($apiModuleSource, "require_once __DIR__") === false, 'Compiled seller chat module still resolves helper includes from the compiled cache directory.');
 koshopPublicOriginCheck(strpos($apiModuleSource, "dirname(__DIR__, 2) . '/modules/lhkoshopchat/operator-access.php'") !== false, 'Seller chat helper includes are not anchored to the LHC application root.');
+$dashboardModuleSourcePath = dirname(__DIR__, 3) . '/third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/dashboard.php';
+$dashboardModuleSource = file_get_contents($dashboardModuleSourcePath);
+koshopPublicOriginCheck(is_string($dashboardModuleSource), 'Unable to read the seller dashboard module source.');
+koshopPublicOriginCheck(strpos($dashboardModuleSource, "require_once __DIR__") === false, 'Compiled dashboard module still resolves helper includes from the compiled cache directory.');
+koshopPublicOriginCheck(strpos($dashboardModuleSource, "dirname(__DIR__, 2) . '/modules/lhkoshopchat/dashboard-access.php'") !== false, 'Dashboard helper include is not anchored to the LHC application root.');
+
 
 
 
