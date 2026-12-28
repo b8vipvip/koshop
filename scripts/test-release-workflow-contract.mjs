@@ -50,6 +50,8 @@ assert.match(read('third_party/dujiao-next/api/internal/service/affiliate_withdr
 assert.match(read('third_party/dujiao-next/api/internal/service/affiliate_withdraw_request_identity_test.go'), /repeated migration changed legacy NULL identities[\s\S]*repeated migration changed permanent abandon fence/, 'repeated ORM migrations must preserve legacy NULL rows and permanent abandon fences');
 assert.match(withdrawalSchemaCheck, /BINARY w\.status <> BINARY/i, 'abandon status must be canonical and case-sensitive');
 assert.match(withdrawalSchemaCheck, /COALESCE\(w\.amount, -1\) <> 0/i, 'abandon fence integrity must fail closed on NULL amount');
+assert.match(withdrawalSchemaCheck, /COALESCE\(w\.reject_reason, ''\) <> ''/i, 'abandon fence integrity must reject unexpected rejection metadata');
+assert.ok(read('scripts/test-affiliate-withdraw-schema-check.php').includes('unexpected rejection metadata'), 'MariaDB fixture must reject a non-empty abandon fence rejection reason');
 assert.match(withdrawalSchemaCheck, /duplicate_non_null_request_keys/i, 'withdrawal schema check must report duplicate request keys');
 assert.match(withdrawalSchemaCheck, /malformed_or_commission_bound_abandon_fences/i, 'withdrawal schema check must verify permanent abandon fences');
 assert.doesNotMatch(withdrawalSchemaCheck, /\b(INSERT|UPDATE|DELETE|REPLACE|ALTER|DROP|CREATE|TRUNCATE|CALL|LOCK|UNLOCK)\b/i, 'withdrawal schema evidence must remain read-only');
