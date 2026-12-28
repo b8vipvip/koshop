@@ -25,7 +25,7 @@ function pbody($maxBytes=16384){
 function ptext($value,$maxBytes,$fallback=''){if(!is_scalar($value))return $fallback;return koshopSafeUtf8Cut(trim((string)$value),(int)$maxBytes);}
 function invalidatePublicBuyerUnreadCache($response){if(!is_array($response)||!empty($response['idempotentReplay']))return;try{koshopInvalidateUnreadTotalCache(ezcDbInstance::get());}catch(Throwable $e){error_log('[koshopchat] Failed to invalidate unread total cache after buyer message: '.$e->getMessage());}}
 function purl($value,$allowRelative=true){return koshopChatSafeContentURL($value,$allowRelative);}
-function enforcePublicLimit($action,$ipLimit,$ipWindow,$sessionKey='',$sessionLimit=null,$sessionWindow=null){$directory=getenv('KOSHOP_RATE_LIMIT_DIR')?:dirname(__DIR__,3).'/var/koshop_rate_limits';$ip=koshopPublicClientIp();$result=koshopPublicRateLimit($directory,$action,$ip,$ipLimit,$ipWindow,$sessionKey,$sessionLimit,$sessionWindow);if(!$result['allowed']){if((int)$result['status']===429)header('Retry-After: '.max(1,(int)$result['retry_after']));pout(array('ok'=>false,'message'=>$result['message']),$result['status']);}}
+function enforcePublicLimit($action,$ipLimit,$ipWindow,$sessionKey='',$sessionLimit=null,$sessionWindow=null){$directory=getenv('KOSHOP_RATE_LIMIT_DIR')?:dirname(__DIR__,2).'/var/koshop_rate_limits';$ip=koshopPublicClientIp();$result=koshopPublicRateLimit($directory,$action,$ip,$ipLimit,$ipWindow,$sessionKey,$sessionLimit,$sessionWindow);if(!$result['allowed']){if((int)$result['status']===429)header('Retry-After: '.max(1,(int)$result['retry_after']));pout(array('ok'=>false,'message'=>$result['message']),$result['status']);}}
 function safe($o,$n,$d=''){try{return isset($o->$n)?$o->$n:$d;}catch(Throwable $e){return $d;}}
 function bj($t,$f='m-d H:i'){$d=new DateTime('@'.(int)$t);$d->setTimezone(new DateTimeZone('Asia/Shanghai'));return $d->format($f);} function vars($c){$v=json_decode((string)safe($c,'chat_variables',''),true);return is_array($v)?$v:array();} function sender($m){return (int)safe($m,'user_id',0)>0||trim((string)safe($m,'name_support',''))!==''?'seller':'buyer';}
 function attachment($raw,$meta=''){$kind=is_string($meta)&&$meta!==''?json_decode($meta,true):null;if(is_array($kind)&&($kind['koshopMessageKind']??null)==='text')return null;$x=json_decode((string)$raw,true);return is_array($x)&&isset($x['koshopType'])?koshopChatSanitizeAttachment($x):null;} function markBuyerRead($c,$visibleMessageId,$sessionHash){
@@ -282,7 +282,7 @@ if($action==='upload'){
     $fileHash=hash_file('sha256',$f['tmp_name']);
     if(!is_string($fileHash)||$fileHash==='')throw new Exception('无法校验上传文件内容');
 
-    $dir=getenv('KOSHOP_UPLOAD_DIR')?:dirname(__DIR__,3).'/var/koshop_uploads';
+    $dir=getenv('KOSHOP_UPLOAD_DIR')?:dirname(__DIR__,2).'/var/koshop_uploads';
     $storedName=bin2hex(random_bytes(20)).'.'.$validated['extension'];
     $thumbnailFile=null;
     $thumbnailName=null;
