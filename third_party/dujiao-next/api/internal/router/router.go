@@ -128,7 +128,7 @@ func SetupRouter(cfg *config.Config, c *provider.Container) *gin.Engine {
 
 		// 用户接口（需鉴权）
 		user := apiV1.Group("")
-		user.Use(UserJWTAuthMiddleware(cfg.UserJWT.SecretKey, c.UserRepo))
+		user.Use(AffiliateFinanceNoStoreMiddleware(), UserJWTAuthMiddleware(cfg.UserJWT.SecretKey, c.UserRepo))
 		{
 			user.GET("/me", publicHandler.GetCurrentUser)
 			user.GET("/me/login-logs", publicHandler.GetMyLoginLogs)
