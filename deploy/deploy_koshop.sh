@@ -57,16 +57,16 @@ if [[ "$seller_deploy_changed" == true ]]; then
   npm ci
   npm run build
 
-  compose_file=\${KOSHOP_COMPOSE_FILE:-$REPO/runtime/compose.yml}
-  seller_bff_runtime=$(resolve_seller_bff_runtime "\${KOSHOP_SELLER_BFF_RUNTIME:-auto}" "$compose_file")
+  compose_file=${KOSHOP_COMPOSE_FILE:-$REPO/runtime/compose.yml}
+  seller_bff_runtime=$(resolve_seller_bff_runtime "${KOSHOP_SELLER_BFF_RUNTIME:-auto}" "$compose_file")
   echo "[koshop] seller BFF runtime: $seller_bff_runtime"
 
   if [[ "$seller_bff_runtime" == compose ]]; then
     compose_project_dir=$(dirname "$compose_file")
     compose=(docker compose --project-directory "$compose_project_dir" -f "$compose_file")
     prepare_seller_bff_state_dir /var/lib/koshop-seller-bff 1002 1003
-    "\${compose[@]}" up -d --no-deps seller-bff
-    if ! "\${compose[@]}" exec -T seller-bff node -e 'const t=process.env.SELLER_BFF_HEALTH_TOKEN;if(!t)process.exit(2);fetch("http://127.0.0.1:18100/api/koshop-seller/health?deep=1",{headers:{"x-koshop-health-token":t}}).then(async r=>{const h=await r.json();if(!r.ok||h.ok!==true||h.stateWritable!==true||h.integrations?.dujiao?.reachable!==true||h.integrations?.lhc?.authenticated!==true)process.exit(1)}).catch(()=>process.exit(1))'; then
+    "${compose[@]}" up -d --no-deps seller-bff
+    if ! "${compose[@]}" exec -T seller-bff node -e 'const t=process.env.SELLER_BFF_HEALTH_TOKEN;if(!t)process.exit(2);fetch("http://127.0.0.1:18100/api/koshop-seller/health?deep=1",{headers:{"x-koshop-health-token":t}}).then(async r=>{const h=await r.json();if(!r.ok||h.ok!==true||h.stateWritable!==true||h.integrations?.dujiao?.reachable!==true||h.integrations?.lhc?.authenticated!==true)process.exit(1)}).catch(()=>process.exit(1))'; then
       echo '[koshop] ERROR: Compose seller BFF authenticated deep health check failed' >&2
       exit 1
     fi
