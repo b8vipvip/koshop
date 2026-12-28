@@ -101,6 +101,18 @@ jobs:
           php -l apps/koshop-seller-console/tests/history-conversations.php
           php -l apps/koshop-seller-console/tests/public-order-card.php
           php -l third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/public.php
+          php -l third_party/live-helper-chat/lhc_web/ezcomponents/Cache/src/storage/apc.php
+          php -l third_party/live-helper-chat/lhc_web/ezcomponents/Cache/src/storage/apc/apc_array.php
+          php -l third_party/live-helper-chat/lhc_web/ezcomponents/Cache/src/storage/apc/plain.php
+          php -l third_party/live-helper-chat/lhc_web/ezcomponents/Cache/src/storage/file.php
+          php -l third_party/live-helper-chat/lhc_web/ezcomponents/Cache/src/storage/file/array.php
+          php -l third_party/live-helper-chat/lhc_web/ezcomponents/Cache/src/storage/file/eval_array.php
+          php -l third_party/live-helper-chat/lhc_web/ezcomponents/Cache/src/storage/file/object.php
+          php -l third_party/live-helper-chat/lhc_web/ezcomponents/Cache/src/storage/file/plain.php
+          php -l third_party/live-helper-chat/lhc_web/ezcomponents/Cache/src/storage/memcache.php
+          php -l third_party/live-helper-chat/lhc_web/ezcomponents/Cache/src/storage/memcache/plain.php
+          php -l third_party/live-helper-chat/lhc_web/ezcomponents/Cache/src/storage/memory.php
+          php -l apps/koshop-seller-console/tests/lhc-ezc-cache-autoload.php
           php -l third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/public-buyer-api.php
           php -l third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/public-origin.php
           php -l apps/koshop-seller-console/tests/public-chat-origin-config.php
@@ -159,6 +171,7 @@ jobs:
           php apps/koshop-seller-console/tests/public-chat-idempotency.php
           php apps/koshop-seller-console/tests/public-buyer-unread-cache-invalidation.php
           php apps/koshop-seller-console/tests/public-chat-idempotency-routes.php
+          php apps/koshop-seller-console/tests/lhc-ezc-cache-autoload.php
           php apps/koshop-seller-console/tests/public-buyer-product-card-policy.php
           php apps/koshop-seller-console/tests/public-buyer-jwt-api-policy.php
           php apps/koshop-seller-console/tests/public-chat-origin-config.php
