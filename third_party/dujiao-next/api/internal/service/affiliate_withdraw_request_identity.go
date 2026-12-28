@@ -86,7 +86,10 @@ func(s *AffiliateService)GetAffiliateWithdrawReceipt(userID uint,requestID strin
         if found.Error!=nil{return found.Error}
         if found.RowsAffected==0{return nil}
         if isAffiliateWithdrawAbandonFence(&row){if err:=validateAffiliateWithdrawAbandonFence(tx,row.ID);err!=nil{return err};receipt=affiliateWithdrawAbandonReceipt(meta);return nil}
-        if row.DeletedAt.Valid||row.ID==0||!row.Amount.Decimal.IsPositive(){return nil}
+        // A row occupying this exact request key but failing both the
+        // legitimate-withdrawal and exact-fence shapes is corruption, not an
+        // unknown request. Never report it as an empty receipt.
+        if row.DeletedAt.Valid||row.ID==0||!row.Amount.Decimal.IsPositive(){return ErrAffiliateWithdrawRequestConflict}
         receipt=&AffiliateWithdrawReceipt{ID:row.ID,RequestID:meta.id,Status:row.Status}
         return nil
     })
