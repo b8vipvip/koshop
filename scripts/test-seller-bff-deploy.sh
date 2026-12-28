@@ -14,6 +14,7 @@ grep -Fq 'build_node_project "$REPO/third_party/dujiao-next/user"' "$DEPLOY_SCRI
 grep -Fq 'sync_lhc_customizations "$REPO/third_party/live-helper-chat/lhc_web"' "$DEPLOY_SCRIPT"
 grep -Fq 'sync_public_web_artifacts "$REPO/third_party/dujiao-next/user/dist" "$BUYER_WEB_ROOT"' "$DEPLOY_SCRIPT"
 grep -Fq 'verify_seller_bff_compose_health "$COMPOSE_FILE" "$SELLER_BFF_SERVICE"' "$DEPLOY_SCRIPT"
+grep -Fq 'KOSHOP_LHC_HEALTH_URL' "$DEPLOY_SCRIPT"
 grep -Fq 'sync_seller_bff_artifacts "$REPO" "$DEPLOY_ROOT"' "$DEPLOY_SCRIPT"
 grep -Fq 'prepare_seller_bff_state_dir "$SELLER_BFF_STATE_DIR"' "$DEPLOY_SCRIPT"
 grep -Fq 'install -m 644 "$REPO/deploy/systemd/koshop-seller-bff.service" /etc/systemd/system/koshop-seller-bff.service' "$DEPLOY_SCRIPT"

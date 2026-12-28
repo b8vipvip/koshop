@@ -31,18 +31,18 @@ The deployment script:
 
 1. Builds the seller console with host npm when available, otherwise with the cached Node 24 container.
 2. Copies `apps/koshop-seller-console/dist` into the configured seller web root without deleting host-managed files or older hashed assets.
-3. Validates the active Nginx document root and API proxy contract.
+3. Validates the active Nginx document root, domain, API proxy path, Host and public scheme.
 4. Starts and restarts the Compose-managed BFF service; it does not install or enable systemd.
 5. Verifies the container image, command, read-only source mount and writable state mount.
 6. Runs authenticated deep health from inside the container. The health token is read only inside the container and is never printed.
 
-The `auto` runtime mode selects Compose when the configured Compose file contains the `seller-bff` service. The legacy systemd path remains available only for hosts that explicitly use `SELLER_BFF_RUNTIME=systemd`.
+The `auto` runtime mode selects Compose whenever the configured Compose file exists and contains the `seller-bff` service. If the Compose file is absent, it falls back to the legacy systemd runtime. Use `SELLER_BFF_RUNTIME=compose` to require Compose or `SELLER_BFF_RUNTIME=systemd` to explicitly pin the legacy path.
 
 ## Nginx contract
 
 The active seller vhost must:
 
-- Use the configured `SELLER_WEB_ROOT` as its document root.
+- Serve `sell.mall.numbot.cn` from the configured `SELLER_WEB_ROOT`.
 - Proxy `/api/koshop-seller/` to `http://127.0.0.1:18100` without adding a trailing URI slash.
 - Preserve `Host: $host` and `X-Forwarded-Proto: $scheme`.
 
@@ -55,6 +55,7 @@ Override these variables only when the host layout differs:
 - `COMPOSE_FILE`, `SELLER_BFF_SERVICE`, `SELLER_BFF_STATE_DIR`
 - `SELLER_WEB_ROOT`, `SELLER_NGINX_CONFIG`
 - `SELLER_BFF_RUNTIME=auto|compose|systemd`
+- `LHC_WEB_ROOT`, `LHC_PHP_SERVICE`, `KOSHOP_LHC_HEALTH_URL`
 
 The Compose environment must already contain the BFF health token and the Dujiao/LHC integration configuration. Do not generate a second token in a separate systemd environment file.
 
