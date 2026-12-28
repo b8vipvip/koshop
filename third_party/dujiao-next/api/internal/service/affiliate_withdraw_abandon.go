@@ -25,7 +25,7 @@ func isAffiliateWithdrawAbandonFence(row *models.AffiliateWithdrawRequest) bool 
 	return row != nil && row.ID != 0 && row.AffiliateProfileID != 0 && row.DeletedAt.Valid &&
 		row.Status == affiliateWithdrawAbandonStatus && row.RequestDigest == affiliateWithdrawAbandonDigest &&
 		row.RequestKey != nil && row.Amount.Decimal.IsZero() &&
-		row.Channel == "" && row.Account == "" && row.ProcessedBy == nil && row.ProcessedAt == nil
+		row.Channel == "" && row.Account == "" && row.RejectReason == "" && row.ProcessedBy == nil && row.ProcessedAt == nil
 }
 
 func affiliateWithdrawAbandonReceipt(meta *affiliateWithdrawIdentity) *AffiliateWithdrawReceipt {
