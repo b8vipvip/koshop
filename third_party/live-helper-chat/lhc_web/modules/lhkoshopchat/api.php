@@ -1,7 +1,7 @@
+<?php
 $koshopLhcRoot = rtrim((string)($_SERVER['DOCUMENT_ROOT'] ?? ''), '/');
 if ($koshopLhcRoot === '') { $koshopLhcRoot = rtrim((string)getcwd(), '/'); }
 $koshopModuleDir = $koshopLhcRoot . '/modules/lhkoshopchat';
-<?php
 header('Content-Type: application/json; charset=utf-8'); require_once $koshopModuleDir . '/media-upload-reconciliation.php'; require_once $koshopModuleDir . '/media-upload-validation.php'; require_once $koshopModuleDir . '/unread-query-plan.php'; require_once $koshopModuleDir . '/unread-cache.php'; require_once $koshopModuleDir . '/conversation-filters.php'; require_once $koshopModuleDir . '/conversation-flags.php'; require_once $koshopModuleDir . '/chat-content-url.php'; require_once $koshopModuleDir . '/message-page-request.php';
 header('Cache-Control: no-store');
 

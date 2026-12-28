@@ -1,7 +1,7 @@
+<?php
 $koshopLhcRoot = rtrim((string)($_SERVER['DOCUMENT_ROOT'] ?? ''), '/');
 if ($koshopLhcRoot === '') { $koshopLhcRoot = rtrim((string)getcwd(), '/'); }
 $koshopModuleDir = $koshopLhcRoot . '/modules/lhkoshopchat';
-<?php
 require_once $koshopModuleDir . '/dashboard-access.php';
 
 $tpl = erLhcoreClassTemplate::getInstance('lhkoshopchat/dashboard.tpl.php');
