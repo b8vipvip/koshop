@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/gin-gonic/gin"
+	"github.com/dujiao-next/internal/repository"
 )
 
 func TestResolveAllowedOrigin(t *testing.T) {
@@ -104,13 +105,15 @@ func TestJWTAuthMiddlewareMissingSecret(t *testing.T) {
 	}
 }
 
+type missingHeaderUserRepository struct { repository.UserRepository }
+
 func TestAffiliateFinanceNoStoreRunsBeforeUserJWTAuth(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	r := gin.New()
 	apiV1 := r.Group("/api/v1")
 	user := apiV1.Group("")
-	user.Use(AffiliateFinanceNoStoreMiddleware(), UserJWTAuthMiddleware("", nil))
+	user.Use(AffiliateFinanceNoStoreMiddleware(), UserJWTAuthMiddleware("test-secret", missingHeaderUserRepository{}))
 	user.GET("/affiliate/dashboard", func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"ok": true})
 	})
