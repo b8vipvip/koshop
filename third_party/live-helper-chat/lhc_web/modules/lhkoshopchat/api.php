@@ -1,10 +1,10 @@
 <?php
-header('Content-Type: application/json; charset=utf-8'); require_once __DIR__ . '/media-upload-reconciliation.php'; require_once __DIR__ . '/media-upload-validation.php'; require_once __DIR__ . '/unread-query-plan.php'; require_once __DIR__ . '/unread-cache.php'; require_once __DIR__ . '/conversation-filters.php'; require_once __DIR__ . '/conversation-flags.php'; require_once __DIR__ . '/chat-content-url.php'; require_once __DIR__ . '/message-page-request.php';
+header('Content-Type: application/json; charset=utf-8'); require_once dirname(__DIR__, 2) . '/modules/lhkoshopchat/media-upload-reconciliation.php'; require_once dirname(__DIR__, 2) . '/modules/lhkoshopchat/media-upload-validation.php'; require_once dirname(__DIR__, 2) . '/modules/lhkoshopchat/unread-query-plan.php'; require_once dirname(__DIR__, 2) . '/modules/lhkoshopchat/unread-cache.php'; require_once dirname(__DIR__, 2) . '/modules/lhkoshopchat/conversation-filters.php'; require_once dirname(__DIR__, 2) . '/modules/lhkoshopchat/conversation-flags.php'; require_once dirname(__DIR__, 2) . '/modules/lhkoshopchat/chat-content-url.php'; require_once dirname(__DIR__, 2) . '/modules/lhkoshopchat/message-page-request.php';
 header('Cache-Control: no-store');
 
-require_once __DIR__ . '/auth.php';
-require_once __DIR__ . '/json-response.php';
-require_once __DIR__ . '/operator-access.php';
+require_once dirname(__DIR__, 2) . '/modules/lhkoshopchat/auth.php';
+require_once dirname(__DIR__, 2) . '/modules/lhkoshopchat/json-response.php';
+require_once dirname(__DIR__, 2) . '/modules/lhkoshopchat/operator-access.php';
 $expected = getenv('KOSHOP_CHAT_API_TOKEN');
 $auth = isset($_SERVER['HTTP_AUTHORIZATION']) && is_string($_SERVER['HTTP_AUTHORIZATION'])
     ? $_SERVER['HTTP_AUTHORIZATION']
