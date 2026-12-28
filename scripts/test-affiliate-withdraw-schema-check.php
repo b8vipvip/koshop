@@ -140,7 +140,7 @@ SQL);
     $fence->execute([$badFenceKey]);
     $badFenceId = (int)$pdo->lastInsertId();
     $pdo->exec("UPDATE affiliate_withdraw_requests SET deleted_at = NULL, amount = 1 WHERE id = {$badFenceId}");
-    $badReasonFenceKey = str_repeat('a', 64);
+    $badReasonFenceKey = str_repeat('3', 64);
     $fenceWithReason = $pdo->prepare("INSERT INTO affiliate_withdraw_requests (request_key, request_digest, amount, channel, account, status, deleted_at, reject_reason) VALUES (?, 'withdraw_abandon_fence_v1', 0, '', '', 'abandoned_before_submit', UTC_TIMESTAMP(), 'unexpected rejection metadata')");
     $fenceWithReason->execute([$badReasonFenceKey]);
     $boundFenceKey = str_repeat('f', 64);
