@@ -1,5 +1,7 @@
 <?php
 
+require_once __DIR__ . '/public-origin.php';
+
 function koshopPublicProductLocalizedTitle($value)
 {
     if (is_array($value)) {
@@ -47,7 +49,7 @@ function koshopBuildVerifiedPublicProductCard($requestedProductId, $product)
     if (is_array($firstImage)) $firstImage = $firstImage['url'] ?? $firstImage['path'] ?? '';
     $cover = koshopPublicProductSafeURL($firstImage);
     $slug = trim((string)($product['slug'] ?? ''));
-    $url = $slug !== '' ? 'https://shop.cn12.vip/products/' . rawurlencode($slug) : '';
+    $url = koshopPublicProductUrl($slug);
 
     return array(
         'koshopType' => 'product_card',
