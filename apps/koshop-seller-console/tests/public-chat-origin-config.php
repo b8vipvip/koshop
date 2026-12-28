@@ -31,19 +31,19 @@ $publicModuleSourcePath = dirname(__DIR__, 3) . '/third_party/live-helper-chat/l
 $publicModuleSource = file_get_contents($publicModuleSourcePath);
 koshopPublicOriginCheck(is_string($publicModuleSource), 'Unable to read the public chat module source.');
 koshopPublicOriginCheck(strpos($publicModuleSource, "require_once __DIR__") === false, 'Compiled public chat module still resolves helper includes from the compiled cache directory.');
-koshopPublicOriginCheck(strpos($publicModuleSource, "dirname(__DIR__, 2) . '/modules/lhkoshopchat/identity.php'") !== false, 'Public chat helper includes are not anchored to the LHC application root.');
-koshopPublicOriginCheck(strpos($publicModuleSource, "dirname(__DIR__,2).'/var/koshop_rate_limits'") !== false, 'Rate-limit storage fallback is not anchored to the LHC application root.');
-koshopPublicOriginCheck(strpos($publicModuleSource, "dirname(__DIR__,2).'/var/koshop_uploads'") !== false, 'Upload storage fallback is not anchored to the LHC application root.');
+koshopPublicOriginCheck(strpos($publicModuleSource, "\$koshopModuleDir . '/identity.php'") !== false, 'Public chat helper includes are not anchored to the LHC application root.');
+koshopPublicOriginCheck(strpos($publicModuleSource, "\$koshopLhcRoot . '/var/koshop_rate_limits'") !== false, 'Rate-limit storage fallback is not anchored to the LHC application root.');
+koshopPublicOriginCheck(strpos($publicModuleSource, "\$koshopLhcRoot . '/var/koshop_uploads'") !== false, 'Upload storage fallback is not anchored to the LHC application root.');
 $apiModuleSourcePath = dirname(__DIR__, 3) . '/third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/api.php';
 $apiModuleSource = file_get_contents($apiModuleSourcePath);
 koshopPublicOriginCheck(is_string($apiModuleSource), 'Unable to read the seller chat module source.');
 koshopPublicOriginCheck(strpos($apiModuleSource, "require_once __DIR__") === false, 'Compiled seller chat module still resolves helper includes from the compiled cache directory.');
-koshopPublicOriginCheck(strpos($apiModuleSource, "dirname(__DIR__, 2) . '/modules/lhkoshopchat/operator-access.php'") !== false, 'Seller chat helper includes are not anchored to the LHC application root.');
+koshopPublicOriginCheck(strpos($apiModuleSource, "\$koshopModuleDir . '/operator-access.php'") !== false, 'Seller chat helper includes are not anchored to the LHC application root.');
 $dashboardModuleSourcePath = dirname(__DIR__, 3) . '/third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/dashboard.php';
 $dashboardModuleSource = file_get_contents($dashboardModuleSourcePath);
 koshopPublicOriginCheck(is_string($dashboardModuleSource), 'Unable to read the seller dashboard module source.');
 koshopPublicOriginCheck(strpos($dashboardModuleSource, "require_once __DIR__") === false, 'Compiled dashboard module still resolves helper includes from the compiled cache directory.');
-koshopPublicOriginCheck(strpos($dashboardModuleSource, "dirname(__DIR__, 2) . '/modules/lhkoshopchat/dashboard-access.php'") !== false, 'Dashboard helper include is not anchored to the LHC application root.');
+koshopPublicOriginCheck(strpos($dashboardModuleSource, "\$koshopModuleDir . '/dashboard-access.php'") !== false, 'Dashboard helper include is not anchored to the LHC application root.');
 
 
 

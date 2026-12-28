@@ -123,7 +123,7 @@ operatorAccessCheck(count($visible) === 1 && (int)$visible[0]->user_id === 10, '
 
 
 $apiSource = file_get_contents(dirname(__DIR__, 3) . '/third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/api.php');
-operatorAccessCheck(is_string($apiSource) && strpos($apiSource, "require_once dirname(__DIR__, 2) . '/modules/lhkoshopchat/operator-access.php';") !== false, 'The chat API must load the operator policy.');
+operatorAccessCheck(is_string($apiSource) && strpos($apiSource, "require_once \$koshopModuleDir . '/operator-access.php';") !== false, 'The chat API must load the operator policy.');
 operatorAccessCheck(strpos($apiSource, '$c = koshopSellerRequireCurrentReadChat($id,$operatorId);')!==false
     &&strpos($apiSource, '$c = koshopSellerRequireCurrentReadChat($id,$operatorId);') < strpos($apiSource, "if (" . '$action' . " === 'send-status'")
     &&strpos($apiSource,'erLhcoreClassModelChat::fetch($id,false,true)')!==false,'Mutation and status entry must distinguish storage failure before the hidden conversation response.');
