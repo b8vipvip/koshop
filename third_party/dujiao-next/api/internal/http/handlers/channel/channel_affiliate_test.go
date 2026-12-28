@@ -620,6 +620,10 @@ func TestChannelAffiliatePrivateEndpointsSetNoStoreOnEarlyRejections(t *testing.
         {name:"affiliate enrollment malformed JSON", method:http.MethodPost, path:"/api/v1/channel/affiliate/open", body:[]byte("{"), wantStatus:http.StatusBadRequest},
         {name:"withdrawal malformed JSON", method:http.MethodPost, path:"/api/v1/channel/affiliate/withdraws", body:[]byte("{"), wantStatus:http.StatusBadRequest},
         {name:"withdrawal missing channel identity", method:http.MethodPost, path:"/api/v1/channel/affiliate/withdraws", body:[]byte(`{"request_id":"7f16f8a3-0c35-4d05-a3fc-bb39418710b1","amount":"12.00","channel":"alipay","account":"fixture"}`), wantStatus:http.StatusBadRequest},
+        // These requests carry a valid channel identity, so the test proves that request-ID validation runs before OAuth-backed user provisioning.
+        {name:"withdrawal missing request ID before provisioning", method:http.MethodPost, path:"/api/v1/channel/affiliate/withdraws", body:[]byte(`{"channel_user_id":"778899","amount":"12.00","channel":"alipay","account":"fixture"}`), wantStatus:http.StatusBadRequest},
+        {name:"withdrawal malformed request ID before provisioning", method:http.MethodPost, path:"/api/v1/channel/affiliate/withdraws", body:[]byte(`{"channel_user_id":"778899","request_id":"not-a-uuid","amount":"12.00","channel":"alipay","account":"fixture"}`), wantStatus:http.StatusBadRequest},
+        {name:"withdrawal nil UUID before provisioning", method:http.MethodPost, path:"/api/v1/channel/affiliate/withdraws", body:[]byte(`{"channel_user_id":"778899","request_id":"00000000-0000-0000-0000-000000000000","amount":"12.00","channel":"alipay","account":"fixture"}`), wantStatus:http.StatusBadRequest},
     }
     for _, tc := range cases {
         t.Run(tc.name, func(t *testing.T) {

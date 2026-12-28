@@ -145,7 +145,7 @@ func TestPublicAffiliateWithdrawExplicitReceipt(t *testing.T){
     }
     // The version is a compatibility capability, not a replacement for
     // the exact user request identity. Even a new client must supply an ID.
-    for _,badID:=range []string{"","  ","not-a-uuid"}{
+    for _,badID:=range []string{"","  ","not-a-uuid","00000000-0000-0000-0000-000000000000"}{
         raw,_:=json.Marshal(map[string]any{"amount":"7.00","channel":"synthetic","account":"fixture","request_id":badID,"request_storage_version":2,"request_scope":scope})
         req:=httptest.NewRequest(http.MethodPost,"/affiliate/withdraw",bytes.NewReader(raw));req.Header.Set("Content-Type","application/json")
         w:=httptest.NewRecorder();router.ServeHTTP(w,req);var res envelope
