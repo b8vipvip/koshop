@@ -315,7 +315,7 @@ func AdminRBACMiddleware(authzService *authz.Service) gin.HandlerFunc {
 // a request before the handler gets a chance to set response headers.
 func AffiliateFinanceNoStoreMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		if strings.HasPrefix(c.Request.URL.Path, "/api/v1/affiliate/") {
+		if strings.HasPrefix(c.Request.URL.Path, "/api/v1/affiliate/") || strings.HasPrefix(c.Request.URL.Path, "/api/v1/channel/affiliate/") {
 			c.Header("Cache-Control", "no-store")
 		}
 		c.Next()
