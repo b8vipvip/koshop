@@ -38,6 +38,11 @@ $shortRaw=json_encode(array('status_code'=>0,'data'=>array_slice($pageRows,0,29)
 buyerApiCheck(koshopPublicDujiaoOrderPage(200,$shortRaw,1,30)===null,'Short upstream page must not falsely signal exhaustion.');
 $emptyRaw=json_encode(array('status_code'=>0,'data'=>array(),'pagination'=>array('page'=>1,'page_size'=>30,'total'=>0)));
 buyerApiCheck(koshopPublicDujiaoOrderPage(200,$emptyRaw,1,30)===array('rows'=>array(),'nextPage'=>null),'A verified empty buyer order page remains distinct from unavailable.');
+try{koshopPublicBuyerOrderPageFromResponse(200,'{"status_code":401,"data":null}',1,30);buyerApiCheck(false,'Business-level expired JWT must not be treated as unavailable.');}catch(KoshopPublicIdempotencyException $e){buyerApiCheck($e->httpStatus===401,'Business-level expired JWT must return 401.');}
+try{koshopPublicBuyerOrderPageFromResponse(200,'{"status_code":403,"data":null}',1,30);buyerApiCheck(false,'Business-level forbidden order page must not be treated as unavailable.');}catch(KoshopPublicIdempotencyException $e){buyerApiCheck($e->httpStatus===403,'Business-level forbidden order page must return 403.');}
+try{koshopPublicBuyerOrderPageFromResponse(503,'unavailable',1,30);buyerApiCheck(false,'Unavailable page must remain retryable.');}catch(KoshopPublicIdempotencyException $e){buyerApiCheck($e->httpStatus===503,'Unavailable page must remain 503.');}
+buyerApiCheck(koshopPublicBuyerOrderPageFromResponse(200,'{"status_code":404,"data":null}',1,30)===null,'Business-level missing order page must not fabricate an empty list.');
+
 try{koshopPublicBuyerOrderDetailFromResponse('KS202612280001',502,'bad gateway');buyerApiCheck(false,'An upstream error must not masquerade as an absent order.');}catch(KoshopPublicIdempotencyException $e){buyerApiCheck($e->httpStatus===503,'Upstream detail failures must be retryable.');}
 
 

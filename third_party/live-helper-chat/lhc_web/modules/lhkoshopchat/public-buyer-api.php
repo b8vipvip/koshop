@@ -22,6 +22,18 @@ function koshopPublicBuyerAuthorization() {
     return $header;
 }
 
+function koshopPublicBuyerOrderPageFromResponse($httpCode,$raw,$page,$pageSize) {
+    if(in_array((int)$httpCode,array(401,403),true))throw new KoshopPublicIdempotencyException((int)$httpCode,'登录状态已失效，请重新登录。');
+    if((int)$httpCode<200||(int)$httpCode>=300)throw new KoshopPublicIdempotencyException(503,'订单列表暂时不可用，请稍后重试。');
+    $envelope=json_decode((string)$raw,true,512,JSON_BIGINT_AS_STRING);
+    $business=is_array($envelope)?($envelope['status_code']??null):null;
+    if(in_array($business,array(401,'401',403,'403'),true))throw new KoshopPublicIdempotencyException((int)$business,'登录状态已失效，请重新登录。');
+    if(in_array($business,array(404,'404'),true))return null;
+    $result=koshopPublicDujiaoOrderPage($httpCode,$raw,$page,$pageSize);
+    if($result===null)throw new KoshopPublicIdempotencyException(503,'订单列表暂时不可用，请稍后重试。');
+    return $result;
+}
+
 function koshopPublicBuyerData($path,$query=array(),$allowNotFound=false,$pageRequest=null) {
     $base=rtrim((string)getenv('DUJIAO_API_BASE'),'/');
     if ($base==='') throw new KoshopPublicIdempotencyException(503,'商城服务暂时不可用，请稍后重试。');
@@ -31,9 +43,7 @@ function koshopPublicBuyerData($path,$query=array(),$allowNotFound=false,$pageRe
     if (in_array($response['status'],array(401,403),true)) throw new KoshopPublicIdempotencyException($response['status'],'登录状态已失效，请重新登录。');
     if ($allowNotFound && $response['status']===404) return null;
     if ($pageRequest!==null) {
-        $page=koshopPublicDujiaoOrderPage($response['status'],$response['raw'],$pageRequest['page'],$pageRequest['pageSize']);
-        if ($page===null) throw new KoshopPublicIdempotencyException(503,'订单列表暂时不可用，请稍后重试。');
-        return $page;
+        return koshopPublicBuyerOrderPageFromResponse($response['status'],$response['raw'],$pageRequest['page'],$pageRequest['pageSize']);
     }
     $data=koshopPublicDujiaoResponseData($response['status'],$response['raw']);
     if ($data!==null) return $data;
