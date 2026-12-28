@@ -23,6 +23,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+      - name: Verify read-only SQLite withdrawal identity preflight
+        run: python3 scripts/test-check-affiliate-withdraw-sqlite.py
       - name: Check deployment shell syntax
         run: bash -n deploy/deploy_koshop.sh deploy/lib/seller-bff-runtime.sh scripts/test-deploy-rsync-preserve-config.sh scripts/test-seller-bff-deploy.sh
 
