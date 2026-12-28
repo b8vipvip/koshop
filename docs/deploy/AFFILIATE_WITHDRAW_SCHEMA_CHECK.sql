@@ -102,6 +102,6 @@ WHERE w.status = 'abandoned_before_submit'
     OR w.account IS NULL OR w.account <> ''
     OR w.processed_by IS NOT NULL
     OR w.processed_at IS NOT NULL
-    OR w.reject_reason IS NULL OR w.reject_reason <> ''
+    OR COALESCE(w.reject_reason, '') <> ''
     OR c.id IS NOT NULL
   );
