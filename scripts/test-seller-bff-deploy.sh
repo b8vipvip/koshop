@@ -15,6 +15,14 @@ grep -Fq 'systemctl daemon-reload' "$DEPLOY_SCRIPT"
 grep -Fq 'SELLER_BFF_HEALTH_TOKEN' "$DEPLOY_SCRIPT"
 grep -Fq 'KOSHOP_SELLER_OPERATOR_MAP' "$DEPLOY_SCRIPT"
 grep -Fq 'health?deep=1' "$DEPLOY_SCRIPT"
+grep -Fq 'resolve_seller_bff_runtime' "$DEPLOY_SCRIPT"
+grep -Fq 'KOSHOP_SELLER_BFF_RUNTIME' "$DEPLOY_SCRIPT"
+grep -Fq 'docker compose' "$DEPLOY_SCRIPT"
+grep -Fq 'docker run --rm --network=host' "$DEPLOY_SCRIPT"
+grep -Fq 'node:24-alpine sh -lc' "$DEPLOY_SCRIPT"
+grep -Fq 'KOSHOP_SELLER_WEB_ROOT' "$DEPLOY_SCRIPT"
+grep -Fq 'seller-webroot-' "$DEPLOY_SCRIPT"
+grep -Fq 'Compose seller BFF authenticated deep health check failed' "$DEPLOY_SCRIPT"
 grep -Fq 'curl --config "$health_header_file" --fail --silent --show-error --max-time 15' "$DEPLOY_SCRIPT"
 grep -Fq 'health_header_file=$(mktemp /run/koshop-health-header.XXXXXX)' "$DEPLOY_SCRIPT"
 grep -Fq 'unset health_token' "$DEPLOY_SCRIPT"
@@ -38,6 +46,20 @@ buyer_activate_line=$(grep -nF 'rsync -a --delete "$REPO/third_party/dujiao-next
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
+
+mkdir -p "$tmp/bin" "$tmp/compose"
+touch "$tmp/compose/compose.yml"
+cat > "$tmp/bin/docker" <<'DOCKER'
+#!/usr/bin/env bash
+printf '%s\n' seller-bff api lhc-php
+DOCKER
+chmod +x "$tmp/bin/docker"
+[[ "$(PATH="$tmp/bin:$PATH" resolve_seller_bff_runtime auto "$tmp/compose/compose.yml")" == compose ]]
+[[ "$(resolve_seller_bff_runtime systemd "$tmp/compose/compose.yml")" == systemd ]]
+if PATH="$tmp/bin:$PATH" resolve_seller_bff_runtime compose "$tmp/compose/missing.yml"; then
+  echo "Forced Compose mode must fail when its file is missing" >&2
+  exit 1
+fi
 source_root="$tmp/source"
 deploy_root="$tmp/deploy"
 state_dir="$tmp/state"

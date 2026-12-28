@@ -22,3 +22,31 @@ The deployment script validates the checked-in Nginx and systemd templates befor
 Configure the Dujiao and LHC upstream URLs to reach their final API endpoints directly. The seller BFF rejects HTTP redirects (including same-origin redirects) instead of forwarding authenticated reads or replaying request bodies to a different path. A redirect is an upstream configuration failure; fix the configured scheme, host or upstream routing before accepting real seller traffic.
 
 For the coordinated seller/buyer/LHC security update, see [CHAT_API_AUTH.md](CHAT_API_AUTH.md) and the mandatory [release gates](../RELEASE.md).
+
+
+## Seller BFF process manager
+
+The deployment script supports both the legacy host-managed systemd service and
+the container-managed production runtime:
+
+- `KOSHOP_SELLER_BFF_RUNTIME=auto` (default) selects Compose when
+  `KOSHOP_COMPOSE_FILE` (default `$REPO/runtime/compose.yml`) exists and
+  defines a `seller-bff` service; otherwise it selects systemd.
+- `KOSHOP_SELLER_BFF_RUNTIME=compose` requires Docker Compose and a valid
+  Compose file with `seller-bff`. The script restarts only that service and
+  performs the authenticated deep health check inside the container. It does
+  not require Node.js on the host or install a competing systemd unit.
+- `KOSHOP_SELLER_BFF_RUNTIME=systemd` explicitly selects the legacy
+  `/usr/bin/node` systemd unit and host environment file.
+
+The Compose deployment must already provide its own protected environment
+files, the same LHC API token as PHP-FPM, a non-empty
+`SELLER_BFF_HEALTH_TOKEN`, and the expected writable state bind mount. The
+script deliberately does not rewrite Compose-managed secrets or synthesize
+missing production tokens. A failed deep health check stops deployment.
+
+For sites whose Nginx document root is outside the legacy `/var/www/koshop`
+tree, set `KOSHOP_SELLER_WEB_ROOT` to the active seller SPA document root.
+The deployment script backs up the existing document root before replacing
+hashed assets and preserves a host-managed `.user.ini`. The default remains
+`$DEPLOY_ROOT/apps/koshop-seller-console/dist`.

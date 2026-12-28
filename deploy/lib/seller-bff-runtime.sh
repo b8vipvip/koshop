@@ -123,3 +123,35 @@ verify_buyer_chat_header_runtime() {
   fi
   rm -f "$headers"
 }
+
+
+resolve_seller_bff_runtime() {
+  local requested="${1:-auto}"
+  local compose_file="${2:-}"
+  local project_dir services
+  case "$requested" in
+    systemd) printf '%s\n' systemd; return 0 ;;
+    compose|auto) ;;
+    *) echo "Unsupported KOSHOP_SELLER_BFF_RUNTIME=$requested (expected auto, compose or systemd)" >&2; return 2 ;;
+  esac
+  if [[ ! -f "$compose_file" ]] || ! command -v docker >/dev/null 2>&1; then
+    if [[ "$requested" == compose ]]; then
+      echo "Compose runtime requested but Docker or compose file is unavailable: $compose_file" >&2
+      return 1
+    fi
+    printf '%s\n' systemd
+    return 0
+  fi
+  project_dir=$(dirname "$compose_file")
+  if ! services=$(docker compose --project-directory "$project_dir" -f "$compose_file" config --services 2>/dev/null); then
+    if [[ "$requested" == compose ]]; then echo "Unable to read seller BFF Compose configuration: $compose_file" >&2; return 1; fi
+    printf '%s\n' systemd
+    return 0
+  fi
+  if ! grep -qx 'seller-bff' <<<"$services"; then
+    if [[ "$requested" == compose ]]; then echo "Compose file does not define seller-bff: $compose_file" >&2; return 1; fi
+    printf '%s\n' systemd
+    return 0
+  fi
+  printf '%s\n' compose
+}
