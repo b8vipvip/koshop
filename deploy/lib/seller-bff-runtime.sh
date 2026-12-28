@@ -126,8 +126,8 @@ verify_buyer_chat_header_runtime() {
 
 
 resolve_seller_bff_runtime() {
-  local requested="\${1:-auto}"
-  local compose_file="\${2:-}"
+  local requested="${1:-auto}"
+  local compose_file="${2:-}"
   local project_dir services
   case "$requested" in
     systemd) printf '%s\n' systemd; return 0 ;;
