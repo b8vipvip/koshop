@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/gin-gonic/gin"
 	"github.com/dujiao-next/internal/repository"
+	"github.com/gin-gonic/gin"
 )
 
 func TestResolveAllowedOrigin(t *testing.T) {
