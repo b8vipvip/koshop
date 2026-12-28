@@ -4,6 +4,8 @@
 // These bounds cover the profile endpoint and admin metadata pages, not files.
 const KOSHOP_PUBLIC_PROFILE_RESPONSE_MAX_BYTES = 262144;
 const KOSHOP_PUBLIC_ADMIN_RESPONSE_MAX_BYTES = 8388608;
+const KOSHOP_PUBLIC_BUYER_RESPONSE_MAX_BYTES = 2097152;
+const KOSHOP_PUBLIC_PRODUCT_RESPONSE_MAX_BYTES = 1048576;
 
 function koshopPublicAppendUpstreamChunk(&$raw, $chunk, $maxBytes) {
     $length=strlen($chunk);
@@ -29,7 +31,7 @@ function koshopPublicFetchDujiaoResponse($url, $authorization, $timeoutSeconds, 
             CURLOPT_FOLLOWLOCATION=>false,
             CURLOPT_CONNECTTIMEOUT=>3,
             CURLOPT_TIMEOUT=>$timeoutSeconds,
-            CURLOPT_HTTPHEADER=>array('Accept: application/json','Authorization: '.$authorization),
+            CURLOPT_HTTPHEADER=>array_values(array_filter(array('Accept: application/json',$authorization!==''?'Authorization: '.$authorization:null))),
             CURLOPT_WRITEFUNCTION=>static function($handle,$chunk) use (&$raw,$maxBytes) {
                 return koshopPublicAppendUpstreamChunk($raw,$chunk,$maxBytes);
             }

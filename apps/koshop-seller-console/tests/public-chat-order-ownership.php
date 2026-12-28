@@ -1,6 +1,7 @@
 <?php
 require_once dirname(__DIR__, 3) . '/third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/identity.php';
 require_once dirname(__DIR__, 3) . '/third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/public-dujiao-policy.php';
+require_once dirname(__DIR__, 3) . '/third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/public-buyer-api.php';
 require_once dirname(__DIR__, 3) . '/third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/public-idempotency.php';
 require_once dirname(__DIR__, 3) . '/third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/chat-content-url.php';
 require_once dirname(__DIR__, 3) . '/third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/public-request-guard.php';
@@ -93,7 +94,7 @@ function pout($p, $status=200) { throw new CapturedStartResponse($p, (int)$statu
 function pbody($maxBytes=16384) { if(isset($GLOBALS['fixtureCardBody']))return $GLOBALS['fixtureCardBody']; $body=['name'=>($GLOBALS['fixtureName']??'fixture'),'source'=>($GLOBALS['fixtureSource']??'storefront'),'product'=>($GLOBALS['fixtureProduct'] ?? [])];if(array_key_exists('fixtureExpectedBuyerId',$GLOBALS))$body['expectedBuyerId']=$GLOBALS['fixtureExpectedBuyerId'];return $body; }
 function ptext($value,$maxBytes,$fallback='') { return is_scalar($value)?koshopSafeUtf8Cut(trim((string)$value),(int)$maxBytes):$fallback; }
 function purl($value,$allowRelative=true) { return (string)$value; }
-function publicProductById($id) { $GLOBALS['fixtureProductLookups']++; return null; }
+function publicProductById($id,$strict=false,$slug='') { $GLOBALS['fixtureProductLookups']++; return array('productId'=>(string)$id,'title'=>'fixture','price'=>'1.00','cover'=>'','url'=>''); }
 function enforcePublicLimit(...$args) {}
 function fixtureVerifyBuyerIdentity() {
     $GLOBALS['fixtureVerifyCalls']=($GLOBALS['fixtureVerifyCalls']??0)+1;
@@ -159,9 +160,9 @@ foreach ([true, 1.0, ' 1', '01', '1e2', [], '18446744073709551616'] as $invalid)
     checkOwnership($status===200&&count($saved)===1&&$GLOBALS['fixtureProductLookups']===0&&$saved[0]['koshop_last_product_id']==='',
         'Invalid optional product identity must be ignored without querying an unrelated product');
 }
-$GLOBALS['fixtureProduct'] = ['id'=>'18446744073709551615'];
+$GLOBALS['fixtureProduct'] = ['id'=>'18446744073709551615','slug'=>'fixture-product'];
 [$status,$saved]=runFixtureStart($startBranch,null,null);
-checkOwnership($status===200&&count($saved)===1&&$GLOBALS['fixtureProductLookups']===1,'Valid exact uint64 optional product may be looked up');
+checkOwnership($status===200&&count($saved)===1&&$GLOBALS['fixtureProductLookups']===1,'Valid exact uint64 product with a public slug may be looked up');
 $GLOBALS['fixtureProduct'] = [];
 [$status, $guest] = runFixtureStart($startBranch, null, null);
 checkOwnership($status === 200 && count($guest)===1 && $guest[0]['koshop_user_id']==='', 'Credential-free guest start must remain available.');

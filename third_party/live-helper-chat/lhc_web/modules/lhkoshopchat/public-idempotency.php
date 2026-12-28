@@ -181,9 +181,14 @@ function koshopPublicCardIntent($payload) {
     $type=$payload['koshopType']??null;
     if ($type!=='product_card'&&$type!=='order_card') return null;
     $value=$payload[$type==='product_card'?'productId':'orderId']??null;
+    if($type==='order_card'&&!is_string($value))return null;
     if (!is_string($value)&&!is_int($value)) return null;
     $id=(string)$value;
-    if(preg_match('/^[1-9][0-9]*$/D',$id)!==1||strlen($id)>20||
+    if($type==='order_card'){
+        // User-scoped order APIs address an order by its opaque order_no,
+        // not by an internal numeric database ID.
+        if(preg_match('/^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/D',$id)!==1)return null;
+    }elseif(preg_match('/^[1-9][0-9]*$/D',$id)!==1||strlen($id)>20||
         (strlen($id)===20&&strcmp($id,'18446744073709551615')>0))return null;
     return array('type'=>$type,'id'=>$id);
 }

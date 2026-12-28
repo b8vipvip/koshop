@@ -340,12 +340,12 @@ $caseDb->exec("UPDATE lh_chat SET hash='rotated' WHERE id=7");
 try{koshopPublicReplayCommittedCard($caseDb,7,$cardAlias,$caseIntent,$caseAuth);throw new RuntimeException('Rotated session learned token collision');}
 catch(KoshopPublicIdempotencyException $e){publicIdempotencyCheck($e->httpStatus===403,'Card preflight authorization precedes token comparison');}
 echo "PASS exact buyer card preflight token and current session protection.\n";
-foreach ([true,null,0,-1,1.0,' 42','042','+42','1e2','sku-42',"42\n",'18446744073709551616'] as $invalid){
-    foreach (['product_card'=>'productId','order_card'=>'orderId'] as $type=>$field)
-        publicIdempotencyCheck(koshopPublicCardIntent(['koshopType'=>$type,$field=>$invalid])===null,'Malformed native card ID cannot normalize to selected intent');
-}
-foreach (['product_card'=>'productId','order_card'=>'orderId'] as $type=>$field)
-    publicIdempotencyCheck(koshopPublicCardIntent(['koshopType'=>$type,$field=>'18446744073709551615'])===['type'=>$type,'id'=>'18446744073709551615'],'Exact native uint64 intent remains valid');
+foreach ([true,null,0,-1,1.0,' 42','042','+42','1e2','sku-42',"42\n",'18446744073709551616'] as $invalid)
+    publicIdempotencyCheck(koshopPublicCardIntent(['koshopType'=>'product_card','productId'=>$invalid])===null,'Malformed native product ID cannot normalize to selected intent');
+foreach ([true,null,0,-1,1.0,' 42','../orders/42',"KS-42\n",str_repeat('A',81)] as $invalid)
+    publicIdempotencyCheck(koshopPublicCardIntent(['koshopType'=>'order_card','orderId'=>$invalid])===null,'Malformed opaque order number cannot normalize to selected intent');
+publicIdempotencyCheck(koshopPublicCardIntent(['koshopType'=>'product_card','productId'=>'18446744073709551615'])===['type'=>'product_card','id'=>'18446744073709551615'],'Exact native uint64 product intent remains valid');
+publicIdempotencyCheck(koshopPublicCardIntent(['koshopType'=>'order_card','orderId'=>'KS-20261228-0001'])===['type'=>'order_card','id'=>'KS-20261228-0001'],'Opaque buyer order number remains valid card intent');
 echo "PASS strict native card intent.\n";
 
 

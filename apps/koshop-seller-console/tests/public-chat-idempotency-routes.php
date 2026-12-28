@@ -48,7 +48,7 @@ publicIdempotencyRouteCheck(substr_count($public,'koshopPublicPersistBuyerMessag
 echo "PASS public text, card, media idempotency routes and send-status reconciliation.\\n";
 
 $productReplay=strpos($public,'koshopPublicReplayCommittedCard(ezcDbInstance::get(),$id,$requestId,$cardIntent,koshopPublicReplyAuthorizer($c,$hash))');
-$productLookup=strpos($public,'$verifiedProduct=publicProductById($productId,true);',$productReplay);
+$productLookup=strpos($public,'$verifiedProduct=publicProductById($productId,true,$selectedProductSlug);',$productReplay);
 $orderReplay=strpos($public,'koshopPublicReplayCommittedCard(ezcDbInstance::get(),$id,$requestId,$cardIntent,koshopPublicReplyAuthorizer($c,$hash,$verifiedUserId))');
 $orderLookup=strpos($public,'$selectedOrder=publicOrderById($v,$verifiedUserId,$cardIntent[\'id\']);$normalized=', $orderReplay);
 publicIdempotencyRouteCheck($productReplay!==false&&$productLookup!==false&&$productReplay<$productLookup
