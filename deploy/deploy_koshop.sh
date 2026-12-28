@@ -3,7 +3,16 @@ set -euo pipefail
 
 REPO=${REPO:-/opt/koshop}
 DEPLOY_ROOT=${KOSHOP_DEPLOY_ROOT:-/var/www/koshop}
-SELLER_WEB_ROOT=${KOSHOP_SELLER_WEB_ROOT:-$DEPLOY_ROOT/apps/koshop-seller-console/dist}
+SELLER_WEB_ROOT=${KOSHOP_SELLER_WEB_ROOT:-}
+SELLER_NGINX_CONFIG=${KOSHOP_SELLER_NGINX_CONFIG:-/www/server/panel/vhost/nginx/sell.mall.numbot.cn.conf}
+SELLER_BFF_STATE_DIR=${KOSHOP_SELLER_BFF_STATE_DIR:-/var/lib/koshop-seller-bff}
+COMPOSE_FILE=${KOSHOP_COMPOSE_FILE:-$REPO/runtime/compose.yml}
+BUYER_WEB_ROOT=${KOSHOP_BUYER_WEB_ROOT:-/www/wwwroot/mall.numbot.cn}
+LHC_WEB_ROOT=${KOSHOP_LHC_WEB_ROOT:-/www/wwwroot/kefu.mall.numbot.cn/lhc_web}
+LHC_OWNER=${KOSHOP_LHC_OWNER:-www}
+LHC_GROUP=${KOSHOP_LHC_GROUP:-www}
+LHC_PHP_SERVICE=${KOSHOP_LHC_PHP_SERVICE:-lhc-php}
+LHC_HEALTH_URL=${KOSHOP_LHC_HEALTH_URL:-https://kefu.mall.numbot.cn/}
 BFF_USER=${BFF_USER:-www-data}
 BFF_GROUP=${BFF_GROUP:-www-data}
 BASE_REF=${BASE_REF:-HEAD~1}
@@ -18,24 +27,43 @@ if grep -Eq '^(apps/koshop-seller-console/|deploy/deploy_koshop\.sh$|deploy/lib/
   seller_deploy_changed=true
 fi
 
+compose_file="$COMPOSE_FILE"
+seller_bff_runtime=systemd
 if [[ "$seller_deploy_changed" == true ]]; then
-  echo '[koshop] validating seller BFF runtime paths'
-  assert_seller_bff_runtime_paths "$DEPLOY_ROOT" "$REPO/deploy/systemd/koshop-seller-bff.service" "$REPO/deploy/nginx/sell.cn12.vip.conf"
+  seller_bff_runtime=$(resolve_seller_bff_runtime "${KOSHOP_SELLER_BFF_RUNTIME:-auto}" "$compose_file")
+  if [[ "$seller_bff_runtime" == compose ]]; then
+    [[ -n "$SELLER_WEB_ROOT" ]] || SELLER_WEB_ROOT=/www/wwwroot/sell.mall.numbot.cn
+    assert_seller_bff_compose_nginx "$SELLER_WEB_ROOT" "$SELLER_NGINX_CONFIG"
+  else
+    [[ -n "$SELLER_WEB_ROOT" ]] || SELLER_WEB_ROOT="$DEPLOY_ROOT/apps/koshop-seller-console/dist"
+    echo '[koshop] validating legacy systemd seller BFF runtime paths'
+    assert_seller_bff_runtime_paths "$DEPLOY_ROOT" "$REPO/deploy/systemd/koshop-seller-bff.service" "$REPO/deploy/nginx/sell.cn12.vip.conf"
+  fi
 fi
 
 buyer_deploy_changed=false
 if grep -q '^third_party/dujiao-next/user/' <<<"$changed"; then
   buyer_deploy_changed=true
   echo '[koshop] building Dujiao-Next buyer frontend'
-  cd "$REPO/third_party/dujiao-next/user"
-  npm ci
-  npm run build
+  build_node_project "$REPO/third_party/dujiao-next/user"
 fi
 
 if grep -q '^third_party/live-helper-chat/' <<<"$changed"; then
-  echo '[koshop] syncing Live Helper Chat customizations'
-  rsync -a --delete --exclude='/settings/settings.ini.php' "$REPO/third_party/live-helper-chat/lhc_web/" /var/www/live-helper-chat/lhc_web/
-  rm -rf /var/www/live-helper-chat/lhc_web/cache/cacheconfig/* /var/www/live-helper-chat/lhc_web/cache/compiledtemplates/*
+  echo '[koshop] syncing Live Helper Chat source without deleting runtime data'
+  sync_lhc_customizations "$REPO/third_party/live-helper-chat/lhc_web" "$LHC_WEB_ROOT" "$LHC_OWNER" "$LHC_GROUP"
+  if [[ -f "$COMPOSE_FILE" ]] && docker compose --project-directory "$(dirname "$COMPOSE_FILE")" -f "$COMPOSE_FILE" config --services | grep -Fxq "$LHC_PHP_SERVICE"; then
+    echo '[koshop] restarting Compose-managed LHC PHP-FPM'
+    restart_compose_service "$COMPOSE_FILE" "$LHC_PHP_SERVICE"
+  elif [[ -n "${KOSHOP_LHC_PHP_RESTART_COMMAND:-}" ]]; then
+    bash -lc "$KOSHOP_LHC_PHP_RESTART_COMMAND"
+  else
+    echo '[koshop] ERROR: LHC source changed but no Compose lhc-php service or KOSHOP_LHC_PHP_RESTART_COMMAND is configured' >&2
+    exit 1
+  fi
+  wait_for_http_url "$LHC_HEALTH_URL"
+  if [[ -f "$COMPOSE_FILE" ]] && docker compose --project-directory "$(dirname "$COMPOSE_FILE")" -f "$COMPOSE_FILE" config --services | grep -Fxq 'seller-bff'; then
+    verify_seller_bff_compose_health "$COMPOSE_FILE" seller-bff
+  fi
 fi
 
 if [[ "$buyer_deploy_changed" == true ]]; then
@@ -46,34 +74,24 @@ if [[ "$buyer_deploy_changed" == true ]]; then
     if grep -Fq 'X-Koshop-Chat-Pending-Protocol' "$REPO/third_party/dujiao-next/user/src/components/CustomerChatOverlay.vue"; then
       buyer_pending_protocol=2
     fi
-    verify_buyer_chat_header_runtime "${KOSHOP_PUBLIC_CHAT_PREFLIGHT_URL:-https://kefu.cn12.vip/index.php/koshopchat/public}" "${KOSHOP_PUBLIC_CHAT_PREFLIGHT_ORIGIN:-https://shop.cn12.vip}" "$buyer_pending_protocol"
+    verify_buyer_chat_header_runtime "${KOSHOP_PUBLIC_CHAT_PREFLIGHT_URL:-https://kefu.mall.numbot.cn/index.php/site_admin/koshopchat/public/(action)/start}" "${KOSHOP_PUBLIC_CHAT_PREFLIGHT_ORIGIN:-https://mall.numbot.cn}" "$buyer_pending_protocol"
   fi
-  install -d -m 755 /var/www/dujiao-next-user
-  rsync -a --delete "$REPO/third_party/dujiao-next/user/dist/" /var/www/dujiao-next-user/
+  sync_public_web_artifacts "$REPO/third_party/dujiao-next/user/dist" "$BUYER_WEB_ROOT"
 fi
 
 if [[ "$seller_deploy_changed" == true ]]; then
-  compose_file=${KOSHOP_COMPOSE_FILE:-$REPO/runtime/compose.yml}
-  seller_bff_runtime=$(resolve_seller_bff_runtime "${KOSHOP_SELLER_BFF_RUNTIME:-auto}" "$compose_file")
   echo "[koshop] seller BFF runtime: $seller_bff_runtime"
   echo '[koshop] building seller console'
-  if [[ "$seller_bff_runtime" == compose ]]; then
-    docker run --rm --network=host -v "$REPO/apps/koshop-seller-console:/app" -w /app node:24-alpine sh -lc 'npm ci && npm run build'
-  else
-    cd "$REPO/apps/koshop-seller-console"
-    npm ci
-    npm run build
-  fi
+  build_node_project "$REPO/apps/koshop-seller-console"
 
   if [[ "$seller_bff_runtime" == compose ]]; then
     compose_project_dir=$(dirname "$compose_file")
     compose=(docker compose --project-directory "$compose_project_dir" -f "$compose_file")
-    prepare_seller_bff_state_dir /var/lib/koshop-seller-bff 1002 1003
+    prepare_seller_bff_state_dir "$SELLER_BFF_STATE_DIR" 1002 1003
     "${compose[@]}" up -d --no-deps seller-bff
-    if ! "${compose[@]}" exec -T seller-bff node -e 'const t=process.env.SELLER_BFF_HEALTH_TOKEN;if(!t)process.exit(2);fetch("http://127.0.0.1:18100/api/koshop-seller/health?deep=1",{headers:{"x-koshop-health-token":t}}).then(async r=>{const h=await r.json();if(!r.ok||h.ok!==true||h.stateWritable!==true||h.integrations?.dujiao?.reachable!==true||h.integrations?.lhc?.authenticated!==true)process.exit(1)}).catch(()=>process.exit(1))'; then
-      echo '[koshop] ERROR: Compose seller BFF authenticated deep health check failed' >&2
-      exit 1
-    fi
+    "${compose[@]}" restart seller-bff
+    assert_seller_bff_compose_container "$compose_file" seller-bff "$REPO" "$SELLER_BFF_STATE_DIR"
+    verify_seller_bff_compose_health "$compose_file" seller-bff
   else
     if [[ "$(realpath -m "$REPO")" != "$(realpath -m "$DEPLOY_ROOT")" ]]; then
       sync_seller_bff_artifacts "$REPO" "$DEPLOY_ROOT"
@@ -105,7 +123,7 @@ if [[ "$seller_deploy_changed" == true ]]; then
       echo '[koshop] ERROR: set LHC_API_TOKEN in /etc/koshop/seller-bff.env and configure the same value as KOSHOP_CHAT_API_TOKEN in the active PHP runtime before deployment.' >&2
       exit 1
     fi
-    prepare_seller_bff_state_dir /var/lib/koshop-seller-bff "$BFF_USER" "$BFF_GROUP"
+    prepare_seller_bff_state_dir "$SELLER_BFF_STATE_DIR" "$BFF_USER" "$BFF_GROUP"
     echo '[koshop] restarting seller BFF'
     systemctl restart koshop-seller-bff
     health_token=$(sed -n 's/^SELLER_BFF_HEALTH_TOKEN=//p' /etc/koshop/seller-bff.env | tail -n 1)
@@ -132,5 +150,5 @@ if [[ "$seller_deploy_changed" == true ]]; then
   else
     install -d -m 755 "$SELLER_WEB_ROOT"
   fi
-  rsync -a --delete --exclude='/.user.ini' "$REPO/apps/koshop-seller-console/dist/" "$SELLER_WEB_ROOT/"
+  sync_public_web_artifacts "$REPO/apps/koshop-seller-console/dist" "$SELLER_WEB_ROOT"
 fi
