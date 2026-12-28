@@ -24,6 +24,7 @@ try {
     $pdo->exec(<<<'SQL'
 CREATE TABLE affiliate_withdraw_requests (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    affiliate_profile_id BIGINT UNSIGNED NOT NULL DEFAULT 1,
     request_key VARCHAR(64) NULL,
     request_digest VARCHAR(64) NULL,
     amount DECIMAL(20,2) NOT NULL DEFAULT 0,
@@ -143,6 +144,9 @@ SQL);
     $badReasonFenceKey = str_repeat('3', 64);
     $fenceWithReason = $pdo->prepare("INSERT INTO affiliate_withdraw_requests (request_key, request_digest, amount, channel, account, status, deleted_at, reject_reason) VALUES (?, 'withdraw_abandon_fence_v1', 0, '', '', 'abandoned_before_submit', UTC_TIMESTAMP(), 'unexpected rejection metadata')");
     $fenceWithReason->execute([$badReasonFenceKey]);
+    $zeroProfileFenceKey = str_repeat('2', 64);
+    $zeroProfileFence = $pdo->prepare("INSERT INTO affiliate_withdraw_requests (affiliate_profile_id, request_key, request_digest, amount, channel, account, status, deleted_at) VALUES (0, ?, 'withdraw_abandon_fence_v1', 0, '', '', 'abandoned_before_submit', UTC_TIMESTAMP())");
+    $zeroProfileFence->execute([$zeroProfileFenceKey]);
     $boundFenceKey = str_repeat('f', 64);
     $fence->execute([$boundFenceKey]);
     $boundFenceId = (int)$pdo->lastInsertId();
@@ -152,7 +156,7 @@ SQL);
     $corruptIntegrity = $resultMap($corrupt[2]);
     $assert((int)$corruptIntegrity['malformed_keyed_request_identity'] === 7, 'Malformed digest including NULL, uppercase key/digest/status, or an abandon marker on a financial request was not detected.');
     $assert((int)$corruptIntegrity['orphaned_legacy_request_digests'] === 1, 'A legacy NULL request key with a non-empty digest was not detected.');
-    $assert((int)$corruptIntegrity['malformed_or_commission_bound_abandon_fences'] === 4, 'Malformed, rejection-reason-bearing, commission-bound, or noncanonical-status fences were not all detected.');
+    $assert((int)$corruptIntegrity['malformed_or_commission_bound_abandon_fences'] === 5, 'Malformed, zero-profile, rejection-reason-bearing, commission-bound, or noncanonical-status fences were not all detected.');
 
     // Duplicate identities and a missing unique index must fail the preflight.
     $pdo->exec('ALTER TABLE affiliate_withdraw_requests DROP INDEX idx_affiliate_withdraw_request_key');
