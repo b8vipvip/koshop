@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/dujiao-next/internal/repository"
 	"github.com/gin-gonic/gin"
 )
 
@@ -101,5 +102,63 @@ func TestJWTAuthMiddlewareMissingSecret(t *testing.T) {
 	}
 	if resp.StatusCode != 401 {
 		t.Fatalf("status_code want 401 got %d", resp.StatusCode)
+	}
+}
+
+type missingHeaderUserRepository struct { repository.UserRepository }
+
+func TestAffiliateFinanceNoStoreRunsBeforeUserJWTAuth(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	r := gin.New()
+	apiV1 := r.Group("/api/v1")
+	user := apiV1.Group("")
+	user.Use(AffiliateFinanceNoStoreMiddleware(), UserJWTAuthMiddleware("test-secret", missingHeaderUserRepository{}))
+	user.GET("/affiliate/dashboard", func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{"ok": true})
+	})
+	user.GET("/me", func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{"ok": true})
+	})
+
+	finance := httptest.NewRecorder()
+	r.ServeHTTP(finance, httptest.NewRequest(http.MethodGet, "/api/v1/affiliate/dashboard", nil))
+	if finance.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("unauthenticated affiliate response must be no-store, got %q", finance.Header().Get("Cache-Control"))
+	}
+	var financeBody map[string]any
+	if err := json.Unmarshal(finance.Body.Bytes(), &financeBody); err != nil {
+		t.Fatalf("decode finance response: %v", err)
+	}
+	if financeBody["status_code"] != float64(401) {
+		t.Fatalf("unauthenticated finance request must remain rejected, got %#v", financeBody)
+	}
+
+	ordinary := httptest.NewRecorder()
+	r.ServeHTTP(ordinary, httptest.NewRequest(http.MethodGet, "/api/v1/me", nil))
+	if ordinary.Header().Get("Cache-Control") == "no-store" {
+		t.Fatal("affiliate finance cache policy unexpectedly changed unrelated user route")
+	}
+
+	channel := apiV1.Group("/channel")
+	channel.Use(AffiliateFinanceNoStoreMiddleware(), func(c *gin.Context) {
+		c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "invalid channel credential"})
+	})
+	channel.GET("/affiliate/dashboard", func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{"ok": true})
+	})
+	channel.GET("/me", func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{"ok": true})
+	})
+
+	channelFinance := httptest.NewRecorder()
+	r.ServeHTTP(channelFinance, httptest.NewRequest(http.MethodGet, "/api/v1/channel/affiliate/dashboard", nil))
+	if channelFinance.Code != http.StatusUnauthorized || channelFinance.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("unauthenticated channel finance response must remain rejected and no-store, status=%d cache=%q", channelFinance.Code, channelFinance.Header().Get("Cache-Control"))
+	}
+	channelOrdinary := httptest.NewRecorder()
+	r.ServeHTTP(channelOrdinary, httptest.NewRequest(http.MethodGet, "/api/v1/channel/me", nil))
+	if channelOrdinary.Header().Get("Cache-Control") == "no-store" {
+		t.Fatal("affiliate finance cache policy unexpectedly changed unrelated channel route")
 	}
 }
