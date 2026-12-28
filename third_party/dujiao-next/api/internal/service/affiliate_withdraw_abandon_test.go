@@ -116,6 +116,19 @@ func TestAffiliateWithdrawalAbandonFenceAndReceipt(t *testing.T) {
 	if err != nil || first == nil {
 		t.Fatalf("new intent failed %v", err)
 	}
+	meta, err := newAffiliateWithdrawIdentity(user.ID, input.RequestID, input.Amount, input.Channel, input.Account)
+	if err != nil || meta == nil {
+		t.Fatal("could not derive fixture receipt digest")
+	}
+	if err := db.Model(&models.AffiliateWithdrawRequest{}).Where("id = ?", first.ID).Update("request_digest", "corrupt-fixture").Error; err != nil {
+		t.Fatal(err)
+	}
+	if r, e := svc.GetAffiliateWithdrawReceipt(user.ID, input.RequestID); r != nil || !errors.Is(e, ErrAffiliateWithdrawRequestConflict) {
+		t.Fatal("receipt lookup accepted a mismatched payload digest")
+	}
+	if err := db.Model(&models.AffiliateWithdrawRequest{}).Where("id = ?", first.ID).Update("request_digest", meta.digest).Error; err != nil {
+		t.Fatal(err)
+	}
 	receipt, err := svc.AbandonPendingAffiliateWithdrawal(user.ID, input.RequestID)
 	if err != nil || receipt == nil || receipt.Abandoned || receipt.ID != first.ID {
 		t.Fatal("accepted withdrawal was not preserved")
