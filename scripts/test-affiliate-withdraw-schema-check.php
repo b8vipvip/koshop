@@ -33,6 +33,7 @@ CREATE TABLE affiliate_withdraw_requests (
     deleted_at DATETIME NULL,
     processed_by BIGINT UNSIGNED NULL,
     processed_at DATETIME NULL,
+    reject_reason TEXT NOT NULL,
     UNIQUE KEY idx_affiliate_withdraw_request_key (request_key)
 ) ENGINE=InnoDB
 SQL);
@@ -139,6 +140,9 @@ SQL);
     $fence->execute([$badFenceKey]);
     $badFenceId = (int)$pdo->lastInsertId();
     $pdo->exec("UPDATE affiliate_withdraw_requests SET deleted_at = NULL, amount = 1 WHERE id = {$badFenceId}");
+    $badReasonFenceKey = str_repeat('a', 64);
+    $fenceWithReason = $pdo->prepare("INSERT INTO affiliate_withdraw_requests (request_key, request_digest, amount, channel, account, status, deleted_at, reject_reason) VALUES (?, 'withdraw_abandon_fence_v1', 0, '', '', 'abandoned_before_submit', UTC_TIMESTAMP(), 'unexpected rejection metadata')");
+    $fenceWithReason->execute([$badReasonFenceKey]);
     $boundFenceKey = str_repeat('f', 64);
     $fence->execute([$boundFenceKey]);
     $boundFenceId = (int)$pdo->lastInsertId();
@@ -148,7 +152,7 @@ SQL);
     $corruptIntegrity = $resultMap($corrupt[2]);
     $assert((int)$corruptIntegrity['malformed_keyed_request_identity'] === 7, 'Malformed digest including NULL, uppercase key/digest/status, or an abandon marker on a financial request was not detected.');
     $assert((int)$corruptIntegrity['orphaned_legacy_request_digests'] === 1, 'A legacy NULL request key with a non-empty digest was not detected.');
-    $assert((int)$corruptIntegrity['malformed_or_commission_bound_abandon_fences'] === 3, 'Malformed, commission-bound, or noncanonical-status fences were not all detected.');
+    $assert((int)$corruptIntegrity['malformed_or_commission_bound_abandon_fences'] === 4, 'Malformed, rejection-reason-bearing, commission-bound, or noncanonical-status fences were not all detected.');
 
     // Duplicate identities and a missing unique index must fail the preflight.
     $pdo->exec('ALTER TABLE affiliate_withdraw_requests DROP INDEX idx_affiliate_withdraw_request_key');
