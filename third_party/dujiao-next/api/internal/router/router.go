@@ -204,7 +204,7 @@ func SetupRouter(cfg *config.Config, c *provider.Container) *gin.Engine {
 
 		// 渠道 API（Telegram Bot 等外部服务调用）
 		channelAPI := apiV1.Group("/channel")
-		channelAPI.Use(ChannelAPIAuthMiddleware(c))
+		channelAPI.Use(AffiliateFinanceNoStoreMiddleware(), ChannelAPIAuthMiddleware(c))
 		{
 			channelAPI.GET("/telegram/config", channelHandler.GetBotConfig)
 			channelAPI.POST("/telegram/heartbeat", channelHandler.ReportHeartbeat)
