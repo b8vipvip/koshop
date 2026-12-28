@@ -1,5 +1,7 @@
 <?php
-require_once __DIR__ . '/dashboard-access.php';
+$koshopLhcRoot = rtrim((string)($_SERVER['DOCUMENT_ROOT'] ?? getcwd()), '/');
+$koshopModuleDir = $koshopLhcRoot . '/modules/lhkoshopchat';
+require_once $koshopModuleDir . '/dashboard-access.php';
 
 $tpl = erLhcoreClassTemplate::getInstance('lhkoshopchat/dashboard.tpl.php');
 
