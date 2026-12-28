@@ -130,6 +130,7 @@ jobs:
           php -l third_party/live-helper-chat/lhc_web/cli/lib/install.php
           php -l apps/koshop-seller-console/tests/public-chat-order-ownership.php
           php -l third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/api.php
+          php -l third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/dashboard.php
           php -l third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/media-upload-reconciliation.php
           php -l third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/public-media-upload.php
           php -l apps/koshop-seller-console/tests/public-buyer-media-upload-recovery.php

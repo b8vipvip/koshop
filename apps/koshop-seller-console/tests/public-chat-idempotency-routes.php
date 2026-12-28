@@ -17,7 +17,7 @@ SOURCE;
 $mediaAnchor = <<<'SOURCE'
 koshopPublicIdempotencyExecuteInTransaction($db,$id,'media'
 SOURCE;
-publicIdempotencyRouteCheck(strpos($public, "require_once __DIR__ . '/public-idempotency.php';") !== false,
+publicIdempotencyRouteCheck(strpos($public, "require_once dirname(__DIR__, 2) . '/modules/lhkoshopchat/public-idempotency.php';") !== false,
     'Public chat must load the durable idempotency implementation.');
 publicIdempotencyRouteCheck(strpos($guard, "'send-status'") !== false,
     'The explicit public action resolver must allow send-status.');
