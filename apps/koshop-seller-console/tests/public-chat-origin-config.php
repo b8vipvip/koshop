@@ -27,7 +27,7 @@ putenv('KOSHOP_PUBLIC_STOREFRONT_URL=https://mall.numbot.cn/untrusted-path');
 koshopPublicOriginCheck(koshopPublicStorefrontBaseUrl() === 'https://shop.cn12.vip', 'A storefront URL containing a path was not rejected.');
 
 
-$publicModuleSourcePath = dirname(__DIR__, 4) . '/third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/public.php';
+$publicModuleSourcePath = dirname(__DIR__, 3) . '/third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/public.php';
 $publicModuleSource = file_get_contents($publicModuleSourcePath);
 koshopPublicOriginCheck(is_string($publicModuleSource), 'Unable to read the public chat module source.');
 koshopPublicOriginCheck(strpos($publicModuleSource, "require_once __DIR__") === false, 'Compiled public chat module still resolves helper includes from the compiled cache directory.');
