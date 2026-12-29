@@ -49,6 +49,8 @@ buyer_activate_line=$(grep -nF 'sync_public_web_artifacts "$REPO/third_party/duj
 [[ "$preflight_line" -lt "$lhc_sync_line" && "$lhc_sync_line" -lt "$buyer_probe_line" && "$buyer_probe_line" -lt "$buyer_activate_line" ]]
 
 tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
 # Deployment must fail closed on any staged, unstaged, or untracked source.
 # These are isolated temporary repositories; production worktrees are untouched.
 clean_fixture="$tmp/clean-source"
@@ -60,6 +62,12 @@ printf '%s\n' 'committed source' > "$clean_fixture/tracked.txt"
 git -C "$clean_fixture" add tracked.txt
 git -C "$clean_fixture" commit -qm 'fixture baseline'
 assert_clean_deploy_source "$clean_fixture"
+
+if output=$(assert_clean_deploy_source "$tmp/not-a-repository" 2>&1); then
+  echo "Non-Git deployment sources must be rejected" >&2
+  exit 1
+fi
+grep -Fq "not a Git work tree" <<<"$output"
 
 printf '%s\n' 'unstaged edit' >> "$clean_fixture/tracked.txt"
 if output=$(assert_clean_deploy_source "$clean_fixture" 2>&1); then
