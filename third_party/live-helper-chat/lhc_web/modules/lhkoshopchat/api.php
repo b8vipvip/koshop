@@ -1153,7 +1153,7 @@ try {
             $response = koshopExecuteIdempotentSellerReply($id, 'media', $requestId, $payloadHash, function () use ($db, $c, $id, $f, $type, $mime, $fileName, $sellerName, $thumbnailFile, $storedName, $thumbnailName, $dir, &$uploadAttached, $uploadId, $operatorId) {
                 $filePath = $dir . '/' . $storedName;
                 if (!move_uploaded_file($f['tmp_name'], $filePath)) throw new KoshopMediaStorageException('Unable to persist uploaded primary media');
-                $base = rtrim(getenv('KOSHOP_UPLOAD_BASE_URL') ?: 'https://kefu.cn12.vip/var/koshop_uploads', '/');
+                $base = rtrim(getenv('KOSHOP_UPLOAD_BASE_URL') ?: 'https://kefu.mall.numbot.cn/var/koshop_uploads', '/');
                 $thumbUrl = $type === 'image' ? $base . '/' . $storedName : '';
                 $movedThumbnailName = null;
                 if ($thumbnailFile !== null && $thumbnailName !== null) {
