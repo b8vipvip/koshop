@@ -2,12 +2,14 @@
 
 koshop 是独立于 koko 的虚拟商品商城与客服系统源码仓库。
 
-## 当前线上测试域名
+## 当前线上站点
 
-- 商城前台：https://shop.cn12.vip
-- 商城后台：https://admin.cn12.vip
-- 客服系统：https://kefu.cn12.vip
-- 统一卖家后台：https://sell.cn12.vip
+- 买家商城：https://mall.numbot.cn
+- 管理后台：https://admin.mall.numbot.cn
+- 卖家工作台：https://sell.mall.numbot.cn
+- 客服系统：https://kefu.mall.numbot.cn
+
+旧域名 `shop.cn12.vip` 已停止作为部署、访问、CORS 或商品卡片跳转目标；所有生产入口统一使用上述四个 `mall.numbot.cn` 子域名。
 
 ## 技术组合
 
