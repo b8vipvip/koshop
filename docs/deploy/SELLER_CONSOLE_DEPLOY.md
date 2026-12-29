@@ -49,7 +49,7 @@ Runtime selection:
 
 The active seller vhost must serve `sell.mall.numbot.cn` from `KOSHOP_SELLER_WEB_ROOT` and proxy `/api/koshop-seller/` to `http://127.0.0.1:18100` without appending a URI slash. It must preserve `Host: $host` and the public scheme.
 
-The legacy Cloudflare-Tunnel/systemd template uses the explicit directive `proxy_set_header X-Forwarded-Proto https;` when TLS is terminated before the origin Nginx. The current production Compose vhost terminates TLS at Nginx and uses `proxy_set_header X-Forwarded-Proto $scheme;`, which resolves to `https` on its TLS listener. Keep this directive aligned with the actual TLS termination point.
+The Cloudflare-Tunnel/systemd template uses the explicit directive `proxy_set_header X-Forwarded-Proto https;` when TLS is terminated before the origin Nginx. The current production Compose vhost terminates TLS at Nginx and uses `proxy_set_header X-Forwarded-Proto $scheme;`, which resolves to `https` on its TLS listener. Keep this directive aligned with the actual TLS termination point.
 
 ## Configuration overrides
 
