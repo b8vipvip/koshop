@@ -92,7 +92,6 @@ diff_line=$(grep -nF 'changed=$(git -C "$REPO" diff' "$DEPLOY_SCRIPT" | cut -d: 
 first_effect_line=$(grep -nE 'build_node_project|sync_lhc_customizations|sync_public_web_artifacts|systemctl restart|docker compose.* (up|restart)' "$DEPLOY_SCRIPT" | head -1 | cut -d: -f1)
 [[ -n "$guard_line" && "$guard_line" -lt "$diff_line" && "$guard_line" -lt "$first_effect_line" ]]
 echo "PASS deployment refuses staged, unstaged and untracked source before side effects."
-trap 'rm -rf "$tmp"' EXIT
 
 mkdir -p "$tmp/bin" "$tmp/compose"
 touch "$tmp/compose/compose.yml"
