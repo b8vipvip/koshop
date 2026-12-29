@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {readFileSync} from 'node:fs'
 import {publicChatOrderRoute,publicChatProductRoute} from '../src/utils/publicChatCardRoute.mjs'
-const origin='https://shop.cn12.vip'
+const origin='https://mall.numbot.cn'
 test('native order card resolves actual order-number route for registered and guest',()=>{
   const card={orderId:'23',orderNo:'KS20261224-001'}
   assert.deepEqual(publicChatOrderRoute(card,true),{name:'order-detail',params:{order_no:card.orderNo}})
@@ -15,11 +15,11 @@ test('native order card resolves actual order-number route for registered and gu
   assert.match(router,/path: '\/guest\/orders\/:order_no',\s*name: 'guest-order-detail'/)
 })
 test('product cards only navigate to valid storefront product slug',()=>{
-  for(const value of ['/products/native-slug','https://shop.cn12.vip/products/native-slug','https://www.shop.cn12.vip/products/native-slug']){
+  for(const value of ['/products/native-slug','https://mall.numbot.cn/products/native-slug']){
     assert.deepEqual(publicChatProductRoute(value,origin),{name:'product-detail',params:{slug:'native-slug'}})
   }
   assert.deepEqual(publicChatProductRoute('/products/%E5%95%86%E5%93%81',origin),{name:'product-detail',params:{slug:'商品'}})
-  for(const invalid of ['','/products/','/orders/a','/products/a/b','/products/%2F','/products/%2e%2e','//external.invalid/products/x','https://external.invalid/products/x','https://user:pass@shop.cn12.vip/products/x','javascript:fixture','/\\external.invalid/products/x']){
+  for(const invalid of ['','/products/','/orders/a','/products/a/b','/products/%2F','/products/%2e%2e','//external.invalid/products/x','https://external.invalid/products/x','https://user:pass@mall.numbot.cn/products/x','https://shop.cn12.vip/products/native-slug','javascript:fixture','/\\external.invalid/products/x']){
     assert.equal(publicChatProductRoute(invalid,origin),null)
   }
 })
