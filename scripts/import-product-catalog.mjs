@@ -113,7 +113,7 @@ export function validateManifest(input) {
     if (!categoryBySource.has(categorySourceId)) fail(`${label} references unknown category_source_id ${categorySourceId}`);
     const price = moneyString(item.price_amount, `${label}.price_amount`);
     if (Number(price) <= 0) fail(`${label}.price_amount must be greater than zero`);
-    const active = item.is_active === true;
+    if (item.is_active === true) fail(`${label}.is_active cannot be true; imported products must be reviewed and activated separately`);
     if (item.is_active !== undefined && typeof item.is_active !== 'boolean') fail(`${label}.is_active must be boolean`);
     const normalized = {
       source_id: sourceId,
@@ -129,12 +129,12 @@ export function validateManifest(input) {
       images: stringArray(item.images, `${label}.images`),
       tags: stringArray(item.tags, `${label}.tags`),
       purchase_type: item.purchase_type === 'guest' ? 'guest' : 'member',
-      fulfillment_type: item.fulfillment_type === 'auto' ? 'auto' : 'manual',
+      fulfillment_type: 'manual',
       sort_order: Number.isSafeInteger(item.sort_order) ? item.sort_order : 0,
-      is_active: active,
+      is_active: false,
     };
     if (item.purchase_type !== undefined && !['guest', 'member'].includes(item.purchase_type)) fail(`${label}.purchase_type must be guest or member`);
-    if (item.fulfillment_type !== undefined && !['auto', 'manual'].includes(item.fulfillment_type)) fail(`${label}.fulfillment_type must be auto or manual`);
+    if (item.fulfillment_type !== undefined && item.fulfillment_type !== 'manual') fail(`${label}.fulfillment_type must be manual; SKU/secret inventory requires a separate migration`);
     if (item.seo_meta !== undefined && (!item.seo_meta || typeof item.seo_meta !== 'object' || Array.isArray(item.seo_meta))) fail(`${label}.seo_meta must be an object`);
     return normalized;
   });
