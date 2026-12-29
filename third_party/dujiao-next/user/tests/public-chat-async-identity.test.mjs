@@ -50,7 +50,7 @@ class FixtureFileReader extends EventTarget {
 }
 const fixtureHash=(file,signal)=>sha256PublicChatFile(file,signal,{createReader:()=>new FixtureFileReader()})
 
-function fixture({ firstSession = true, secondSession = true, compress = async f => f, hash = fixtureHash, reply, verifyReply, pendingRows = [], sharedStorage, initialBuyerId=101, guestSession, pendingError, pendingListError, pendingAllocateGate, pendingAllocateResult } = {}) {
+function fixture({ firstSession = true, secondSession = true, compress = async f => f, hash = fixtureHash, reply, verifyReply, pendingRows = [], sharedStorage, initialBuyerId=101, guestSession, pendingError, pendingListError, pendingAllocateGate, pendingAllocateResult, siteConfig = null } = {}) {
   const source = readFileSync(new URL('../src/components/CustomerChatOverlay.vue', import.meta.url), 'utf8')
   const script = source.split('<script setup lang="ts">')[1].split('</script>')[0]
     .replace(/^import .*$/gm, '')
@@ -81,6 +81,7 @@ function fixture({ firstSession = true, secondSession = true, compress = async f
     onBeforeUnmount: () => {},
     useRouter: () => ({}),
     useUserAuthStore: () => auth,
+    useAppStore: () => ({ config: siteConfig }),
     compressImage: compress,
     sha256PublicChatFile: hash,
     getVideoThumbnail: async () => null,
@@ -137,7 +138,7 @@ function fixture({ firstSession = true, secondSession = true, compress = async f
     },
   }
   const component = new Function(...Object.keys(deps), stripTypeScriptTypes(script) +
-    '\nreturn { tools, context, loadContext, session, draft, onDraftInput, onCompositionStart:typeof onCompositionStart==="function"?onCompositionStart:()=>{isComposing.value=true}, onCompositionEnd, appendEmoji, isComposing, sendingUpload, sendingCard, sending, messages, status, upload, send, sendCard, picker, choices, openPicker, loadMoreOrderChoices, nextOrderPickerPage, loadingOrderPickerPage, load, loadOlderMessages, hasOlderMessages, getCursor:()=>messageCursor, reconcilePendingRequests, more, emoji, open, show, close, start, uncertainTextSessionNotice, confirmUncertainTextRetry }')(...Object.values(deps))
+    '\nreturn { chatTitle, tools, context, loadContext, session, draft, onDraftInput, onCompositionStart:typeof onCompositionStart==="function"?onCompositionStart:()=>{isComposing.value=true}, onCompositionEnd, appendEmoji, isComposing, sendingUpload, sendingCard, sending, messages, status, upload, send, sendCard, picker, choices, openPicker, loadMoreOrderChoices, nextOrderPickerPage, loadingOrderPickerPage, load, loadOlderMessages, hasOlderMessages, getCursor:()=>messageCursor, reconcilePendingRequests, more, emoji, open, show, close, start, uncertainTextSessionNotice, confirmUncertainTextRetry }')(...Object.values(deps))
   function switchAccount(id = 202) {
     auth.user = { id }
     auth.token = 'fixture-token-b'
@@ -1580,4 +1581,23 @@ test('buyer chat startup carries the exact product slug for public product-card 
   assert.ok(start, 'Expected buyer chat start request')
   assert.equal(JSON.parse(start.body).product.slug, 'verified-product')
   assert.equal(JSON.parse(start.body).product.id, 42)
+})
+
+
+test('buyer chat presents only configured brand and supported actions', () => {
+  const empty = fixture({siteConfig:null})
+  assert.equal(empty.chatTitle.value,'店铺客服')
+  const branded = fixture({siteConfig:{brand:{site_name:'  验收测试商城  '}}})
+  assert.equal(branded.chatTitle.value,'验收测试商城')
+  assert.equal(fixture({siteConfig:{brand:{site_name:'  '}}}).chatTitle.value,'店铺客服')
+  const toolNames = empty.tools.value.map(tool=>tool.name)
+  assert.ok(toolNames.includes('拍照'))
+  assert.ok(toolNames.includes('照片'))
+  assert.ok(toolNames.includes('视频'))
+  for (const unavailable of ['语音','打款','文件']) assert.ok(!toolNames.includes(unavailable))
+  const source = readFileSync(new URL('../src/components/CustomerChatOverlay.vue', import.meta.url), 'utf8')
+  assert.doesNotMatch(source,/真实体验分|★★★★★|店铺客服在线|该功能即将上线/)
+  assert.match(source,/客服会话已连接，您可以留言/)
+  assert.match(source,/aria-label="关闭客服"/)
+  assert.match(source,/aria-label="更多发送选项"/)
 })

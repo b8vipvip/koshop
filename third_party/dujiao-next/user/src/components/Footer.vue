@@ -43,8 +43,8 @@
           </ul>
         </div>
 
-        <!-- Contact -->
-        <div>
+        <!-- Contact: hidden until a merchant configures a real destination. -->
+        <div v-if="config?.contact?.telegram || config?.contact?.whatsapp">
           <h4 class="theme-text-primary font-bold mb-6 tracking-wide">{{ t('footer.contact') }}</h4>
           <div class="space-y-4">
             <a v-if="config?.contact?.telegram" :href="config.contact.telegram" target="_blank"
