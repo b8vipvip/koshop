@@ -21,7 +21,7 @@ publicProductCheck(is_array($card), 'An active authoritative product should prod
 publicProductCheck($card['title'] === '权威商品标题', 'Card title must come from authoritative localized product data.');
 publicProductCheck($card['price'] === '12.50', 'Card price must come from authoritative product data.');
 publicProductCheck($card['cover'] === '/uploads/product.jpg', 'Card cover must come from authoritative product images.');
-publicProductCheck($card['url'] === 'https://shop.cn12.vip/products/verified-product', 'Card URL must be built from the authoritative product slug.');
+publicProductCheck($card['url'] === 'https://mall.numbot.cn/products/verified-product', 'Card URL must be built from the authoritative product slug on the active storefront.');
 publicProductCheck($card['text'] === '[商品] 权威商品标题', 'Card text must be rebuilt from the verified title.');
 
 $inactive = $valid;
