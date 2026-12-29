@@ -156,6 +156,9 @@ async function apiRequest(base, token, pathname, options = {}, fetchImpl = fetch
   const url = new URL(pathname, `${base.replace(/\/+$/, '')}/`);
   const response = await fetchImpl(url, {
     ...options,
+    // Admin credentials and mutation requests must never be replayed to a
+    // redirect target. Require the configured API origin to answer directly.
+    redirect: 'error',
     headers: {
       Accept: 'application/json',
       Authorization: `Bearer ${token}`,
