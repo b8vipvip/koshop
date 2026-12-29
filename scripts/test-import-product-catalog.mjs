@@ -126,22 +126,25 @@ test('allows HTTP only for explicit loopback development/test endpoints', async 
 });
 
 
-test('preflights product slug conflicts before creating any missing category', async () => {
+test('preflights product slug conflicts before creating unrelated missing categories', async () => {
   const input = fixture();
+  input.products[0].category_source_id = 'root-1';
   const state = { writes: 0 };
   const fetchImpl = async (url, options = {}) => {
     const parsed = new URL(url);
     const method = options.method || 'GET';
-    if (parsed.pathname.endsWith('/admin/categories') && method === 'GET') return response([]);
+    if (parsed.pathname.endsWith('/admin/categories') && method === 'GET') {
+      return response([{ id: 10, slug: 'digital', parent_id: 0, name: { 'zh-CN': '数字商品', en: 'Digital' } }]);
+    }
     if (parsed.pathname.endsWith('/admin/products') && method === 'GET') {
-      return response([{ id: 91, slug: 'premium-month', category_id: 88, title: { en: 'Different product' }, price_amount: '19.90' }], { pagination: { total_page: 1 } });
+      return response([{ id: 91, slug: 'premium-month', category_id: 10, title: { en: 'Different product' }, price_amount: '19.90' }], { pagination: { total_page: 1 } });
     }
     if (method === 'POST') state.writes += 1;
     throw new Error(`unexpected request ${method} ${parsed}`);
   };
   await assert.rejects(
     runImport(input, { base: 'https://api.example.test', token: 'test-token', apply: true, fetchImpl }),
-    /cannot be verified because category child-1 is not yet present/,
+    /product slug collision with different category\/title\/price/,
   );
   assert.equal(state.writes, 0);
 });
