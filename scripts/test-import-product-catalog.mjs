@@ -124,3 +124,65 @@ test('allows HTTP only for explicit loopback development/test endpoints', async 
   assert.equal(result.mode, 'apply');
   assert.equal(calls, 2);
 });
+
+
+test('preflights product slug conflicts before creating unrelated missing categories', async () => {
+  const input = fixture();
+  input.products[0].category_source_id = 'root-1';
+  const state = { writes: 0 };
+  const fetchImpl = async (url, options = {}) => {
+    const parsed = new URL(url);
+    const method = options.method || 'GET';
+    if (parsed.pathname.endsWith('/admin/categories') && method === 'GET') {
+      return response([{ id: 10, slug: 'digital', parent_id: 0, name: { 'zh-CN': '数字商品', en: 'Digital' } }]);
+    }
+    if (parsed.pathname.endsWith('/admin/products') && method === 'GET') {
+      return response([{ id: 91, slug: 'premium-month', category_id: 10, title: { en: 'Different product' }, price_amount: '19.90' }], { pagination: { total_page: 1 } });
+    }
+    if (method === 'POST') state.writes += 1;
+    throw new Error(`unexpected request ${method} ${parsed}`);
+  };
+  await assert.rejects(
+    runImport(input, { base: 'https://api.example.test', token: 'test-token', apply: true, fetchImpl }),
+    /product slug collision with different category\/title\/price/,
+  );
+  assert.equal(state.writes, 0);
+});
+
+test('completes all API reads before the first category write', async () => {
+  const state = { writes: 0 };
+  const fetchImpl = async (url, options = {}) => {
+    const parsed = new URL(url);
+    const method = options.method || 'GET';
+    if (parsed.pathname.endsWith('/admin/categories') && method === 'GET') return response([]);
+    if (parsed.pathname.endsWith('/admin/products') && method === 'GET') throw new Error('simulated product read outage');
+    if (method === 'POST') state.writes += 1;
+    throw new Error(`unexpected request ${method} ${parsed}`);
+  };
+  await assert.rejects(
+    runImport(fixture(), { base: 'https://api.example.test', token: 'test-token', apply: true, fetchImpl }),
+    /simulated product read outage/,
+  );
+  assert.equal(state.writes, 0);
+});
+
+test('rejects ambiguous duplicate slugs in the existing remote catalog before writes', async () => {
+  const state = { writes: 0 };
+  const fetchImpl = async (url, options = {}) => {
+    const parsed = new URL(url);
+    const method = options.method || 'GET';
+    if (parsed.pathname.endsWith('/admin/categories') && method === 'GET') {
+      return response([
+        { id: 1, slug: 'digital', parent_id: 0, name: { 'zh-CN': '数字商品', en: 'Digital' } },
+        { id: 2, slug: 'digital', parent_id: 0, name: { 'zh-CN': '数字商品', en: 'Digital' } },
+      ]);
+    }
+    if (method === 'POST') state.writes += 1;
+    throw new Error(`unexpected request ${method} ${parsed}`);
+  };
+  await assert.rejects(
+    runImport(fixture(), { base: 'https://api.example.test', token: 'test-token', apply: true, fetchImpl }),
+    /missing or duplicate slugs/,
+  );
+  assert.equal(state.writes, 0);
+});

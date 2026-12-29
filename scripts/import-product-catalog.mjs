@@ -205,19 +205,56 @@ export async function runImport(manifest, { base, token, apply = false, fetchImp
     fail('KOSHOP_API_BASE must use HTTPS except for loopback development/test hosts');
   }
 
+  // Complete every read and collision check before the first write. A stale or
+  // conflicting product response must never leave newly-created categories behind.
   const existingCategories = unwrap(await apiRequest(base, token, '/api/v1/admin/categories', {}, fetchImpl), 'list categories');
   if (!Array.isArray(existingCategories)) fail('admin categories API returned a non-array data field');
-  const categoryBySlug = new Map(existingCategories.map((item) => [item.slug, item]));
+  const categoryBySlug = new Map();
+  for (const item of existingCategories) {
+    if (!item || typeof item.slug !== 'string' || categoryBySlug.has(item.slug)) {
+      fail('admin categories API returned missing or duplicate slugs; refusing import');
+    }
+    categoryBySlug.set(item.slug, item);
+  }
   const categoryIds = new Map();
+  for (const category of data.categories) {
+    const existing = categoryBySlug.get(category.slug);
+    if (!existing) continue;
+    const parentId = normalizedParentId(category, categoryIds);
+    if (parentId === undefined) fail(`cannot preflight existing category before its parent: ${category.slug}`);
+    if (Number(existing.parent_id || 0) !== Number(parentId)) fail(`category slug collision with different parent: ${category.slug}`);
+    if (stableJSON(existing.name) !== stableJSON(category.name)) fail(`category slug collision with different localized name: ${category.slug}`);
+    if (!existing.id) fail(`existing category ${category.slug} has no ID; refusing import`);
+    categoryIds.set(category.source_id, existing.id);
+  }
+
+  const existingProducts = await listProducts(base, token, fetchImpl);
+  const productBySlug = new Map();
+  for (const item of existingProducts) {
+    if (!item || typeof item.slug !== 'string' || productBySlug.has(item.slug)) {
+      fail('admin products API returned missing or duplicate slugs; refusing import');
+    }
+    productBySlug.set(item.slug, item);
+  }
+  for (const product of data.products) {
+    const existing = productBySlug.get(product.slug);
+    if (!existing) continue;
+    const categoryId = categoryIds.get(product.category_source_id);
+    if (categoryId === undefined) {
+      fail(`product slug collision cannot be verified because category ${product.category_source_id} is not yet present: ${product.slug}`);
+    }
+    const samePrice = moneyCents(existing.price_amount, `existing product ${product.slug}.price_amount`) === moneyCents(product.price_amount, `manifest product ${product.slug}.price_amount`);
+    if (Number(existing.category_id) !== Number(categoryId) || !samePrice || stableJSON(existing.title) !== stableJSON(product.title)) {
+      fail(`product slug collision with different category/title/price: ${product.slug}; no overwrite performed`);
+    }
+  }
+
   let createdCategories = 0;
   let skippedCategories = 0;
   for (const category of data.categories) {
     const parentId = normalizedParentId(category, categoryIds);
     const existing = categoryBySlug.get(category.slug);
     if (existing) {
-      if (Number(existing.parent_id || 0) !== Number(parentId)) fail(`category slug collision with different parent: ${category.slug}`);
-      if (stableJSON(existing.name) !== stableJSON(category.name)) fail(`category slug collision with different localized name: ${category.slug}`);
-      categoryIds.set(category.source_id, existing.id);
       skippedCategories += 1;
       log(`SKIP category ${category.slug} (already exists as id ${existing.id})`);
       continue;
@@ -231,8 +268,6 @@ export async function runImport(manifest, { base, token, apply = false, fetchImp
     log(`CREATE category ${category.slug} (id ${created.id})`);
   }
 
-  const existingProducts = await listProducts(base, token, fetchImpl);
-  const productBySlug = new Map(existingProducts.map((item) => [item.slug, item]));
   let createdProducts = 0;
   let skippedProducts = 0;
   for (const product of data.products) {
@@ -240,10 +275,6 @@ export async function runImport(manifest, { base, token, apply = false, fetchImp
     if (!categoryId) fail(`category ${product.category_source_id} was not resolved for product ${product.slug}`);
     const existing = productBySlug.get(product.slug);
     if (existing) {
-      const samePrice = moneyCents(existing.price_amount, `existing product ${product.slug}.price_amount`) === moneyCents(product.price_amount, `manifest product ${product.slug}.price_amount`);
-      if (Number(existing.category_id) !== Number(categoryId) || !samePrice || stableJSON(existing.title) !== stableJSON(product.title)) {
-        fail(`product slug collision with different category/title/price: ${product.slug}; no overwrite performed`);
-      }
       skippedProducts += 1;
       log(`SKIP product ${product.slug} (already exists as id ${existing.id})`);
       continue;
