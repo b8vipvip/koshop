@@ -20,6 +20,8 @@ TARGET_REF=${TARGET_REF:-HEAD}
 
 source "$REPO/deploy/lib/seller-bff-runtime.sh"
 
+assert_clean_deploy_source "$REPO"
+
 changed=$(git -C "$REPO" diff --name-only "$BASE_REF" "$TARGET_REF")
 
 seller_deploy_changed=false
