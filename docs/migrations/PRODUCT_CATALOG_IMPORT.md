@@ -1,10 +1,10 @@
 # Safe product catalog import
 
-This importer prepares a controlled path for restoring an authoritative legacy catalog after a real export is supplied. It does not synthesize production records and it does not import users, orders, payment credentials, card secrets, or inventory secrets.
+This importer prepares a controlled path for restoring an authoritative legacy catalog after a real export is supplied. It does not synthesize production records and it does not import users, orders, payment credentials, SKU/card secrets, or inventory secrets.
 
 ## Input manifest
 
-Use UTF-8 JSON with `version: 1`, `categories`, and `products`. Each category requires a stable `source_id`, unique target `slug`, and localized `name` map. `parent_source_id` is optional; the target supports a root category and one child level. Each product requires a stable `source_id`, unique target `slug`, `category_source_id`, localized `title`, and positive `price_amount` with at most two decimal places. Optional description/content/instructions are locale maps; images and tags are string arrays.
+Use UTF-8 JSON with `version: 1`, `categories`, and `products`. Each category requires a stable `source_id`, unique target `slug`, and localized `name` map. `parent_source_id` is optional; the target supports a root category and one child level. Each product requires a stable `source_id`, unique target `slug`, `category_source_id`, localized `title`, and positive `price_amount` with at most two decimal places. Optional description/content/instructions are locale maps; images and tags are string arrays. Auto-fulfillment/SKU products are rejected for a separate, audited stock/secret migration.
 
 Example:
 
@@ -39,7 +39,7 @@ The example is documentation only, not production data.
 4. Review validation output and source export. Confirm the target domain and category mapping.
 5. For an approved import, set `KOSHOP_API_BASE` to the API origin and `KOSHOP_ADMIN_TOKEN` in the process environment, then run with `--apply`.
 6. The importer creates missing categories parent-first and missing products through authenticated admin APIs. Existing records are skipped only when slug, category, localized title/name, and price match. A collision with different core data stops the run; it never updates or deletes existing records.
-7. Imported products default to **inactive** and **zero manual stock**. They require a separate human review before activation and inventory setup. Existing product status/stock is never modified.
+7. Imported products are always created **inactive** and with **zero manual stock** (the manifest cannot activate a product). They require a separate human review before activation and inventory setup. Existing product status/stock is never modified. Auto-fulfillment, SKU/card-secret inventory, and live activation are deliberately out of scope.
 8. Re-run the same manifest to resume safely after an interrupted run; created matching records are skipped.
 
 ## Safety boundaries
