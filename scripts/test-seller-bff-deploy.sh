@@ -36,7 +36,7 @@ if grep -Fq '[[ -d node_modules ]] || npm ci' "$DEPLOY_SCRIPT"; then
 fi
 grep -Fq 'User=www-data' "$SERVICE_UNIT"
 grep -Fq 'UMask=0077' "$SERVICE_UNIT"
-NGINX_CONFIG="$REPO_ROOT/deploy/nginx/sell.cn12.vip.conf"
+NGINX_CONFIG="$REPO_ROOT/deploy/nginx/sell.mall.numbot.cn.conf"
 grep -Fq 'set $koshop_client_ip $remote_addr;' "$NGINX_CONFIG"
 grep -Fq 'proxy_set_header X-Real-IP $koshop_client_ip;' "$NGINX_CONFIG"
 grep -Fq 'if ($remote_addr = 127.0.0.1) { set $koshop_client_ip $http_cf_connecting_ip; }' "$NGINX_CONFIG"
@@ -203,7 +203,7 @@ mkdir -p "$tmp/compose-repo/apps/koshop-seller-console/server" "$tmp/compose-sta
 )
 
 runtime_systemd="$tmp/koshop-seller-bff.service"
-runtime_nginx="$tmp/sell.cn12.vip.conf"
+runtime_nginx="$tmp/sell.mall.numbot.cn.conf"
 printf '%s\n' "WorkingDirectory=$deploy_root/$app/server" > "$runtime_systemd"
 sed "s|/var/www/koshop|$deploy_root|g" "$NGINX_CONFIG" > "$runtime_nginx"
 assert_seller_bff_runtime_paths "$deploy_root" "$runtime_systemd" "$runtime_nginx"
