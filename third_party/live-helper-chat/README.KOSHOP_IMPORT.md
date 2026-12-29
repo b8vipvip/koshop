@@ -17,6 +17,6 @@ Important:
 Domains:
 
 - Buyer storefront: https://mall.numbot.cn
-- Dujiao Admin: https://admin.cn12.vip
+- Dujiao Admin: https://admin.mall.numbot.cn
 - Live Helper Chat: https://kefu.cn12.vip
 - Unified seller console: https://sell.cn12.vip
