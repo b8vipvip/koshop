@@ -42,7 +42,9 @@ function moneyString(value, label) {
 function moneyCents(value, label) {
   const raw = moneyString(String(value), label);
   const [whole, fraction = ''] = raw.split('.');
-  return BigInt(whole) * 100n + BigInt((fraction + '00').slice(0, 2));
+  const cents = BigInt(whole) * 100n + BigInt((fraction + '00').slice(0, 2));
+  if (cents > BigInt(Number.MAX_SAFE_INTEGER)) fail(`${label} exceeds the API's safe decimal precision`);
+  return cents;
 }
 
 function stableJSON(value) {
@@ -112,7 +114,7 @@ export function validateManifest(input) {
     const categorySourceId = nonEmptyString(item.category_source_id, `${label}.category_source_id`, SOURCE_ID_MAX);
     if (!categoryBySource.has(categorySourceId)) fail(`${label} references unknown category_source_id ${categorySourceId}`);
     const price = moneyString(item.price_amount, `${label}.price_amount`);
-    if (Number(price) <= 0) fail(`${label}.price_amount must be greater than zero`);
+    if (moneyCents(price, `${label}.price_amount`) <= 0n) fail(`${label}.price_amount must be greater than zero`);
     if (item.is_active === true) fail(`${label}.is_active cannot be true; imported products must be reviewed and activated separately`);
     if (item.is_active !== undefined && typeof item.is_active !== 'boolean') fail(`${label}.is_active must be boolean`);
     const normalized = {
@@ -133,6 +135,7 @@ export function validateManifest(input) {
       sort_order: Number.isSafeInteger(item.sort_order) ? item.sort_order : 0,
       is_active: false,
     };
+    moneyCents(normalized.cost_price_amount, `${label}.cost_price_amount`);
     if (item.purchase_type !== undefined && !['guest', 'member'].includes(item.purchase_type)) fail(`${label}.purchase_type must be guest or member`);
     if (item.fulfillment_type !== undefined && item.fulfillment_type !== 'manual') fail(`${label}.fulfillment_type must be manual; SKU/secret inventory requires a separate migration`);
     if (item.seo_meta !== undefined && (!item.seo_meta || typeof item.seo_meta !== 'object' || Array.isArray(item.seo_meta))) fail(`${label}.seo_meta must be an object`);
