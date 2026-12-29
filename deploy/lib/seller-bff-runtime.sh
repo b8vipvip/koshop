@@ -1,6 +1,28 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Never deploy from a mixed or partially edited checkout. This check is
+# deliberately read-only: operators must preserve and resolve their changes
+# in a separate, reviewed step rather than having deployment stash/reset them.
+assert_clean_deploy_source() {
+  local repo="$1"
+  local status
+
+  if ! git -C "$repo" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    echo "Refusing deployment: source is not a Git work tree: $repo" >&2
+    return 1
+  fi
+  if ! status=$(git -C "$repo" status --porcelain=v1 --untracked-files=all); then
+    echo "Refusing deployment: unable to inspect Git work tree: $repo" >&2
+    return 1
+  fi
+  if [[ -n "$status" ]]; then
+    echo "Refusing deployment: source work tree is not clean: $repo" >&2
+    printf '%s\n' "$status" >&2
+    return 1
+  fi
+}
+
 sync_seller_bff_artifacts() {
   local source_root="$1"
   local deploy_root="$2"
