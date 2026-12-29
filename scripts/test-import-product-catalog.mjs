@@ -11,7 +11,7 @@ const fixture = () => ({
   products: [{
     source_id: 'old-100', slug: 'premium-month', category_source_id: 'child-1',
     title: { 'zh-CN': '高级会员月卡', en: 'Premium Monthly' }, price_amount: '19.90',
-    images: ['https://cdn.example.test/premium.jpg'], tags: ['会员', '月卡'], is_active: true,
+    images: ['https://cdn.example.test/premium.jpg'], tags: ['会员', '月卡'],
   }],
 });
 
@@ -23,7 +23,7 @@ test('validates category tree, product mapping and exact money', () => {
   const data = validateManifest(fixture());
   assert.equal(data.categories.length, 2);
   assert.equal(data.products[0].price_amount, '19.90');
-  assert.equal(data.products[0].is_active, true);
+  assert.equal(data.products[0].is_active, false);
 });
 
 test('normalizes categories parent-first even when the source export is reversed', () => {
@@ -41,7 +41,7 @@ test('dry-run performs no network calls and defaults product activation to off',
   assert.equal(validateManifest(input).products[0].is_active, false);
 });
 
-test('rejects duplicate slugs, unknown categories, invalid prices and deep trees', () => {
+test('rejects duplicate slugs, unknown categories, invalid prices, active imports and automatic inventory', () => {
   const duplicate = fixture(); duplicate.products.push({ ...duplicate.products[0], source_id: 'other' });
   assert.throws(() => validateManifest(duplicate), /duplicate product slug/);
   const missing = fixture(); missing.products[0].category_source_id = 'missing';
@@ -50,6 +50,10 @@ test('rejects duplicate slugs, unknown categories, invalid prices and deep trees
   assert.throws(() => validateManifest(invalidPrice), /at most 2 fractional digits/);
   const deep = fixture(); deep.categories.push({ source_id: 'third', slug: 'deep', name: { en: 'Deep' }, parent_source_id: 'child-1' });
   assert.throws(() => validateManifest(deep), /only two category levels/);
+  const active = fixture(); active.products[0].is_active = true;
+  assert.throws(() => validateManifest(active), /must be reviewed and activated separately/);
+  const auto = fixture(); auto.products[0].fulfillment_type = 'auto';
+  assert.throws(() => validateManifest(auto), /SKU\/secret inventory requires a separate migration/);
 });
 
 test('apply creates categories parent-first and inactive, zero-stock products; repeat is idempotent', async () => {
@@ -74,9 +78,8 @@ test('apply creates categories parent-first and inactive, zero-stock products; r
   };
   const first = await runImport(fixture(), { base: 'https://api.example.test', token: 'test-token', apply: true, fetchImpl });
   assert.deepEqual([first.createdCategories, first.createdProducts], [2, 1]);
-  assert.equal(state.products[0].is_active, true);
-  const inactive = fixture(); inactive.products[0].is_active = false;
-  const second = await runImport(inactive, { base: 'https://api.example.test', token: 'test-token', apply: true, fetchImpl });
+  assert.equal(state.products[0].is_active, false);
+  const second = await runImport(fixture(), { base: 'https://api.example.test', token: 'test-token', apply: true, fetchImpl });
   assert.deepEqual([second.skippedCategories, second.skippedProducts], [2, 1]);
   assert.equal(state.products.length, 1);
   assert.ok(state.calls.every((call) => call.authorization === 'Bearer test-token'));
