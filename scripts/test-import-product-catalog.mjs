@@ -186,3 +186,21 @@ test('rejects ambiguous duplicate slugs in the existing remote catalog before wr
   );
   assert.equal(state.writes, 0);
 });
+
+
+test('rejects API redirects instead of replaying privileged requests to another origin', async () => {
+  let calls = 0;
+  await assert.rejects(
+    runImport({ version: 1, categories: [], products: [] }, {
+      base: 'https://api.example.test', token: 'test-token', apply: true,
+      fetchImpl: async (_url, options = {}) => {
+        calls += 1;
+        assert.equal(options.redirect, 'error');
+        // Match the native fetch behavior when redirect mode is "error".
+        throw new TypeError('fetch failed: redirect mode error');
+      },
+    }),
+    /redirect mode error/,
+  );
+  assert.equal(calls, 1);
+});
