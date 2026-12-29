@@ -3,13 +3,11 @@
     <div v-if="open" class="koshop-chat-overlay fixed inset-0 z-[100] flex items-end justify-center bg-black/30 lg:items-center lg:p-6">
       <section :style="{ height: chatViewportHeight }" class="koshop-chat-panel flex w-full flex-col overflow-hidden bg-[#f3f5f7] text-[15px] text-slate-900 lg:max-h-[90vh] lg:max-w-[460px] lg:rounded-3xl">
         <header class="flex items-center gap-3 border-b border-slate-200 bg-white px-4 py-3">
-          <button class="flex h-10 w-10 items-center justify-center text-4xl leading-none" @click="close">‹</button>
+          <button type="button" aria-label="关闭客服" class="flex h-10 w-10 items-center justify-center text-4xl leading-none" @click="close">‹</button>
           <div class="min-w-0 flex-1">
-            <b class="block text-[17px] leading-5">一家卡券充值店</b>
-            <p class="mt-0.5 text-xs font-medium text-orange-500">真实体验分5.0 ★★★★★</p>
+            <b class="block truncate text-[17px] leading-5">{{ chatTitle }}</b>
           </div>
           <button class="rounded-full border border-slate-300 px-4 py-1.5 text-[15px]" @click="goShop">店铺</button>
-          <button class="flex h-10 w-10 items-center justify-center text-xl font-bold" @click="soon">•••</button>
         </header>
 
         <main ref="list" class="min-h-0 flex-1 space-y-4 overflow-y-auto p-4">
@@ -64,9 +62,6 @@
             <p>{{ uncertainTextSessionNotice }}</p>
             <button type="button" class="mt-1 font-medium underline" @click="confirmUncertainTextRetry">我已核对，允许重新发送</button>
           </div>
-          <div class="mb-2 flex gap-3 overflow-x-auto whitespace-nowrap text-sm">
-            <button v-for="x in ['评价客服','猜你喜欢','店铺上新']" :key="x" class="rounded-md bg-white px-1 py-1" @click="soon">{{x}}</button>
-          </div>
 
           <div v-if="emoji" class="mb-2 rounded-xl bg-white p-3 shadow-[0_-2px_12px_rgba(0,0,0,.06)]">
             <div class="grid grid-cols-8 gap-2">
@@ -99,15 +94,7 @@
             </div>
           </div>
 
-          <form class="grid grid-cols-[46px_minmax(0,1fr)_46px_56px] items-center gap-2" @submit.prevent="send">
-            <button
-              type="button"
-              class="koshop-chat-icon-btn flex h-11 w-11 items-center justify-center rounded-xl bg-slate-100 text-2xl"
-              @click="soon"
-            >
-              🎙
-            </button>
-
+          <form class="grid grid-cols-[minmax(0,1fr)_46px_56px] items-center gap-2" @submit.prevent="send">
             <input
               ref="chatInput"
               :key="chatInputGeneration"
@@ -117,12 +104,15 @@
               @compositionstart="onCompositionStart"
               @compositionend="onCompositionEnd"
               class="koshop-chat-input h-11 min-w-0 rounded-xl bg-gray-100 px-3 text-[15px] outline-none"
+              aria-label="输入消息"
               placeholder="输入消息"
             >
 
             <button
               type="button"
               class="koshop-chat-icon-btn flex h-11 w-11 items-center justify-center rounded-xl bg-slate-100 text-2xl"
+              aria-label="表情"
+              :aria-expanded="emoji"
               @click="emoji=!emoji;more=false"
             >
               😊
@@ -141,6 +131,8 @@
               v-else
               type="button"
               class="koshop-chat-plus koshop-chat-icon-btn flex h-11 w-11 items-center justify-center rounded-xl bg-slate-100 text-3xl leading-none"
+              aria-label="更多发送选项"
+              :aria-expanded="more"
               @click="more=!more;emoji=false"
             >
               ＋
@@ -160,6 +152,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useUserAuthStore } from '../stores/userAuth'
+import { useAppStore } from '../stores/app'
 import { compressImage, getVideoThumbnail } from '../utils/chatMedia'
 import { sha256PublicChatFile } from '../utils/publicChatFileHash.mjs'
 import { safePublicChatMediaURL } from '../utils/publicChatMediaURL.mjs'
@@ -184,7 +177,14 @@ type Message = {
 
 const apiBase = import.meta.env.VITE_PUBLIC_CHAT_API_URL || 'https://kefu.cn12.vip/index.php/chn/koshopchat/public'
 const auth = useUserAuthStore()
+const appStore = useAppStore()
 const router = useRouter()
+const chatTitle = computed(() => {
+  const name = appStore.config?.brand?.site_name
+  return typeof name === 'string' && name.trim() ? name.trim() : '店铺客服'
+})
+// A working session proves connectivity, not operator presence.
+const connectedStatus = '客服会话已连接，您可以留言'
 
 const open = ref(false)
 const more = ref(false)
@@ -291,12 +291,9 @@ function resetPicker(){
 const baseTools = [
   { name: '拍照', icon: '📷' },
   { name: '照片', icon: '🖼️' },
-  { name: '语音', icon: '🎤' },
   { name: '商品', icon: '🛍️' },
   { name: '订单', icon: '📋' },
-  { name: '打款', icon: '💴' },
-  { name: '视频', icon: '🎬' },
-  { name: '文件', icon: '📁' }
+  { name: '视频', icon: '🎬' }
 ]
 
 // Context's bounded order summary is only a hint, not permission to
@@ -705,7 +702,7 @@ async function reconcilePendingRequest(kind: 'text' | 'card' | 'media', pending:
       messages.value = mergePublicChatMessages(messages.value, [result.message])
       if(retire)await clearPendingRequest(pending)
       else if(isComposing.value)status.value=compositionReceiptNotice
-      if(retire&&isCurrent()&&status.value===compositionReceiptNotice&&!isComposing.value&&!deferredTextReceipt)status.value='店铺客服在线，您可以直接留言'
+      if(retire&&isCurrent()&&status.value===compositionReceiptNotice&&!isComposing.value&&!deferredTextReceipt)status.value=connectedStatus
       if(!isCurrent())return false
       await scroll()
       return isCurrent()
@@ -785,7 +782,7 @@ const tool = (x: string) => {
     image.value?.click()
   } else if (x === '视频') {
     video.value?.click()
-  } else if (x === '商品' || x === '订单') { void openPicker(x === '商品' ? 'products' : 'orders') } else { soon() }
+  } else if (x === '商品' || x === '订单') { void openPicker(x === '商品' ? 'products' : 'orders') }
 }
 
 const upload = async (e: Event, type: string) => {
@@ -885,7 +882,7 @@ const load = async () => {
       olderMessageCursor=page.nextOlderCursor
     }
     catchUp=page.hasMore
-    status.value = '店铺客服在线，您可以直接留言'
+    status.value = connectedStatus
     if (initial || (incoming.length && keepBottom)) await scroll()
   } catch (e: any) {
     if (!isCurrent() || e?.name === 'AbortError') return
@@ -1139,7 +1136,7 @@ const send = async (canRebuildSession: boolean | Event = true) => {
       }
       if (await reconcilePendingRequest('text', currentPending, {content})) {
         if (!isCurrent()) return
-        status.value = deferredTextReceipt&&isComposing.value?compositionReceiptNotice:'店铺客服在线，您可以直接留言'
+        status.value = deferredTextReceipt&&isComposing.value?compositionReceiptNotice:connectedStatus
         return
       }
       if (!isCurrent()) return
@@ -1177,7 +1174,7 @@ const send = async (canRebuildSession: boolean | Event = true) => {
     if(!isCurrent())return
     if(!sameOrigin()){markUncertainTextSession();return}
     messages.value = mergePublicChatMessages(messages.value, [data.message])
-    status.value = !retire&&isComposing.value?compositionReceiptNotice:'店铺客服在线，您可以直接留言'
+    status.value = !retire&&isComposing.value?compositionReceiptNotice:connectedStatus
     await scroll()
   } catch (e: any) {
     if (!isCurrent()) return
@@ -1191,13 +1188,13 @@ const send = async (canRebuildSession: boolean | Event = true) => {
       const reconciled=statusOnly&&sameOrigin()?await reconcilePendingRequest('text',statusOnly,{content}):false
       if(!isCurrent()||!sameOrigin())return
       if(reconciled){
-        status.value=deferredTextReceipt&&isComposing.value?compositionReceiptNotice:'店铺客服在线，您可以直接留言'
+        status.value=deferredTextReceipt&&isComposing.value?compositionReceiptNotice:connectedStatus
       }else status.value=e.message
     } else if (e?.name !== 'AbortError') {
       const reconciled = pending ? await reconcilePendingRequest('text', pending, {content}) : false
       if (!isCurrent()) return
       if (reconciled) {
-        status.value = deferredTextReceipt&&isComposing.value?compositionReceiptNotice:'店铺客服在线，您可以直接留言'
+        status.value = deferredTextReceipt&&isComposing.value?compositionReceiptNotice:connectedStatus
       } else {
         console.warn('[KoshopChat]', 'send', { status: e?.status || 0 })
         status.value = '消息发送失败，请稍后重试'
@@ -1346,8 +1343,6 @@ async function sendCard(x:any){
 }
 function openCard(url:string){const route=publicChatProductRoute(url,location.origin);if(route){close();void router.push(route)}}
 function openOrder(card:any){const route=publicChatOrderRoute(card,auth.isAuthenticated);if(route){close();void router.push(route)}}
-
-const soon = () => alert('该功能即将上线')
 
 const goShop = () => {
   close()

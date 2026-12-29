@@ -100,18 +100,22 @@ func (v *publicProductView) toProductResp() dto.ProductResp {
 	return resp
 }
 
-// GetConfig 获取全局配置
-func (h *Handler) GetConfig(c *gin.Context) {
-	// 默认配置
-	defaults := map[string]interface{}{
+// defaultPublicConfig contains only neutral values until a merchant configures the site.
+func defaultPublicConfig() map[string]interface{} {
+	return map[string]interface{}{
 		"languages":                        append([]string(nil), constants.SupportedLocales...),
 		constants.SettingFieldSiteCurrency: constants.SiteCurrencyDefault,
 		"contact": map[string]interface{}{
-			"telegram": "https://t.me/dujiaoka",
-			"whatsapp": "https://wa.me/1234567890",
+			"telegram": "",
+			"whatsapp": "",
 		},
 		"scripts": make([]interface{}, 0),
 	}
+}
+
+// GetConfig 获取全局配置
+func (h *Handler) GetConfig(c *gin.Context) {
+	defaults := defaultPublicConfig()
 
 	var cached map[string]interface{}
 	if hit, err := cache.GetJSON(c.Request.Context(), publicConfigCacheKey, &cached); err == nil && hit {
