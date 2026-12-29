@@ -25,7 +25,7 @@ assert_clean_deploy_source "$REPO"
 changed=$(git -C "$REPO" diff --name-only "$BASE_REF" "$TARGET_REF")
 
 seller_deploy_changed=false
-if grep -Eq '^(apps/koshop-seller-console/|deploy/deploy_koshop\.sh$|deploy/lib/seller-bff-runtime\.sh$|deploy/systemd/koshop-seller-bff\.service$|deploy/nginx/sell\.cn12\.vip\.conf$)' <<<"$changed"; then
+if grep -Eq '^(apps/koshop-seller-console/|deploy/deploy_koshop\.sh$|deploy/lib/seller-bff-runtime\.sh$|deploy/systemd/koshop-seller-bff\.service$|deploy/nginx/sell\.mall\.numbot\.cn\.conf$)' <<<"$changed"; then
   seller_deploy_changed=true
 fi
 
@@ -39,7 +39,7 @@ if [[ "$seller_deploy_changed" == true ]]; then
   else
     [[ -n "$SELLER_WEB_ROOT" ]] || SELLER_WEB_ROOT="$DEPLOY_ROOT/apps/koshop-seller-console/dist"
     echo '[koshop] validating legacy systemd seller BFF runtime paths'
-    assert_seller_bff_runtime_paths "$DEPLOY_ROOT" "$REPO/deploy/systemd/koshop-seller-bff.service" "$REPO/deploy/nginx/sell.cn12.vip.conf"
+    assert_seller_bff_runtime_paths "$DEPLOY_ROOT" "$REPO/deploy/systemd/koshop-seller-bff.service" "$REPO/deploy/nginx/sell.mall.numbot.cn.conf"
   fi
 fi
 

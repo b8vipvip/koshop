@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 
-const nginx = readFileSync(new URL('../../../deploy/nginx/sell.cn12.vip.conf', import.meta.url), 'utf8')
+const nginx = readFileSync(new URL('../../../deploy/nginx/sell.mall.numbot.cn.conf', import.meta.url), 'utf8')
 const deploymentGuide = readFileSync(new URL('../../../docs/deploy/SELLER_CONSOLE_DEPLOY.md', import.meta.url), 'utf8')
 
 test('seller proxy forwards the public HTTPS scheme behind Cloudflare Tunnel', () => {
