@@ -48,6 +48,8 @@ test('rejects duplicate slugs, unknown categories, invalid prices, active import
   assert.throws(() => validateManifest(missing), /unknown category_source_id/);
   const invalidPrice = fixture(); invalidPrice.products[0].price_amount = '0.001';
   assert.throws(() => validateManifest(invalidPrice), /at most 2 fractional digits/);
+  const unsafePrice = fixture(); unsafePrice.products[0].price_amount = '99999999999999.99';
+  assert.throws(() => validateManifest(unsafePrice), /safe decimal precision/);
   const deep = fixture(); deep.categories.push({ source_id: 'third', slug: 'deep', name: { en: 'Deep' }, parent_source_id: 'child-1' });
   assert.throws(() => validateManifest(deep), /only two category levels/);
   const active = fixture(); active.products[0].is_active = true;
