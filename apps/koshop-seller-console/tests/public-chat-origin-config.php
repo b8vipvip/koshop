@@ -18,13 +18,13 @@ koshopPublicOriginCheck(koshopPublicStorefrontBaseUrl() === 'https://mall.numbot
 koshopPublicOriginCheck(koshopPublicChatAllowedOrigin('https://mall.numbot.cn') === 'https://mall.numbot.cn', 'Configured storefront origin was not allowed.');
 koshopPublicOriginCheck(koshopPublicChatAllowedOrigin('https://admin.mall.numbot.cn') === 'https://admin.mall.numbot.cn', 'Configured extra origin was not allowed.');
 koshopPublicOriginCheck(koshopPublicChatAllowedOrigin('https://sell.mall.numbot.cn') === 'https://sell.mall.numbot.cn', 'Configured seller origin was not allowed.');
-koshopPublicOriginCheck(koshopPublicChatAllowedOrigin('https://shop.cn12.vip') === 'https://shop.cn12.vip', 'Legacy storefront origin lost migration compatibility.');
+koshopPublicOriginCheck(koshopPublicChatAllowedOrigin('https://shop.cn12.vip') === null, 'Retired storefront origin must not remain in the CORS allowlist.');
 koshopPublicOriginCheck(koshopPublicChatAllowedOrigin('https://mall.numbot.cn.attacker.example') === null, 'Untrusted suffix origin was accepted.');
 koshopPublicOriginCheck(koshopPublicChatAllowedOrigin('http://localhost:5173') === 'http://localhost:5173', 'Local development origin was rejected.');
 koshopPublicOriginCheck(koshopPublicProductUrl('sku with space') === 'https://mall.numbot.cn/products/sku%20with%20space', 'Product cards did not use the configured storefront URL.');
 
 putenv('KOSHOP_PUBLIC_STOREFRONT_URL=https://mall.numbot.cn/untrusted-path');
-koshopPublicOriginCheck(koshopPublicStorefrontBaseUrl() === 'https://shop.cn12.vip', 'A storefront URL containing a path was not rejected.');
+koshopPublicOriginCheck(koshopPublicStorefrontBaseUrl() === 'https://mall.numbot.cn', 'A storefront URL containing a path was not rejected.');
 
 
 $publicModuleSourcePath = dirname(__DIR__, 3) . '/third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/public.php';
