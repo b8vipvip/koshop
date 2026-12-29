@@ -198,6 +198,12 @@ export async function runImport(manifest, { base, token, apply = false, fetchImp
   if (!token) fail('KOSHOP_ADMIN_TOKEN is required for --apply');
   const parsedBase = new URL(base);
   if (!['https:', 'http:'].includes(parsedBase.protocol) || parsedBase.username || parsedBase.password || parsedBase.search || parsedBase.hash || !['', '/'].includes(parsedBase.pathname)) fail('KOSHOP_API_BASE must be an HTTP(S) origin/base URL without credentials, query, or fragment');
+  // The apply mode sends a privileged admin JWT. Never send it over cleartext
+  // HTTP to a remote host; plain HTTP is reserved for isolated loopback tests.
+  const loopbackHosts = new Set(['localhost', '127.0.0.1', '[::1]']);
+  if (parsedBase.protocol === 'http:' && !loopbackHosts.has(parsedBase.hostname)) {
+    fail('KOSHOP_API_BASE must use HTTPS except for loopback development/test hosts');
+  }
 
   const existingCategories = unwrap(await apiRequest(base, token, '/api/v1/admin/categories', {}, fetchImpl), 'list categories');
   if (!Array.isArray(existingCategories)) fail('admin categories API returned a non-array data field');
