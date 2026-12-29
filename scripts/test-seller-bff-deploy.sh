@@ -49,6 +49,49 @@ buyer_activate_line=$(grep -nF 'sync_public_web_artifacts "$REPO/third_party/duj
 [[ "$preflight_line" -lt "$lhc_sync_line" && "$lhc_sync_line" -lt "$buyer_probe_line" && "$buyer_probe_line" -lt "$buyer_activate_line" ]]
 
 tmp=$(mktemp -d)
+# Deployment must fail closed on any staged, unstaged, or untracked source.
+# These are isolated temporary repositories; production worktrees are untouched.
+clean_fixture="$tmp/clean-source"
+mkdir -p "$clean_fixture"
+git -C "$clean_fixture" init -q
+git -C "$clean_fixture" config user.email fixture@example.invalid
+git -C "$clean_fixture" config user.name "Koshop Fixture"
+printf '%s\n' 'committed source' > "$clean_fixture/tracked.txt"
+git -C "$clean_fixture" add tracked.txt
+git -C "$clean_fixture" commit -qm 'fixture baseline'
+assert_clean_deploy_source "$clean_fixture"
+
+printf '%s\n' 'unstaged edit' >> "$clean_fixture/tracked.txt"
+if output=$(assert_clean_deploy_source "$clean_fixture" 2>&1); then
+  echo "Unstaged source changes must block deployment" >&2
+  exit 1
+fi
+grep -Fq 'tracked.txt' <<<"$output"
+git -C "$clean_fixture" checkout -- tracked.txt
+
+printf '%s\n' 'staged edit' >> "$clean_fixture/tracked.txt"
+git -C "$clean_fixture" add tracked.txt
+if output=$(assert_clean_deploy_source "$clean_fixture" 2>&1); then
+  echo "Staged source changes must block deployment" >&2
+  exit 1
+fi
+grep -Fq 'tracked.txt' <<<"$output"
+
+git -C "$clean_fixture" reset --hard -q HEAD
+printf '%s\n' 'untracked source' > "$clean_fixture/untracked.txt"
+if output=$(assert_clean_deploy_source "$clean_fixture" 2>&1); then
+  echo "Untracked source files must block deployment" >&2
+  exit 1
+fi
+grep -Fq 'untracked.txt' <<<"$output"
+
+# The production entrypoint must execute the guard before calculating the
+# deployment diff or reaching any build/sync/restart action.
+guard_line=$(grep -nF 'assert_clean_deploy_source "$REPO"' "$DEPLOY_SCRIPT" | cut -d: -f1)
+diff_line=$(grep -nF 'changed=$(git -C "$REPO" diff' "$DEPLOY_SCRIPT" | cut -d: -f1)
+first_effect_line=$(grep -nE 'build_node_project|sync_lhc_customizations|sync_public_web_artifacts|systemctl restart|docker compose.* (up|restart)' "$DEPLOY_SCRIPT" | head -1 | cut -d: -f1)
+[[ -n "$guard_line" && "$guard_line" -lt "$diff_line" && "$guard_line" -lt "$first_effect_line" ]]
+echo "PASS deployment refuses staged, unstaged and untracked source before side effects."
 trap 'rm -rf "$tmp"' EXIT
 
 mkdir -p "$tmp/bin" "$tmp/compose"
