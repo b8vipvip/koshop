@@ -13,6 +13,7 @@ test('conversation flag buttons name their buyer and current action', async () =
     components: { Star: { render: () => null }, Pin: { render: () => null } },
     data: () => ({
       activeId: 1,
+      readOnly: false,
       flagPending: {'1:star':true,'2:pin':true},
       items: [
         { id: 1, buyerName: '测试甲' },
