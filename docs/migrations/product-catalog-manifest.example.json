@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "categories": [
+    {
+      "source_id": "legacy-category-root",
+      "slug": "digital-goods",
+      "name": { "zh-CN": "数字商品", "en": "Digital goods" }
+    },
+    {
+      "source_id": "legacy-category-membership",
+      "slug": "memberships",
+      "name": { "zh-CN": "会员", "en": "Memberships" },
+      "parent_source_id": "legacy-category-root"
+    }
+  ],
+  "products": [
+    {
+      "source_id": "legacy-product-100",
+      "slug": "premium-monthly",
+      "category_source_id": "legacy-category-membership",
+      "title": { "zh-CN": "高级会员月卡", "en": "Premium monthly" },
+      "price_amount": "19.90",
+      "images": ["https://cdn.example.test/premium.jpg"],
+      "tags": ["membership"]
+    }
+  ]
+}
