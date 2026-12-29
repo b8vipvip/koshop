@@ -102,3 +102,25 @@ test('requires explicit credentials only in apply mode and rejects credential-be
   await assert.rejects(runImport(fixture(), { apply: true, base: 'https://api.example.test', token: '' }), /KOSHOP_ADMIN_TOKEN/);
   await assert.rejects(runImport(fixture(), { apply: true, base: 'https://user:pass@api.example.test', token: 'x' }), /without credentials/);
 });
+
+test('refuses cleartext HTTP for remote admin API hosts before sending credentials', async () => {
+  let calls = 0;
+  await assert.rejects(
+    runImport({ version: 1, categories: [], products: [] }, {
+      base: 'http://api.example.test', token: 'test-token', apply: true,
+      fetchImpl: async () => { calls += 1; return response([]); },
+    }),
+    /must use HTTPS except for loopback/,
+  );
+  assert.equal(calls, 0);
+});
+
+test('allows HTTP only for explicit loopback development/test endpoints', async () => {
+  let calls = 0;
+  const result = await runImport({ version: 1, categories: [], products: [] }, {
+    base: 'http://127.0.0.1:8080', token: 'test-token', apply: true,
+    fetchImpl: async () => { calls += 1; return response([]); },
+  });
+  assert.equal(result.mode, 'apply');
+  assert.equal(calls, 2);
+});
