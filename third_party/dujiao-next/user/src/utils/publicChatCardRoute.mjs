@@ -16,7 +16,7 @@ export function publicChatProductRoute(value, storefrontOrigin) {
     const origin = new URL(storefrontOrigin).origin
     const url = new URL(value, origin)
     if (url.username || url.password || !['http:','https:'].includes(url.protocol)) return null
-    if (url.origin !== origin && !['https://shop.cn12.vip','https://www.shop.cn12.vip'].includes(url.origin)) return null
+    if (url.origin !== origin) return null
     const match = /^\/products\/([^/]+)\/?$/.exec(url.pathname)
     const slug = match && safeSegment(decodeURIComponent(match[1]))
     return slug ? {name:'product-detail',params:{slug}} : null

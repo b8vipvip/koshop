@@ -175,7 +175,7 @@ type Message = {
   readText?: string
 }
 
-const apiBase = import.meta.env.VITE_PUBLIC_CHAT_API_URL || 'https://kefu.cn12.vip/index.php/chn/koshopchat/public'
+const apiBase = import.meta.env.VITE_PUBLIC_CHAT_API_URL || 'https://kefu.mall.numbot.cn/index.php/chn/koshopchat/public'
 const auth = useUserAuthStore()
 const appStore = useAppStore()
 const router = useRouter()

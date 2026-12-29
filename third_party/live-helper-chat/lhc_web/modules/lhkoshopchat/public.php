@@ -284,7 +284,7 @@ if($action==='upload'){
     }
 
     $filePath=rtrim($dir,'/\\\\').'/'.$storedName;
-    $base=rtrim(getenv('KOSHOP_UPLOAD_BASE_URL')?:'https://kefu.cn12.vip/var/koshop_uploads','/');
+    $base=rtrim(getenv('KOSHOP_UPLOAD_BASE_URL')?:'https://kefu.mall.numbot.cn/var/koshop_uploads','/');
     $thumbUrl=$type==='image'?$base.'/'.$storedName:'';
     $movedThumbnailName=null;
     try {
