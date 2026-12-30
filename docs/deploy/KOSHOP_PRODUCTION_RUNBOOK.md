@@ -68,12 +68,12 @@ Until the product owner confirms the intended root-path destination, deployment 
 Example read-only checks (do not submit credentials):
 
 ```bash
-curl -sS -o /tmp/koshop-kefu-login.html -w 'login %{http_code} %{url_effective}\\n' \
+curl -sS -o /tmp/koshop-kefu-login.html -w 'login %{http_code} %{url_effective}\n' \
   https://kefu.mall.numbot.cn/index.php/site_admin/user/login
-curl -sS -o /dev/null -D /tmp/koshop-kefu-protected.headers -w 'protected %{http_code} %{url_effective}\\n' \
+curl -sS -o /dev/null -D /tmp/koshop-kefu-protected.headers -w 'protected %{http_code} %{url_effective}\n' \
   https://kefu.mall.numbot.cn/index.php/site_admin/chat/list
 grep -i '^Location:' /tmp/koshop-kefu-protected.headers
-curl -sS -L -o /tmp/koshop-kefu-root.html -w 'root %{http_code} %{url_effective}\\n' \
+curl -sS -L -o /tmp/koshop-kefu-root.html -w 'root %{http_code} %{url_effective}\n' \
   https://kefu.mall.numbot.cn/
 ```
 
