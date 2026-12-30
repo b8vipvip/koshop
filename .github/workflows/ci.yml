@@ -85,7 +85,7 @@ jobs:
         with:
           node-version: '24'
 
-      - name: Verify LHC jQuery runtime dependency and load order
+      - name: Verify LHC vendor runtime dependencies and load order
         run: php apps/koshop-seller-console/tests/lhc-jquery-runtime-dependency.php
 
       - name: PHP syntax check
