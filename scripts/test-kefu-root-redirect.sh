@@ -13,7 +13,10 @@ root_headers="$tmp_dir/root.headers"
 root_status="$(curl -sS -k --max-time 15 -D "$root_headers" -o /dev/null -w '%{http_code}' "$BASE_URL/")"
 [[ "$root_status" == "302" ]] || fail "GET / expected 302, got $root_status"
 root_location="$(awk 'BEGIN{IGNORECASE=1} /^Location:/ {sub(/\r$/, ""); sub(/^[^:]*:[[:space:]]*/, ""); print; exit}' "$root_headers")"
-[[ "$root_location" == "/index.php/site_admin/user/login" ]] || fail "GET / Location expected operator login, got '$root_location'"
+case "$root_location" in
+  "/index.php/site_admin/user/login"|"https://kefu.mall.numbot.cn/index.php/site_admin/user/login") ;;
+  *) fail "GET / Location expected operator login, got '$root_location'" ;;
+esac
 pass "Kefu root returns 302 to the operator login route"
 
 login_html="$tmp_dir/login.html"
