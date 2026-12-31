@@ -74,6 +74,12 @@ publicStartGuardCheck(strpos($startActionSource, '$c->user_id=0;') !== false
     'New buyer conversations must remain unassigned so mapped department operators can receive them.');
 publicStartGuardCheck(strpos($startActionSource, '$c->lsync=$c->time;') !== false,
     'New buyer sessions must initialize LHC last-sync time so active visitors appear in the online inbox.');
+$touchCall = strpos($publicSource, 'koshopPublicTouchSession(ezcDbInstance::get(),$c,$hash);');
+$sessionFetch = strpos($publicSource, 'erLhcoreClassModelChat::fetch($id,false,true)');
+$sessionRate = strpos($publicSource, '$sessionRateKey=');
+publicStartGuardCheck($touchCall !== false && $sessionFetch !== false && $sessionRate !== false
+    && $touchCall > $sessionFetch && $touchCall < $sessionRate,
+    'Authenticated buyer activity must refresh the online-presence lease after session validation and before actions.');
 $decoderStart = strpos($publicSource, 'function pbody(');
 $decoderEnd = strpos($publicSource, 'function ptext(', $decoderStart);
 publicStartGuardCheck($decoderStart !== false && $decoderEnd !== false, 'Public JSON decoder must exist.');
