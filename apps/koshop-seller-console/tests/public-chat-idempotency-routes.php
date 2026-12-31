@@ -61,12 +61,16 @@ publicIdempotencyRouteCheck($productReplay!==false&&$productLookup!==false&&$pro
 require_once $root.'public-idempotency.php';
 require_once dirname(__DIR__,3).'/third_party/live-helper-chat/lhc_web/lib/core/lhcore/lhdbtrait.php';
 class ezcPersistentObjectNotFoundException extends RuntimeException {}
+class ezcDbInstance {
+    public static $fixture;
+    public static function get(){return self::$fixture;}
+}
 class PublicRouteFixtureSession {
     public $mode='available';
     public function load($class,$id){
         if($this->mode==='unavailable')throw new RuntimeException('synthetic storage failure');
         if($this->mode==='missing')throw new ezcPersistentObjectNotFoundException('synthetic missing row');
-        return (object)['id'=>$id,'hash'=>'fixture-current-hash'];
+        return (object)['id'=>$id,'hash'=>str_repeat('a',40),'lsync'=>0];
     }
 }
 class erLhcoreClassModelChat {
@@ -92,17 +96,25 @@ function publicFixtureEntry($source,$hash){
     catch(PublicRouteEntryResponse $e){return $e->status;}
     catch(KoshopPublicIdempotencyException $e){return $e->httpStatus;}
 }
+$presenceDb=new PDO('sqlite::memory:');
+$presenceDb->setAttribute(PDO::ATTR_ERRMODE,PDO::ERRMODE_EXCEPTION);
+$presenceDb->exec('CREATE TABLE lh_chat (id INTEGER PRIMARY KEY, hash TEXT NOT NULL, lsync INTEGER NOT NULL)');
+$presenceDb->prepare('INSERT INTO lh_chat (id,hash,lsync) VALUES (?,?,?)')->execute([7,str_repeat('a',40),0]);
+ezcDbInstance::$fixture=$presenceDb;
 $fixture=erLhcoreClassModelChat::$fixture=new PublicRouteFixtureSession();
 $fixture->mode='unavailable';
-publicIdempotencyRouteCheck(publicFixtureEntry($public,'fixture-current-hash')===503,
+publicIdempotencyRouteCheck(publicFixtureEntry($public,str_repeat('a',40))===503,
     'Storage unavailable must not invalidate a buyer chat or discard its uncertain send token.');
 $fixture->mode='available';
-publicIdempotencyRouteCheck(publicFixtureEntry($public,'fixture-current-hash')===200,'Original credential recovers');
-publicIdempotencyRouteCheck(publicFixtureEntry($public,'fixture-wrong-hash')===403,'Wrong credential remains denied');
-$GLOBALS['erLhcoreClassModelChat7']=(object)['id'=>7,'hash'=>'fixture-wrong-hash'];
-publicIdempotencyRouteCheck(publicFixtureEntry($public,'fixture-wrong-hash')===403,'Stale cached credential remains denied');
-publicIdempotencyRouteCheck(publicFixtureEntry($public,'fixture-current-hash')===200,'Current credential bypasses stale native cache');
+publicIdempotencyRouteCheck(publicFixtureEntry($public,str_repeat('a',40))===200,'Original credential recovers');
+$presenceRead=$presenceDb->query('SELECT lsync FROM lh_chat WHERE id=7')->fetchColumn();
+publicIdempotencyRouteCheck(is_numeric($presenceRead)&&(int)$presenceRead>=time()-60,
+    'Authenticated buyer API activity must persist a fresh LHC online-presence lease.');
+publicIdempotencyRouteCheck(publicFixtureEntry($public,str_repeat('b',40))===403,'Wrong credential remains denied');
+$GLOBALS['erLhcoreClassModelChat7']=(object)['id'=>7,'hash'=>str_repeat('b',40)];
+publicIdempotencyRouteCheck(publicFixtureEntry($public,str_repeat('b',40))===403,'Stale cached credential remains denied');
+publicIdempotencyRouteCheck(publicFixtureEntry($public,str_repeat('a',40))===200,'Current credential bypasses stale native cache');
 $fixture->mode='missing';
-publicIdempotencyRouteCheck(publicFixtureEntry($public,'fixture-current-hash')===403,'Confirmed missing row remains invalid');
+publicIdempotencyRouteCheck(publicFixtureEntry($public,str_repeat('a',40))===403,'Confirmed missing row remains invalid');
 unset($GLOBALS['erLhcoreClassModelChat7']);
 echo "PASS public buyer chat entry distinguishes storage unavailable, current session and verified absence.\n";

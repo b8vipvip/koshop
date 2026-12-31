@@ -120,6 +120,7 @@ try{$c=erLhcoreClassModelChat::fetch($id,false,true);}
 catch(ezcPersistentObjectNotFoundException $e){$c=false;}
 catch(Throwable $e){throw new KoshopPublicIdempotencyException(503,'会话授权暂不可用，请稍后重试。');}
 if(!$c||$hash===null||!hash_equals((string)$c->hash,$hash))pout(array('ok'=>false,'message'=>'会话无效'),403);
+koshopPublicTouchSession(ezcDbInstance::get(),$c,$hash);
 $sessionRateKey=$id.':'.hash('sha256',$hash);
 if($action==='send-status'){
     if(($_SERVER['REQUEST_METHOD']??'GET')!=='GET')pout(array('ok'=>false,'message'=>'发送状态查询仅支持 GET'),405);
