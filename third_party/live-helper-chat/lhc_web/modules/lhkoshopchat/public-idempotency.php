@@ -297,6 +297,37 @@ function koshopPublicCreateSession(PDO $db,$chat,array $identity){
     }
 }
 
+/** Refresh the buyer's LHC online-presence lease on authenticated public API activity.
+ * Throttle writes to one per 15 seconds while keeping the 60-second native online window alive.
+ */
+function koshopPublicTouchSession(PDO $db,$chat,$sessionHash,$now=null){
+    if($db->inTransaction())throw new KoshopPublicIdempotencyException(503,'会话在线状态暂不可用，请稍后重试。');
+    $chatId=koshopPublicLedgerMessageId($chat->id??null);
+    $timestamp=koshopPublicLedgerMessageId($now??time());
+    $lastSync=is_int($chat->lsync??null)||(is_string($chat->lsync??null)&&preg_match('/^[0-9]+$/D',(string)$chat->lsync)===1)?(int)$chat->lsync:0;
+    if($chatId===null||$timestamp===null||!is_string($sessionHash)||preg_match('/^[0-9a-f]{40}$/D',$sessionHash)!==1)
+        throw new KoshopPublicIdempotencyException(503,'会话在线状态暂不可用，请稍后重试。');
+    if($lastSync >= $timestamp-15)return $lastSync;
+    try{
+        $driver=$db->getAttribute(PDO::ATTR_DRIVER_NAME);
+        $hashWhere=$driver==='mysql'?'BINARY hash = BINARY ?':'hash = ? COLLATE BINARY';
+        $update=$db->prepare('UPDATE lh_chat SET lsync=? WHERE id=? AND '.$hashWhere.' AND COALESCE(lsync,0) <= ?');
+        if(!$update||$update->execute(array((int)$timestamp,(int)$chatId,$sessionHash,$timestamp-15))!==true)
+            throw new RuntimeException('Could not refresh buyer presence');
+        $read=$db->prepare('SELECT lsync FROM lh_chat WHERE id=? AND '.$hashWhere.' LIMIT 1');
+        if(!$read||$read->execute(array((int)$chatId,$sessionHash))!==true)
+            throw new RuntimeException('Could not verify buyer presence');
+        $row=$read->fetch(PDO::FETCH_ASSOC);
+        if(!is_array($row)||!is_numeric($row['lsync']??null)||(int)$row['lsync']<$timestamp-60)
+            throw new RuntimeException('Buyer presence lease was not persisted');
+        $chat->lsync=(int)$row['lsync'];
+        return (int)$chat->lsync;
+    }catch(Throwable $e){
+        error_log('[koshopchat] Buyer online-presence refresh unavailable');
+        throw new KoshopPublicIdempotencyException(503,'会话在线状态暂不可用，请稍后重试。');
+    }
+}
+
 /** Every buyer message kind advances the same native chat projection as text.
  * In the owning locked transaction, confirm the persisted result before the
  * idempotency record can acknowledge a send. No broad native ORM save. */
