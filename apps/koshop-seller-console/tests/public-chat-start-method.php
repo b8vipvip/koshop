@@ -65,6 +65,13 @@ function pout($payload, $status = 200) { throw new CapturedInvalidBody((int)$sta
 // Evaluate the exact request decoder, replacing only the input stream with
 // an isolated fixture file. No endpoint or real guest chat is created.
 $publicSource = file_get_contents(__DIR__ . '/../../../third_party/live-helper-chat/lhc_web/modules/lhkoshopchat/public.php');
+$startActionOffset = strpos($publicSource, "if(\$action==='start')");
+$startActionEnd = strpos($publicSource, '// Native nonthrowing fetch treats', $startActionOffset);
+publicStartGuardCheck($startActionOffset !== false && $startActionEnd !== false, 'Public chat start handler must remain identifiable.');
+$startActionSource = substr($publicSource, $startActionOffset, $startActionEnd - $startActionOffset);
+publicStartGuardCheck(strpos($startActionSource, '$c->user_id=0;') !== false
+    && strpos($startActionSource, '$c->user_id=1;') === false,
+    'New buyer conversations must remain unassigned so mapped department operators can receive them.');
 $decoderStart = strpos($publicSource, 'function pbody(');
 $decoderEnd = strpos($publicSource, 'function ptext(', $decoderStart);
 publicStartGuardCheck($decoderStart !== false && $decoderEnd !== false, 'Public JSON decoder must exist.');
