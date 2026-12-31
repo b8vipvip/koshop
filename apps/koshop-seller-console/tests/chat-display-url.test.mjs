@@ -24,4 +24,19 @@ test('actual message bubble sends URL fields through safe computed bindings',()=
  const result=new Function('computed','defineProps','safeSellerChatURL','safeSellerDetailPath',stripTypeScriptTypes(script)+';return {avatar,mediaUrl,mediaThumb,productCover,productHref,orderHref}')(
     getter=>getter,()=>({item:fixture}),safeSellerChatURL,safeSellerDetailPath)
  assert.deepEqual(Object.fromEntries(Object.entries(result).map(([k,get])=>[k,get()])),{avatar:'',mediaUrl:'',mediaThumb:'/uploads/thumb.png',productCover:'',productHref:'',orderHref:'/orders/42'})
+ fixture.url='/uploads/original.png';fixture.thumbnailUrl='/uploads/thumb.jpg'
+ assert.equal(result.mediaUrl(),'/uploads/original.png')
+ assert.equal(result.mediaThumb(),'/uploads/thumb.jpg')
+ fixture.url='https://cdn.invalid/clip.webm';fixture.thumbnailUrl=''
+ assert.equal(result.mediaUrl(),'https://cdn.invalid/clip.webm')
+ assert.equal(result.mediaThumb(),'')
+})
+
+test('message bubble exposes image preview, native video controls and safe file download links',()=>{
+ const src=readFileSync(new URL('../src/components/MessageBubble.vue',import.meta.url),'utf8')
+ const template=src.split('<script setup')[0]
+ assert.match(template,/v-if="item\.type==='image' && mediaUrl"[\s\S]*?<img :src="mediaThumb\|\|mediaUrl"/)
+ assert.match(template,/v-else-if="item\.type==='video' && mediaUrl" :src="mediaUrl" :poster="mediaThumb\|\|undefined" controls preload="metadata"/)
+ assert.match(template,/v-else-if="item\.type==='file' && mediaUrl"[\s\S]*?target="_blank" rel="noopener noreferrer"/)
+ assert.match(template,/v-else-if="\['image','video','file'\]\.includes\(item\.type\)"[\s\S]*?地址不可用/)
 })
