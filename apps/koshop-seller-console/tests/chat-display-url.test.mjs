@@ -25,3 +25,27 @@ test('actual message bubble sends URL fields through safe computed bindings',()=
     getter=>getter,()=>({item:fixture}),safeSellerChatURL,safeSellerDetailPath)
  assert.deepEqual(Object.fromEntries(Object.entries(result).map(([k,get])=>[k,get()])),{avatar:'',mediaUrl:'',mediaThumb:'/uploads/thumb.png',productCover:'',productHref:'',orderHref:'/orders/42'})
 })
+
+test('message bubble exposes image preview, native video controls and safe file download links',()=>{
+ const src=readFileSync(new URL('../src/components/MessageBubble.vue',import.meta.url),'utf8')
+ const template=src.split('<script setup')[0]
+ assert.match(template,/v-if="item\.type==='image' && mediaUrl"[\\s\\S]*?<img :src="mediaThumb\|\|mediaUrl"/)
+ assert.match(template,/v-else-if="item\.type==='video' && mediaUrl"[\\s\\S]*?<video :src="mediaUrl" :poster="mediaThumb\|\|undefined" controls preload="metadata"/)
+ assert.match(template,/v-else-if="item\.type==='file' && mediaUrl"[\\s\\S]*?target="_blank" rel="noopener noreferrer"/)
+ assert.match(template,/v-else-if="\['image','video','file'\]\.includes\(item\.type\)"[\\s\\S]*?地址不可用/)
+})
+test('media computed bindings preserve valid originals and optional thumbnails',()=>{
+ const src=readFileSync(new URL('../src/components/MessageBubble.vue',import.meta.url),'utf8')
+ const script=src.split('<script setup lang="ts">')[1].split('</script>')[0].replace(/import[^;]+;/g,'')
+ const computedBindings=(item)=>new Function('computed','defineProps','safeSellerChatURL','safeSellerDetailPath',script+';return {mediaUrl,mediaThumb}')(
+   getter=>getter,()=>({item}),safeSellerChatURL,safeSellerDetailPath)
+ const image=computedBindings({type:'image',url:'/uploads/original.png',thumbnailUrl:'/uploads/thumb.jpg'})
+ assert.equal(image.mediaUrl(),'/uploads/original.png')
+ assert.equal(image.mediaThumb(),'/uploads/thumb.jpg')
+ const video=computedBindings({type:'video',url:'https://cdn.invalid/clip.webm',thumbnailUrl:''})
+ assert.equal(video.mediaUrl(),'https://cdn.invalid/clip.webm')
+ assert.equal(video.mediaThumb(),'')
+ const invalid=computedBindings({type:'video',url:'javascript:alert(1)',thumbnailUrl:'//invalid/thumb.jpg'})
+ assert.equal(invalid.mediaUrl(),'')
+ assert.equal(invalid.mediaThumb(),'')
+})
