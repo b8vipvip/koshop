@@ -89,11 +89,11 @@ buyerApiCheck(strpos($source,'/api/v1/admin/orders')===false&&strpos($source,'/a
 buyerApiCheck(strpos($source,'koshopPublicBuyerOrders(')!==false&&strpos($source,'koshopPublicBuyerOrderByNo(')!==false,'Buyer order routes must use the JWT-scoped API helper.');
 buyerApiCheck(strpos($source,'koshopPublicProductSlug($product[\'slug\']??null)')!==false,'Startup product context must carry a normalized product slug.');
 
-$startAt=strpos($source,"if($action==='start')");
+$startAt=strpos($source,"if(\$action==='start')");
 $startEnd=strpos($source,'// Native nonthrowing fetch treats',$startAt);
 $startHandler=$startAt!==false&&$startEnd>$startAt?substr($source,$startAt,$startEnd-$startAt):'';
 buyerApiCheck(strpos($startHandler,'koshopVerifyBuyerIdentity()')!==false,'Chat start must derive identity from the authenticated account API.');
-buyerApiCheck(strpos($startHandler,"array_key_exists('expectedBuyerId',$b)")!==false
+buyerApiCheck(strpos($startHandler,"array_key_exists('expectedBuyerId',\$b)")!==false
     &&strpos($startHandler,'hash_equals($verifiedUserId,$expectedBuyer)')!==false,
     'A supplied expectedBuyerId must exactly match the server-verified account ID.');
 echo "PASS public buyer JWT order isolation and public slug product-card policy.".PHP_EOL;
