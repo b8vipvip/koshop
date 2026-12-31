@@ -36,7 +36,7 @@ test('message bubble exposes image preview, native video controls and safe file 
  const src=readFileSync(new URL('../src/components/MessageBubble.vue',import.meta.url),'utf8')
  const template=src.split('<script setup')[0]
  assert.match(template,/v-if="item\.type==='image' && mediaUrl"[\s\S]*?<img :src="mediaThumb\|\|mediaUrl"/)
- assert.match(template,/v-else-if="item\.type==='video' && mediaUrl"[\s\S]*?<video :src="mediaUrl" :poster="mediaThumb\|\|undefined" controls preload="metadata"/)
+ assert.match(template,/v-else-if="item\.type==='video' && mediaUrl" :src="mediaUrl" :poster="mediaThumb\|\|undefined" controls preload="metadata"/)
  assert.match(template,/v-else-if="item\.type==='file' && mediaUrl"[\s\S]*?target="_blank" rel="noopener noreferrer"/)
  assert.match(template,/v-else-if="\['image','video','file'\]\.includes\(item\.type\)"[\s\S]*?地址不可用/)
 })
