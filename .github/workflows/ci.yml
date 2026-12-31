@@ -27,6 +27,8 @@ jobs:
         run: python3 scripts/test-check-affiliate-withdraw-sqlite.py
       - name: Check deployment shell syntax
         run: bash -n deploy/deploy_koshop.sh deploy/lib/seller-bff-runtime.sh scripts/test-deploy-rsync-preserve-config.sh scripts/test-seller-bff-deploy.sh
+      - name: Verify LHC deployment health route
+        run: bash -n scripts/test-lhc-health-route.sh && bash scripts/test-lhc-health-route.sh
 
       - name: Validate coordinated release workflow contract
         run: node scripts/test-release-workflow-contract.mjs
