@@ -172,3 +172,28 @@ latency alongside the seller HTTP acceptance.
 ### Public buyer chat idempotency
 
 Buyer text, product/order cards and media uploads now require a stable `requestId`. The public API stores the request key, payload hash, message ID and original response in `lh_koshop_message_idempotency` in the same database transaction as the message and conversation update; media uploads share the transaction with the attached-upload manifest. Retrying the same chat/action/request ID and same payload returns the original message without creating a duplicate. Reusing the key with different content returns HTTP 409. `send-status` is scoped to the existing buyer chat ID/hash and can reconcile a committed send after a lost response. This requires the existing DB_VERSION 356 idempotency table (and DB_VERSION 357 media manifest for uploads); no additional schema version is introduced by this change.
+
+
+## Kefu operator workbench root
+
+`kefu.mall.numbot.cn` is the staff/operator workbench entry, not a public visitor chat endpoint. The HTTPS virtual host must handle the exact root path before the generic LHC front controller:
+
+```nginx
+location = / {
+    return 302 /index.php/site_admin/user/login;
+}
+```
+
+This is only an entry-point redirect. LHC continues to authenticate the login route and every protected `site_admin` route; do not add an authenticated cookie, rewrite protected paths, or weaken LHC ACL checks. The HTTP listener continues to redirect to HTTPS, and ACME challenge handling is unchanged.
+
+The canonical virtual-host template is `deploy/nginx/kefu.mall.numbot.cn.conf`. Apply it to the production Kefu vhost only after backing up the current file, run `nginx -t`, then reload Nginx (do not restart the LHC or application containers). Keep the certificate, web root, PHP-FPM upstream, deny rules, and logs aligned with the host's existing deployment values.
+
+Acceptance from a clean, unauthenticated client:
+
+1. `GET /` returns exactly HTTP 302 with `Location: /index.php/site_admin/user/login`.
+2. The login route returns HTTP 200 and renders the LHC operator login form.
+3. An unauthenticated request to `/index.php/site_admin/chat/list` returns HTTP 302 to the LHC login route.
+4. A CSS/JS asset referenced by the login page returns HTTP 200.
+5. `/settings/settings.ini.php` and `/modules/lhkoshopchat/api.php` remain HTTP 403; a missing static asset remains HTTP 404.
+
+Run the repository guard with `bash scripts/test-kefu-nginx-config.sh`. After deploying the vhost, run the live route check with `bash scripts/test-kefu-root-redirect.sh` (override `BASE_URL` for staging). The live check must run without credentials/cookies and must not create a chat session. Roll back by restoring the saved vhost file, running `nginx -t`, and reloading Nginx.
