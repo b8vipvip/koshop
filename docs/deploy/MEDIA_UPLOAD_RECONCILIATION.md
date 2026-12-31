@@ -37,6 +37,12 @@ Both request-token columns must report `Collation = utf8mb4_bin`; an old case-in
 
 Do not manually change an LHC version marker to make the API appear upgraded. If the database-update page does not offer the media table query, first confirm the deployed `lhupdate.php` and installer files are from the same release; do not enable media uploads or the reconciliation timer until the table and indexes are verified.
 
+## Containerized production note
+
+The host-side unit must not invoke a host `/usr/bin/php` or assume a host checkout at `/var/www/live-helper-chat`. The production LHC runtime is the `koshop-lhc-php` container; the unit uses `docker exec` to run the cron command inside that container with the container's mounted LHC source, PHP extensions and database configuration. `KOSHOP_UPLOAD_DIR` in the environment file is the path **inside the container** (currently `/var/www/html/var/koshop_uploads`), not the host bind-mount source. The unit executes PHP as container user `www-data`; the host unit itself runs as root solely to access Docker.
+
+The deployment safety regression `scripts/test-koshop-media-reconcile-systemd.sh` protects this contract. Keep the timer disabled until the runtime parity, backup, private durability probe and manual reconciliation steps below have all passed.
+
 ## Install the systemd timer
 
 The repository provides:
@@ -48,7 +54,7 @@ The repository provides:
 Before enabling the timer:
 
 1. Back up the LHC database and upload directory.
-2. Determine the effective upload directory used by the active PHP-FPM pool. If `KOSHOP_UPLOAD_DIR` is not set in that pool, the current application fallback resolves to `/var/www/live-helper-chat/var/koshop_uploads`. Explicitly configure the intended directory in the approved PHP-FPM runtime as well as the CLI: the private parity checker requires explicit configuration, not an assumed fallback.
+2. Determine the effective upload directory used by the active PHP-FPM pool. If `KOSHOP_UPLOAD_DIR` is not set in that pool, the current application fallback resolves to `/var/www/html/var/koshop_uploads`. Explicitly configure the intended directory in the approved PHP-FPM runtime as well as the CLI: the private parity checker requires explicit configuration, not an assumed fallback.
 3. Initialize `/etc/koshop/media-reconcile.env` only if it is absent, then edit it to set `KOSHOP_UPLOAD_DIR` to that exact absolute path. Keep existing settings; do not copy the example over an existing file. On a customized host the example path may not be correct.
 
    ```sh
@@ -60,9 +66,9 @@ Before enabling the timer:
    ```
 
    If the environment file is a symlink, check its target before editing; do not proceed with a dangling link.
-4. Confirm the PHP-FPM pool user/group and adjust `User`, `Group`, and `ReadWritePaths` in the service unit to match the deployed host. The CLI user must be able to read the LHC runtime configuration/database credentials and create/delete files in the same upload directory.
+4. The host systemd unit runs as `root` only to access the Docker socket; the cron PHP process runs inside the LHC container as `www-data`. Confirm that this container user can read the same LHC CLI configuration and create/delete files in the verified upload directory. Do not change the PHP-FPM pool user to match the host unit.
 5. Confirm the CLI PHP version and extensions match the supported LHC runtime, and that the CLI process reads the same LHC database configuration as PHP-FPM.
-6. After installing or editing the unit, run `sudo systemctl daemon-reload` and inspect `sudo systemctl cat koshop-media-reconcile.service`, including drop-ins. Confirm the environment file still supplies the configured directory, the service can write to it, and both PHP-FPM and the service resolve it to the same real directory and mount. Confirm the service and PHP-FPM use the same LHC database. Do not start the service if any of these differ. Run one manual reconciliation only after these checks pass:
+6. Install the repository service and timer units under `/etc/systemd/system/`, and initialize `/etc/koshop/media-reconcile.env` only if absent. Set `KOSHOP_LHC_CONTAINER` to the actual container name and `KOSHOP_UPLOAD_DIR` to the verified **container-internal** absolute path. Do not copy the example over an existing operator-owned file. After installing or editing the unit, run `sudo systemctl daemon-reload` and inspect `sudo systemctl cat koshop-media-reconcile.service`, including drop-ins. Confirm the environment file still supplies the correct container and directory, the container CLI runs as `www-data`, and PHP-FPM and CLI resolve the same real directory/mount and LHC database. Do not start the service if any of these differ. Run one manual reconciliation only after these checks pass:
 
 ```sh
 sudo systemctl start koshop-media-reconcile.service
@@ -81,7 +87,7 @@ systemctl list-timers koshop-media-reconcile.timer
 
 - Do not enable the timer until PHP-FPM and CLI are proven to use the same real directory/mount and LHC database.
 - The guard file prevents a CLI job pointed at another directory from consuming a manifest. A mismatch leaves rows retryable; it does not prove the configuration is correct.
-- The service template defaults to `www-data`; change it to the actual PHP-FPM pool account on hosts that use another account.
+- The host systemd service runs as `root` for Docker socket access; the cron PHP process is explicitly executed inside the LHC container as `www-data`, matching the production PHP-FPM pool.
 - The 24-hour grace period is intentionally conservative. Do not lower it without a crash/retry test.
 - Legacy manifests created before guard files existed are not automatically safe to reclaim. Inventory and reconcile them separately; do not delete them solely because they are old.
 - This timer is intentionally not enabled by the application deploy script. Production operators must verify the host-specific paths, user, database and runtime first.

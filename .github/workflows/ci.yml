@@ -31,6 +31,8 @@ jobs:
         run: bash -n scripts/test-lhc-health-route.sh && bash scripts/test-lhc-health-route.sh
       - name: Verify Kefu operator-root Nginx route
         run: bash -n scripts/test-kefu-root-redirect.sh scripts/test-kefu-nginx-config.sh && bash scripts/test-kefu-nginx-config.sh
+      - name: Verify containerized LHC media reconciliation service
+        run: bash -n scripts/test-koshop-media-reconcile-systemd.sh && bash scripts/test-koshop-media-reconcile-systemd.sh
 
       - name: Validate coordinated release workflow contract
         run: node scripts/test-release-workflow-contract.mjs
