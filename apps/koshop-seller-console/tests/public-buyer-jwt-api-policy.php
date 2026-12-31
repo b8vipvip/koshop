@@ -5,6 +5,33 @@ require_once __DIR__ . '/../../../third_party/live-helper-chat/lhc_web/modules/l
 
 function buyerApiCheck($condition,$message){if(!$condition){fwrite(STDERR,$message.PHP_EOL);exit(1);}}
 
+
+// Buyer identity must be sourced from the authenticated /api/v1/me response,
+// never from a browser-supplied expectedBuyerId or a stale nested alias.
+$profileResponse=json_encode(array('status_code'=>0,'data'=>array('id'=>42)),JSON_UNESCAPED_UNICODE);
+buyerApiCheck(koshopPublicIdentityIdFromResponse(200,$profileResponse)==='42','A successful /api/v1/me profile must yield its authoritative buyer ID.');
+buyerApiCheck(koshopPublicIdentityIdFromDecoded(array('status_code'=>0,'data'=>array('user'=>array('id'=>'42'))))==='42','A legacy nested user ID may be used only when the authoritative profile ID is absent.');
+buyerApiCheck(koshopPublicIdentityIdFromDecoded(array('status_code'=>0,'data'=>array('id'=>'bad','user'=>array('id'=>'42'))))===null,'An invalid authoritative profile ID must not be replaced by a nested alias.');
+buyerApiCheck(koshopPublicIdentityIdFromDecoded(array('status_code'=>401,'data'=>array('id'=>42)))===null,'Business-level authentication failure must not yield a buyer identity.');
+buyerApiCheck(koshopPublicIdentityIdFromResponse(503,$profileResponse)===null,'An upstream HTTP failure must not yield a buyer identity.');
+buyerApiCheck(koshopPublicBuyerBearer("  Bearer token-42 \t")==='Bearer token-42','Optional HTTP whitespace around a valid bearer token must normalize safely.');
+buyerApiCheck(koshopPublicBuyerBearer("Bearer bad\n")===null,'Control bytes in a bearer token must be rejected.');
+buyerApiCheck(koshopPublicStartIdentityStatus('',null)===200,'A genuinely credential-free guest may start a chat.');
+buyerApiCheck(koshopPublicStartIdentityStatus('Bearer token-42',array('id'=>'42'))===200,'A verified bearer identity may start its bound chat.');
+buyerApiCheck(koshopPublicStartIdentityStatus('Bearer token-42',null)===503,'An authenticated but unverified buyer must not silently fall back to guest.');
+buyerApiCheck(koshopPublicStartIdentityStatus("Bearer bad\n",null)===401,'A malformed supplied bearer token must be rejected.');
+buyerApiCheck(!koshopPublicBoundBuyerMismatch(array('id'=>'42'),array('id'=>'42')),'The same verified buyer may resume the bound conversation.');
+buyerApiCheck(koshopPublicBoundBuyerMismatch(array('id'=>'43'),array('id'=>'42')),'A different verified buyer must not take over an existing conversation.');
+buyerApiCheck(!koshopPublicBoundBuyerMismatch(array('id'=>''),array('id'=>'42')),'An unverified guest must not be misclassified as a verified identity mismatch.');
+buyerApiCheck(koshopPublicOrderUserId(array(),array('id'=>'42'))==='42','An empty guest identity may be bound once to the verified buyer.');
+buyerApiCheck(koshopPublicOrderUserId(array('koshop_user_id'=>'42'),array('id'=>'42'))==='42','The same verified buyer retains order access.');
+buyerApiCheck(koshopPublicOrderUserId(array('koshop_user_id'=>'43'),array('id'=>'42'))==='','A different buyer must not inherit the conversation order scope.');
+buyerApiCheck(koshopPublicOrderUserId(array('koshop_user_id'=>'invalid'),array('id'=>'42'))==='','Malformed stored buyer identity must fail closed.');
+buyerApiCheck(koshopPublicOrderUserId(array('koshop_user_id'=>'42'),array('id'=>''))==='','A missing verified buyer identity must not grant order scope.');
+try{koshopPublicRequireVerifiedIdentityResponse(array('status'=>401,'raw'=>''));buyerApiCheck(false,'Expired account token must be denied.');}catch(KoshopPublicIdempotencyException $e){buyerApiCheck($e->httpStatus===401,'Expired account token must preserve HTTP 401.');}
+try{koshopPublicRequireVerifiedIdentityResponse(array('status'=>200,'raw'=>'{"status_code":403,"data":null}'));buyerApiCheck(false,'Business-level identity denial must be preserved.');}catch(KoshopPublicIdempotencyException $e){buyerApiCheck($e->httpStatus===403,'Business-level identity denial must preserve HTTP 403.');}
+try{koshopPublicRequireVerifiedIdentityResponse(array('status'=>200,'raw'=>'{"status_code":0,"data":[]}'));buyerApiCheck(false,'Malformed profile must remain unavailable.');}catch(KoshopPublicIdempotencyException $e){buyerApiCheck($e->httpStatus===503,'Malformed profile must return retryable HTTP 503.');}
+
 $validProduct=array('id'=>42,'slug'=>'verified-product','title'=>array('zh-CN'=>'权威商品标题'),'price_amount'=>'12.50','images'=>array('/uploads/product.jpg'));
 $raw=json_encode(array('status_code'=>0,'data'=>$validProduct),JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES);
 $card=koshopPublicBuyerProductCardFromResponse('verified-product','42',200,$raw);
@@ -61,4 +88,12 @@ buyerApiCheck(strpos($source,'DUJIAO_ADMIN_TOKEN')===false,'Public LHC endpoint 
 buyerApiCheck(strpos($source,'/api/v1/admin/orders')===false&&strpos($source,'/api/v1/admin/products')===false,'Public LHC endpoint must not call admin order/product routes.');
 buyerApiCheck(strpos($source,'koshopPublicBuyerOrders(')!==false&&strpos($source,'koshopPublicBuyerOrderByNo(')!==false,'Buyer order routes must use the JWT-scoped API helper.');
 buyerApiCheck(strpos($source,'koshopPublicProductSlug($product[\'slug\']??null)')!==false,'Startup product context must carry a normalized product slug.');
+
+$startAt=strpos($source,"if(\$action==='start')");
+$startEnd=strpos($source,'// Native nonthrowing fetch treats',$startAt);
+$startHandler=$startAt!==false&&$startEnd>$startAt?substr($source,$startAt,$startEnd-$startAt):'';
+buyerApiCheck(strpos($startHandler,'koshopVerifyBuyerIdentity()')!==false,'Chat start must derive identity from the authenticated account API.');
+buyerApiCheck(strpos($startHandler,"array_key_exists('expectedBuyerId',\$b)")!==false
+    &&strpos($startHandler,'hash_equals($verifiedUserId,$expectedBuyer)')!==false,
+    'A supplied expectedBuyerId must exactly match the server-verified account ID.');
 echo "PASS public buyer JWT order isolation and public slug product-card policy.".PHP_EOL;
