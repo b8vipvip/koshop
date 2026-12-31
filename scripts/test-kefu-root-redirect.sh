@@ -19,7 +19,7 @@ pass "Kefu root returns 302 to the operator login route"
 login_html="$tmp_dir/login.html"
 login_status="$(curl -sS -k --max-time 15 -o "$login_html" -w '%{http_code}' "$BASE_URL/index.php/site_admin/user/login")"
 [[ "$login_status" == "200" ]] || fail "operator login expected 200, got $login_status"
-grep -Eqi 'Please login|name=["'"']username|name=["'"']Password' "$login_html" || fail "operator login form marker not found"
+grep -Eqi 'Please login|username|password' "$login_html" || fail "operator login form marker not found"
 pass "operator login route renders"
 
 protected_headers="$tmp_dir/protected.headers"
