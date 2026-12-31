@@ -72,6 +72,8 @@ $startActionSource = substr($publicSource, $startActionOffset, $startActionEnd -
 publicStartGuardCheck(strpos($startActionSource, '$c->user_id=0;') !== false
     && strpos($startActionSource, '$c->user_id=1;') === false,
     'New buyer conversations must remain unassigned so mapped department operators can receive them.');
+publicStartGuardCheck(strpos($startActionSource, '$c->lsync=$c->time;') !== false,
+    'New buyer sessions must initialize LHC last-sync time so active visitors appear in the online inbox.');
 $decoderStart = strpos($publicSource, 'function pbody(');
 $decoderEnd = strpos($publicSource, 'function ptext(', $decoderStart);
 publicStartGuardCheck($decoderStart !== false && $decoderEnd !== false, 'Public JSON decoder must exist.');
