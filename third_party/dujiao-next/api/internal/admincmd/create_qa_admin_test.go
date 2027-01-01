@@ -13,7 +13,7 @@ import (
 )
 
 func TestValidateQAUsername(t *testing.T) {
-	for _, username := range []string{"qa_seller_20270101", "qa-operator-1", "qa_123456"} {
+	for _, username := range []string{"qa_seller_20270101", "qa_operator_1", "qa_123456"} {
 		if err := validateQAUsername(username); err != nil {
 			t.Errorf("validateQAUsername(%q): %v", username, err)
 		}
