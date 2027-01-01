@@ -1,0 +1,50 @@
+package admincmd
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestValidateQAUsername(t *testing.T) {
+	for _, username := range []string{"qa_seller_20270101", "qa-operator-1", "qa_123456"} {
+		if err := validateQAUsername(username); err != nil {
+			t.Errorf("validateQAUsername(%q): %v", username, err)
+		}
+	}
+	for _, username := range []string{"admin", "koshop-admin", "qa_", " qa_user", "qa_user ", "qa_user@example.com", "qa_中文"} {
+		if err := validateQAUsername(username); err == nil {
+			t.Errorf("validateQAUsername(%q) unexpectedly succeeded", username)
+		}
+	}
+}
+
+func TestGenerateQAPassword(t *testing.T) {
+	first, err := generateQAPassword()
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := generateQAPassword()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(first) != qaPasswordLength {
+		t.Fatalf("password length = %d, want %d", len(first), qaPasswordLength)
+	}
+	for name, alphabet := range map[string]string{
+		"uppercase": qaUpper, "lowercase": qaLower, "digit": qaDigits, "symbol": qaSymbols,
+	} {
+		found := false
+		for _, r := range first {
+			if strings.ContainsRune(alphabet, r) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("generated password lacks %s character", name)
+		}
+	}
+	if first == second {
+		t.Fatal("two generated passwords unexpectedly match")
+	}
+}
