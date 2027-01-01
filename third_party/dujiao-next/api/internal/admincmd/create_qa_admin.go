@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"math/big"
 	"strings"
-	"time"
 
 	"github.com/dujiao-next/internal/constants"
 	"github.com/dujiao-next/internal/models"
@@ -112,6 +111,5 @@ func createQAAdmin(username string) (string, error) {
 		}
 		return "", fmt.Errorf("审计写入失败，已回滚 QA 用户创建: %w", err)
 	}
-	_ = time.Now() // Keep creation timestamps managed by the repository/model layer.
 	return password, nil
 }
