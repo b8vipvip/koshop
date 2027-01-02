@@ -1,9 +1,6 @@
 // Package admincmd 提供 admin 子命令实现，作为运维工具集合：
-// 列出管理员、重置 2FA、重置密码。所有命令共享调用方初始化好的
-// models.DB，无需重复 config.Load / InitDB。
-//
-// 入口由 cmd/server/main.go 在检测到 "admin" 子命令时调用 Run(args)，
-// 容器只需要 dujiao-api 一个二进制即可执行所有运维操作。
+// 列出管理员、重置 2FA、重置密码及创建受限 QA 管理员。
+// 所有命令共享调用方初始化好的 models.DB，无需重复 config.Load / InitDB。
 package admincmd
 
 import (
@@ -31,8 +28,10 @@ func Usage() {
 	fmt.Fprintln(os.Stderr, `admin 子命令: 后台管理员运维工具
 
 用法:
-  dujiao-api admin list-admins                            列出所有管理员
-  dujiao-api admin reset-2fa --username <name>            重置指定管理员的 2FA
+  dujiao-api admin list-admins
+  dujiao-api admin create-qa-admin --username <qa_name>
+                                                          创建普通 QA 管理员并生成一次性强密码
+  dujiao-api admin reset-2fa --username <name>
   dujiao-api admin reset-password --username <name> [--password <new>]
                                                           重置管理员密码（超管忘记密码恢复用）
                                                           不传 --password 时从 stdin 隐藏读入两次确认`)
@@ -40,9 +39,6 @@ func Usage() {
 
 // Run 分发 admin 子命令。args 是去掉 "admin" 之后的参数（os.Args[2:]）。
 // caller 需先完成 config.Load + models.InitDB。
-//
-// 失败时直接 os.Exit(1)，与原 admin-tool 二进制行为保持一致；这是 CLI 运维
-// 工具的约定（脚本可靠 exit code 判定），不抛出 error 给调用方。
 func Run(args []string) {
 	if len(args) < 1 {
 		Usage()
@@ -54,6 +50,15 @@ func Run(args []string) {
 	switch cmd {
 	case "list-admins":
 		listAdmins()
+	case "create-qa-admin":
+		username := parseStringFlag(rest, "username")
+		password, err := createQAAdmin(username)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "create QA admin: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Printf("OK: QA admin created: %s (is_super=false)\n", username)
+		fmt.Printf("ONE-TIME PASSWORD (copy now; it will not be shown again): %s\n", password)
 	case "reset-2fa":
 		username := parseStringFlag(rest, "username")
 		if username == "" {
@@ -118,7 +123,6 @@ func listAdmins() {
 func resetTOTP(username string) {
 	repo := repository.NewAdminRepository(models.DB)
 	logRepo := repository.NewAdminLoginLogRepository(models.DB)
-
 	admin, err := repo.GetByUsername(username)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "lookup: %v\n", err)
@@ -134,13 +138,10 @@ func resetTOTP(username string) {
 	}
 	rid := "cli-" + uuid.NewString()
 	_ = logRepo.Create(&models.AdminLoginLog{
-		AdminID:   admin.ID,
-		Username:  admin.Username,
+		AdminID: admin.ID, Username: admin.Username,
 		EventType: constants.AdminLoginEvent2FAResetByAdmin,
-		Status:    constants.AdminLoginStatusSuccess,
-		ClientIP:  "cli",
-		UserAgent: "admin-tool",
-		RequestID: rid,
+		Status: constants.AdminLoginStatusSuccess, ClientIP: "cli",
+		UserAgent: "admin-tool", RequestID: rid,
 	})
 	fmt.Printf("OK: 2FA reset for admin id=%d username=%s at %s\n", admin.ID, admin.Username, time.Now().Format(time.RFC3339))
 }
@@ -148,7 +149,6 @@ func resetTOTP(username string) {
 func resetPassword(username, providedPassword string) {
 	repo := repository.NewAdminRepository(models.DB)
 	logRepo := repository.NewAdminLoginLogRepository(models.DB)
-
 	admin, err := repo.GetByUsername(username)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "lookup: %v\n", err)
@@ -158,33 +158,26 @@ func resetPassword(username, providedPassword string) {
 		fmt.Fprintf(os.Stderr, "no admin with username=%q\n", username)
 		os.Exit(1)
 	}
-
 	newPassword, err := obtainNewPassword(providedPassword)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "%v\n", err)
 		os.Exit(1)
 	}
-
 	hash, err := bcrypt.GenerateFromPassword([]byte(newPassword), bcrypt.DefaultCost)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "hash: %v\n", err)
 		os.Exit(1)
 	}
-
 	if err := repo.UpdatePassword(admin.ID, string(hash)); err != nil {
 		fmt.Fprintf(os.Stderr, "update: %v\n", err)
 		os.Exit(1)
 	}
-
 	rid := "cli-" + uuid.NewString()
 	_ = logRepo.Create(&models.AdminLoginLog{
-		AdminID:   admin.ID,
-		Username:  admin.Username,
+		AdminID: admin.ID, Username: admin.Username,
 		EventType: constants.AdminLoginEventPasswordResetByCLI,
-		Status:    constants.AdminLoginStatusSuccess,
-		ClientIP:  "cli",
-		UserAgent: "admin-tool",
-		RequestID: rid,
+		Status: constants.AdminLoginStatusSuccess, ClientIP: "cli",
+		UserAgent: "admin-tool", RequestID: rid,
 	})
 	fmt.Printf("OK: password reset for admin id=%d username=%s at %s\n", admin.ID, admin.Username, time.Now().Format(time.RFC3339))
 	fmt.Println("提示: 该管理员所有现有会话已强制下线，请用新密码重新登录。")
@@ -200,9 +193,7 @@ func obtainNewPassword(provided string) (string, error) {
 		}
 		return provided, nil
 	}
-
 	if !term.IsTerminal(int(os.Stdin.Fd())) {
-		// 非终端环境（pipe / CI）允许从 stdin 读一行明文，方便脚本化
 		reader := bufio.NewReader(os.Stdin)
 		line, err := reader.ReadString('\n')
 		if err != nil && line == "" {
@@ -214,7 +205,6 @@ func obtainNewPassword(provided string) (string, error) {
 		}
 		return pwd, nil
 	}
-
 	fmt.Print("新密码: ")
 	first, err := term.ReadPassword(int(os.Stdin.Fd()))
 	fmt.Println()
@@ -237,8 +227,6 @@ func obtainNewPassword(provided string) (string, error) {
 	return pwd, nil
 }
 
-// sanityCheckPassword 仅做最低限度校验（长度），CLI 紧急恢复场景不强制
-// 后台密码策略；建议运维登录后立即在管理界面改成符合策略的强密码。
 func sanityCheckPassword(pwd string) error {
 	if pwd == "" {
 		return errors.New("密码不能为空")
